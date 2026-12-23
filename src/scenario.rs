@@ -783,6 +783,19 @@ fn tabs(ui: &mut Headless, dir: &Path) -> Result<()> {
     ui.app().run(Action::GridSlabs);
     ui.settle()?;
     ensure!(ui.app().windows.studio.as_ref().is_some_and(|s| s.render.is_none()), "古くなった画像が残る");
+    // 高いビルでも、3Dに上から下まで入る
+    ui.app().open(&dir.join("tabs-tower.lbim"), Some(Template::Tower))?;
+    for l in [Layout::Space, Layout::Split] {
+        ui.app().run(Action::Layout(l));
+        ui.settle()?;
+        let r = ui.app().screen(1).rect;
+        for (x, y) in [(0.0, 0.0), (43_200.0, 0.0), (0.0, 25_200.0), (43_200.0, 25_200.0)] {
+            for z in [0.0, 100_000.0] {
+                let p = space(ui, DVec3::new(x, y, z));
+                ensure!(r.contains(p.into()), "{l:?} でビルの全体が入らない: {x} {y} {z} → {p:?} {r:?}");
+            }
+        }
+    }
     println!("タブの試験: 成功");
     Ok(())
 }

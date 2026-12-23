@@ -745,9 +745,15 @@ impl App {
             let shift = (rect.width() - free) / 2.0 * 2.0 * half / rect.height().max(1.0);
             Camera::plan(mid.truncate() - Vec2::new(shift, 0.0), 0.0, half)
         } else {
-            let r = size.length() / 2.0 / (crate::camera::FOV_Y / 2.0).sin() / aspect.min(1.0) * 0.82;
             let dir = Vec3::new(-0.55, -0.75, 0.38).normalize();
-            Camera::look(mid + dir * r.max(5.0), mid)
+            let (front, right, up) = Camera::look(mid + dir, mid).axes();
+            // 建物を囲む箱の8つの角が、端に1割の余白を残して入る距離
+            let t = (crate::camera::FOV_Y / 2.0).tan() * 0.9;
+            let r = (0..8).map(|n| {
+                let v = Vec3::new((n & 1) as f32, (n >> 1 & 1) as f32, (n >> 2) as f32) * size - size / 2.0;
+                (v.dot(up).abs() / t).max(v.dot(right).abs() / (t * aspect)) - v.dot(front)
+            });
+            Camera::look(mid + dir * r.fold(5.0, f32::max), mid)
         };
         self.panes[pane].fitted = true;
         self.panes[pane].home = Some(self.panes[pane].cam);
