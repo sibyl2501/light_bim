@@ -4,6 +4,7 @@ struct Camera {
     dir: vec3f, edges: f32,
     clip: vec2f, pad: vec2f,
 }
+struct Look { rgb: vec3f, rough: f32, metal: f32, pattern: u32, joint: vec2f, inner: u32, relief: f32, pad: vec2u }
 struct Instance { center: vec3f, shape: u32, half: vec3f, style: u32, rot: vec4f }
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -11,6 +12,7 @@ struct Instance { center: vec3f, shape: u32, half: vec3f, style: u32, rot: vec4f
 @group(0) @binding(2) var<storage, read> boxes: array<u32>;
 @group(0) @binding(3) var<storage, read> entries: array<vec2u>;
 @group(0) @binding(4) var<storage, read> clusters: array<u32>;
+@group(0) @binding(5) var<storage, read> looks: array<Look>;
 
 struct Varying {
     @builtin(position) clip: vec4f,
@@ -18,16 +20,17 @@ struct Varying {
     @location(1) @interpolate(flat) style: u32,
     // 直方体では面内の位置（-1〜1）、クラスタでは三角形の重心座標。輪郭線を描くのに使う。
     @location(2) at: vec3f,
-    // クラスタだけ：輪郭線を描く辺。直方体では 8。
+    // 下位4ビットは、クラスタでは輪郭線を描く辺、直方体では 8。それより上は部材の番号。
     @location(3) @interpolate(flat) lines: u32,
 }
 
-fn place(i: Instance, local: vec3f, at: vec3f, lines: u32) -> Varying {
+// n は部材の番号。頂点ごとに渡す値を増やさないよう、輪郭線の印と同じ整数に入れる。
+fn place(i: Instance, n: u32, local: vec3f, at: vec3f, lines: u32) -> Varying {
     let p = local * i.half;
     let t = cross(i.rot.xyz, p) + i.rot.w * p;
     // 先に視点を引くことで、敷地が広くても座標の丸め誤差を小さくする
     let rel = (i.center - camera.eye) + p + 2.0 * cross(i.rot.xyz, t);
-    return Varying(camera.view_proj * vec4f(rel, 1.0), rel, i.style, at, lines);
+    return Varying(camera.view_proj * vec4f(rel, 1.0), rel, i.style, at, lines | n << 4u);
 }
 
 // 頂点データを読まずに、14頂点の三角形ストリップで直方体を描く
@@ -44,7 +47,7 @@ fn vs_box(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> Var
         // 簡略化した壁には開口がないので、窓を壁の表面より少し外へ出して見えるようにする
         i.half.y *= 2.3;
     }
-    return place(i, corner, corner, 8u);
+    return place(i, boxes[n], corner, corner, 8u);
 }
 
 fn index_byte(base: u32, v: u32) -> u32 {
@@ -67,14 +70,14 @@ fn vs_cluster(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) ->
     var i = instances[e.x];
     // 枠・ガラス・ドアは、部材の色ではなく素材の色で描く
     let material = clusters[at + 1u] >> 16u;
-    if material != 0u { i.style = (i.style & 0xffffff00u) | select(36u + material, 20u + material, material < 4u); }
-    return place(i, vec3f(xy, z), bary, lines);
+    if material == 25u { i.style |= 0x800u; } else if material != 0u { i.style = (i.style & 0xffffff00u) | select(36u + material, 20u + material, material < 4u); }
+    return place(i, e.x, vec3f(xy, z), bary, lines);
 }
 
 // 輪郭線の濃さ。部材が画面上で小さいときは、線で塗りつぶさないよう薄くする。
 fn outline(in: Varying) -> f32 {
     let w = fwidth(in.at);
-    if in.lines == 8u {
+    if (in.lines & 15u) == 8u {
         let a = abs(in.at);
         let d = (1.0 - a) / max(w, vec3f(1e-6));
         // 3方向のうち1つは面の向きそのものなので除き、残り2方向の近い方を採る
@@ -94,12 +97,70 @@ fn outline(in: Varying) -> f32 {
     return (1.0 - smoothstep(0.6, 1.6, near)) * (1.0 - smoothstep(0.15, 0.6, wide));
 }
 
+fn turn(q: vec4f, v: vec3f) -> vec3f {
+    let t = cross(q.xyz, v) + q.w * v;
+    return v + 2.0 * cross(q.xyz, t);
+}
+
+// 間隔 size で並ぶ、幅 w の線の濃さ。px は1画素の大きさ（m）で、細かすぎる線は薄くして、ちらつきを防ぐ。
+fn ruled(v: f32, size: f32, w: f32, px: f32) -> f32 {
+    if size <= 0.0 { return 0.0; }
+    let r = abs(fract(v / size + 0.5) - 0.5) * size;
+    let half = max(w, px) * 0.5;
+    return (1.0 - smoothstep(half, half + px, r)) * clamp((size / px - 3.0) / 5.0, 0.0, 1.0);
+}
+
+// 目地や板の継ぎ目の濃さ
+fn joints(l: Look, uv: vec2f, px: f32) -> f32 {
+    let j = l.joint;
+    switch l.pattern {
+        // れんがと、下から重ねる板は、1段ごとに半分ずらす
+        case 3u, 23u: {
+            let row = floor(uv.y / max(j.y, 0.001));
+            let shift = j.x * 0.5 * (row - 2.0 * floor(row / 2.0));
+            return max(ruled(uv.y, j.y, 0.008, px), ruled(uv.x + shift, j.x, 0.008, px));
+        }
+        case 10u: { return ruled(uv.x, j.x, 0.02, px); }
+        case 11u: { return ruled(uv.x, j.x, j.x * 0.3, px) * 0.8; }
+        case 12u: { return max(ruled(uv.y, j.y, 0.02, px), ruled(uv.x, j.x, 0.03, px) * 0.6); }
+        case 13u: { return ruled(uv.x, j.x, 0.05, px); }
+        case 14u: { return max(ruled(uv.y, j.x * 0.6, 0.02, px), ruled(uv.x + floor(uv.y / (j.x * 0.6)) * j.x * 0.37, j.x, 0.02, px)); }
+        case 2u, 4u, 9u, 20u, 21u: { return max(ruled(uv.x, j.x, 0.005, px), ruled(uv.y, j.y, 0.005, px)); }
+        default: { return 0.0; }
+    }
+}
+
+// 面の上の2方向の位置。傾いた屋根では、軒に平行な向きと、登る向きにする。
+fn on_face(p: vec3f, n: vec3f) -> vec2f {
+    let a = abs(n);
+    if a.z > 0.45 {
+        if length(n.xy) < 0.02 { return p.xy; }
+        let g = normalize(n.xy) * sign(n.z);
+        return vec2f(dot(p.xy, vec2f(-g.y, g.x)), -dot(p.xy, g) / a.z);
+    }
+    return select(p.xz, p.yz, a.x > a.y);
+}
+
 fn shade(in: Varying, front: bool) -> vec4f {
     var n = normalize(cross(dpdx(in.rel), dpdy(in.rel)));
     let line = outline(in);
     let view = select(in.rel, camera.dir, camera.ortho > 0.0);
     n = select(n, -n, dot(n, view) > 0.0);
-    var base = COLORS[min(in.style & 0xffu, 63u)];
+    var l = looks[in.style & 0xffu];
+    if l.inner != 0u {
+        // 壁では内側の面、床と屋根では下の面に、もう1つの仕上げを使う
+        let kind = (in.style >> 16u) & 31u;
+        let flat = kind == 9u || kind == 10u || kind == 15u;
+        if (in.style & 0x800u) != 0u || ((in.lines & 15u) == 8u && kind == 8u && in.at.y > 0.9995) || (flat && n.z < -0.3) { l = looks[l.inner]; }
+    }
+    var base = l.rgb;
+    let px = max(length(dpdx(in.rel)), length(dpdy(in.rel)));
+    if l.joint.x + l.joint.y > 0.0 {
+        // 目地のある面だけ、部材の座標での位置と向きを求め直す
+        let i = instances[in.lines >> 4u];
+        let back = vec4f(-i.rot.xyz, i.rot.w);
+        base *= 1.0 - 0.42 * joints(l, on_face(turn(back, in.rel + (camera.eye - i.center)), turn(back, n)), px);
+    }
     if (in.style & 0x100u) != 0u { base = mix(base, vec3f(0.96, 0.17, 0.09), 0.82); }
     else if (in.style & 0x200u) != 0u { base = mix(base, vec3f(1.0, 0.62, 0.48), 0.38); }
     if !front {

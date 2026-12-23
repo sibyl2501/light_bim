@@ -94,7 +94,7 @@ const CLASSES: [(&str, Role, &str); 44] = [
     ("IFCDOOR", Role::Wall, "ドア"), ("IFCDOORSTANDARDCASE", Role::Wall, "ドア"), ("IFCWINDOW", Role::Wall, "窓"), ("IFCWINDOWSTANDARDCASE", Role::Wall, "窓"),
     ("IFCFURNITURE", Role::Object, "家具"), ("IFCFURNISHINGELEMENT", Role::Object, "家具"), ("IFCSYSTEMFURNITUREELEMENT", Role::Object, "家具"),
     ("IFCSANITARYTERMINAL", Role::Object, "衛生器具"), ("IFCLIGHTFIXTURE", Role::Object, "照明"), ("IFCFLOWTERMINAL", Role::Object, "設備"),
-    ("IFCFLOWSEGMENT", Role::Object, "配管・ダクト"), ("IFCFLOWFITTING", Role::Object, "配管・ダクト"), ("IFCPIPESEGMENT", Role::Object, "配管"), ("IFCDUCTSEGMENT", Role::Object, "ダクト"),
+    ("IFCFLOWSEGMENT", Role::Pipe, "配管・ダクト"), ("IFCFLOWFITTING", Role::Object, "配管・ダクト"), ("IFCPIPESEGMENT", Role::Pipe, "配管"), ("IFCDUCTSEGMENT", Role::Pipe, "ダクト"),
     ("IFCBUILDINGELEMENTPROXY", Role::Object, "その他"), ("IFCBUILDINGELEMENTPART", Role::Object, "部分"), ("IFCGEOGRAPHICELEMENT", Role::Site, "外構"),
     ("IFCTRANSPORTELEMENT", Role::Object, "昇降機"), ("IFCELECTRICAPPLIANCE", Role::Object, "電気器具"), ("IFCSHADINGDEVICE", Role::Curtain, "日よけ"),
 ];
@@ -288,7 +288,7 @@ pub fn read(file: File) -> Result<Imported> {
             let lump = matches!(body, Body::Mesh { .. });
             let material = material.and_then(|m| guess(m)).unwrap_or(match (section, role) {
                 _ if lump => Material::Panel,
-                (Section::H { .. } | Section::Tube { .. }, _) => Material::Steel,
+                (Section::H { .. } | Section::Tube { .. } | Section::Angle { .. } | Section::Channel { .. } | Section::Lip { .. } | Section::Tee { .. }, _) => Material::Steel,
                 (_, Role::Beam | Role::Purlin | Role::Rafter | Role::Stud | Role::Brace) => Material::Timber,
                 (_, Role::Ceiling | Role::Curtain) => Material::Panel,
                 _ => Material::Concrete,
@@ -301,7 +301,7 @@ pub fn read(file: File) -> Result<Imported> {
                 let names: HashSet<&str> = out.types.iter().map(|t| t.name.as_str()).collect();
                 // 同じ型でも寸法が違えば、別の符号にする
                 let name = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name} {n}"))).find(|n| !names.contains(n.as_str())).unwrap_or_default();
-                out.types.push(Type { name, role, material, section, finish: 0, part: None, layers: vec![] });
+                out.types.push(Type { name, role, material, section, ..Default::default() });
                 out.types.len() - 1
             });
             out.elements.push((ty, body));
@@ -407,6 +407,7 @@ fn refine(role: Role, class: &str, row: &Row, kind: Option<&Row>) -> Role {
         ("IFCCOVERING", "FLOORING") => Role::Floor,
         ("IFCCOVERING", "ROOFING") => Role::Roof,
         ("IFCCOVERING", "CLADDING") => Role::Wall,
+        ("IFCCOVERING", "MOLDING" | "SKIRTINGBOARD") => Role::Trim,
         _ => role,
     }
 }
@@ -442,7 +443,8 @@ impl Tools<'_> {
                 _ if lump => ground(p),
                 Role::Wall => wall(p).or_else(|| panel(p, &place)),
                 Role::Footing if row.text(8) == Some("STRIP_FOOTING") => wall(p).or_else(|| panel(p, &place)),
-                Role::Column | Role::Girder | Role::Beam | Role::Footing => member(p).or_else(|| plate(&p.geo)),
+                Role::Column | Role::Girder | Role::Beam | Role::Footing | Role::Trim | Role::Pipe => member(p).or_else(|| plate(&p.geo)),
+                Role::Ceiling if matches!(row.text(8), Some("MOLDING" | "SKIRTINGBOARD")) => member(p).or_else(|| plate(&p.geo)),
                 Role::Curtain => None,
                 _ => plate(&p.geo),
             };
@@ -527,7 +529,8 @@ impl Tools<'_> {
             }
             match how.as_str() {
                 h if h.contains("ROLLING") => Fill::Shutter,
-                h if h.contains("SLIDING") || h.contains("FOLDING") => Fill::SlideDoor,
+                h if h.contains("FOLDING") => Fill::Folding,
+                h if h.contains("SLIDING") => Fill::SlideDoor,
                 h if h.starts_with("DOUBLE") => Fill::DoubleDoor,
                 _ if width > 1300.0 => Fill::DoubleDoor,
                 _ => Fill::Door,

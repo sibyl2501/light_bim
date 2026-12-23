@@ -180,13 +180,8 @@ impl Writer {
     }
 }
 
-/// 部材の材料の色（sRGB）
-fn color(t: &Type) -> [f64; 3] {
-    rgb_of(crate::derive::color(t.material, t.role, t.finish))
-}
-
 fn rgb_of(index: u32) -> [f64; 3] {
-    crate::palette::LOOKS[index as usize & 63].rgb.map(f64::from)
+    crate::palette::LOOKS[index as usize].rgb.map(f64::from)
 }
 
 const FRAME_RGB: [f64; 3] = [0.30, 0.32, 0.34];
@@ -201,6 +196,14 @@ fn class(t: &Type, body: &Body) -> (&'static str, &'static str, &'static str) {
             Some(Part::Toilet) => ("IFCSANITARYTERMINAL", ".TOILETPAN.", ""),
             Some(Part::Bath) => ("IFCSANITARYTERMINAL", ".BATH.", ""),
             Some(Part::WashStand) => ("IFCSANITARYTERMINAL", ".WASHHANDBASIN.", ""),
+            Some(Part::Urinal) => ("IFCSANITARYTERMINAL", ".URINAL.", ""),
+            Some(Part::WashCounter) => ("IFCSANITARYTERMINAL", ".WASHHANDBASIN.", ""),
+            Some(Part::Island) => ("IFCSANITARYTERMINAL", ".SINK.", ""),
+            Some(Part::DoubleBed) => ("IFCFURNITURE", ".BED.", ""),
+            Some(Part::MeetingTable) => ("IFCFURNITURE", ".TABLE.", ""),
+            Some(Part::Stool) => ("IFCFURNITURE", ".CHAIR.", ""),
+            Some(Part::Armchair) => ("IFCFURNITURE", ".SOFA.", ""),
+            Some(Part::Cupboard | Part::ShoeBox | Part::Locker) => ("IFCFURNITURE", ".SHELF.", ""),
             Some(p) if p.light() => ("IFCLIGHTFIXTURE", ".POINTSOURCE.", ""),
             Some(Part::Bed) => ("IFCFURNITURE", ".BED.", ""),
             Some(Part::Desk) => ("IFCFURNITURE", ".DESK.", ""),
@@ -225,6 +228,7 @@ fn class(t: &Type, body: &Body) -> (&'static str, &'static str, &'static str) {
         },
         (Body::Railing { .. }, _) => ("IFCRAILING", ".GUARDRAIL.", "Qto_RailingBaseQuantities"),
         (Body::Spiral { .. }, _) => ("IFCSTAIRFLIGHT", ".SPIRAL.", "Qto_StairFlightBaseQuantities"),
+        (Body::Slab { .. }, Role::Trim) => ("IFCCOVERING", ".CEILING.", "Qto_CoveringBaseQuantities"),
         (Body::Slab { .. }, Role::Ceiling) => ("IFCCOVERING", ".CEILING.", "Qto_CoveringBaseQuantities"),
         (Body::Slab { .. }, Role::Site) => ("IFCBUILDINGELEMENTPROXY", ".NOTDEFINED.", ""),
         (Body::Slab { .. }, Role::Stair) => ("IFCSLAB", ".LANDING.", "Qto_SlabBaseQuantities"),
@@ -235,6 +239,9 @@ fn class(t: &Type, body: &Body) -> (&'static str, &'static str, &'static str) {
         (Body::Shell { .. }, _) | (Body::Slab { .. }, Role::Roof) => ("IFCSLAB", ".ROOF.", "Qto_SlabBaseQuantities"),
         (Body::Slab { .. }, Role::Footing) => ("IFCSLAB", ".BASESLAB.", "Qto_SlabBaseQuantities"),
         (Body::Slab { .. }, _) => ("IFCSLAB", ".FLOOR.", "Qto_SlabBaseQuantities"),
+        (_, Role::Trim) => ("IFCCOVERING", ".MOLDING.", ""),
+        (_, Role::Pipe) if matches!(t.section, Section::Round { .. }) => ("IFCPIPESEGMENT", ".RIGIDSEGMENT.", ""),
+        (_, Role::Pipe) => ("IFCDUCTSEGMENT", ".RIGIDSEGMENT.", ""),
         (_, Role::Column) => ("IFCCOLUMN", ".COLUMN.", "Qto_ColumnBaseQuantities"),
         (Body::Member { a, b, .. }, Role::Footing) if a.xy() == b.xy() => ("IFCFOOTING", ".PAD_FOOTING.", "Qto_FootingBaseQuantities"),
         (_, Role::Footing) => ("IFCFOOTING", ".FOOTING_BEAM.", "Qto_FootingBaseQuantities"),
@@ -346,7 +353,7 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> S
         let level = e.points()[0].level;
         let Some((_, storey, z, _)) = storeys.get(&level).or(storeys.get(&ground)) else { continue };
         let (storey, z) = (*storey, *z);
-        let made = element(&mut w, id, e, t, &s, body, storey, z);
+        let made = element(&mut w, id, e, t, model.skins.rgb(e.ty).map(f64::from), &s, body, storey, z);
         by_type.entry((e.ty, made.class.0, made.class.1)).or_default().push(made.product);
         if let Some(s) = storeys.get_mut(&level) {
             s.3.push(made.product);
@@ -462,6 +469,15 @@ fn section_profile(w: &mut Writer, s: &Section) -> Ref {
         Section::Tube { b, h, t } => format!("IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{at},{},{},{},$,$)", r(b), r(h), r(t)),
         Section::Round { d, t: 0.0 } => format!("IFCCIRCLEPROFILEDEF(.AREA.,$,#{at},{})", r(d / 2.0)),
         Section::Round { d, t } => format!("IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,$,#{at},{},{})", r(d / 2.0), r(t)),
+        Section::Angle { h, b, t } => format!("IFCLSHAPEPROFILEDEF(.AREA.,$,#{at},{},{},{},$,$,$)", r(h), r(b), r(t)),
+        Section::Channel { h, b, tw, tf } => format!("IFCUSHAPEPROFILEDEF(.AREA.,$,#{at},{},{},{},{},$,$,$)", r(h), r(b), r(tw), r(tf)),
+        Section::Lip { h, b, c, t } => format!("IFCCSHAPEPROFILEDEF(.AREA.,$,#{at},{},{},{},{},$)", r(h), r(b), r(t), r(c)),
+        Section::Tee { h, b, tw, tf } => format!("IFCTSHAPEPROFILEDEF(.AREA.,$,#{at},{},{},{},{},$,$,$,$,$)", r(h), r(b), r(tw), r(tf)),
+        Section::Gutter { .. } => {
+            let (b, h) = s.size();
+            let rings: Vec<Vec<DVec2>> = crate::derive::section_rings(s, b, h).iter().map(|r| r.iter().map(|p| DVec2::new(p[0] as f64, p[1] as f64) * 1000.0).collect()).collect();
+            return w.profile(&rings);
+        }
         Section::Plate { t } => format!("IFCRECTANGLEPROFILEDEF(.AREA.,$,#{at},{},{})", r(t), r(t)),
         Section::Block { w, d, .. } => format!("IFCRECTANGLEPROFILEDEF(.AREA.,$,#{at},{},{})", r(w), r(d)),
     };
@@ -478,7 +494,7 @@ fn oblique(s: &Solid, t: &Type) -> Option<(f64, f64)> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, storey: Ref, z: f64) -> Made {
+fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, rgb: [f64; 3], s: &Solid, body: Ref, storey: Ref, z: f64) -> Made {
     let class = class(t, &e.body);
     let center = s.center * 1000.0 - DVec3::Z * z;
     let (x, y, up) = (s.rot * DVec3::X, s.rot * DVec3::Y, s.rot * DVec3::Z);
@@ -490,7 +506,7 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, 
         _ => false,
     };
     let wall = matches!(e.body, Body::Wall { .. }).then(|| Wall::read(s)).flatten();
-    let (rgb, look) = (color(t), format!("{} {}", t.material.label(), t.finish));
+    let look = format!("{} {}{}", t.material.label(), t.finish, t.tint.map_or(String::new(), |c| format!(" #{:02x}{:02x}{:02x}", c[0], c[1], c[2])));
     let (mut place, kind, mut items) = (None, "SweptSolid", vec![]);
     match (&e.body, &wall) {
         (Body::Member { .. }, _) if straight => {
@@ -559,11 +575,11 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, 
             Some((k, p)) => geometry::build(*k, p),
             None => geometry::build(Kind::Column, &(s.half * 2.0).to_array()),
         };
-        for keep in 0..=geometry::STONE {
-            if let Some(i) = w.faces(&mesh, |m| m == keep) {
+        for keep in (0..geometry::MATERIALS).filter(|k| *k != geometry::INNER) {
+            if let Some(i) = w.faces(&mesh, |m| m == keep || keep == BASE && m == geometry::INNER) {
                 let rgb = if keep == BASE { rgb } else { rgb_of(crate::palette::of_material(keep)) };
                 let name = if keep == BASE { look.clone() } else { format!("素材 {keep}") };
-                w.paint(i, &name, rgb, if keep == GLASS { 0.6 } else { 0.0 });
+                w.paint(i, &name, rgb, if geometry::is_clear(keep) { 0.6 } else { 0.0 });
                 items.push(i);
             }
         }
@@ -592,7 +608,7 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, 
             let g = w.guid("opening", key);
             let opening = w.add(format!("IFCOPENINGELEMENT({g},$,{},$,$,#{at},#{shape},$,.OPENING.)", text("開口")));
             w.relate("IFCRELVOIDSELEMENT", "void", key, format!("#{product},#{opening}"));
-            let fill = Fill::ALL.iter().map(|f| f.0).find(|f| *f as u8 == h[4] as u8 % 16).unwrap_or_default();
+            let fill = Fill::ALL.iter().map(|f| f.0).find(|f| *f as u32 == h[4] as u32 % 16).unwrap_or_default();
             let Some((_, params)) = s.params.as_ref().filter(|_| fill != Fill::Open) else { continue };
             // 同じ壁で、この開口だけを持つ形を作り、建具の部分を取り出す
             let start = params.len() - wall.holes.len() * 5;
@@ -601,7 +617,14 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, 
             one.extend_from_slice(&params[start + k * 5..start + k * 5 + 5]);
             let mesh = geometry::build(Kind::Panel, &one);
             let mut parts = vec![];
-            for (mat, rgb, clear, name) in [(geometry::FRAME, FRAME_RGB, 0.0, "枠"), (GLASS, GLASS_RGB, 0.6, "ガラス"), (DOOR, DOOR_RGB, 0.0, "扉"), (geometry::CHROME, rgb_of(43), 0.0, "金物")] {
+            for mat in (1..geometry::MATERIALS).filter(|m| *m != geometry::INNER) {
+                let (rgb, clear, name) = match mat {
+                    geometry::FRAME => (FRAME_RGB, 0.0, "枠"),
+                    GLASS => (GLASS_RGB, 0.6, "ガラス"),
+                    DOOR => (DOOR_RGB, 0.0, "扉"),
+                    geometry::CHROME => (rgb_of(43), 0.0, "金物"),
+                    m => (rgb_of(crate::palette::of_material(m)), if geometry::is_clear(m) { 0.4 } else { 0.0 }, "建具"),
+                };
                 if let Some(i) = w.faces(&mesh, |m| m == mat) {
                     w.paint(i, name, rgb, clear);
                     parts.push(i);
@@ -616,11 +639,12 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, 
                 w.add(format!("IFCWINDOW({g},$,{},$,$,#{at},#{shape},$,{height},{width},.WINDOW.,.NOTDEFINED.,$)", label))
             } else {
                 // 吊元は、開く側から見た左右で表す
-                let left = (h[4] as u8 / 16 & 1 == 1) == (h[4] as u8 / 16 & 2 == 2);
+                let left = (h[4] as u32 / 16 & 1 == 1) == (h[4] as u32 / 16 & 2 == 2);
                 let how = match fill {
                     Fill::DoubleDoor => "DOUBLE_DOOR_SINGLE_SWING",
                     Fill::SlideDoor => "SLIDING_TO_LEFT",
                     Fill::Shutter => "ROLLINGUP",
+                    Fill::Folding => "FOLDING_TO_LEFT",
                     _ if left => "SINGLE_SWING_LEFT",
                     _ => "SINGLE_SWING_RIGHT",
                 };
@@ -675,7 +699,7 @@ mod tests {
     #[test]
     fn references_are_defined_and_ids_are_unique_and_stable() {
         for t in [Template::Home, Template::House, Template::Concrete, Template::Twisted] {
-            let path = std::env::temp_dir().join(format!("light-bim-ifc-{t:?}-{}.lbim", std::process::id()));
+            let path = std::env::temp_dir().join(format!("light-bim-ifc-write-{t:?}-{}.lbim", std::process::id()));
             let _ = std::fs::remove_file(&path);
             let mut d = Doc::open(&path).unwrap();
             create(&mut d, t);

@@ -232,7 +232,7 @@ impl App {
                 ui.label(muted("変更は自動で保存されます"));
             });
             ui.menu_button("一括", |ui| {
-                for a in [Action::GridColumns, Action::GridBeams, Action::GridSlabs, Action::AutoRooms, Action::CopyUp, Action::Rotate, Action::MirrorX, Action::MirrorY, Action::Attach, Action::Reverse] {
+                for a in [Action::GridColumns, Action::GridBeams, Action::GridSlabs, Action::AutoRooms, Action::RoomTrims, Action::FloorPosts, Action::CopyUp, Action::Rotate, Action::MirrorX, Action::MirrorY, Action::Attach, Action::Reverse] {
                     entry(ui, &mut run, a, label(a));
                 }
             });
@@ -500,11 +500,14 @@ impl App {
             }
             Tool::Slab | Tool::Void => {
                 outline(ui, &mut o.shape, &mut o.arc);
+                if self.tool == Tool::Void {
+                    ui.checkbox(&mut o.skylight, "屋根にあけて、天窓を入れる");
+                }
                 if self.tool == Tool::Slab {
                     num(ui, "高さのずれ", &mut o.slab_dz, " mm", -20_000.0..=20_000.0);
                 }
             }
-            Tool::Footing => num(ui, "せい", &mut o.depth, " mm", 100.0..=10_000.0),
+            Tool::Footing => num(ui, "せい・杭の長さ", &mut o.depth, " mm", 100.0..=80_000.0),
             Tool::Stair => {
                 ui.horizontal(|ui| {
                     for (v, n) in [(StairShape::Straight, "直進"), (StairShape::Bend, "L字"), (StairShape::Turn, "折返し"), (StairShape::Spiral, "らせん")] {
@@ -551,8 +554,9 @@ impl App {
                 });
                 let mut end = o.flip & 1 == 1;
                 ui.checkbox(&mut end, "吊元を壁の終点側にする");
-                o.flip = end as u8;
+                o.flip = o.flip & !1 | end as u8;
                 ui.label(RichText::new("ドアは、クリックした側へ開きます").small().color(MUTED));
+                fitting_rows(ui, "new", &mut o.flip);
                 num(ui, "幅", &mut o.opening.0, " mm", 50.0..=50_000.0);
                 num(ui, "高さ", &mut o.opening.1, " mm", 50.0..=20_000.0);
                 num(ui, "下端の高さ", &mut o.opening.2, " mm", 0.0..=20_000.0);
@@ -583,6 +587,11 @@ impl App {
                 } else {
                     num(ui, "勾配", &mut o.slope, " 寸", 0.5..=20.0);
                     num(ui, "軒の出", &mut o.eaves, " mm", 0.0..=3000.0);
+                }
+                if o.roof != RoofKind::Vault {
+                    ui.checkbox(&mut o.edges[0], "破風板・鼻隠しを付ける");
+                    ui.checkbox(&mut o.edges[1], "雨樋を付ける");
+                    ui.checkbox(&mut o.edges[2], "軒天を張る");
                 }
                 if o.roof != RoofKind::Hip {
                     num(ui, "けらばの出", &mut o.verge, " mm", 0.0..=3000.0);
@@ -721,14 +730,7 @@ impl App {
         }
         row(ui, "役割", |ui| ui.label(format!("{}・{}", t.role.label(), t.material.label())));
         if t.role != Role::Curtain && t.part.is_none() {
-            row(ui, "仕上げ", |ui| {
-                let name = |i: u8| if i == 0 { "材料の色" } else { FINISHES.get(i as usize - 1).copied().unwrap_or("") };
-                ComboBox::from_id_salt(("finish", id)).selected_text(name(t.finish)).show_ui(ui, |ui| {
-                    for i in 0..=FINISHES.len() as u8 {
-                        ui.selectable_value(&mut next.finish, i, name(i));
-                    }
-                });
-            });
+            self.skin_editor(ui, id, &t, &mut next);
         }
         let plate = matches!(t.section, Section::Plate { .. });
         if t.role == Role::Curtain {
@@ -736,13 +738,18 @@ impl App {
         } else if t.role == Role::Railing {
             ui.label(RichText::new("幅は笠木の幅、せいは手すりの高さです").small().color(MUTED));
         } else if !plate && t.part.is_none() {
-            let kinds: [(&str, Section); 4] = {
+            let kinds: [(&str, Section); 9] = {
                 let (b, h) = t.section.size();
                 [
                     ("矩形", Section::Rect { b, h }),
                     ("H形", Section::H { h, b, tw: (b * 0.04).round().max(3.0), tf: (h * 0.035).round().max(4.0) }),
                     ("角形鋼管", Section::Tube { b, h, t: (b * 0.045).round().max(2.0) }),
                     ("円形", Section::Round { d: b, t: 0.0 }),
+                    ("山形鋼", Section::Angle { h, b, t: (b * 0.08).round().max(3.0) }),
+                    ("溝形鋼", Section::Channel { h, b, tw: (b * 0.09).round().max(4.0), tf: (h * 0.05).round().max(5.0) }),
+                    ("リップ溝形鋼", Section::Lip { h, b, c: (h * 0.2).round().max(8.0), t: 2.3 }),
+                    ("T形鋼", Section::Tee { h, b, tw: (b * 0.04).round().max(5.0), tf: (h * 0.1).round().max(6.0) }),
+                    ("半円の樋", Section::Gutter { d: b, t: 2.0 }),
                 ]
             };
             row(ui, "断面形", |ui| {
@@ -784,12 +791,34 @@ impl App {
             }
             Section::Plate { t: thick } if t.layers.is_empty() => num(ui, "厚さ", thick),
             Section::Plate { t: thick } => drop(row(ui, "厚さ", |ui| ui.label(format!("{thick} mm（層の合計）")))),
+            Section::Angle { h, b, t } => {
+                num(ui, "縦の辺", h);
+                num(ui, "横の辺", b);
+                num(ui, "板厚", t);
+            }
+            Section::Channel { h, b, tw, tf } | Section::Tee { h, b, tw, tf } => {
+                num(ui, "せい", h);
+                num(ui, "幅", b);
+                num(ui, "ウェブ厚", tw);
+                num(ui, "フランジ厚", tf);
+            }
+            Section::Lip { h, b, c, t } => {
+                num(ui, "せい", h);
+                num(ui, "幅", b);
+                num(ui, "リップ", c);
+                num(ui, "板厚", t);
+            }
+            Section::Gutter { d, t } => {
+                num(ui, "直径", d);
+                num(ui, "板厚", t);
+            }
             Section::Block { w, d, h } => {
                 num(ui, "幅", w);
                 num(ui, "奥行き", d);
                 num(ui, "高さ", h);
             }
         }
+        self.grade_editor(ui, id, &t, &mut next);
         if plate && matches!(t.role, Role::Wall | Role::Floor | Role::Roof | Role::Ceiling) {
             if let Some(list) = self.layer_editor(ui, id, &t) {
                 if !list.is_empty() {
@@ -827,6 +856,113 @@ impl App {
                 self.commit("符号を削除", vec![(id, None)]);
             }
         });
+    }
+
+    /// 符号の仕上げ：外側と内側の種類、色、目地の間隔
+    fn skin_editor(&mut self, ui: &mut Ui, id: Id, t: &Type, next: &mut Type) {
+        let two = crate::palette::two_sided(t);
+        let (outer, inner) = match (two, t.role) {
+            (true, Role::Wall) => ("外側の仕上げ", "内側の仕上げ"),
+            (true, _) => ("上面の仕上げ", "下面の仕上げ"),
+            _ => ("仕上げ", ""),
+        };
+        let layered = two && !t.layers.is_empty();
+        let base = if layered { "層に合わせる" } else { "材料の色" };
+        finish_row(ui, ("finish", id), outer, base, &mut next.finish);
+        if two {
+            finish_row(ui, ("inner", id), inner, if layered { "層に合わせる" } else { "反対の面と同じ" }, &mut next.inner);
+        }
+        let shown = self.model.skins.rows[self.model.skins.of(id) as usize];
+        let key = ui.scope_id().with(("tint", id));
+        row(ui, "色", |ui| {
+            let now = t.tint.unwrap_or(shown.rgb.map(|v| (v * 255.0).round() as u8));
+            let mut c = ui.data(|d| d.get_temp::<[u8; 3]>(key)).unwrap_or(now);
+            if ui.color_edit_button_srgb(&mut c).changed() {
+                ui.data_mut(|d| d.insert_temp(key, c));
+            }
+            // 色を選んでいる間は記録せず、指を離したときに1回だけ記録する
+            if c != now && !ui.input(|i| i.pointer.any_down()) {
+                ui.data_mut(|d| d.remove::<[u8; 3]>(key));
+                next.tint = Some(c);
+            }
+            if t.tint.is_some() && ui.add(act("標準の色に戻す")).clicked() {
+                next.tint = None;
+            }
+        });
+        let pattern = crate::palette::LOOKS.iter().map(|l| l.pattern).find(|p| *p as u32 == shown.pattern);
+        let joints = pattern.map_or((false, false), |p| p.joints());
+        if joints.0 {
+            row(ui, "目地の間隔", |ui| {
+                if joints.1 {
+                    halve(ui);
+                }
+                for k in 0..1 + joints.1 as usize {
+                    let now = if t.joint[k] > 0.0 { t.joint[k] } else { (shown.joint[k] as f64 * 1000.0).round() };
+                    if let Some(v) = field(ui, ("joint", k, id), now, "", 0.0..=10_000.0) {
+                        next.joint[k] = v;
+                    }
+                }
+            });
+        }
+    }
+
+    /// 材種、配筋、SRC・CFT の設定
+    fn grade_editor(&mut self, ui: &mut Ui, id: Id, t: &Type, next: &mut Type) {
+        if t.part.is_some() || matches!(t.role, Role::Curtain | Role::Railing | Role::Site) {
+            return;
+        }
+        let list: &[&str] = match t.material {
+            Material::Timber | Material::Panel => &["すぎ 無等級", "ひのき 無等級", "べいまつ 無等級", "すぎ E70", "べいまつ E110", "集成材 E95-F270", "集成材 E105-F300", "LVL 80E", "CLT Mx60-3-3", "CLT Mx60-5-5", "CLT Mx60-5-7", "構造用合板 特類"],
+            Material::Concrete => &["Fc18", "Fc21", "Fc24", "Fc27", "Fc30", "Fc36", "Fc42", "Fc60"],
+            Material::Steel => &["SS400", "SN400B", "SN490B", "SM490A", "STKR400", "STKN490B", "BCR295", "BCP325", "SSC400", "SUS304"],
+            Material::Glass => &["フロート", "強化", "合わせ", "Low-E 複層"],
+        };
+        row(ui, "材種", |ui| {
+            if let Some(v) = text_field(ui, ("grade", id), &t.grade) {
+                next.grade = v;
+            }
+            ui.menu_button("▼", |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                for g in list {
+                    if ui.button(*g).clicked() {
+                        next.grade = (*g).into();
+                        ui.close();
+                    }
+                }
+                if ui.button("書かない").clicked() {
+                    next.grade.clear();
+                    ui.close();
+                }
+            });
+        });
+        let line = matches!(t.section, Section::Rect { .. } | Section::Round { .. });
+        if t.material == Material::Concrete {
+            if let Some(v) = row(ui, "配筋", |ui| text_field(ui, ("rebar", id), &t.rebar)) {
+                next.rebar = v;
+            }
+            if line && matches!(t.role, Role::Column | Role::Girder | Role::Beam) {
+                let mut on = t.core.is_some();
+                let (b, h) = t.section.size();
+                if ui.checkbox(&mut on, "鉄骨を入れる（SRC）").changed() {
+                    next.core = on.then(|| Section::H { h: (h * 0.6).round(), b: (b * 0.4).round(), tw: 9.0, tf: 16.0 });
+                }
+                if let Some(Section::H { h, b, tw, tf }) = &mut next.core {
+                    for (l, a, c) in [("鉄骨 せい・幅", h, b), ("ウェブ・フランジ", tw, tf)] {
+                        row(ui, l, |ui| {
+                            halve(ui);
+                            for (k, v) in [a, c].into_iter().enumerate() {
+                                if let Some(x) = field(ui, ("core", l, k, id), *v, "", 1.0..=3000.0) {
+                                    *v = x;
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        }
+        if t.material == Material::Steel && matches!(t.section, Section::Tube { .. } | Section::Round { .. }) {
+            ui.checkbox(&mut next.filled, "コンクリートを詰める（CFT）");
+        }
     }
 
     fn properties(&mut self, ui: &mut Ui) {
@@ -944,6 +1080,17 @@ impl App {
         if r.kind != RoofKind::Hip {
             num(ui, "けらばの出", &mut r.verge, " mm", 0.0..=3000.0, 1.0);
         }
+        if next.roof.kind != RoofKind::Vault {
+            let names = build::default_roof(&build::type_ids(&self.doc.data));
+            let r = &mut next.roof;
+            for (n, on, to) in [("破風板・鼻隠しを付ける", &mut r.fascia, names.fascia), ("雨樋を付ける", &mut r.gutter, names.gutter), ("軒天を張る", &mut r.soffit, names.soffit)] {
+                let mut v = *on > 0;
+                if ui.checkbox(&mut v, n).changed() {
+                    *on = if v { to } else { 0 };
+                }
+            }
+            r.spout = if r.gutter == 0 { 0 } else if r.spout == 0 { names.spout } else { r.spout };
+        }
         num(ui, "桁の高さ", &mut next.at.dz, " mm", -100_000.0..=100_000.0, 1.0);
         ui.label(RichText::new("変えると小屋組の部材をすべて作り直すので、1本ずつ直した内容は元に戻ります。").small().color(MUTED));
         if ui.add(act("小屋組全体を選択")).clicked() {
@@ -1053,7 +1200,7 @@ impl App {
                             }).response.on_hover_text(h);
                         }
                     });
-                    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() - 3.0, Stroke::new(1.0, theme::FAINT));
+                    fitting_rows(ui, &format!("{id} {n}"), &mut o.flip);
                 }
                 if !openings.is_empty() {
                     ui.label(RichText::new("左から：始点からの距離、下端の高さ、幅、高さ").small().color(MUTED));
@@ -1431,7 +1578,7 @@ fn outline(ui: &mut Ui, shape: &mut Shape, arc: &mut bool) {
 }
 const RAILS: [(u8, &str); 3] = [(0, "縦格子"), (1, "ガラス"), (2, "横桟")];
 /// よく使う建具：名前、種類、（幅、高さ、下端の高さ）
-const FITTINGS: [(&str, Fill, (f64, f64, f64)); 11] = [
+const FITTINGS: [(&str, Fill, (f64, f64, f64)); 15] = [
     ("腰窓", Fill::Sliding, (1650.0, 1100.0, 900.0)),
     ("掃き出し窓", Fill::Sliding, (1650.0, 2100.0, 0.0)),
     ("開き窓", Fill::Casement, (600.0, 900.0, 1100.0)),
@@ -1442,6 +1589,10 @@ const FITTINGS: [(&str, Fill, (f64, f64, f64)); 11] = [
     ("引き戸", Fill::SlideDoor, (800.0, 2000.0, 0.0)),
     ("ガラスドア", Fill::GlassDoor, (900.0, 2100.0, 0.0)),
     ("シャッター", Fill::Shutter, (2700.0, 2400.0, 0.0)),
+    ("すべり出し窓", Fill::Awning, (800.0, 700.0, 1300.0)),
+    ("上げ下げ窓", Fill::Hung, (700.0, 1300.0, 800.0)),
+    ("折れ戸", Fill::Folding, (3000.0, 2200.0, 0.0)),
+    ("ガラリ", Fill::Louver, (600.0, 600.0, 1700.0)),
     ("開口だけ", Fill::Open, (900.0, 2100.0, 0.0)),
 ];
 
@@ -1482,6 +1633,26 @@ fn text_field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: &
         ui.data_mut(|d| d.insert_temp(id, v));
     }
     None
+}
+
+/// 仕上げを選ぶ1行。一覧には、実際の色を添える。
+fn finish_row(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, label: &str, none: &str, value: &mut u8) {
+    let name = |i: u8| if i == 0 { none } else { FINISHES.get(i as usize - 1).copied().unwrap_or("") };
+    row(ui, label, |ui| {
+        ComboBox::from_id_salt(key).selected_text(name(*value)).height(420.0).show_ui(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for i in 0..=FINISHES.len() as u8 {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                    if i > 0 {
+                        let c = crate::palette::LOOKS[crate::palette::of_finish(i) as usize].rgb.map(|v| (v * 255.0) as u8);
+                        ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(c[0], c[1], c[2]));
+                    }
+                    ui.selectable_value(value, i, name(i));
+                });
+            }
+        });
+    });
 }
 
 /// 1行に2つの数値を置くときの幅にする
@@ -1536,4 +1707,21 @@ fn level_mark(ui: &mut Ui, on: bool, name: &str, z: f64, editing: bool) -> egui:
         p.hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, INK));
     }
     r
+}
+
+/// 建具の枠の色とガラスの種類
+fn fitting_rows(ui: &mut Ui, key: &str, flip: &mut u8) {
+    let (mut frame, mut glass) = fitting_look(*flip);
+    row(ui, "枠とガラス", |ui| {
+        halve(ui);
+        let w = ui.spacing().interact_size.x;
+        for (k, v, list) in [("frame", &mut frame, &FRAMES[..]), ("glass", &mut glass, &GLASSES[..])] {
+            ComboBox::from_id_salt((k, key)).selected_text(list[*v]).width(w).show_ui(ui, |ui| {
+                for (i, n) in list.iter().enumerate() {
+                    ui.selectable_value(v, i, *n);
+                }
+            });
+        }
+    });
+    *flip = set_fitting_look(*flip, frame, glass);
 }

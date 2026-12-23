@@ -14,6 +14,7 @@ use crate::geometry::{self, Hole, Kind, P2, PanelBody, Station, solid};
 use crate::model::Shape;
 use crate::ids::{Build, CellMap, IdMap, IdSet, Selection};
 use crate::layers::Layer;
+use crate::palette::Skins;
 use crate::path::Path;
 use crate::scene::{BOX, CATEGORY_SHIFT, HOVERED, Instance, SELECTED, Scene, group_key};
 use crate::streamer::Source;
@@ -151,6 +152,8 @@ struct Bar {
     post: bool,
     timber: bool,
     role: Role,
+    /// 造作や配管。ほかの部材と取り合わず、描いた長さのままにする。
+    loose: bool,
     /// 端点での断面の下端・上端の、基準線からの差
     low: f64,
     high: f64,
@@ -177,7 +180,7 @@ impl Bar {
             Align::Bottom => (0.0, v),
         };
         let path = Path { a: a.truncate(), b: b.truncate(), theta: e.path()?.theta };
-        Some(Bar { id, a, b, w, h, roll: roll.to_radians(), path, arch: *arch, post, timber: t.material == Material::Timber, role: t.role, low, high })
+        Some(Bar { id, a, b, w, h, roll: roll.to_radians(), path, arch: *arch, post, timber: t.material == Material::Timber, role: t.role, loose: matches!(t.role, Role::Trim | Role::Pipe), low, high })
     }
     fn level(&self) -> bool {
         !self.post && (self.a.z - self.b.z).abs() < EPS && self.arch == 0.0
@@ -266,10 +269,14 @@ impl<'a> Joiner<'a> {
             .iter()
             .filter(move |i| **i != except)
             .filter_map(|i| self.bar(*i))
+            .filter(|b| !b.loose)
     }
 
     /// 線材の端を詰める長さ（負なら伸ばす）。end は端の位置、dir は部材の内側へ向かう向き。
     fn trim(&self, m: &Bar, end: DVec3, dir: DVec2) -> f64 {
+        if m.loose {
+            return 0.0;
+        }
         let p = end.truncate();
         let z = (end.z + m.low, end.z + m.high);
         let mut cut = 0f64;
@@ -337,7 +344,7 @@ impl<'a> Joiner<'a> {
     /// 木の柱の上下を、梁や土台に当たる位置で止める
     fn post_range(&self, m: &Bar) -> (f64, f64) {
         let (mut lo, mut hi) = (m.a.z, m.b.z);
-        if !m.timber {
+        if !m.timber || m.loose {
             return (lo, hi);
         }
         let p = m.a.truncate();
@@ -469,7 +476,7 @@ impl<'a> Joiner<'a> {
                     });
                 }
                 let m = |v: f64| (v / 1000.0) as f32;
-                let holes = holes.iter().map(|o| Hole { s0: m(o.0), z0: m(o.1), s1: m(o.2), z1: m(o.3), fill: o.4 as u8, flip: o.5 & 3 }).collect();
+                let holes = holes.iter().map(|o| Hole { s0: m(o.0), z0: m(o.1), s1: m(o.2), z1: m(o.3), fill: o.4 as u8, flip: o.5 }).collect();
                 Some(w.solid(*offset, t, &PanelBody::Wall(holes), net))
             }
             Body::Curtain { a, top, offset, u, v, .. } => {
@@ -697,7 +704,7 @@ impl Solid {
 }
 
 /// 断面の輪郭（m）。1つ目が外周、2つ目が中空の内側。
-fn section_rings(section: &Section, w: f64, h: f64) -> Vec<Vec<P2>> {
+pub fn section_rings(section: &Section, w: f64, h: f64) -> Vec<Vec<P2>> {
     let (w, h) = ((w / 2000.0) as f32, (h / 2000.0) as f32);
     let m = |v: f64| (v / 1000.0) as f32;
     let rect = |w: f32, h: f32| vec![[-w, -h], [w, -h], [w, h], [-w, h]];
@@ -712,6 +719,28 @@ fn section_rings(section: &Section, w: f64, h: f64) -> Vec<Vec<P2>> {
                 [-w, -h], [w, -h], [w, -f], [t, -f], [t, f], [w, f],
                 [w, h], [-w, h], [-w, f], [-t, f], [-t, -f], [-w, -f],
             ]]
+        }
+        Section::Angle { t, .. } => vec![vec![[-w, -h], [w, -h], [w, -h + m(t)], [-w + m(t), -h + m(t)], [-w + m(t), h], [-w, h]]],
+        Section::Channel { tw, tf, .. } => {
+            let (t, f) = (-w + m(tw), h - m(tf));
+            vec![vec![[-w, -h], [w, -h], [w, -f], [t, -f], [t, f], [w, f], [w, h], [-w, h]]]
+        }
+        Section::Lip { c, t, .. } => {
+            let (c, t) = (m(c), m(t));
+            vec![vec![
+                [-w, -h], [w, -h], [w, -h + c], [w - t, -h + c], [w - t, -h + t], [-w + t, -h + t],
+                [-w + t, h - t], [w - t, h - t], [w - t, h - c], [w, h - c], [w, h], [-w, h],
+            ]]
+        }
+        Section::Tee { tw, tf, .. } => {
+            let (t, f) = (m(tw) / 2.0, h - m(tf));
+            vec![vec![[-t, -h], [t, -h], [t, f], [w, f], [w, h], [-w, h], [-w, f], [-t, f]]]
+        }
+        Section::Gutter { t, .. } => {
+            // 円の中心は、上端の線の上にある
+            let arc = |r: f32| (0..=16).map(move |i| (i as f32 / 16.0 * std::f32::consts::PI).sin_cos()).map(move |(s, c)| [-r * c, h - r * s]);
+            let inner: Vec<P2> = arc(w - m(t)).collect();
+            vec![arc(w).chain(inner.into_iter().rev()).collect()]
         }
         Section::Tube { t, .. } => vec![rect(w, h), rect(w - m(t), h - m(t))],
         Section::Round { t: 0.0, .. } => vec![circle(w)],
@@ -871,7 +900,7 @@ impl WallLine {
         let side: f64 = tops.windows(2).map(|w| (w[1][0] - w[0][0]) * (w[0][1] + w[0][2] + w[1][1] + w[1][2]) / 4.0).sum();
         let area = (side - holes.iter().map(|o| (o.2 - o.0) * (o.3 - o.1)).sum::<f64>()) / 1e6;
         let m = |v: f64| (v / 1000.0) as f32;
-        let list = holes.iter().map(|o| Hole { s0: m(o.0), z0: m(o.1), s1: m(o.2), z1: m(o.3), fill: o.4 as u8, flip: o.5 & 3 }).collect();
+        let list = holes.iter().map(|o| Hole { s0: m(o.0), z0: m(o.1), s1: m(o.2), z1: m(o.3), fill: o.4 as u8, flip: o.5 }).collect();
         let high = tops.iter().map(|v| v[1].max(v[2])).fold(0.0, f64::max);
         let body = PanelBody::Sloped(list, tops.iter().map(|v| v.map(m)).collect());
         let net = Net { length: (self.l1 - self.l0) / 1000.0, volume: area * t / 1000.0, area };
@@ -905,23 +934,13 @@ impl WallLine {
 /// 敷地の面の分類番号。Role の番号の次。
 pub const GROUND: u32 = Role::ALL.len() as u32;
 
-pub fn color(m: Material, r: Role, finish: u8) -> u32 {
-    if finish > 0 {
-        return 23 + finish as u32;
-    }
-    match (m, r) {
-        (Material::Concrete, Role::Footing) => 20,
-        (m, _) => [16, 17, 18, 19, 22][m as usize],
-    }
-}
-
-/// 色の番号と、表示を切り替えるための分類
-fn style(data: &Data, e: &Element) -> Option<u32> {
+/// 素材の表の位置と、表示を切り替えるための分類
+fn style(skins: &Skins, data: &Data, e: &Element) -> Option<u32> {
     let t = data.types.get(&e.ty)?;
     // 敷地の面は、植栽とは別に表示を切り替える
     let ground = t.role == Role::Site && matches!(e.body, Body::Slab { .. });
     let category = if ground { GROUND } else { t.role as u32 };
-    Some(color(t.material, t.role, t.finish) | category << CATEGORY_SHIFT)
+    Some(skins.of(e.ty) | category << CATEGORY_SHIFT)
 }
 
 /// 建物全体の立体と、それを表示用の索引へ反映する処理
@@ -938,6 +957,7 @@ pub struct Model {
     flags: IdMap<u32>,
     shown: u64,
     hovered: Option<Id>,
+    pub skins: Skins,
 }
 
 impl Model {
@@ -1011,21 +1031,31 @@ impl Model {
         for (id, e) in &data.elements {
             self.plan.insert(*id, e, data);
         }
+        self.dress(data, scene);
         let all: IdSet = data.elements.keys().chain(self.home.keys()).copied().collect();
         self.place(data, scene, &all);
+    }
+
+    /// 符号の仕上げから、素材の表を作り直す。戻り値は前の表。
+    fn dress(&mut self, data: &Data, scene: &mut Scene) -> Skins {
+        let old = std::mem::replace(&mut self.skins, Skins::new(&data.types));
+        if scene.looks != self.skins.rows {
+            scene.looks.clone_from(&self.skins.rows);
+            scene.looks_version += 1;
+            scene.version += 1;
+        }
+        old
     }
 
     /// 変更した部材と、その影響を受ける部材だけを求め直す
     pub fn update(&mut self, data: &Data, scene: &mut Scene, changes: &[Change]) {
         // 形の変わる符号（変更前の内容）、色だけが変わる符号、高さの変わる階、差し替わった素材
-        let (mut types, mut paints, mut levels, mut assets) = (HashMap::new(), HashSet::new(), HashSet::new(), HashSet::new());
+        let (mut types, mut levels, mut assets) = (HashMap::new(), HashSet::new(), HashSet::new());
         for c in changes {
             match (&c.before, &c.after) {
                 (Some(Item::Type(a)), Some(Item::Type(b))) => {
                     if (a.role, a.material, a.section, a.part) != (b.role, b.material, b.section, b.part) {
                         types.insert(c.id, Some(a));
-                    } else if a.finish != b.finish {
-                        paints.insert(c.id);
                     }
                 }
                 (Some(Item::Type(a)), _) => drop(types.insert(c.id, Some(a))),
@@ -1036,6 +1066,13 @@ impl Model {
                 _ => {}
             }
         }
+        // 仕上げの変わった符号は、表の位置が変わったときだけ部材に書き込む
+        let paints: HashSet<Id> = if changes.iter().any(|c| matches!((&c.before, &c.after), (Some(Item::Type(_)), _) | (_, Some(Item::Type(_))))) {
+            let old = self.dress(data, scene);
+            self.skins.moved(&old).collect()
+        } else {
+            HashSet::new()
+        };
         // 変更前の断面は、索引から外す位置を決めるのに使う
         let size = |ty: Id| match types.get(&ty) {
             Some(before) => before.map(|t: &Type| t.section.size()),
@@ -1111,7 +1148,7 @@ impl Model {
             for k in range.clone() {
                 let Some(e) = Some(scene.ids[k]).filter(|i| ids.contains(i)).and_then(|i| data.elements.get(&i)) else { continue };
                 let s = &mut scene.instances[k].style;
-                *s = *s & !0xFF | style(data, e).unwrap_or(0) & 0xFF;
+                *s = *s & !0xFF | style(&self.skins, data, e).unwrap_or(0) & 0xFF;
             }
             scene.dirty.push(range.start as u32..range.end as u32);
             scene.version += 1;
@@ -1143,7 +1180,7 @@ impl Model {
                 .par_iter()
                 .filter_map(|id| {
                 let e = data.elements.get(id)?;
-                let (solid, style) = (joiner.solid(*id, e)?, style(data, e)?);
+                let (solid, style) = (joiner.solid(*id, e)?, style(&self.skins, data, e)?);
                 let key = solid.params.as_ref().map_or(vec![], |(kind, p)| std::iter::once(*kind as u32).chain(p.iter().map(|v| v.to_bits())).collect());
                 Some(Made { id: *id, solid, style, key })
             })
@@ -1371,7 +1408,7 @@ mod tests {
         }
         fn ty(&mut self, role: Role, material: Material, section: Section) -> Id {
             self.next += 1;
-            self.data.types.insert(self.next, Type { name: "T".into(), role, material, section, finish: 0, part: None, layers: vec![] });
+            self.data.types.insert(self.next, Type { name: "T".into(), role, material, section, ..Default::default() });
             self.next
         }
         fn bar(&mut self, ty: Id, a: [f64; 3], b: [f64; 3]) -> Id {
@@ -1744,8 +1781,8 @@ mod tests {
                         match &mut t.section {
                             Section::Rect { b, h } => (*b, *h) = (*b * k, *h * k),
                             Section::Plate { t } => *t *= k,
-                            Section::Round { d, .. } => *d *= k,
-                            Section::H { h, b, .. } | Section::Tube { b, h, .. } => (*b, *h) = (*b * k, *h * k),
+                            Section::Round { d, .. } | Section::Gutter { d, .. } => *d *= k,
+                            Section::H { h, b, .. } | Section::Tube { b, h, .. } | Section::Angle { h, b, .. } | Section::Channel { h, b, .. } | Section::Lip { h, b, .. } | Section::Tee { h, b, .. } => (*b, *h) = (*b * k, *h * k),
                             Section::Block { w, .. } => *w *= k,
                         }
                     }

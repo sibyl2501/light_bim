@@ -237,7 +237,7 @@ pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number:
         Sheet::Plan(l) => Eye::plan(level_z(&l) / 1000.0 + 1.2, 2.7),
         Sheet::Framing(l) => {
             skip.extend([Role::Floor, Role::Roof, Role::Wall, Role::Curtain, Role::Stair, Role::Stud]);
-            skip.extend([Role::Railing, Role::Ceiling, Role::Object, Role::Site]);
+            skip.extend([Role::Railing, Role::Ceiling, Role::Object, Role::Site, Role::Trim, Role::Pipe]);
             Eye::plan(level_z(&l) / 1000.0 + 0.03, 1.5)
         }
         Sheet::Section { along_y: true, at, depth } => Eye::vertical(DVec3::X * at / 1000.0, DVec3::NEG_X, depth / 1000.0),

@@ -108,12 +108,12 @@ impl Tool {
         use Role::*;
         let plate = matches!(t.section, Section::Plate { .. });
         match self {
-            Tool::Column => matches!(t.role, Column | Stud) && !plate,
-            Tool::Beam => matches!(t.role, Girder | Beam | Sill | Purlin | Footing) && !plate,
-            Tool::Slant => matches!(t.role, Brace | Rafter | Column | Girder | Beam | Purlin) && !plate,
+            Tool::Column => matches!(t.role, Column | Stud | Pipe) && !plate,
+            Tool::Beam => matches!(t.role, Girder | Beam | Sill | Purlin | Footing | Trim | Pipe) && !plate,
+            Tool::Slant => matches!(t.role, Brace | Rafter | Column | Girder | Beam | Purlin | Trim | Pipe) && !plate,
             Tool::Object => t.part.is_some(),
             Tool::Railing => t.role == Railing,
-            Tool::Spread => matches!(t.role, Column | Girder | Beam | Sill | Stud | Brace | Purlin | Rafter) && !plate,
+            Tool::Spread => matches!(t.role, Column | Girder | Beam | Sill | Stud | Brace | Purlin | Rafter | Trim | Pipe) && !plate,
             Tool::Wall => matches!(t.role, Wall | Footing) && plate,
             Tool::Slab => matches!(t.role, Floor | Roof | Footing | Ceiling | Site) && plate,
             Tool::Footing => t.role == Footing && matches!(t.section, Section::Rect { .. } | Section::Round { .. }),
@@ -207,6 +207,10 @@ pub struct Options {
     pub distance: f64,
     /// 壁に囲まれた範囲から部屋を作る
     pub room_auto: bool,
+    /// 穴を屋根にあけて、天窓を入れる
+    pub skylight: bool,
+    /// 小屋組に付ける破風板・鼻隠し、雨樋、軒天
+    pub edges: [bool; 3],
 }
 
 impl Default for Options {
@@ -216,7 +220,7 @@ impl Default for Options {
             rail_style: 0, angle: 0.0, mirror: false, lift: 0.0, hug: true, slab_dz: 0.0,
             opening: (1600.0, 1200.0, 900.0), fill: Fill::Sliding, flip: 0, pitch: 455.0, ends: true, copies: 1,
             roof: RoofKind::Gable, roof_polygon: false, vault_rise: 2000.0, rib_pitch: 1820.0, ridge_x: true, slope: 4.0, eaves: 600.0, verge: 455.0,
-            gable: true, shed_flip: false, attach: false, stair_void: true, corner: false, distance: 910.0, room_auto: true,
+            gable: true, shed_flip: false, attach: false, stair_void: true, corner: false, distance: 910.0, room_auto: true, skylight: false, edges: [true; 3],
         }
     }
 }
@@ -273,6 +277,8 @@ pub enum Action {
     Attach,
     Reverse,
     AutoRooms,
+    RoomTrims,
+    FloorPosts,
     GridColumns,
     GridBeams,
     GridSlabs,
@@ -299,7 +305,7 @@ pub enum Action {
 
 impl Action {
     /// (操作, 名前, 別名, キーの表示)
-    const ALL: [(Action, &str, &str, &str); 37] = [
+    const ALL: [(Action, &str, &str, &str); 39] = [
         (Action::Undo, "元に戻す", "undo もどす", "⌘Z"),
         (Action::Redo, "やり直す", "redo やりなおす", "⇧⌘Z"),
         (Action::Delete, "削除", "delete さくじょ けす", "⌫"),
@@ -313,6 +319,8 @@ impl Action {
         (Action::Attach, "選択した壁の上端を屋根に合わせる／戻す", "attach roof つまかべ 妻壁 やね", ""),
         (Action::Reverse, "選択した壁の内と外を入れ替える", "reverse flip うちそと 反転 層", ""),
         (Action::AutoRooms, "この階の部屋をまとめて作る", "room へや 自動", ""),
+        (Action::RoomTrims, "この階の幅木と廻り縁を作る", "trim baseboard はばき まわりぶち 造作", ""),
+        (Action::FloorPosts, "選択した床の下に束と大引を並べる", "deck post つか おおびき デッキ", ""),
         (Action::GridColumns, "通り芯の交点すべてに柱を配置", "grid column はしら いっかつ", ""),
         (Action::GridBeams, "通り芯すべてに梁を配置", "grid beam はり いっかつ", ""),
         (Action::GridSlabs, "通り芯の区画すべてに床を配置", "grid slab ゆか いっかつ", ""),
@@ -610,6 +618,13 @@ impl App {
         if let Some(p) = self.doc.data.types.get(&id).and_then(|t| t.part) {
             self.opt.lift = p.info().lift;
         }
+        // 杭を選んだら、独立基礎のせいではなく杭の長さにする
+        if let Some(t) = self.doc.data.types.get(&id).filter(|t| t.role == Role::Footing && !matches!(t.section, Section::Plate { .. })) {
+            let pile = matches!(t.section, Section::Round { .. });
+            if pile != (self.opt.depth > 3000.0) {
+                self.opt.depth = if pile { 15_000.0 } else { 800.0 };
+            }
+        }
         self.types.insert(tool, id);
     }
 
@@ -706,7 +721,7 @@ impl App {
         // 敷地や植栽は、建物があれば数えない
         let s = &self.engine.scene;
         for site in [false, true] {
-            for i in (0..s.chunks.len()).flat_map(|c| &s.instances[s.chunk_range(c)]).filter(|i| (i.category() >= Role::Site as u32) == site) {
+            for i in (0..s.chunks.len()).flat_map(|c| &s.instances[s.chunk_range(c)]).filter(|i| (matches!(i.category(), c if c == Role::Site as u32 || c == crate::derive::GROUND)) == site) {
                 lo = lo.min(Vec3::from(i.center) - i.world_half());
                 hi = hi.max(Vec3::from(i.center) + i.world_half());
             }
@@ -867,6 +882,25 @@ impl App {
                 let items = made.into_iter().map(|r| (self.doc.new_id(), Some(Item::Room(r)))).collect();
                 self.commit("部屋をまとめて作成", items);
                 self.say(if n == 0 { "壁に囲まれていて、まだ部屋のない範囲はありません".into() } else { format!("{n}室を作りました") });
+            }
+            Action::RoomTrims => {
+                let items = crate::trim::room_edges(&mut self.doc, self.level);
+                let made = items.iter().filter(|i| i.1.is_some()).count();
+                if made == 0 {
+                    return self.say("この階に、壁に囲まれた部屋がありません。先に部屋ツール（Z）で部屋を作ってください");
+                }
+                self.commit("幅木と廻り縁を作成", items);
+                self.say(format!("幅木と廻り縁を{made}本作りました。壁を動かした後は、もう一度実行すると作り直します"));
+            }
+            Action::FloorPosts => {
+                let ids: Vec<Id> = self.selected.iter().copied().collect();
+                let items = crate::trim::floor_posts(&mut self.doc, &ids);
+                if items.is_empty() {
+                    return self.say("先に、水平な床を選択してください");
+                }
+                let n = items.len();
+                self.commit("束と大引を配置", items);
+                self.say(format!("束と大引を{n}本置きました"));
             }
             Action::GridColumns | Action::GridBeams | Action::GridSlabs => {
                 let tool = match a { Action::GridColumns => Tool::Column, Action::GridBeams => Tool::Beam, _ => Tool::Slab };

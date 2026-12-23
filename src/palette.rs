@@ -1,6 +1,11 @@
 //! 素材の色と質感。画面の描画、レンダリング、IFC がすべてこの表を使う。
 
-/// 模様の種類（trace.wgsl と同じ番号）
+use crate::doc::{Id, Material, Role, Section, Type};
+use crate::ids::IdMap;
+use crate::layers::{Layer, Stuff};
+use std::collections::BTreeMap;
+
+/// 模様の種類（shader.wgsl、trace.wgsl と同じ番号）
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum Pattern {
@@ -13,9 +18,39 @@ pub enum Pattern {
     Glass = 6,
     Lamp = 7,
     Cloth = 8,
+    /// 縦と横の溝。板張りやサイディング
+    Plank = 9,
+    /// 立平葺きのように、等しい間隔で立ち上がる筋
+    Seam = 10,
+    Corrugate = 11,
+    Kawara = 12,
+    Tatami = 13,
+    Stone = 14,
+    Gravel = 15,
+    Water = 16,
+    Stucco = 17,
+    Paper = 18,
+    Carpet = 19,
+    Marble = 20,
+    Granite = 21,
+    /// 光を散らして通すガラス
+    Frost = 22,
+    /// 下から重ねて葺く板
+    Shingle = 23,
 }
 
-#[derive(Clone, Copy, Debug)]
+impl Pattern {
+    /// 目地か間隔の寸法を変えられるか：(横, 縦)
+    pub fn joints(self) -> (bool, bool) {
+        match self {
+            Brick | Tile | Plank | Kawara | Shingle | Marble | Granite | Concrete => (true, true),
+            Seam | Corrugate | Stone => (true, false),
+            _ => (false, false),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     /// 画面に表示する色（sRGB の 0〜1）。光の計算では linear() に直して使う。
     pub rgb: [f32; 3],
@@ -23,6 +58,10 @@ pub struct Look {
     pub rough: f32,
     pub metal: f32,
     pub pattern: Pattern,
+    /// 目地の間隔（m）：横、縦。0 なら、その向きの目地がない。
+    pub joint: [f32; 2],
+    /// 凹凸の高さ（m）。レンダリングで光の当たり方に反映する。
+    pub relief: f32,
 }
 
 impl Look {
@@ -33,7 +72,13 @@ impl Look {
 }
 
 const fn look(r: f32, g: f32, b: f32, rough: f32, metal: f32, pattern: Pattern) -> Look {
-    Look { rgb: [r, g, b], rough, metal, pattern }
+    Look { rgb: [r, g, b], rough, metal, pattern, joint: [0.0, 0.0], relief: 0.0 }
+}
+
+/// 目地と凹凸のある素材
+#[allow(clippy::too_many_arguments)]
+const fn rich(r: f32, g: f32, b: f32, rough: f32, metal: f32, pattern: Pattern, joint: [f32; 2], relief: f32) -> Look {
+    Look { rgb: [r, g, b], rough, metal, pattern, joint, relief }
 }
 
 use Pattern::*;
@@ -44,8 +89,12 @@ pub const fn of_material(mat: u8) -> u32 {
     if mat <= 3 { 20 + mat as u32 } else { 36 + mat as u32 }
 }
 
-pub const LOOKS: [Look; 64] = {
-    let mut t = [GRAY; 64];
+/// 画面と計算で使う素材の表の大きさ。後ろの半分は、色や目地を変えた符号のために使う。
+pub const SLOTS: usize = 256;
+const FREE: usize = 128;
+
+pub const LOOKS: [Look; FREE] = {
+    let mut t = [GRAY; FREE];
     // 0〜12：100万部材の検証用モデル
     t[0] = look(0.62, 0.62, 0.60, 0.8, 0.0, Plain);
     t[1] = look(0.95, 0.93, 0.80, 0.8, 0.0, Plain);
@@ -72,16 +121,16 @@ pub const LOOKS: [Look; 64] = {
     t[23] = look(0.62, 0.42, 0.25, 0.45, 0.0, Wood);
     // 24〜35：仕上げ（doc.rs の FINISHES と同じ順）
     t[24] = look(0.93, 0.93, 0.91, 0.7, 0.0, Plain);
-    t[25] = look(0.80, 0.80, 0.78, 0.7, 0.0, Concrete);
-    t[26] = look(0.62, 0.30, 0.22, 0.85, 0.0, Brick);
+    t[25] = rich(0.80, 0.80, 0.78, 0.7, 0.0, Concrete, [1.8, 0.9], 0.0025);
+    t[26] = rich(0.62, 0.30, 0.22, 0.85, 0.0, Brick, [0.23, 0.075], 0.006);
     t[27] = look(0.66, 0.44, 0.25, 0.5, 0.0, Wood);
     t[28] = look(0.16, 0.17, 0.18, 0.5, 0.0, Plain);
     t[29] = look(0.72, 0.74, 0.76, 0.3, 0.8, Plain);
-    t[30] = look(0.78, 0.70, 0.56, 0.7, 0.0, Tile);
-    t[31] = look(0.36, 0.38, 0.41, 0.35, 0.0, Tile);
+    t[30] = rich(0.78, 0.70, 0.56, 0.7, 0.0, Tile, [0.3, 0.3], 0.0015);
+    t[31] = rich(0.36, 0.38, 0.41, 0.35, 0.0, Tile, [0.3, 0.3], 0.0015);
     t[32] = look(0.60, 0.40, 0.26, 0.9, 0.1, Concrete);
     t[33] = look(0.28, 0.46, 0.38, 0.6, 0.3, Plain);
-    t[34] = look(0.40, 0.46, 0.28, 1.0, 0.0, Leaf);
+    t[34] = rich(0.40, 0.46, 0.28, 1.0, 0.0, Leaf, [0.0, 0.0], 0.02);
     t[35] = look(0.20, 0.32, 0.50, 0.5, 0.0, Plain);
     // 40〜：部品の素材（geometry.rs の CERAMIC 以降と同じ順）
     t[40] = look(0.90, 0.90, 0.88, 0.12, 0.0, Plain);
@@ -100,11 +149,221 @@ pub const LOOKS: [Look; 64] = {
     t[53] = look(0.86, 0.86, 0.84, 0.4, 0.0, Plain);
     t[54] = look(0.82, 0.80, 0.76, 0.95, 0.0, Cloth);
     t[55] = look(0.30, 0.30, 0.31, 0.25, 0.0, Concrete);
+    // 56〜：建具の枠の色、ガラスの種類、金物（geometry.rs の 20 番以降と同じ順）
+    t[56] = look(0.90, 0.90, 0.89, 0.35, 0.1, Plain);
+    t[57] = look(0.70, 0.71, 0.72, 0.3, 0.8, Plain);
+    t[58] = look(0.24, 0.17, 0.12, 0.35, 0.5, Plain);
+    t[59] = look(0.86, 0.90, 0.91, 0.6, 0.0, Frost);
+    t[60] = look(0.22, 0.34, 0.38, 0.0, 0.0, Glass);
+    t[61] = GRAY;
+    t[62] = look(0.62, 0.65, 0.67, 0.4, 0.85, Plain);
+    t[63] = look(0.72, 0.09, 0.07, 0.4, 0.0, Plain);
+    // 64〜：仕上げの続き（doc.rs の FINISHES の13番目から）
+    t[64] = rich(0.92, 0.91, 0.87, 0.95, 0.0, Stucco, [0.0, 0.0], 0.0012);
+    t[65] = rich(0.80, 0.74, 0.64, 0.95, 0.0, Stucco, [0.0, 0.0], 0.003);
+    t[66] = rich(0.93, 0.92, 0.90, 0.92, 0.0, Paper, [0.0, 0.0], 0.0004);
+    t[67] = rich(0.66, 0.67, 0.68, 0.92, 0.0, Paper, [0.0, 0.0], 0.0004);
+    t[68] = rich(0.73, 0.72, 0.49, 0.85, 0.0, Tatami, [0.91, 1.82], 0.0008);
+    t[69] = rich(0.40, 0.41, 0.45, 1.0, 0.0, Carpet, [0.0, 0.0], 0.004);
+    t[70] = rich(0.80, 0.62, 0.42, 0.5, 0.0, Plank, [0.105, 0.0], 0.004);
+    t[71] = rich(0.15, 0.14, 0.13, 0.85, 0.0, Plank, [0.18, 0.0], 0.005);
+    t[72] = rich(0.80, 0.79, 0.75, 0.75, 0.0, Plank, [3.03, 0.455], 0.005);
+    t[73] = rich(0.50, 0.53, 0.57, 0.35, 0.5, Plank, [0.3, 0.0], 0.008);
+    t[74] = rich(0.22, 0.23, 0.25, 0.35, 0.6, Seam, [0.4, 0.0], 0.03);
+    t[75] = rich(0.68, 0.70, 0.72, 0.3, 0.85, Seam, [0.4, 0.0], 0.03);
+    t[76] = rich(0.62, 0.64, 0.66, 0.4, 0.7, Corrugate, [0.5, 0.0], 0.09);
+    t[77] = rich(0.26, 0.27, 0.30, 0.45, 0.0, Kawara, [0.265, 0.235], 0.05);
+    t[78] = rich(0.68, 0.36, 0.24, 0.6, 0.0, Kawara, [0.30, 0.34], 0.06);
+    t[79] = rich(0.28, 0.29, 0.31, 0.85, 0.0, Shingle, [0.455, 0.182], 0.006);
+    t[80] = rich(0.56, 0.53, 0.48, 0.9, 0.0, Stone, [0.42, 0.0], 0.03);
+    t[81] = rich(0.91, 0.90, 0.88, 0.12, 0.0, Marble, [0.6, 0.6], 0.0005);
+    t[82] = rich(0.48, 0.48, 0.49, 0.25, 0.0, Granite, [0.6, 0.6], 0.0005);
+    t[83] = rich(0.62, 0.60, 0.56, 1.0, 0.0, Gravel, [0.0, 0.0], 0.015);
+    t[84] = rich(0.19, 0.19, 0.20, 0.95, 0.0, Stucco, [0.0, 0.0], 0.003);
+    t[85] = rich(0.64, 0.64, 0.62, 0.9, 0.0, Brick, [0.2, 0.1], 0.004);
+    t[86] = rich(0.06, 0.16, 0.18, 0.02, 0.0, Water, [0.0, 0.0], 0.02);
+    t[87] = look(0.87, 0.86, 0.83, 0.95, 0.0, Plain);
+    t[88] = look(0.80, 0.66, 0.45, 0.6, 0.0, Wood);
+    t[89] = look(0.92, 0.82, 0.56, 1.0, 0.0, Cloth);
+    t[90] = look(0.74, 0.75, 0.76, 0.22, 1.0, Plain);
+    t[91] = look(0.62, 0.65, 0.67, 0.45, 0.8, Plain);
     t
 };
 
-/// 画面の描画に使う WGSL の色の表
-pub fn wgsl() -> String {
-    let rows: Vec<String> = LOOKS.iter().map(|l| format!("vec3f({:?}, {:?}, {:?})", l.rgb[0], l.rgb[1], l.rgb[2])).collect();
-    format!("const COLORS = array<vec3f, {}>({});\n", LOOKS.len(), rows.join(", "))
+/// 仕上げの番号（FINISHES の何番目か。1から数える）から、表の位置を求める
+pub const fn of_finish(f: u8) -> u32 {
+    if f <= 12 { 23 + f as u32 } else { 51 + f as u32 }
+}
+
+/// 材料そのものの見た目
+fn of_role(m: Material, r: Role) -> u32 {
+    match (m, r) {
+        (Material::Concrete, Role::Footing) => 20,
+        (m, _) => [16, 17, 18, 19, 22][m as usize],
+    }
+}
+
+/// 層の材料が表面に出たときの見た目。隠れて見えない材料では None。
+fn of_stuff(s: Stuff) -> Option<u32> {
+    Some(match s {
+        Stuff::Air | Stuff::Membrane | Stuff::Stud => return None,
+        Stuff::Concrete | Stuff::Mortar | Stuff::Light => 17,
+        Stuff::Plywood => of_finish(37),
+        Stuff::GlassWool | Stuff::Foam | Stuff::Urethane | Stuff::Cellulose | Stuff::RockWool => of_finish(38),
+        Stuff::Siding => of_finish(21),
+        Stuff::Plaster => of_finish(13),
+        Stuff::Timber | Stuff::Flooring => of_finish(4),
+        Stuff::Tile => of_finish(8),
+        Stuff::Metal => of_finish(23),
+        Stuff::Slate => of_finish(28),
+        Stuff::Gypsum => of_finish(36),
+        Stuff::Spray => of_finish(14),
+        Stuff::Paper => of_finish(15),
+        Stuff::Tatami => of_finish(17),
+        Stuff::Carpet => of_finish(18),
+        Stuff::Kawara => of_finish(26),
+        Stuff::Stone => of_finish(31),
+    })
+}
+
+/// 表の1行。shader.wgsl と trace.wgsl の Look と同じ並び。
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub struct Row {
+    pub rgb: [f32; 3],
+    pub rough: f32,
+    pub metal: f32,
+    pub pattern: u32,
+    pub joint: [f32; 2],
+    /// 壁の内側、床や屋根の下面に使う行。0 なら外側と同じ。
+    pub inner: u32,
+    pub relief: f32,
+    pub pad: [u32; 2],
+}
+
+impl Row {
+    fn new(l: &Look, inner: u32) -> Row {
+        Row { rgb: l.rgb, rough: l.rough, metal: l.metal, pattern: l.pattern as u32, joint: l.joint, inner, relief: l.relief, pad: [0; 2] }
+    }
+    /// 光の計算に使う色へ直した行
+    pub fn linear(self) -> Row {
+        let l = Look { rgb: self.rgb, ..GRAY };
+        Row { rgb: l.linear(), ..self }
+    }
+}
+
+/// 建物で使う素材の表と、符号ごとの表の位置
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skins {
+    of: IdMap<u32>,
+    pub rows: Vec<Row>,
+}
+
+impl Default for Skins {
+    fn default() -> Self {
+        let mut rows: Vec<Row> = LOOKS.iter().map(|l| Row::new(l, 0)).collect();
+        rows.resize(SLOTS, Row::new(&GRAY, 0));
+        Skins { of: Default::default(), rows }
+    }
+}
+
+impl Skins {
+    /// 符号の内容だけから決まる。変更の順番によらないので、一部だけ直した結果と、全部を作り直した結果が一致する。
+    pub fn new(types: &BTreeMap<Id, Type>) -> Skins {
+        let mut out = Skins::default();
+        let mut made: BTreeMap<(u32, Option<[u8; 3]>, [u32; 2], u32), u32> = BTreeMap::new();
+        for (id, t) in types {
+            let (base, inner) = sides(t);
+            let joint = t.joint.map(|v| (v / 1000.0) as f32);
+            let plain = t.tint.is_none() && joint == [0.0; 2] && inner == 0;
+            let key = (base, t.tint, joint.map(f32::to_bits), inner);
+            let next = (FREE + made.len()) as u32;
+            let at = if plain { base } else { made.get(&key).copied().unwrap_or(next) };
+            // 表がいっぱいになったら、変えない見た目で表示する
+            let at = if at as usize >= SLOTS { base } else { at };
+            if at == next && !plain {
+                made.insert(key, at);
+                let mut l = LOOKS[base as usize];
+                if let Some(c) = t.tint {
+                    l.rgb = c.map(|v| v as f32 / 255.0);
+                }
+                for k in 0..2 {
+                    if joint[k] > 0.0 {
+                        l.joint[k] = joint[k];
+                    }
+                }
+                out.rows[at as usize] = Row::new(&l, inner);
+            }
+            out.of.insert(*id, at);
+        }
+        out
+    }
+
+    pub fn of(&self, ty: Id) -> u32 {
+        self.of.get(&ty).copied().unwrap_or(0)
+    }
+
+    pub fn rgb(&self, ty: Id) -> [f32; 3] {
+        self.rows[self.of(ty) as usize].rgb
+    }
+
+    /// 前と表の位置が変わった符号
+    pub fn moved<'a>(&'a self, old: &'a Skins) -> impl Iterator<Item = Id> + 'a {
+        self.of.iter().filter(|(i, at)| old.of.get(*i).is_some_and(|o| o != *at)).map(|(i, _)| *i)
+    }
+}
+
+/// 両面を塗り分けられる符号か
+pub fn two_sided(t: &Type) -> bool {
+    matches!(t.section, Section::Plate { .. }) && matches!(t.role, Role::Wall | Role::Floor | Role::Roof | Role::Ceiling)
+}
+
+/// 外側（上面）と内側（下面）の見た目。内側が外側と同じなら 0。
+/// 仕上げを選んでいなければ、層のうち表面に出る材料で決める。
+fn sides(t: &Type) -> (u32, u32) {
+    let shown = |mut l: Box<dyn Iterator<Item = &Layer> + '_>| l.find_map(|l| of_stuff(l.stuff));
+    let two = two_sided(t);
+    let first = shown(Box::new(t.layers.iter())).filter(|_| two);
+    let base = if t.finish > 0 { of_finish(t.finish) } else { first.unwrap_or_else(|| of_role(t.material, t.role)) };
+    let last = if t.inner > 0 { Some(of_finish(t.inner)) } else { shown(Box::new(t.layers.iter().rev())) };
+    let inner = last.filter(|l| two && (*l != base || t.tint.is_some())).unwrap_or(0);
+    (base.min(FREE as u32 - 1), inner.min(FREE as u32 - 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::FINISHES;
+
+    #[test]
+    fn finishes_and_layers_map_to_the_table() {
+        // 仕上げの名前と、表の見た目が対応していること
+        let look = |name: &str| LOOKS[of_finish(FINISHES.iter().position(|f| *f == name).unwrap() as u8 + 1) as usize].pattern;
+        for (n, p) in [("れんが", Brick), ("緑化", Leaf), ("しっくい", Stucco), ("畳", Tatami), ("和瓦", Kawara), ("スレート屋根", Shingle), ("大理石", Marble), ("水面", Water), ("合板", Wood)] {
+            assert_eq!(look(n), p, "{n}");
+        }
+        assert!((of_finish(FINISHES.len() as u8) as usize) < FREE);
+        let mut t = Type { role: Role::Wall, material: Material::Timber, section: Section::Plate { t: 160.5 }, layers: crate::layers::set(0), ..Default::default() };
+        let of = |t: &Type| {
+            let s = Skins::new(&[(1, t.clone())].into());
+            s.rows[s.of(1) as usize]
+        };
+        // 層だけなら、外はサイディング、内は石こうボード
+        let r = of(&t);
+        assert_eq!((r.pattern, r.inner), (Plank as u32, of_finish(36)));
+        // 仕上げを選ぶと、そちらが優先される
+        (t.finish, t.inner, t.tint, t.joint) = (3, 15, Some([255, 0, 0]), [400.0, 0.0]);
+        let r = of(&t);
+        assert_eq!((r.rgb, r.inner, r.joint), ([1.0, 0.0, 0.0], of_finish(15), [0.4, 0.075]));
+        // 線材は塗り分けない
+        t.section = Section::Rect { b: 100.0, h: 100.0 };
+        assert_eq!(of(&t).inner, 0);
+    }
+
+    #[test]
+    fn too_many_variations_fall_back_to_the_base_look() {
+        let types: BTreeMap<Id, Type> = (0..200).map(|i| (i, Type { finish: 1, tint: Some([i as u8, 0, 0]), ..Default::default() })).collect();
+        let s = Skins::new(&types);
+        assert_eq!((s.of(127), s.of(128), s.rows.len()), (255, of_finish(1), SLOTS));
+    }
 }

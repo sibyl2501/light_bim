@@ -12,9 +12,10 @@ pub enum Kind {
     Fitting,
     Finish,
     Layer,
+    Member,
 }
 
-pub const KINDS: [(Kind, &str); 4] = [(Kind::Area, "面積表"), (Kind::Fitting, "建具表"), (Kind::Finish, "仕上表"), (Kind::Layer, "層構成表")];
+pub const KINDS: [(Kind, &str); 5] = [(Kind::Area, "面積表"), (Kind::Fitting, "建具表"), (Kind::Finish, "仕上表"), (Kind::Layer, "層構成表"), (Kind::Member, "部材表")];
 
 pub struct Table {
     pub head: Vec<&'static str>,
@@ -34,6 +35,7 @@ impl Kind {
             Kind::Fitting => fittings(data).0,
             Kind::Finish => finishes(data),
             Kind::Layer => layers(data, model),
+            Kind::Member => members(data, model),
         }
     }
 }
@@ -248,6 +250,45 @@ fn layers(data: &Data, model: &Model) -> Table {
         widths: vec![2.0, 0.5, 2.4, 1.0, 1.0, 1.0, 1.6],
         rows,
         note: "順は、壁では外から内、床と屋根では上から下。熱貫流率は層だけの値で、柱や下地を伝わる熱は含みません。",
+    }
+}
+
+/// 構造の部材の、断面・材種・配筋と数量。配筋か材種を書いた面材も載せる。
+fn members(data: &Data, model: &Model) -> Table {
+    use crate::doc::{Material, Section};
+    let mut sum: BTreeMap<Id, (usize, f64, f64)> = BTreeMap::new();
+    for (id, e) in &data.elements {
+        let n = model.net.get(id).copied().unwrap_or_default();
+        let s = sum.entry(e.ty).or_default();
+        (s.0, s.1, s.2) = (s.0 + 1, s.1 + n.length, s.2 + n.volume);
+    }
+    let mut list: Vec<(&Id, &Type)> = data.types.iter().filter(|(i, t)| {
+        let frame = matches!(t.role, Role::Column | Role::Girder | Role::Beam | Role::Sill | Role::Stud | Role::Brace | Role::Purlin | Role::Rafter | Role::Footing);
+        sum.contains_key(i) && t.part.is_none() && (frame && !matches!(t.section, Section::Block { .. }) || !t.grade.is_empty() || !t.rebar.is_empty())
+    }).collect();
+    list.sort_by(|a, b| (a.1.role, a.1.material, &a.1.name).cmp(&(b.1.role, b.1.material, &b.1.name)));
+    let rows = list.into_iter().map(|(i, t)| {
+        let (n, len, vol) = sum[i];
+        let core = t.core.map_or(String::new(), |c| format!("＋{}", c.label()));
+        let kind = match (t.material, &t.core, t.filled) {
+            (Material::Concrete, Some(_), _) => "SRC",
+            (Material::Steel, _, true) => "CFT",
+            (m, ..) => m.label(),
+        };
+        // 鋼材の重さ（t）。SRC は中の鉄骨、CFT は鋼管だけを数える。
+        let steel = match (t.material, &t.core) {
+            (Material::Steel, _) => vol * 7.85,
+            (_, Some(c)) => c.area() / 1e6 * len * 7.85,
+            _ => 0.0,
+        };
+        let some = |v: f64, d: usize| if v > 0.0 { format!("{v:.d$}") } else { String::new() };
+        vec![t.name.clone(), t.role.label().into(), kind.into(), format!("{}{core}", t.section.label()), t.grade.clone(), t.rebar.clone(), n.to_string(), some(len, 1), some(steel, 2)]
+    }).collect();
+    Table {
+        head: vec!["符号", "役割", "構造", "断面", "材種", "配筋", "数", "長さ m", "鋼材 t"],
+        widths: vec![1.7, 1.3, 0.7, 2.6, 1.6, 2.2, 0.6, 0.9, 0.8],
+        rows,
+        note: "材種と配筋は、符号の欄に書いた内容です。鋼材の重さは、SRCでは中の鉄骨、CFTでは鋼管だけを数え、鉄筋は含みません。",
     }
 }
 

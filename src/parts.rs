@@ -38,10 +38,42 @@ pub enum Part {
     Fence,
     Mirror,
     Counter,
+    MeetingTable,
+    Armchair,
+    DoubleBed,
+    Cupboard,
+    ShoeBox,
+    Locker,
+    Stool,
+    Island,
+    Urinal,
+    Booth,
+    WashCounter,
+    Hydrant,
+    Condenser,
+    Cubicle,
+    Tank,
+    Solar,
+    Escalator,
+    Bracket,
+    Bollard,
+    Parking,
+    Gate,
+    Ramp,
+    Vending,
+    Hedge,
+    Clump,
+    Stepping,
+    Curtain,
+    Blind,
+    Canopy,
+    Bicycle,
+    BasePlate,
+    Splice,
 }
 
 /// 部品の分類
-pub const GROUPS: [&str; 5] = ["家具", "水まわり", "設備・照明", "外構・植栽", "人・車"];
+pub const GROUPS: [&str; 7] = ["家具", "水まわり", "設備・照明", "外構・植栽", "人・車", "窓まわり", "構造金物"];
 
 pub struct Info {
     pub part: Part,
@@ -59,7 +91,7 @@ const fn info(part: Part, name: &'static str, group: usize, size: [f64; 3], lift
     Info { part, name, group, size, lift, wall }
 }
 
-pub const PARTS: [Info; 30] = [
+pub const PARTS: [Info; 62] = [
     info(Part::Desk, "机", 0, [1400.0, 700.0, 720.0], 0.0, true),
     info(Part::OfficeChair, "事務椅子", 0, [600.0, 600.0, 950.0], 0.0, false),
     info(Part::Table, "テーブル", 0, [1500.0, 850.0, 720.0], 0.0, false),
@@ -90,6 +122,38 @@ pub const PARTS: [Info; 30] = [
     info(Part::Fence, "フェンス", 3, [2000.0, 60.0, 1200.0], 0.0, false),
     info(Part::Mirror, "鏡", 1, [600.0, 30.0, 900.0], 1000.0, true),
     info(Part::Counter, "カウンター", 0, [1800.0, 600.0, 1000.0], 0.0, true),
+    info(Part::MeetingTable, "会議テーブル", 0, [2400.0, 1200.0, 720.0], 0.0, false),
+    info(Part::Armchair, "ひとり掛けソファ", 0, [800.0, 800.0, 760.0], 0.0, false),
+    info(Part::DoubleBed, "ダブルベッド", 0, [1500.0, 2050.0, 850.0], 0.0, true),
+    info(Part::Cupboard, "食器棚", 0, [900.0, 450.0, 1900.0], 0.0, true),
+    info(Part::ShoeBox, "靴箱", 0, [1200.0, 380.0, 1000.0], 0.0, true),
+    info(Part::Locker, "ロッカー", 0, [900.0, 500.0, 1800.0], 0.0, true),
+    info(Part::Stool, "スツール", 0, [380.0, 380.0, 650.0], 0.0, false),
+    info(Part::Island, "アイランドキッチン", 1, [2400.0, 950.0, 850.0], 0.0, false),
+    info(Part::Urinal, "小便器", 1, [400.0, 400.0, 900.0], 0.0, true),
+    info(Part::Booth, "トイレブース", 1, [950.0, 1500.0, 2000.0], 0.0, true),
+    info(Part::WashCounter, "洗面カウンター", 1, [2400.0, 550.0, 850.0], 0.0, true),
+    info(Part::Hydrant, "消火栓箱", 2, [750.0, 230.0, 1300.0], 0.0, true),
+    info(Part::Condenser, "室外機", 2, [800.0, 320.0, 700.0], 0.0, true),
+    info(Part::Cubicle, "キュービクル", 2, [2500.0, 1500.0, 2300.0], 0.0, false),
+    info(Part::Tank, "受水槽", 2, [3000.0, 2000.0, 2700.0], 0.0, false),
+    info(Part::Solar, "太陽光パネル", 2, [1700.0, 1100.0, 300.0], 0.0, false),
+    info(Part::Escalator, "エスカレーター", 2, [1600.0, 11000.0, 5000.0], 0.0, false),
+    info(Part::Bracket, "ブラケットライト", 2, [140.0, 180.0, 240.0], 1800.0, true),
+    info(Part::Bollard, "庭園灯", 3, [180.0, 180.0, 800.0], 0.0, false),
+    info(Part::Parking, "駐車区画", 3, [2500.0, 5000.0, 100.0], 0.0, false),
+    info(Part::Gate, "門扉", 3, [1800.0, 100.0, 1200.0], 0.0, false),
+    info(Part::Ramp, "スロープ", 3, [1200.0, 3600.0, 1100.0], 0.0, false),
+    info(Part::Vending, "自動販売機", 3, [1000.0, 700.0, 1830.0], 0.0, true),
+    info(Part::Hedge, "生垣", 3, [2000.0, 600.0, 1500.0], 0.0, false),
+    info(Part::Clump, "株立ちの木", 3, [2600.0, 2600.0, 4200.0], 0.0, false),
+    info(Part::Stepping, "飛石", 3, [550.0, 420.0, 50.0], 0.0, false),
+    info(Part::Curtain, "カーテン", 5, [1900.0, 120.0, 2150.0], 30.0, true),
+    info(Part::Blind, "ブラインド", 5, [1650.0, 60.0, 1200.0], 900.0, true),
+    info(Part::Canopy, "庇", 5, [1800.0, 900.0, 300.0], 2200.0, true),
+    info(Part::Bicycle, "自転車", 4, [560.0, 1750.0, 1050.0], 0.0, false),
+    info(Part::BasePlate, "柱脚", 6, [800.0, 800.0, 260.0], 0.0, false),
+    info(Part::Splice, "梁継手", 6, [700.0, 300.0, 724.0], 0.0, false),
 ];
 
 impl Part {
@@ -101,7 +165,7 @@ impl Part {
     }
     /// 光る部品なら、光の強さ（W/sr/m² に相当する相対値）
     pub fn light(self) -> bool {
-        matches!(self, Part::Downlight | Part::Pendant | Part::CeilingLight)
+        matches!(self, Part::Downlight | Part::Pendant | Part::CeilingLight | Part::Bracket | Part::Bollard)
     }
 }
 
@@ -116,6 +180,23 @@ fn soft(m: &mut Mesh, lo: [f32; 3], hi: [f32; 3], r: f32, mat: u8) {
     };
     let k = r * 0.3;
     m.loft(&[(ring(r), lo[2]), (ring(k), lo[2] + k), (ring(0.0), lo[2] + r), (ring(0.0), hi[2] - r), (ring(k), hi[2] - k), (ring(r), hi[2])], mat);
+}
+
+/// 正面（-y）を向いた輪の形の格子。a が外、b が内の輪郭 (x, z)。
+fn grille(m: &mut Mesh, a: &[P2], b: &[P2], y0: f32, y1: f32) {
+    m.with(DARK, |m| m.ring_plate(a, b, y0, y1));
+}
+
+/// 横（x）を向いた輪。a が外、b が内の輪郭 (y, z)。
+fn grille_x(m: &mut Mesh, a: &[P2], b: &[P2], x0: f32, x1: f32, mat: u8) {
+    m.with(mat, |m| {
+        let from = m.pos.len();
+        let tri = m.idx.len();
+        m.ring_plate(a, b, x0, x1);
+        // x と y を入れ替えると裏返るので、面の向きも戻す
+        m.pos[from..].iter_mut().for_each(|p| p.swap(0, 1));
+        m.idx[tri..].chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+    });
 }
 
 fn cube(m: &mut Mesh, lo: [f32; 3], hi: [f32; 3], mat: u8) {
@@ -556,6 +637,435 @@ fn shape(m: &mut Mesh, part: Part, x: f32, y: f32, h: f32) {
                 cube(m, [s, -y + 0.15, 0.0], [s + 0.03, y - 0.02, h - 0.04], WHITE);
             }
             cube(m, [-x + 0.06, -y + 0.15, h * 0.5], [x - 0.06, y - 0.05, h * 0.5 + 0.02], WHITE);
+        }
+        Part::MeetingTable => {
+            soft(m, [-x, -y, h - 0.03], [x, y, h], 0.012, WOOD);
+            for s in [-1.0, 1.0] {
+                let e = s * (x * 0.62);
+                cube(m, [e - 0.04, -y * 0.6, 0.03], [e + 0.04, y * 0.6, h - 0.03], DARK);
+                cube(m, [e - 0.06, -y * 0.8, 0.0], [e + 0.06, y * 0.8, 0.031], DARK);
+            }
+            cube(m, [-x * 0.58, -0.03, h - 0.14], [x * 0.58, 0.03, h - 0.031], DARK);
+            soft(m, [-0.2, -0.06, h - 0.001], [0.2, 0.06, h + 0.004], 0.002, CHROME);
+        }
+        Part::Armchair => {
+            let arm = x * 0.26;
+            soft(m, [-x, -y, 0.12], [x, y, 0.3], 0.04, CLOTH);
+            soft(m, [-x, y - 0.18, 0.25], [x, y, h], 0.06, CLOTH);
+            for s in [-1.0, 1.0] {
+                let (a, b) = if s < 0.0 { (-x, -x + arm) } else { (x - arm, x) };
+                soft(m, [a, -y, 0.25], [b, y - 0.1, h * 0.78], 0.06, CLOTH);
+            }
+            soft(m, [-x + arm + 0.005, -y + 0.01, 0.28], [x - arm - 0.005, y - 0.17, 0.45], 0.05, CLOTH);
+            for (i, j) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                rod(m, i * (x - 0.09), j * (y - 0.09), 0.018, 0.0, 0.13, WOOD);
+            }
+        }
+        Part::DoubleBed => shape(m, Part::Bed, x, y, h),
+        Part::Cupboard => {
+            let c = 0.85f32.min(h * 0.48);
+            cube(m, [-x, -y + 0.022, 0.05], [x, y, c], WHITE);
+            cube(m, [-x + 0.03, -y + 0.06, 0.0], [x - 0.03, y, 0.051], DARK);
+            soft(m, [-x, -y, c], [x, y, c + 0.025], 0.004, WOOD);
+            let top = c + 0.4f32.min((h - c) * 0.4);
+            cube(m, [-x, -y + 0.12, top], [x, y, h], WHITE);
+            for s in [-x, x - 0.02] {
+                cube(m, [s, -y + 0.12, c + 0.025], [s + 0.02, y, top], WHITE);
+            }
+            let n = (x * 2.0 / 0.45).round().max(1.0) as i32;
+            let w = x * 2.0 / n as f32;
+            for i in 0..n {
+                let a = -x + w * i as f32;
+                for k in 0..3 {
+                    let (z0, z1) = (0.06 + (c - 0.07) * k as f32 / 3.0, 0.055 + (c - 0.07) * (k + 1) as f32 / 3.0);
+                    soft(m, [a + 0.002, -y + 0.003, z0], [a + w - 0.002, -y + 0.021, z1], 0.002, WHITE);
+                    cube(m, [a + w * 0.3, -y - 0.001, z1 - 0.03], [a + w * 0.7, -y + 0.004, z1 - 0.022], CHROME);
+                }
+                cube(m, [a + 0.002, -y + 0.1, top + 0.004], [a + w - 0.002, -y + 0.119, h - 0.004], FROST);
+            }
+        }
+        Part::ShoeBox => {
+            cube(m, [-x, -y + 0.022, 0.12], [x, y, h - 0.02], WOOD);
+            soft(m, [-x, -y, h - 0.021], [x, y, h], 0.003, WHITE);
+            cube(m, [-x + 0.06, -y + 0.08, 0.0], [x - 0.06, y - 0.02, 0.121], DARK);
+            let n = (x * 2.0 / 0.4).round().max(1.0) as i32;
+            let w = x * 2.0 / n as f32;
+            for i in 0..n {
+                let a = -x + w * i as f32;
+                cube(m, [a + 0.002, -y + 0.004, 0.122], [a + w - 0.002, -y + 0.021, h - 0.024], WOOD);
+            }
+        }
+        Part::Locker => {
+            cube(m, [-x, -y + 0.015, 0.0], [x, y, h], CHROME);
+            let n = (x * 2.0 / 0.3).round().max(1.0) as i32;
+            let w = x * 2.0 / n as f32;
+            for i in 0..n {
+                let a = -x + w * i as f32;
+                cube(m, [a + 0.004, -y + 0.004, 0.06], [a + w - 0.004, -y + 0.0151, h - 0.01], WHITE);
+                cube(m, [a + w - 0.06, -y, h * 0.5], [a + w - 0.035, -y + 0.005, h * 0.56], DARK);
+                for k in 0..4 {
+                    let z = h * 0.88 + 0.02 * k as f32;
+                    cube(m, [a + w * 0.3, -y + 0.002, z], [a + w * 0.7, -y + 0.0045, z + 0.006], DARK);
+                }
+            }
+        }
+        Part::Stool => {
+            m.loft(&[(circle(0.0, 0.0, x * 0.95, 24), h - 0.05), (circle(0.0, 0.0, x, 24), h - 0.02), (circle(0.0, 0.0, x * 0.94, 24), h)], CLOTH);
+            for i in 0..4 {
+                let a = (i as f32 + 0.5) / 4.0 * TAU;
+                m.with(WOOD, |m| m.bar([a.cos() * x * 0.6, a.sin() * y * 0.6, h - 0.05], [a.cos() * x * 0.92, a.sin() * y * 0.92, 0.0], 0.014));
+            }
+            m.with(CHROME, |m| m.prism(&circle(0.0, 0.0, x * 0.84, 24), &[circle(0.0, 0.0, x * 0.79, 24)], h * 0.3, h * 0.3 + 0.015));
+        }
+        Part::Island => {
+            cube(m, [-x + 0.02, -y + 0.3, 0.0], [x - 0.02, y - 0.05, 0.1], DARK);
+            cube(m, [-x + 0.01, -y + 0.25, 0.09], [x - 0.01, y - 0.021, h - 0.04], WHITE);
+            let n = (x * 2.0 / 0.6).round().max(2.0) as i32;
+            let w = (x * 2.0 - 0.02) / n as f32;
+            for i in 0..n {
+                let a = -x + 0.01 + w * i as f32;
+                soft(m, [a + 0.002, y - 0.02, 0.1], [a + w - 0.002, y - 0.003, h - 0.045], 0.002, WHITE);
+            }
+            let (s0, s1, d0, d1) = (x * 0.15, (x * 0.15 + 0.75).min(x - 0.08), 0.02, y - 0.12);
+            let frame = |e: f32| vec![[s0 - e, d0 - e], [s1 + e, d0 - e], [s1 + e, d1 + e], [s0 - e, d1 + e]];
+            m.with(STONE, |m| m.prism(&[[-x, -y], [x, -y], [x, y], [-x, y]], &[frame(0.0)], h - 0.035, h));
+            m.with(CHROME, |m| m.prism(&frame(0.012), &[frame(0.0)], h - 0.2, h - 0.036));
+            cube(m, [s0 - 0.012, d0 - 0.012, h - 0.21], [s1 + 0.012, d1 + 0.012, h - 0.198], CHROME);
+            soft(m, [-x * 0.8, 0.0, h - 0.001], [-x * 0.8 + 0.6, y - 0.08, h + 0.006], 0.003, SCREEN);
+        }
+        Part::Urinal => {
+            soft(m, [-x, -y + 0.1, h * 0.12], [x, y, h], 0.06, CERAMIC);
+            m.with(CERAMIC, |m| m.basin([-x * 0.94, -y, h * 0.1], [x * 0.94, y * 0.2, h * 0.42], [-x * 0.8, -y + 0.03], [x * 0.8, y * 0.05], h * 0.25));
+            cube(m, [-x * 0.55, -y + 0.095, h * 0.5], [x * 0.55, -y + 0.102, h * 0.86], WHITE);
+            cube(m, [-x * 0.5, 0.0, 0.0], [x * 0.5, y, h * 0.13], CERAMIC);
+            cube(m, [-0.03, -y + 0.09, h * 0.9], [0.03, -y + 0.101, h * 0.94], DARK);
+        }
+        Part::Booth => {
+            let t = 0.04;
+            for s in [-x, x - t] {
+                cube(m, [s, -y, 0.1], [s + t, y, h], WHITE);
+                rod(m, s + t / 2.0, -y + 0.05, 0.018, 0.0, 0.101, CHROME);
+                rod(m, s + t / 2.0, y - 0.05, 0.018, 0.0, 0.101, CHROME);
+            }
+            let door = 0.6f32.min(x * 1.5);
+            cube(m, [-x + t, -y, 0.1], [x - t - door, -y + t, h], WHITE);
+            cube(m, [x - t - door + 0.004, -y + 0.005, 0.12], [x - t - 0.004, -y + t - 0.005, h - 0.03], DOOR);
+            cube(m, [x - t - door + 0.04, -y - 0.012, h * 0.48], [x - t - door + 0.07, -y + 0.006, h * 0.54], CHROME);
+            cube(m, [-x, -y - 0.002, h - 0.028], [x, -y + t + 0.002, h], CHROME);
+        }
+        Part::WashCounter => {
+            let n = (x * 2.0 / 0.8).round().max(1.0) as i32;
+            let w = x * 2.0 / n as f32;
+            for i in 0..n {
+                let c = -x + w * (i as f32 + 0.5);
+                m.with(CERAMIC, |m| m.basin([c - w / 2.0 + 0.0005, -y, h - 0.12], [c + w / 2.0 - 0.0005, y, h], [c - 0.25f32.min(w * 0.4), -y + 0.07], [c + 0.25f32.min(w * 0.4), y - 0.16], 0.1));
+                rod(m, c, y - 0.08, 0.016, h, h + 0.15, CHROME);
+                m.with(CHROME, |m| m.bar([c, y - 0.08, h + 0.145], [c, y - 0.22, h + 0.11], 0.011));
+            }
+            cube(m, [-x, y - 0.06, 0.0], [x, y, h - 0.121], WHITE);
+            for s in [-x, x - 0.03] {
+                cube(m, [s, -y + 0.08, 0.35], [s + 0.03, y - 0.061, h - 0.121], WHITE);
+            }
+        }
+        Part::Hydrant => {
+            cube(m, [-x, -y + 0.004, 0.0], [x, y, h], WHITE);
+            cube(m, [-x + 0.04, -y, 0.06], [x - 0.04, -y + 0.0041, h * 0.68], CHROME);
+            m.across(&[(circle(-y + 0.01, h * 0.84, 0.05, 20), -0.05), (circle(-y + 0.01, h * 0.84, 0.05, 20), 0.05)], RED);
+            cube(m, [x - 0.12, -y - 0.006, h * 0.36], [x - 0.07, -y + 0.001, h * 0.4], DARK);
+        }
+        Part::Condenser => {
+            soft(m, [-x, -y + 0.02, 0.05], [x, y, h], 0.012, WHITE);
+            for s in [-x * 0.7, x * 0.6] {
+                cube(m, [s, -y + 0.01, 0.0], [s + 0.08, y - 0.005, 0.051], DARK);
+            }
+            let (c, r) = (-x * 0.2, (h * 0.42).min(x * 0.6));
+            let ring = |k: f32| circle(0.0, 0.0, r * k, 32).into_iter().map(|p| [p[0] + c, p[1] + 0.05 + (h - 0.05) / 2.0]).collect::<Vec<P2>>();
+            for k in 1..=6 {
+                // 送風口の丸い格子
+                let (a, b) = (ring(k as f32 / 6.0), ring(k as f32 / 6.0 - 0.05));
+                grille(m, &a, &b, -y, -y + 0.021);
+            }
+            cube(m, [c - r, -y + 0.018, 0.05 + (h - 0.05) / 2.0 - 0.006], [c + r, -y + 0.0205, 0.05 + (h - 0.05) / 2.0 + 0.006], DARK);
+        }
+        Part::Cubicle => {
+            cube(m, [-x + 0.03, -y + 0.05, 0.0], [x - 0.03, y - 0.05, 0.15], STONE);
+            cube(m, [-x + 0.02, -y + 0.03, 0.15], [x - 0.02, y - 0.03, h - 0.08], WHITE);
+            m.across(&[(vec![[-y, h - 0.08], [y, h - 0.08], [y, h - 0.04], [0.0, h], [-y, h - 0.04]], -x), (vec![[-y, h - 0.08], [y, h - 0.08], [y, h - 0.04], [0.0, h], [-y, h - 0.04]], x)], GALV);
+            let n = (x * 2.0 / 0.8).round().max(1.0) as i32;
+            let w = (x * 2.0 - 0.06) / n as f32;
+            for i in 0..n {
+                let a = -x + 0.03 + w * i as f32;
+                cube(m, [a + 0.006, -y + 0.015, 0.2], [a + w - 0.006, -y + 0.0301, h - 0.12], WHITE);
+                cube(m, [a + w - 0.1, -y, h * 0.45], [a + w - 0.07, -y + 0.016, h * 0.55], CHROME);
+                for k in 0..5 {
+                    cube(m, [a + w * 0.25, -y + 0.008, 0.3 + 0.03 * k as f32], [a + w * 0.65, -y + 0.0155, 0.312 + 0.03 * k as f32], DARK);
+                }
+            }
+        }
+        Part::Tank => {
+            for s in [-x + 0.15, 0.0, x - 0.15] {
+                cube(m, [s - 0.1, -y + 0.05, 0.0], [s + 0.1, y - 0.05, 0.5], STONE);
+            }
+            cube(m, [-x, -y, 0.5], [x, y, 0.6], GALV);
+            let (nx, ny, nz) = ((x * 2.0).round().max(1.0) as i32, (y * 2.0).round().max(1.0) as i32, (h - 0.7).round().max(1.0) as i32);
+            cube(m, [-x + 0.02, -y + 0.02, 0.6], [x - 0.02, y - 0.02, h - 0.06], LINEN);
+            // パネルの継ぎ目
+            for i in 0..=nx {
+                let a = -x + 0.005 + (x * 2.0 - 0.04) * i as f32 / nx as f32;
+                cube(m, [a, -y + 0.004, 0.6], [a + 0.03, y - 0.004, h - 0.05], WHITE);
+            }
+            for i in 0..=ny {
+                let a = -y + 0.005 + (y * 2.0 - 0.04) * i as f32 / ny as f32;
+                cube(m, [-x + 0.004, a, 0.6], [x - 0.004, a + 0.03, h - 0.05], WHITE);
+            }
+            for i in 1..nz {
+                let z = 0.6 + (h - 0.66) * i as f32 / nz as f32;
+                cube(m, [-x + 0.004, -y + 0.004, z - 0.015], [x - 0.004, y - 0.004, z + 0.015], WHITE);
+            }
+            rod(m, x * 0.5, y * 0.4, 0.3f32.min(y * 0.5), h - 0.07, h, WHITE);
+        }
+        Part::Solar => {
+            // 南（正面）へ傾けたパネル
+            let low = 0.05f32.min(h * 0.4);
+            let side = |z: f32, t: f32| vec![[-y, low + z], [y, h - t + z], [y, h + z], [-y, low + t + z]];
+            m.across(&[(side(-0.012, 0.03), -x), (side(-0.012, 0.03), x)], CHROME);
+            let n = (x * 2.0 / 0.17).round().max(1.0) as i32;
+            for i in 0..n {
+                let (a, b) = (-x + 0.02 + (x * 2.0 - 0.04) * i as f32 / n as f32, -x + 0.012 + (x * 2.0 - 0.04) * (i + 1) as f32 / n as f32);
+                let k = |v: f32| low + 0.018 + (h - low - 0.03) * (v + y) / (y * 2.0);
+                let s = vec![[-y + 0.02, k(-y + 0.02) - 0.004], [y - 0.02, k(y - 0.02) - 0.004], [y - 0.02, k(y - 0.02) + 0.001], [-y + 0.02, k(-y + 0.02) + 0.001]];
+                m.across(&[(s.clone(), a), (s, b)], SCREEN);
+            }
+            for s in [-x * 0.7, x * 0.7] {
+                cube(m, [s - 0.02, y - 0.09, 0.0], [s + 0.02, y - 0.05, h - 0.06], GALV);
+                cube(m, [s - 0.02, -y + 0.05, 0.0], [s + 0.02, -y + 0.09, low + 0.01], GALV);
+            }
+        }
+        Part::Escalator => {
+            // 正面（-y）が下の階。上の階は高さ h - 1.0。
+            let (rise, flat) = (h - 1.0, 1.4f32.min(y * 0.25));
+            let step = |v: f32| ((v + y - flat) / (y * 2.0 - flat * 2.0)).clamp(0.0, 1.0) * rise;
+            let (a, b) = (-y + flat, y - flat);
+            // 踏段を受けるトラス
+            let truss = vec![[-y, 0.0], [a, 0.0], [b, (rise - 0.9).max(0.0)], [y, (rise - 0.9).max(0.0)], [y, rise], [b, rise], [a, 0.02], [-y, 0.02]];
+            m.across(&[(truss.clone(), -x), (truss, x)], CHROME);
+            let n = (rise / 0.2).ceil().max(1.0) as i32;
+            for i in 0..n {
+                let v0 = a + (b - a) * i as f32 / n as f32;
+                let v1 = a + (b - a) * (i + 1) as f32 / n as f32;
+                cube(m, [-x + 0.3, v0, step(v0) - 0.05], [x - 0.3, v1, step(v0) + 0.21], DARK);
+            }
+            for s in [-1.0, 1.0] {
+                let (p, q) = if s < 0.0 { (-x, -x + 0.26) } else { (x - 0.26, x) };
+                let skirt = |lift: f32| vec![[-y, 0.0], [a, 0.0], [b, rise], [y, rise], [y, rise + lift], [b, rise + lift], [a, lift], [-y, lift]];
+                m.across(&[(skirt(0.3), p), (skirt(0.3), q)], CHROME);
+                let g = (p + q) / 2.0;
+                let glass = vec![[-y + 0.2, 0.29], [a, 0.29], [b, rise + 0.29], [y - 0.2, rise + 0.29], [y - 0.2, rise + 0.92], [b, rise + 0.92], [a, 0.92], [-y + 0.2, 0.92]];
+                m.across(&[(glass.clone(), g - 0.006), (glass, g + 0.006)], GLASS);
+                let belt = vec![[-y + 0.05, 0.9], [a, 0.9], [b, rise + 0.9], [y - 0.05, rise + 0.9], [y - 0.05, h], [b, h], [a, 1.0], [-y + 0.05, 1.0]];
+                m.across(&[(belt.clone(), g - 0.04), (belt, g + 0.04)], RUBBER);
+            }
+        }
+        Part::Bracket => {
+            cube(m, [-x * 0.6, y - 0.02, h * 0.2], [x * 0.6, y, h * 0.8], CHROME);
+            cube(m, [-0.012, 0.0, h * 0.42], [0.012, y - 0.019, h * 0.48], CHROME);
+            let c = -y + x.min(y);
+            let ring = |k: f32| circle(0.0, c, x.min(y) * k, 24);
+            m.loft(&[(ring(0.75), 0.0), (ring(1.0), h * 0.3), (ring(1.0), h * 0.7), (ring(0.75), h)], LAMP);
+        }
+        Part::Bollard => {
+            rod(m, 0.0, 0.0, x * 0.75, 0.0, h * 0.8, DARK);
+            rod(m, 0.0, 0.0, x, 0.0, 0.02, DARK);
+            rod(m, 0.0, 0.0, x * 0.62, h * 0.8, h * 0.95, LAMP);
+            rod(m, 0.0, 0.0, x, h * 0.95, h, DARK);
+        }
+        Part::Parking => {
+            for s in [-x, x - 0.1] {
+                cube(m, [s, -y, 0.0], [s + 0.1, y, h.min(0.004)], WHITE);
+            }
+            cube(m, [-x + 0.1, y - 0.1, 0.0], [x - 0.1, y, h.min(0.004)], WHITE);
+            for s in [-1.0, 1.0] {
+                let e = s * x * 0.5;
+                soft(m, [e - 0.3, y - 0.95, 0.0], [e + 0.3, y - 0.8, h], 0.02, STONE);
+            }
+        }
+        Part::Gate => {
+            for s in [-x, x - 0.08] {
+                cube(m, [s, -y, 0.0], [s + 0.08, y, h], FRAME);
+            }
+            for (a, b) in [(-x + 0.09, -0.005), (0.005, x - 0.09)] {
+                for z in [0.08, h - 0.12] {
+                    cube(m, [a, -y * 0.5, z], [b, y * 0.5, z + 0.05], FRAME);
+                }
+                let n = ((b - a) / 0.11).round().max(2.0) as i32;
+                for i in 0..=n {
+                    let c = a + (b - a - 0.03) * i as f32 / n as f32;
+                    cube(m, [c, -y * 0.35, 0.1], [c + 0.03, y * 0.35, h - 0.09], WOOD);
+                }
+            }
+        }
+        Part::Ramp => {
+            // 正面（-y）から奥へ上る。手すりの高さ 0.8m を含む。
+            let rise = (h - 0.8).max(0.05);
+            let s = vec![[-y, 0.0], [y, 0.0], [y, rise], [-y, 0.01]];
+            m.across(&[(s.clone(), -x), (s, x)], STONE);
+            let at = |v: f32| 0.01 + (rise - 0.01) * (v + y) / (y * 2.0);
+            let n = (y * 2.0 / 1.2).ceil().max(1.0) as i32;
+            for s in [-x + 0.04, x - 0.04] {
+                for i in 0..=n {
+                    let v = -y + 0.05 + (y * 2.0 - 0.1) * i as f32 / n as f32;
+                    rod(m, s, v, 0.017, at(v) - 0.005, at(v) + 0.76, CHROME);
+                }
+                for z in [0.5, 0.775] {
+                    m.with(CHROME, |m| m.bar([s, -y + 0.02, at(-y) + z], [s, y - 0.02, at(y) + z], 0.018));
+                }
+            }
+        }
+        Part::Vending => {
+            soft(m, [-x, -y + 0.03, 0.03], [x, y, h], 0.015, WHITE);
+            cube(m, [-x + 0.03, -y + 0.07, 0.0], [x - 0.03, y - 0.03, 0.04], DARK);
+            cube(m, [-x + 0.05, -y + 0.012, h * 0.5], [x - 0.05, -y + 0.031, h * 0.95], SCREEN);
+            for r in 0..3 {
+                for i in 0..8 {
+                    let a = -x + 0.09 + (x * 2.0 - 0.2) * i as f32 / 8.0;
+                    let z = h * 0.53 + h * 0.14 * r as f32;
+                    cube(m, [a, -y + 0.004, z], [a + 0.06, -y + 0.0125, z + 0.13], [RED, CAR, WHITE, LEAF][(r + i) as usize % 4]);
+                }
+            }
+            cube(m, [-x + 0.12, -y, h * 0.1], [x - 0.3, -y + 0.031, h * 0.22], DARK);
+            cube(m, [x - 0.22, -y + 0.006, h * 0.3], [x - 0.1, -y + 0.031, h * 0.45], CHROME);
+        }
+        Part::Hedge => {
+            let n = (x * 2.0 / 0.55).round().clamp(1.0, 8.0) as i32;
+            for i in 0..n {
+                let c = -x + x * 2.0 * (i as f32 + 0.5) / n as f32;
+                let w = x / n as f32;
+                rod(m, c, 0.0, 0.015, 0.0, h * 0.4, BARK);
+                for k in 0..2 {
+                    blob(m, [c, 0.0, h * (0.32 + 0.36 * k as f32)], [w * 1.25, y * 0.9, h * 0.3], (i * 3 + k) as u32 + 40, LEAF);
+                }
+            }
+        }
+        Part::Clump => {
+            // 株立ち：根元から何本も立ち上がる木
+            for i in 0..5 {
+                let a = i as f32 * 2.399;
+                let (r, top) = (x * (0.22 + 0.07 * (i % 3) as f32), h * (0.62 + 0.06 * (i % 3) as f32));
+                m.with(BARK, |m| m.bar([a.cos() * 0.06, a.sin() * 0.06, 0.0], [a.cos() * r, a.sin() * r, top], 0.006 * h));
+            }
+            for i in 0..14 {
+                let a = i as f32 * 2.399;
+                let t = i as f32 / 13.0;
+                let r = 0.6 * (1.0 - (2.0 * t - 1.0).powi(2)).max(0.1).sqrt();
+                blob(m, [a.cos() * x * r, a.sin() * y * r, h * (0.45 + 0.44 * t)], [x * 0.3, y * 0.3, h * 0.09], i as u32 + 80, LEAF);
+            }
+        }
+        Part::Stepping => {
+            let ring = |k: f32| -> Vec<P2> {
+                (0..14).map(|i| {
+                    let a = i as f32 / 14.0 * TAU;
+                    let q = k * (0.86 + 0.14 * ((i * 5 % 7) as f32 / 6.0));
+                    [x * q * a.cos(), y * q * a.sin()]
+                }).collect()
+            };
+            m.loft(&[(ring(1.0), 0.0), (ring(1.0), h * 0.7), (ring(0.93), h)], STONE);
+        }
+        Part::Curtain => {
+            // ひだのある布を左右に寄せた姿と、レール
+            m.with(CHROME, |m| m.cuboid([-x, -0.012, h - 0.03], [x, 0.012, h]));
+            for s in [-1.0, 1.0] {
+                let w = x * 0.42;
+                let n = ((w / 0.028) as i32).max(6);
+                let line = |t: f32| -> P2 {
+                    let e = s * (x - w * t);
+                    [e, (t * n as f32 * 0.5 * PI).sin() * y * 0.8]
+                };
+                let mut ring: Vec<P2> = (0..=n * 2).map(|i| line(i as f32 / (n * 2) as f32)).collect();
+                let back: Vec<P2> = ring.iter().rev().map(|p| [p[0], p[1] + y * 0.12]).collect();
+                ring.extend(back);
+                m.with(LINEN, |m| m.prism(&ring, &[], 0.0, h - 0.028));
+            }
+        }
+        Part::Blind => {
+            cube(m, [-x, -y, h - 0.04], [x, y, h], WHITE);
+            let n = (h / 0.045).round().max(3.0) as i32;
+            for i in 0..n {
+                let z = 0.02 + (h - 0.07) * i as f32 / n as f32;
+                let s = vec![[-y * 0.8, z], [y * 0.8, z + 0.014], [y * 0.8, z + 0.0155], [-y * 0.8, z + 0.0015]];
+                m.across(&[(s.clone(), -x + 0.01), (s, x - 0.01)], WHITE);
+            }
+            for s in [-x * 0.6, x * 0.6] {
+                m.with(LINEN, |m| m.cuboid([s - 0.002, -0.002, 0.0], [s + 0.002, 0.002, h - 0.039]));
+            }
+            cube(m, [-x + 0.01, -y * 0.5, 0.0], [x - 0.01, y * 0.5, 0.012], WHITE);
+        }
+        Part::Canopy => {
+            let s = vec![[-y, h * 0.45], [y, h * 0.55], [y, h * 0.85], [-y, h * 0.75]];
+            m.across(&[(s.clone(), -x), (s, x)], DARK);
+            for e in [-x * 0.8, x * 0.8] {
+                m.with(CHROME, |m| m.bar([e, -y * 0.6, h * 0.76], [e, y - 0.01, h - 0.01], 0.008));
+                cube(m, [e - 0.03, y - 0.012, 0.0], [e + 0.03, y, h], CHROME);
+            }
+        }
+        Part::Bicycle => {
+            let r = 0.33f32.min(h * 0.32);
+            for v in [-y + r, y - r] {
+                let ring = |k: f32| circle(v, r, r * k, 28);
+                grille_x(m, &ring(1.0), &ring(0.9), -0.02, 0.02, RUBBER);
+                m.across(&[(ring(0.1), -0.05), (ring(0.1), 0.05)], CHROME);
+                for i in 0..6 {
+                    let a = i as f32 / 6.0 * TAU;
+                    m.with(CHROME, |m| m.bar([0.0, v, r], [0.0, v + a.cos() * r * 0.92, r + a.sin() * r * 0.92], 0.003));
+                }
+            }
+            let (seat, head) = ([0.0, y * 0.22, h * 0.8], [0.0, -y + r * 1.5, h * 0.82]);
+            let crank = [0.0, y * 0.05, r * 0.9];
+            for (a, b) in [(crank, seat), (crank, head), (seat, head), (crank, [0.0, y - r, r]), (seat, [0.0, y - r, r]), (head, [0.0, -y + r, r]), (head, [0.0, -y + r * 1.65, h - 0.02])] {
+                m.with(CAR, |m| m.bar(a, b, 0.016));
+            }
+            m.with(DARK, |m| m.bar([-x, -y + r * 1.8, h - 0.02], [x, -y + r * 1.8, h - 0.02], 0.014));
+            soft(m, [-0.08, y * 0.1, h * 0.8], [0.08, y * 0.4, h * 0.86], 0.02, DARK);
+            m.with(CHROME, |m| m.bar([-0.16, crank[1], crank[2] - 0.1], [0.16, crank[1], crank[2] + 0.1], 0.012));
+        }
+        Part::BasePlate => {
+            let t = 0.032f32.min(h * 0.3);
+            cube(m, [-x, -y, 0.0], [x, y, 0.03], STONE);
+            cube(m, [-x * 0.97, -y * 0.97, 0.03], [x * 0.97, y * 0.97, 0.03 + t], GALV);
+            for (i, j) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0)] {
+                let (a, b) = (i * x * 0.83, j * y * 0.83);
+                rod(m, a, b, 0.018, 0.03 + t, h * 0.62, CHROME);
+                m.with(CHROME, |m| m.prism(&circle(a, b, 0.032, 6), &[], 0.03 + t, 0.03 + t + 0.03));
+            }
+            for s in [-1.0, 1.0] {
+                // 柱を四方から支えるリブ
+                let (p, q) = (x * 0.62, x * 0.95);
+                let rib = [[s * p, 0.03 + t], [s * q, 0.03 + t], [s * p, h]];
+                let ring: Vec<P2> = rib.to_vec();
+                m.stand(&ring, -0.008, 0.008, GALV);
+                let ring: Vec<P2> = [[s * y * 0.62, 0.03 + t], [s * y * 0.95, 0.03 + t], [s * y * 0.62, h]].to_vec();
+                m.across(&[(ring.clone(), -0.008), (ring, 0.008)], GALV);
+            }
+        }
+        Part::Splice => {
+            // 梁の継手：上下のフランジとウェブを挟む添え板と、高力ボルト。x が梁の長さの向き。
+            let t = 0.016;
+            for z in [0.012, h - 0.012 - t] {
+                cube(m, [-x, -y, z], [x, y, z + t], GALV);
+            }
+            for s in [-1.0, 1.0] {
+                let (a, b) = if s < 0.0 { (-0.03, -0.018) } else { (0.018, 0.03) };
+                cube(m, [-x * 0.6, a, h * 0.14], [x * 0.6, b, h * 0.86], GALV);
+            }
+            let n = ((x * 2.0 - 0.08) / 0.08).floor().max(1.0) as i32;
+            for i in 0..=n {
+                let a = -x + 0.04 + (x * 2.0 - 0.08) * i as f32 / n as f32;
+                for b in [-y * 0.65, y * 0.65] {
+                    m.with(CHROME, |m| {
+                        m.prism(&circle(a, b, 0.018, 6), &[], 0.0, 0.0121);
+                        m.prism(&circle(a, b, 0.018, 6), &[], h - 0.0121, h);
+                    });
+                }
+            }
         }
     }
 }

@@ -415,6 +415,10 @@ impl App {
         if self.tool == Tool::Void {
             let ring: Ring = self.outline(p)?.into_iter().map(Into::into).collect();
             let z = self.work_z();
+            if self.opt.skylight {
+                let items = crate::trim::skylight(&mut self.doc, &ring, z);
+                return (!items.is_empty()).then_some(("天窓を入れる", items));
+            }
             let items = cut_floors(&mut self.doc, &[ring], z - 100.0, z);
             return (!items.is_empty()).then_some(("床に穴をあける", items));
         }
@@ -514,6 +518,12 @@ impl App {
                     kind: opt.roof, ridge_x: opt.ridge_x, pitch: opt.slope, eaves: opt.eaves, verge: opt.verge,
                     rise: opt.vault_rise, rib_pitch: opt.rib_pitch.max(100.0), flip: opt.shed_flip, ..default_roof(&names)
                 };
+                let mut roof = roof;
+                for (on, ids) in opt.edges.iter().zip([[&mut roof.fascia, &mut 0], [&mut roof.gutter, &mut roof.spout], [&mut roof.soffit, &mut 0]]) {
+                    if !on {
+                        ids.into_iter().for_each(|i| *i = 0);
+                    }
+                }
                 let mut ring = corners(lo, hi);
                 if opt.roof == RoofKind::Hip && opt.roof_polygon {
                     ring = self.points.iter().map(|p| p.truncate()).chain([p.truncate()]).collect();
@@ -623,6 +633,7 @@ impl App {
         let Some((label, mut items)) = self.draft(p, plan) else {
             return self.say(match self.tool {
                 Tool::Room => "壁に囲まれた範囲がありません。壁の端がつながっているか確かめてください",
+                Tool::Void if self.opt.skylight => "この位置の上に、天窓を入れられる屋根がありません。範囲が屋根の1つの面に収まるように描いてください",
                 Tool::Void => "この位置には、穴をあけられる床がありません",
                 _ => "この位置には作れません。大きさや軒の出を確かめてください",
             });
@@ -699,7 +710,7 @@ impl App {
         let t = path.nearest(hit.truncate()).1;
         // 指した側へ開くようにする
         let right = (hit.truncate() - path.point(t)).dot(path.tangent(t).perp()) < 0.0;
-        let flip = self.opt.flip & 1 | (right as u8) << 1;
+        let flip = self.opt.flip & !2 | (right as u8) << 1;
         let step = self.opt.step.max(1.0);
         let at = (((t - w / 2.0) / step).round() * step).clamp(0.0, len - w);
         if openings.iter().any(|o| at < o.at + o.w && o.at < at + w && sill < o.sill + o.h && o.sill < sill + h) {

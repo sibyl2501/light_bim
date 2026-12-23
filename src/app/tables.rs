@@ -44,6 +44,7 @@ impl App {
                 ui.label(match kind {
                     Some(Kind::Area | Kind::Finish) => "部屋がありません。平面のタブの部屋ツール（Z）で、壁に囲まれた範囲をクリックしてください。",
                     Some(Kind::Fitting) => "建具がありません。平面のタブの開口ツール（O）で、窓やドアを入れてください。",
+                    Some(Kind::Member) => "構造の部材がありません。",
                     Some(Kind::Layer) => "層のある符号がありません。壁や床を選び、右の欄の「層構成」で設定してください。",
                     None => "部材がありません。",
                 });

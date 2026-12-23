@@ -178,6 +178,8 @@ pub struct Engine {
     /// instances を作り直すたびに増える番号
     generation: u32,
     geometry: wgpu::Buffer,
+    /// 素材の表と、送った内容の番号
+    looks: (wgpu::Buffer, u32),
     /// 画面ごとの、足りない形状（優先度の低い順）
     wanted: Vec<Vec<u32>>,
     format: wgpu::TextureFormat,
@@ -193,13 +195,14 @@ impl Engine {
         let capacity = cfg.geometry_mb * (1 << 20) / CLUSTER_BYTES as u32;
         let geometry = gpu.buffer("geometry", capacity as u64 * CLUSTER_BYTES as u64, U::STORAGE);
         let instances = gpu.buffer("instances", size_of::<Instance>() as u64, U::STORAGE);
+        let looks = (gpu.buffer("looks", (size_of::<crate::palette::Row>() * crate::palette::SLOTS) as u64, U::STORAGE), 0);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shader"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}{}", crate::palette::wgsl(), include_str!("shader.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[0, 1, 2, 3, 4].map(|binding| wgpu::BindGroupLayoutEntry {
+            entries: &[0, 1, 2, 3, 4, 5].map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
@@ -272,6 +275,7 @@ impl Engine {
             instances,
             generation: 0,
             geometry,
+            looks,
             wanted: vec![],
             format,
             cfg,
@@ -303,6 +307,10 @@ impl Engine {
 
     /// 変更した部材をGPUへ送る
     pub fn upload(&mut self) {
+        if self.looks.1 != self.scene.looks_version {
+            self.looks.1 = self.scene.looks_version;
+            self.gpu.queue.write_buffer(&self.looks.0, 0, bytemuck::cast_slice(&self.scene.looks));
+        }
         let size = size_of::<Instance>() as u64;
         let n = self.scene.instances.len() as u64;
         if self.instances.size() < n * size || self.generation == 0 {
@@ -538,11 +546,11 @@ impl Engine {
             view.attachments = Some(Attachments { size: (w, h), color, depth, readback });
         }
         if view.bind.as_ref().is_none_or(|b| b.0 != self.generation) {
-            let all = [&view.camera, &self.instances, &view.boxes, &view.entries, &self.geometry];
+            let all = [&view.camera, &self.instances, &view.boxes, &view.entries, &self.geometry, &self.looks.0];
             let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &self.layout,
-                entries: &[0, 1, 2, 3, 4].map(|i| wgpu::BindGroupEntry {
+                entries: &[0, 1, 2, 3, 4, 5].map(|i| wgpu::BindGroupEntry {
                     binding: i as u32,
                     resource: all[i].as_entire_binding(),
                 }),

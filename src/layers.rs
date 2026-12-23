@@ -22,6 +22,15 @@ pub enum Stuff {
     Slate,
     Membrane,
     Stud,
+    Urethane,
+    Cellulose,
+    RockWool,
+    Spray,
+    Paper,
+    Tatami,
+    Carpet,
+    Kawara,
+    Stone,
 }
 
 pub struct Info {
@@ -40,7 +49,7 @@ const fn info(stuff: Stuff, name: &'static str, lambda: f64, gray: f64, t: f64) 
 }
 
 /// 熱伝導率は、省エネルギー基準の計算で使われる代表的な値
-pub const ALL: [Info; 17] = [
+pub const ALL: [Info; 26] = [
     info(Stuff::Gypsum, "石こうボード", 0.221, 0.96, 12.5),
     info(Stuff::Plywood, "合板", 0.16, 0.80, 12.0),
     info(Stuff::GlassWool, "グラスウール16K", 0.045, 0.99, 105.0),
@@ -58,6 +67,15 @@ pub const ALL: [Info; 17] = [
     info(Stuff::Slate, "スレート", 0.96, 0.55, 5.0),
     info(Stuff::Membrane, "防水シート", 0.0, 0.05, 1.0),
     info(Stuff::Stud, "間柱・下地（空洞）", 0.0, 0.97, 65.0),
+    info(Stuff::Urethane, "吹付け硬質ウレタン", 0.034, 0.92, 30.0),
+    info(Stuff::Cellulose, "セルロースファイバー", 0.040, 0.98, 105.0),
+    info(Stuff::RockWool, "ロックウール", 0.038, 0.98, 105.0),
+    info(Stuff::Spray, "吹付け塗装", 0.70, 0.90, 3.0),
+    info(Stuff::Paper, "壁紙", 0.17, 0.98, 1.0),
+    info(Stuff::Tatami, "畳", 0.083, 0.90, 55.0),
+    info(Stuff::Carpet, "カーペット", 0.08, 0.88, 7.0),
+    info(Stuff::Kawara, "瓦", 1.0, 0.50, 20.0),
+    info(Stuff::Stone, "石材", 2.9, 0.60, 25.0),
 ];
 
 impl Stuff {
@@ -93,7 +111,7 @@ pub fn u_value(list: &[Layer], surface: f64) -> f64 {
 }
 
 /// 層の構成の例：名前と、外（上）からの層
-pub const SETS: [(&str, &[(Stuff, f64)]); 8] = [
+pub const SETS: [(&str, &[(Stuff, f64)]); 14] = [
     ("木造の外壁", &[(Stuff::Siding, 16.0), (Stuff::Air, 18.0), (Stuff::Plywood, 9.0), (Stuff::GlassWool, 105.0), (Stuff::Gypsum, 12.5)]),
     ("木造の外壁（付加断熱）", &[(Stuff::Siding, 16.0), (Stuff::Air, 18.0), (Stuff::Foam, 50.0), (Stuff::Plywood, 9.0), (Stuff::GlassWool, 105.0), (Stuff::Gypsum, 12.5)]),
     ("RC外断熱の壁", &[(Stuff::Metal, 0.5), (Stuff::Air, 20.0), (Stuff::Foam, 75.0), (Stuff::Concrete, 180.0), (Stuff::Plaster, 5.0)]),
@@ -102,6 +120,12 @@ pub const SETS: [(&str, &[(Stuff, f64)]); 8] = [
     ("木造の床", &[(Stuff::Flooring, 12.0), (Stuff::Plywood, 24.0)]),
     ("RCの床", &[(Stuff::Flooring, 12.0), (Stuff::Mortar, 28.0), (Stuff::Concrete, 180.0)]),
     ("断熱した屋根", &[(Stuff::Metal, 0.5), (Stuff::Plywood, 12.0), (Stuff::Air, 30.0), (Stuff::Foam, 100.0)]),
+    ("瓦屋根", &[(Stuff::Kawara, 20.0), (Stuff::Air, 15.0), (Stuff::Membrane, 1.0), (Stuff::Plywood, 12.0)]),
+    ("木造の外壁（塗り壁）", &[(Stuff::Spray, 3.0), (Stuff::Mortar, 20.0), (Stuff::Air, 18.0), (Stuff::Plywood, 9.0), (Stuff::GlassWool, 105.0), (Stuff::Gypsum, 12.5), (Stuff::Paper, 1.0)]),
+    ("畳の床", &[(Stuff::Tatami, 55.0), (Stuff::Plywood, 24.0)]),
+    ("カーペットの床", &[(Stuff::Carpet, 7.0), (Stuff::Mortar, 30.0), (Stuff::Concrete, 180.0)]),
+    ("石張りの床", &[(Stuff::Stone, 25.0), (Stuff::Mortar, 40.0), (Stuff::Concrete, 180.0)]),
+    ("壁紙の間仕切り", &[(Stuff::Paper, 1.0), (Stuff::Gypsum, 12.5), (Stuff::Stud, 65.0), (Stuff::Gypsum, 12.5), (Stuff::Paper, 1.0)]),
 ];
 
 pub fn set(n: usize) -> Vec<Layer> {

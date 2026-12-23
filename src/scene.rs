@@ -21,6 +21,9 @@ pub const SELECTED: u32 = 1 << 8;
 pub const HOVERED: u32 = 1 << 9;
 /// 外接直方体がそのまま正確な形状になる部材
 pub const BOX: u32 = 1 << 10;
+/// 壁の内側の面。シェーダーの中だけで使う。
+#[allow(dead_code)]
+const INNER: u32 = 1 << 11;
 /// 16bit目から5bitは、表示を切り替えるための分類
 pub const CATEGORY_SHIFT: u32 = 16;
 
@@ -76,7 +79,6 @@ pub struct Chunk {
     capacity: u32,
 }
 
-#[derive(Default)]
 pub struct Scene {
     pub instances: Vec<Instance>,
     /// instances と同じ並びの部材ID。検証用モデルでは空。
@@ -90,6 +92,16 @@ pub struct Scene {
     pub vacated: VecDeque<(u32, Vec3, Vec3)>,
     /// これより前の version については、vacated が残っていない
     pub forgotten: u32,
+    /// 素材の表と、それが変わるたびに増える番号
+    pub looks: Vec<crate::palette::Row>,
+    pub looks_version: u32,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        let looks = crate::palette::Skins::default().rows;
+        Scene { instances: vec![], ids: vec![], chunks: vec![], dirty: vec![], version: 0, vacated: VecDeque::new(), forgotten: 0, looks, looks_version: 1 }
+    }
 }
 
 /// 覚えておく範囲の数

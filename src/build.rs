@@ -29,7 +29,7 @@ fn plate(t: f64) -> Section {
 
 /// 曲線や仕上げに使う符号
 fn design_presets() -> Vec<Type> {
-    let t = |name: &str, role, material, section, finish| Type { name: name.into(), role, material, section, finish, part: None, layers: vec![] };
+    let t = |name: &str, role, material, section, finish| Type { name: name.into(), role, material, section, finish, ..Default::default() };
     use Role::*;
     vec![
         t("CW1 アルミ", Curtain, GLASS, rect(50.0, 150.0), 0),
@@ -45,7 +45,7 @@ fn design_presets() -> Vec<Type> {
 
 /// 内装、外構、家具や設備の符号
 fn part_presets() -> Vec<Type> {
-    let t = |name: &str, role, material, section, finish| Type { name: name.into(), role, material, section, finish, part: None, layers: vec![] };
+    let t = |name: &str, role, material, section, finish| Type { name: name.into(), role, material, section, finish, ..Default::default() };
     use Role::*;
     let mut v = vec![
         t("手すり", Railing, STEEL, rect(50.0, 1100.0), 0),
@@ -60,12 +60,11 @@ fn part_presets() -> Vec<Type> {
     ];
     v.extend(crate::parts::PARTS.iter().map(|p| Type {
         name: p.name.into(),
-        role: if p.group >= 3 { Site } else { Object },
+        role: if matches!(p.group, 3 | 4) { Site } else { Object },
         material: PANEL,
         section: Section::Block { w: p.size[0], d: p.size[1], h: p.size[2] },
-        finish: 0,
         part: Some(p.part),
-        layers: vec![],
+        ..Default::default()
     }));
     v
 }
@@ -76,13 +75,19 @@ pub fn missing_presets(data: &Data) -> Vec<Type> {
     let mut v = if has(Role::Curtain) { vec![] } else { design_presets() };
     if !has(Role::Object) {
         v.extend(part_presets());
+    } else if !has(Role::Trim) {
+        // 部品は後から増えたので、ないものだけを加える
+        v.extend(part_presets().into_iter().filter(|t| t.part.is_some_and(|p| data.types.values().all(|o| o.part != Some(p)))));
+    }
+    if !has(Role::Trim) {
+        v.extend(more_presets());
     }
     v
 }
 
 /// 最初から用意しておく符号
 pub fn presets() -> Vec<Type> {
-    let t = |name: &str, role, material, section| Type { name: name.into(), role, material, section, finish: 0, part: None, layers: vec![] };
+    let t = |name: &str, role, material, section| Type { name: name.into(), role, material, section, ..Default::default() };
     use Role::*;
     vec![
         t("通し柱", Column, WOOD, rect(120.0, 120.0)),
@@ -127,7 +132,77 @@ pub fn presets() -> Vec<Type> {
     .into_iter()
     .chain(design_presets())
     .chain(part_presets())
+    .chain(more_presets())
     .collect()
+}
+
+/// 納まり、鋼材と木材の断面、杭、配管、仕上げの付いた床・壁・屋根の符号
+fn more_presets() -> Vec<Type> {
+    use Role::*;
+    let t = |name: &str, role, material, section, finish| Type { name: name.into(), role, material, section, finish, ..Default::default() };
+    let grade = |t: Type, g: &str| Type { grade: g.into(), ..t };
+    // 例の層構成を持つ面材
+    let layered = |name: &str, role, set: &str| {
+        let n = crate::layers::SETS.iter().position(|s| s.0 == set).unwrap_or(0);
+        let layers = crate::layers::set(n);
+        let thick = (crate::layers::thickness(&layers) * 1000.0).round() / 1000.0;
+        Type { layers, ..t(name, role, PANEL, plate(thick), 0) }
+    };
+    let h = |h: f64, b: f64, tw: f64, tf: f64| Section::H { h, b, tw, tf };
+    vec![
+        t("破風板", Trim, WOOD, rect(30.0, 180.0), 5),
+        t("雨樋", Trim, STEEL, Section::Gutter { d: 105.0, t: 2.0 }, 5),
+        t("縦樋", Trim, STEEL, Section::Round { d: 60.0, t: 2.0 }, 5),
+        t("軒天", Trim, PANEL, plate(9.0), 1),
+        t("幅木", Trim, WOOD, rect(9.0, 60.0), 1),
+        t("廻り縁", Trim, WOOD, rect(20.0, 25.0), 1),
+        t("天窓枠", Trim, STEEL, rect(45.0, 130.0), 5),
+        t("床束", Trim, WOOD, rect(90.0, 90.0), 0),
+        t("大引", Trim, WOOD, rect(90.0, 90.0), 0),
+        t("天窓", Roof, GLASS, plate(24.0), 0),
+        // 鉄骨、SRC、CFT
+        grade(t("SB2", Beam, STEEL, h(300.0, 150.0, 6.5, 9.0), 0), "SS400"),
+        grade(t("溝形鋼 梁", Beam, STEEL, Section::Channel { h: 200.0, b: 80.0, tw: 7.5, tf: 11.0 }, 0), "SS400"),
+        grade(t("C形鋼 母屋", Purlin, STEEL, Section::Lip { h: 100.0, b: 50.0, c: 20.0, t: 2.3 }, 40), "SSC400"),
+        grade(t("C形鋼 胴縁", Stud, STEEL, Section::Lip { h: 100.0, b: 50.0, c: 20.0, t: 1.6 }, 40), "SSC400"),
+        grade(t("山形鋼 ブレース", Brace, STEEL, Section::Angle { h: 75.0, b: 75.0, t: 6.0 }, 0), "SS400"),
+        grade(t("T形鋼", Brace, STEEL, Section::Tee { h: 100.0, b: 200.0, tw: 8.0, tf: 12.0 }, 0), "SS400"),
+        Type { filled: true, ..grade(t("SC3 CFT", Column, STEEL, Section::Tube { b: 600.0, h: 600.0, t: 25.0 }, 0), "BCP325") },
+        Type { core: Some(h(500.0, 300.0, 16.0, 25.0)), ..grade(t("C4 SRC", Column, RC, rect(900.0, 900.0), 0), "Fc36") },
+        Type { core: Some(h(600.0, 250.0, 12.0, 25.0)), ..grade(t("G3 SRC", Girder, RC, rect(500.0, 900.0), 0), "Fc36") },
+        // 杭
+        grade(t("杭 場所打ち φ1200", Footing, RC, Section::Round { d: 1200.0, t: 0.0 }, 0), "Fc27"),
+        t("杭 既製 φ600", Footing, RC, Section::Round { d: 600.0, t: 90.0 }, 0),
+        t("杭 鋼管 φ318", Footing, STEEL, Section::Round { d: 318.5, t: 10.3 }, 0),
+        // 大きな木造
+        grade(t("集成材 柱", Column, WOOD, rect(240.0, 240.0), 0), "集成材 E95-F270"),
+        grade(t("集成材 梁", Girder, WOOD, rect(180.0, 600.0), 0), "集成材 E105-F300"),
+        grade(t("CLT 床", Floor, WOOD, plate(150.0), 0), "CLT Mx60-5-5"),
+        grade(t("CLT 壁", Wall, WOOD, plate(120.0), 0), "CLT Mx60-3-3"),
+        // 配管とダクト
+        t("角ダクト", Pipe, STEEL, Section::Tube { b: 500.0, h: 300.0, t: 1.0 }, 40),
+        t("丸ダクト", Pipe, STEEL, Section::Round { d: 250.0, t: 1.0 }, 40),
+        t("排水管", Pipe, PANEL, Section::Round { d: 114.0, t: 6.0 }, 1),
+        t("給水管", Pipe, STEEL, Section::Round { d: 34.0, t: 3.2 }, 39),
+        t("ケーブルラック", Pipe, STEEL, Section::Channel { h: 400.0, b: 70.0, tw: 2.0, tf: 2.0 }, 40),
+        // 仕上げの付いた面材
+        layered("外壁 サイディング", Wall, "木造の外壁"),
+        layered("外壁 塗り壁", Wall, "木造の外壁（塗り壁）"),
+        layered("間仕切り 壁紙", Wall, "壁紙の間仕切り"),
+        t("石積みの塀", Wall, RC, plate(200.0), 29),
+        t("ブロック塀", Wall, RC, plate(120.0), 34),
+        layered("畳の床", Floor, "畳の床"),
+        layered("カーペットの床", Floor, "カーペットの床"),
+        layered("石張りの床", Floor, "石張りの床"),
+        layered("瓦屋根", Roof, "瓦屋根"),
+        t("金属屋根", Roof, STEEL, plate(30.0), 23),
+        t("スレート屋根", Roof, PANEL, plate(18.0), 28),
+        t("折板屋根", Roof, STEEL, plate(90.0), 25),
+        t("アスファルト舗装", Site, RC, plate(100.0), 33),
+        t("ブロック舗装", Site, RC, plate(80.0), 34),
+        t("砂利敷き", Site, RC, plate(60.0), 32),
+        t("水盤", Site, PANEL, plate(100.0), 35),
+    ]
 }
 
 /// "6000*3, 8000" のような書き方の間隔を読む
@@ -379,6 +454,7 @@ impl<'a> Builder<'a> {
         // 棟に沿う向きを u、勾配の向きを v とする
         let at = |u: f64, v: f64, z: f64| if r.ridge_x { DVec3::new(u, v, z) } else { DVec3::new(v, u, z) };
         let (lo, hi) = if r.ridge_x { (lo, hi) } else { (DVec2::new(lo.y, lo.x), DVec2::new(hi.y, hi.x)) };
+        let from = self.items.len();
         let g = r.pitch / 10.0;
         let size = |data: &Data, ty: Id| data.types.get(&ty).map_or(0.0, |t| t.section.size().1);
         let rafter_v = size(&self.doc.data, r.rafter) * (1.0 + g * g).sqrt();
@@ -416,6 +492,8 @@ impl<'a> Builder<'a> {
             let slope = at(0.0, sign * g, 0.0).truncate();
             self.slab(r.board, at(u0, e, k + rafter_v + board), ring, slope);
         }
+        let wall = corners(at(lo.x, lo.y, 0.0).truncate(), at(hi.x, hi.y, 0.0).truncate());
+        crate::trim::roof_edges(self, r, from, &wall, (r.eaves, r.verge));
     }
 
     /// 水平材 a〜b を支える束を、下で交わる梁の上に立てる。梁がなければ1820mm以下の間隔で立てる。
@@ -480,6 +558,7 @@ impl<'a> Builder<'a> {
         if !roof::is_simple(&out) {
             return Err("軒の出が大きすぎて、屋根の輪郭が重なります".into());
         }
+        let from = self.items.len();
         let g = r.pitch / 10.0;
         let low = z - r.eaves * g;
         let size = |ty: Id| self.doc.data.types.get(&ty).map_or(0.0, |t| t.section.size().1);
@@ -538,6 +617,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        crate::trim::roof_edges(self, r, from, &ring, (r.eaves, r.eaves));
         Ok(())
     }
 
@@ -767,6 +847,15 @@ pub struct Roof {
     /// 片流れの高い側を反対にする
     #[serde(default)]
     pub flip: bool,
+    /// 縁に付ける破風板・鼻隠し、雨樋、縦樋、軒天。0 なら付けない。
+    #[serde(default)]
+    pub fascia: Id,
+    #[serde(default)]
+    pub gutter: Id,
+    #[serde(default)]
+    pub spout: Id,
+    #[serde(default)]
+    pub soffit: Id,
 }
 
 /// 階ごとの変形。回転（度）と拡大率は1階あたり。
@@ -1024,6 +1113,10 @@ pub fn default_roof(ty: &HashMap<String, Id>) -> Roof {
         rib: ty.get("アーチ梁").copied().unwrap_or(id("胴差・桁")),
         shell: ty.get("屋根シェル").copied().unwrap_or(id("野地板")),
         flip: false,
+        fascia: id("破風板"),
+        gutter: id("雨樋"),
+        spout: id("縦樋"),
+        soffit: id("軒天"),
     }
 }
 
@@ -1178,7 +1271,9 @@ fn home(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     let room = |x0: f64, y0: f64, x1: f64, y1: f64| corners(DVec2::new(x0, y0), DVec2::new(x1, y1));
     b.slab(ty["フローリング"], v(0.0, 0.0, floor), room(0.0, 0.0, w, d), DVec2::ZERO);
     b.slab(ty["天井"], v(0.0, 0.0, floor + 2412.0), room(0.0, 0.0, w, d), DVec2::ZERO);
-    b.slab(ty["ウッドデッキ"], v(0.0, 0.0, floor - 40.0), room(300.0, -1900.0, xs[2] - 200.0, -100.0), DVec2::ZERO);
+    let deck = room(300.0, -1900.0, xs[2] - 200.0, -100.0);
+    b.slab(ty["ウッドデッキ"], v(0.0, 0.0, floor - 40.0), deck, DVec2::ZERO);
+    crate::trim::deck(b, ty, DVec2::new(300.0, -1900.0), DVec2::new(xs[2] - 200.0, -100.0), floor - 80.0, 0.0);
     b.slab(ty["舗装"], v(0.0, 0.0, 20.0), room(xs[1] + 200.0, d + 100.0, xs[2] - 200.0, d + 6000.0), DVec2::ZERO);
     b.slab(ty["舗装"], v(0.0, 0.0, floor - 170.0), room(xs[1] + 300.0, d + 90.0, xs[2] - 300.0, d + 1400.0), DVec2::ZERO);
     b.slab(ty["舗装"], v(0.0, 0.0, 180.0), room(xs[1] + 300.0, d + 1400.0, xs[2] - 300.0, d + 1700.0), DVec2::ZERO);

@@ -60,22 +60,26 @@ pub enum Role {
     Object,
     /// 外構、植栽、人や車
     Site,
+    /// 造作：破風、雨樋、幅木など
+    Trim,
+    /// 配管とダクト
+    Pipe,
 }
 
 impl Role {
-    pub const ALL: [Role; 18] = [
+    pub const ALL: [Role; 20] = [
         Self::Column, Self::Girder, Self::Beam, Self::Sill, Self::Stud, Self::Brace, Self::Purlin,
         Self::Rafter, Self::Wall, Self::Floor, Self::Roof, Self::Footing, Self::Stair, Self::Curtain,
-        Self::Railing, Self::Ceiling, Self::Object, Self::Site,
+        Self::Railing, Self::Ceiling, Self::Object, Self::Site, Self::Trim, Self::Pipe,
     ];
     pub fn label(self) -> &'static str {
-        ["柱", "大梁・桁", "小梁", "土台", "間柱", "筋かい・ブレース", "母屋・棟木", "垂木", "壁", "床", "屋根面", "基礎", "階段", "カーテンウォール", "手すり", "天井", "家具・設備", "外構・人"]
+        ["柱", "大梁・桁", "小梁", "土台", "間柱", "筋かい・ブレース", "母屋・棟木", "垂木", "壁", "床", "屋根面", "基礎", "階段", "カーテンウォール", "手すり", "天井", "家具・設備", "外構・人", "造作", "配管・ダクト"]
             [self as usize]
     }
     /// 線を描いて置く部材での、基準線と断面の位置関係
     pub fn align(self) -> Align {
         match self {
-            Role::Girder | Role::Beam | Role::Sill | Role::Purlin | Role::Footing => Align::Top,
+            Role::Girder | Role::Beam | Role::Sill | Role::Purlin | Role::Footing | Role::Trim => Align::Top,
             Role::Rafter => Align::Bottom,
             _ => Align::Center,
         }
@@ -96,6 +100,16 @@ pub enum Section {
     Plate { t: f64 },
     /// 部品の幅・奥行き・高さ
     Block { w: f64, d: f64, h: f64 },
+    /// 山形鋼：縦の辺 × 横の辺 × 厚さ。角は左下。
+    Angle { h: f64, b: f64, t: f64 },
+    /// 溝形鋼：せい × 幅 × ウェブ厚 × フランジ厚。ウェブは左。
+    Channel { h: f64, b: f64, tw: f64, tf: f64 },
+    /// リップ溝形鋼：せい × 幅 × リップ × 厚さ
+    Lip { h: f64, b: f64, c: f64, t: f64 },
+    /// T形鋼：せい × 幅 × ウェブ厚 × フランジ厚。フランジは上。
+    Tee { h: f64, b: f64, tw: f64, tf: f64 },
+    /// 上が開いた半円の樋：直径 × 厚さ
+    Gutter { d: f64, t: f64 },
 }
 
 impl Section {
@@ -103,6 +117,8 @@ impl Section {
     pub fn size(&self) -> (f64, f64) {
         match *self {
             Section::Rect { b, h } | Section::H { h, b, .. } | Section::Tube { b, h, .. } => (b, h),
+            Section::Angle { h, b, .. } | Section::Channel { h, b, .. } | Section::Lip { h, b, .. } | Section::Tee { h, b, .. } => (b, h),
+            Section::Gutter { d, .. } => (d, d / 2.0),
             Section::Round { d, .. } => (d, d),
             Section::Plate { t } => (t, t),
             Section::Block { w, d, .. } => (w, d),
@@ -119,6 +135,11 @@ impl Section {
                 std::f64::consts::FRAC_PI_4 * (d * d - inner * inner)
             }
             Section::Plate { t } => t * t,
+            Section::Angle { h, b, t } => t * (h + b - t),
+            Section::Channel { h, b, tw, tf } => 2.0 * b * tf + (h - 2.0 * tf) * tw,
+            Section::Lip { h, b, c, t } => t * (h + 2.0 * (b - t) + 2.0 * (c - t)),
+            Section::Tee { h, b, tw, tf } => b * tf + (h - tf) * tw,
+            Section::Gutter { d, t } => std::f64::consts::FRAC_PI_8 * (d * d - (d - 2.0 * t).powi(2)),
             Section::Block { w, d, .. } => w * d,
         }
     }
@@ -130,6 +151,11 @@ impl Section {
             Section::Round { d, t: 0.0 } => format!("φ{d}"),
             Section::Round { d, t } => format!("φ{d}×{t}"),
             Section::Plate { t } => format!("厚{t}"),
+            Section::Angle { h, b, t } => format!("L-{h}×{b}×{t}"),
+            Section::Channel { h, b, tw, tf } => format!("[-{h}×{b}×{tw}×{tf}"),
+            Section::Lip { h, b, c, t } => format!("C-{h}×{b}×{c}×{t}"),
+            Section::Tee { h, b, tw, tf } => format!("T-{h}×{b}×{tw}×{tf}"),
+            Section::Gutter { d, t } => format!("半円 {d}×{t}"),
             Section::Block { w, d, h } => format!("{w}×{d}×{h}"),
         }
     }
@@ -141,6 +167,11 @@ impl Section {
             Section::Tube { b, h, t } => t > 0.0 && b > 2.0 * t && h > 2.0 * t,
             Section::Round { d, t } => d > 0.0 && t >= 0.0 && d > 2.0 * t,
             Section::Plate { t } => t > 0.0,
+            Section::Angle { h, b, t } => t > 0.0 && h > t && b > t,
+            Section::Channel { h, b, tw, tf } => tw > 0.0 && tf > 0.0 && b > tw && h > 2.0 * tf,
+            Section::Lip { h, b, c, t } => t > 0.0 && b > 2.0 * t && c > t && h > 2.0 * c,
+            Section::Tee { h, b, tw, tf } => tw > 0.0 && tf > 0.0 && b > tw && h > tf,
+            Section::Gutter { d, t } => t > 0.0 && d > 2.0 * t,
             Section::Block { w, d, h } => w >= 10.0 && d >= 10.0 && h >= 10.0,
         }
     }
@@ -161,11 +192,49 @@ pub struct Type {
     /// 壁・床・屋根の層。空なら1つの材料でできている。断面の厚さは、いつも層の合計に合わせる。
     #[serde(default)]
     pub layers: Vec<Layer>,
+    /// 壁の内側、床や屋根の下面の仕上げ。0 なら、層があれば最後の層、なければ外側と同じ。
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub inner: u8,
+    /// 仕上げの色を変えるときの色
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub tint: Option<[u8; 3]>,
+    /// 目地の間隔（mm）：横、縦。0 なら仕上げごとの標準。
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub joint: [f64; 2],
+    /// 材種。コンクリートの設計基準強度、鋼材や木材の種類など
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub grade: String,
+    /// 配筋の書き込み
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub rebar: String,
+    /// RCの中に入れる鉄骨（SRC）
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub core: Option<Section>,
+    /// 鋼管の中にコンクリートを詰める（CFT）
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub filled: bool,
 }
 
-/// 仕上げの色の名前。shader.wgsl の COLORS（24番以降）と同じ順にする。
-pub const FINISHES: [&str; 12] = [
+/// 初めの値のままなら保存しない。以前の版と同じ大きさ、同じ内容のファイルになる。
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+impl Default for Type {
+    fn default() -> Self {
+        Type {
+            name: String::new(), role: Role::Object, material: Material::Panel, section: Section::Plate { t: 100.0 }, finish: 0, part: None, layers: vec![],
+            inner: 0, tint: None, joint: [0.0; 2], grade: String::new(), rebar: String::new(), core: None, filled: false,
+        }
+    }
+}
+
+/// 仕上げの名前。palette.rs の表と同じ順にする。途中に加えると保存した建物の仕上げが変わるので、最後に加える。
+pub const FINISHES: [&str; 40] = [
     "白塗装", "打放し", "れんが", "木板", "黒塗装", "アルミ", "石灰岩", "濃灰タイル", "コルテン鋼", "緑青", "緑化", "紺塗装",
+    "しっくい", "吹付け塗装", "壁紙 白", "壁紙 灰", "畳", "カーペット", "板張り 明", "焼杉", "サイディング", "金属サイディング",
+    "立平葺き 濃灰", "立平葺き 銀", "折板", "和瓦", "洋瓦", "スレート屋根", "石積み", "大理石", "御影石", "砂利", "アスファルト", "ブロック舗装",
+    "水面", "石こうボード", "合板", "断熱材", "ステンレス", "亜鉛めっき",
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -226,9 +295,24 @@ pub struct Opening {
     pub h: f64,
     #[serde(default)]
     pub fill: Fill,
-    /// 開き方。1の位のビットは吊元が終点側、2の位のビットは壁の右側へ開く。
+    /// 開き方と、枠・ガラスの種類。下から順に、吊元が終点側（1ビット）、壁の右側へ開く（1ビット）、
+    /// 枠の色（3ビット、FRAMES の番号）、ガラスの種類（2ビット、GLASSES の番号）。
     #[serde(default)]
     pub flip: u8,
+}
+
+/// 建具の枠の色とガラスの種類。並びは geometry.rs と合わせる。
+pub const FRAMES: [&str; 5] = ["黒", "白", "シルバー", "ブロンズ", "木"];
+pub const GLASSES: [&str; 3] = ["透明", "型板・すり", "熱線反射"];
+
+/// flip から、枠の色とガラスの種類を読む
+pub fn fitting_look(flip: u8) -> (usize, usize) {
+    ((flip as usize >> 2 & 7).min(FRAMES.len() - 1), (flip as usize >> 5 & 3).min(GLASSES.len() - 1))
+}
+
+/// 枠の色とガラスの種類を flip に書き込む
+pub fn set_fitting_look(flip: u8, frame: usize, glass: usize) -> u8 {
+    flip & 3 | (frame as u8) << 2 | (glass as u8) << 5
 }
 
 /// 開口に入れる建具
@@ -244,19 +328,24 @@ pub enum Fill {
     SlideDoor,
     GlassDoor,
     Shutter,
+    Awning,
+    Hung,
+    Folding,
+    Louver,
 }
 
 impl Fill {
-    pub const ALL: [(Fill, &str); 9] = [
+    pub const ALL: [(Fill, &str); 13] = [
         (Fill::Open, "なし"), (Fill::Window, "FIX窓"), (Fill::Sliding, "引違い窓"), (Fill::Casement, "開き窓"),
         (Fill::Door, "片開きドア"), (Fill::DoubleDoor, "両開きドア"), (Fill::SlideDoor, "引き戸"),
         (Fill::GlassDoor, "ガラスドア"), (Fill::Shutter, "シャッター"),
+        (Fill::Awning, "すべり出し窓"), (Fill::Hung, "上げ下げ窓"), (Fill::Folding, "折れ戸"), (Fill::Louver, "ガラリ"),
     ];
     pub fn label(self) -> &'static str {
         Self::ALL.iter().find(|f| f.0 == self).map_or("", |f| f.1)
     }
     pub fn is_window(self) -> bool {
-        matches!(self, Fill::Window | Fill::Sliding | Fill::Casement)
+        matches!(self, Fill::Window | Fill::Sliding | Fill::Casement | Fill::Awning | Fill::Hung | Fill::Louver)
     }
 }
 

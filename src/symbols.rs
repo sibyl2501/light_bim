@@ -71,6 +71,16 @@ fn symbol(o: &Opening, a: DVec2, b: DVec2, out: &mut Vec<Vec<DVec2>>) {
             leaf(a, m);
             leaf(b, m);
         }
+        Fill::Folding => {
+            // 折れ戸：たたみかけた戸のジグザグ
+            let n = ((width / 1500.0).round().max(1.0) * 2.0) as i32;
+            let pitch = width / n as f64;
+            let zig = (0..=n).map(|i| {
+                // 折れ目ごとに、開く側へ出る
+                a + along * (pitch * i as f64 * 0.8) + if i % 2 == 1 { side * pitch * 0.6 } else { DVec2::ZERO }
+            });
+            out.push(zig.collect());
+        }
         Fill::SlideDoor => {
             // 引き込む側へ伸びる戸の位置と矢印
             let (h, d) = if hinge_end { (b, along) } else { (a, -along) };

@@ -447,6 +447,17 @@ impl<'a> Reader<'a> {
             }
             "IFCCIRCLEPROFILEDEF" => (Some(Section::Round { d: n(3) * 2.0, t: 0.0 }), vec![circle(n(3))], place()),
             "IFCCIRCLEHOLLOWPROFILEDEF" => (Some(Section::Round { d: n(3) * 2.0, t: n(4) }), vec![circle(n(3)), circle(n(3) - n(4))], place()),
+            "IFCLSHAPEPROFILEDEF" | "IFCUSHAPEPROFILEDEF" | "IFCCSHAPEPROFILEDEF" | "IFCTSHAPEPROFILEDEF" => {
+                let (h, b) = (n(3), if r.num(4).is_some() { n(4) } else { n(3) });
+                let s = match r.name.as_str() {
+                    "IFCLSHAPEPROFILEDEF" => Section::Angle { h, b, t: n(5) },
+                    "IFCUSHAPEPROFILEDEF" => Section::Channel { h, b, tw: n(5), tf: n(6) },
+                    "IFCCSHAPEPROFILEDEF" => Section::Lip { h, b, t: n(5), c: n(6) },
+                    _ => Section::Tee { h, b, tw: n(5), tf: n(6) },
+                };
+                let rings = crate::derive::section_rings(&s, b, h).iter().map(|r| poly(&r.iter().map(|p| [p[0] as f64 * 1000.0, p[1] as f64 * 1000.0]).collect::<Vec<_>>())).collect();
+                (Some(s), rings, place())
+            }
             "IFCISHAPEPROFILEDEF" => {
                 let (b, h, tw, tf) = (n(3), n(4), n(5), n(6));
                 let (w, k, t, f) = (b / 2.0, h / 2.0, tw / 2.0, h / 2.0 - tf);
@@ -458,23 +469,6 @@ impl<'a> Reader<'a> {
                 let tf2 = r.num(9).map_or(tf, |v| v * self.unit);
                 let ring = poly(&[[-b1, -h], [b1, -h], [b1, tf - h], [tw, tf - h], [tw, h - tf2], [b2, h - tf2], [b2, h], [-b2, h], [-b2, h - tf2], [-tw, h - tf2], [-tw, tf - h], [-b1, tf - h]]);
                 (None, vec![ring], place())
-            }
-            "IFCLSHAPEPROFILEDEF" => {
-                let h = n(3) / 2.0;
-                let (b, t) = (if r.num(4).is_some() { n(4) / 2.0 } else { h }, n(5));
-                (None, vec![poly(&[[-b, -h], [b, -h], [b, t - h], [t - b, t - h], [t - b, h], [-b, h]])], place())
-            }
-            "IFCUSHAPEPROFILEDEF" => {
-                let (h, b, tw, tf) = (n(3) / 2.0, n(4) / 2.0, n(5), n(6));
-                (None, vec![poly(&[[-b, -h], [b, -h], [b, tf - h], [tw - b, tf - h], [tw - b, h - tf], [b, h - tf], [b, h], [-b, h]])], place())
-            }
-            "IFCCSHAPEPROFILEDEF" => {
-                let (h, b, t, g) = (n(3) / 2.0, n(4) / 2.0, n(5), n(6));
-                (None, vec![poly(&[[-b, -h], [b, -h], [b, g - h], [b - t, g - h], [b - t, t - h], [t - b, t - h], [t - b, h - t], [b - t, h - t], [b - t, h - g], [b, h - g], [b, h], [-b, h]])], place())
-            }
-            "IFCTSHAPEPROFILEDEF" => {
-                let (h, b, tw, tf) = (n(3) / 2.0, n(4) / 2.0, n(5) / 2.0, n(6));
-                (None, vec![poly(&[[-tw, -h], [tw, -h], [tw, h - tf], [b, h - tf], [b, h], [-b, h], [-b, h - tf], [-tw, h - tf]])], place())
             }
             "IFCZSHAPEPROFILEDEF" => {
                 let (h, b, tw, tf) = (n(3) / 2.0, n(4), n(5) / 2.0, n(6));

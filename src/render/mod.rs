@@ -8,7 +8,7 @@ use crate::camera::Camera;
 use crate::derive::Model;
 use crate::engine::Gpu;
 use crate::geometry::{self, Kind, LAMP};
-use crate::palette::{LOOKS, Pattern};
+use crate::palette::{LOOKS, Pattern, Row};
 use crate::parts::Part;
 use crate::scene::Scene;
 use anyhow::{Result, ensure};
@@ -73,6 +73,8 @@ pub struct World {
     items: Vec<Item>,
     triangles: Vec<Triangle>,
     lights: Vec<Light>,
+    /// 素材の表（光の計算に使う色）
+    looks: Vec<Row>,
     ground: f32,
     ground_look: u32,
     pub clip: Vec2,
@@ -108,16 +110,6 @@ struct Light {
     glow: f32,
     rgb: [f32; 3],
     pad: f32,
-}
-
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-#[repr(C)]
-struct LookData {
-    rgb: [f32; 3],
-    rough: f32,
-    metal: f32,
-    pattern: u32,
-    pad: [u32; 2],
 }
 
 /// 計算するときの1つの形状：階層と三角形
@@ -157,8 +149,8 @@ impl World {
             .iter()
             .map(|k| {
                 let i = &list[*k as usize];
-                let look = i.style & 63;
-                if i.is_box() && LOOKS[look as usize].pattern == Pattern::Leaf && i.half[0].min(i.half[1]) > 2.0 {
+                let look = i.style & 255;
+                if i.is_box() && scene.looks[look as usize].pattern == Pattern::Leaf as u32 && i.half[0].min(i.half[1]) > 2.0 {
                     // 芝生の敷地があれば、その外側も同じ高さの芝生として続ける
                     grass = Some(grass.unwrap_or(f32::MIN).max(i.center[2] + i.half[2] - 0.001));
                 }
@@ -170,13 +162,13 @@ impl World {
                         }
                     }
                 }
-                Item { center: i.center, root: if i.is_box() { BOX } else { roots[&i.shape] }, half: i.half, look, rot: i.rot }
+                Item { center: i.center, root: if i.is_box() { BOX } else { roots[&i.shape] }, half: i.half, look: look | side(i.category()) << 8, rot: i.rot }
             })
             .collect();
         if triangles.is_empty() {
             triangles.push(bytemuck::Zeroable::zeroed());
         }
-        Ok(World { nodes, items, triangles, lights, ground: grass.unwrap_or(ground), ground_look: if grass.is_some() { 34 } else { 20 }, clip })
+        Ok(World { nodes, items, triangles, lights, looks: scene.looks.iter().map(|l| l.linear()).collect(), ground: grass.unwrap_or(ground), ground_look: if grass.is_some() { 34 } else { 20 }, clip })
     }
 
     pub fn bytes(&self) -> usize {
@@ -185,6 +177,16 @@ impl World {
 
     pub fn triangles(&self) -> usize {
         self.triangles.len()
+    }
+}
+
+/// 内側の仕上げを使う面：1 は壁の左の面、2 は床や屋根の下の面
+fn side(category: u32) -> u32 {
+    use crate::doc::Role;
+    match category {
+        c if c == Role::Wall as u32 => 1,
+        c if [Role::Floor, Role::Roof, Role::Ceiling].iter().any(|r| *r as u32 == c) => 2,
+        _ => 0,
     }
 }
 
@@ -214,6 +216,9 @@ fn light(p: Part, center: Vec3, half: Vec3) -> Light {
         // 光束 800 / 4000 / 1000 ルーメンの器具に相当
         Part::Downlight => (below, half.x * 0.8, Vec3::NEG_Z, 5.2),
         Part::CeilingLight => (below, half.x * 0.8, Vec3::NEG_Z, 1.2),
+        // 壁付けの灯具と庭園灯：光る部分の中心から、全方向を照らす
+        Part::Bracket => (center - Vec3::Z * 0.0, half.x * 0.9, Vec3::ZERO, 0.7),
+        Part::Bollard => (center + Vec3::Z * half.z * 0.75, half.x * 0.6, Vec3::ZERO, 0.6),
         _ => {
             let shade = (half.x * 1.1).min(half.z);
             (center - Vec3::Z * (half.z - shade * 0.42), half.x * 0.28, Vec3::ZERO, 1.7)
@@ -324,7 +329,6 @@ impl Render {
             gpu.queue.write_buffer(&b, 0, data);
             b
         };
-        let looks: Vec<LookData> = LOOKS.iter().map(|l| LookData { rgb: l.linear(), rough: l.rough, metal: l.metal, pattern: l.pattern as u32, pad: [0; 2] }).collect();
         let lights = if world.lights.is_empty() { vec![bytemuck::Zeroable::zeroed()] } else { world.lights.clone() };
         let pixels = s.width as u64 * s.height as u64;
         let uniform = gpu.buffer("setup", size_of::<Setup>() as u64, U::UNIFORM);
@@ -332,7 +336,7 @@ impl Render {
             filled("nodes", bytemuck::cast_slice(&world.nodes), U::STORAGE),
             filled("items", bytemuck::cast_slice(&world.items), U::STORAGE),
             filled("triangles", bytemuck::cast_slice(&world.triangles), U::STORAGE),
-            filled("looks", bytemuck::cast_slice(&looks), U::STORAGE),
+            filled("looks", bytemuck::cast_slice(&world.looks), U::STORAGE),
             filled("sky", bytemuck::cast_slice(&table), U::STORAGE),
             filled("lights", bytemuck::cast_slice(&lights), U::STORAGE),
         ];

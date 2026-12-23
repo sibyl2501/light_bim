@@ -433,6 +433,7 @@ pub fn run(out: &Path) -> Result<()> {
     ui.save(&out.join("18-render.png"))?;
 
     tabs(&mut ui, &dir, out)?;
+    finishing(&mut ui, &dir, out)?;
     editing(&mut ui, &dir, out)?;
     exchange(&mut ui, &dir, out)?;
     println!("操作の確認はすべて成功  画像: {}", out.display());
@@ -828,6 +829,96 @@ fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 仕上げと納まり：両面の塗り分け、色、天窓、幅木、床の束、杭
+fn finishing(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
+    use crate::app::Tool;
+    use crate::doc::{Item, Type};
+    ui.app().open(&dir.join("finishing.lbim"), Some(Template::Empty))?;
+    ui.app().run(Action::Layout(Layout::Plan));
+    ui.settle()?;
+    let ty = crate::build::type_ids(&ui.app().doc.data);
+    let named = |ui: &mut Headless, name: &str| {
+        let d = &ui.app().doc.data;
+        d.elements.values().filter(|e| d.types[&e.ty].name == name).count()
+    };
+    // 壁で囲んで部屋を作り、床を張る
+    ui.key(Key::K)?;
+    ui.app().set_type(Tool::Wall, ty["外壁 サイディング"]);
+    clicks(ui, &[(0.0, 0.0), (12_000.0, 0.0), (12_000.0, 6000.0), (0.0, 6000.0), (0.0, 0.0)])?;
+    ui.key(Key::Escape)?;
+    ui.app().run(Action::AutoRooms);
+    ui.app().run(Action::RoomTrims);
+    ensure!(named(ui, "幅木") == 4, "幅木: {}", named(ui, "幅木"));
+    ui.key(Key::F)?;
+    ui.app().opt.shape = crate::app::Shape::Rect;
+    ui.app().set_type(Tool::Slab, ty["ウッドデッキ"]);
+    clicks(ui, &[(0.0, -3000.0), (6000.0, -200.0)])?;
+    ui.key(Key::Escape)?;
+    let deck = *ui.app().doc.data.elements.iter().find(|e| e.1.ty == ty["ウッドデッキ"]).unwrap().0;
+    let mut e = ui.app().doc.data.elements[&deck].clone();
+    if let Body::Slab { at, .. } = &mut e.body {
+        at.dz = 500.0;
+    }
+    ui.app().commit("床を上げる", vec![(deck, Some(Item::Element(e)))]);
+    ui.app().selected = [deck].into();
+    ui.app().run(Action::FloorPosts);
+    ensure!(named(ui, "大引") >= 3 && named(ui, "床束") >= 12, "束: {} {}", named(ui, "大引"), named(ui, "床束"));
+    // 右の欄で内側の仕上げを選ぶと、素材の表の内側が変わる
+    let wall = ty["外壁 サイディング"];
+    let inner = |ui: &mut Headless| {
+        let s = &ui.app().model.skins;
+        s.rows[s.of(wall) as usize].inner
+    };
+    let before = inner(ui);
+    let id = *ui.app().doc.data.elements.iter().find(|e| e.1.ty == wall).unwrap().0;
+    ui.key(Key::V)?;
+    ui.app().selected = [id].into();
+    ui.settle()?;
+    let y = ui.find("内側の仕上げ", 0)?.center().y;
+    ui.click(1260.0, y)?;
+    ui.settle()?;
+    let c = ui.find("木板", 0)?.center();
+    ui.click(c.x, c.y)?;
+    ui.settle()?;
+    ensure!(inner(ui) != before && ui.app().doc.data.types[&wall].inner == 4, "内側の仕上げを変えられない: {before} → {}", inner(ui));
+    let t = Type { tint: Some([40, 90, 160]), ..ui.app().doc.data.types[&wall].clone() };
+    ui.app().commit("色", vec![(wall, Some(Item::Type(t)))]);
+    ensure!(ui.app().model.skins.rgb(wall)[2] > 0.6, "色を変えられない");
+    ui.app().run(Action::Undo);
+    // 屋根を架けて、天窓を入れる
+    ui.app().selected.clear();
+    ui.app().run(Action::LevelUp);
+    ui.settle()?;
+    ui.key(Key::Y)?;
+    (ui.app().opt.roof, ui.app().opt.ridge_x, ui.app().opt.edges) = (RoofKind::Gable, true, [true; 3]);
+    clicks(ui, &[(0.0, 0.0), (12_000.0, 6000.0)])?;
+    ensure!(named(ui, "破風板") == 6 && named(ui, "雨樋") == 2 && named(ui, "軒天") == 2, "縁の部材がない");
+    ui.key(Key::U)?;
+    ui.app().opt.skylight = true;
+    clicks(ui, &[(4000.0, 800.0), (5500.0, 2000.0)])?;
+    ensure!(named(ui, "天窓") == 1, "天窓が入らない");
+    ui.app().opt.skylight = false;
+    // 杭を選ぶと、せいが杭の長さになる
+    ui.app().run(Action::LevelDown);
+    ui.settle()?;
+    ui.key(Key::J)?;
+    ui.app().set_type(Tool::Footing, ty["杭 場所打ち φ1200"]);
+    ensure!(ui.app().opt.depth == 15_000.0, "杭の長さ: {}", ui.app().opt.depth);
+    clicks(ui, &[(18_000.0, 0.0)])?;
+    ensure!(named(ui, "杭 場所打ち φ1200") == 1, "杭を打てない");
+    ui.app().run(Action::Undo);
+    ui.app().set_type(Tool::Footing, ty["F1 独立基礎"]);
+    ui.key(Key::Escape)?;
+    ui.key(Key::V)?;
+    ui.app().selected = [id].into();
+    ui.app().run(Action::Layout(Layout::Space));
+    ui.app().run(Action::Fit);
+    ui.save(&out.join("28-finishing.png"))?;
+    ui.app().selected.clear();
+    println!("仕上げと納まりの試験: 成功");
+    Ok(())
+}
+
 /// 裏の読み込みが終わるまで画面を進める
 fn wait(ui: &mut Headless) -> Result<()> {
     let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -926,6 +1017,75 @@ pub fn import(file: &Path, out: &Path) -> Result<()> {
     let items = i.items(&mut doc);
     doc.commit("IFCを読み込み", items);
     println!("{} 部材  読み込み {read:.2}秒  最大メモリ {:.0}MB", doc.data.elements.len(), crate::memory::mb(crate::memory::footprint().1));
+    Ok(())
+}
+
+/// すべての仕上げの壁を並べ、後ろに屋根の仕上げを並べた見本を作る
+pub fn finishes(path: &Path) -> Result<()> {
+    use crate::doc::{Doc, FINISHES, Item, Material, Section, Type};
+    use glam::DVec2;
+    let mut doc = Doc::open(path)?;
+    crate::build::create(&mut doc, Template::Empty);
+    let grids: Vec<_> = doc.data.grids.keys().map(|i| (*i, None)).collect();
+    doc.commit("通り芯を消す", grids);
+    let types: Vec<Id> = FINISHES.iter().enumerate().map(|(i, n)| {
+        let id = doc.new_id();
+        let roof = matches!(i + 1, 23..=28);
+        let t = Type { name: (*n).into(), role: if roof { Role::Roof } else { Role::Wall }, material: Material::Panel, section: Section::Plate { t: 100.0 }, finish: i as u8 + 1, ..Default::default() };
+        doc.commit("符号", vec![(id, Some(Item::Type(t)))]);
+        id
+    }).collect();
+    let mut b = crate::build::Builder::new(&mut doc);
+    for (i, ty) in types.iter().enumerate() {
+        let (x, y) = ((i % 10) as f64 * 1700.0, (i / 10) as f64 * 3200.0);
+        if matches!(i + 1, 23..=28) {
+            b.slab(*ty, DVec3::new(x, y, 300.0), crate::build::corners(DVec2::new(x, y), DVec2::new(x + 1500.0, y + 1700.0)), DVec2::new(0.0, 0.7));
+        } else {
+            b.wall(*ty, DVec3::new(x, y, i as f64 / 10.0 % 1.0), DVec2::new(x + 1500.0, y), 1700.0, vec![]);
+        }
+    }
+    let items = b.items;
+    doc.commit("仕上げの見本", items);
+    Ok(())
+}
+
+/// 追加した部品と断面を並べた見本を作る（見た目の確認用）
+pub fn catalog(path: &Path) -> Result<()> {
+    use crate::doc::{Doc, Section};
+    let mut doc = Doc::open(path)?;
+    crate::build::create(&mut doc, Template::Empty);
+    let grids: Vec<_> = doc.data.grids.keys().map(|i| (*i, None)).collect();
+    doc.commit("通り芯を消す", grids);
+    let ty = crate::build::type_ids(&doc.data);
+    let types = doc.data.types.clone();
+    let mut b = crate::build::Builder::new(&mut doc);
+    let (mut x, mut y, mut deep) = (0.0, 0.0, 0.0f64);
+    for p in &crate::parts::PARTS {
+        let (w, d) = (p.size[0], p.size[1]);
+        if x + w > 26_000.0 {
+            (x, y, deep) = (0.0, y + deep + 1200.0, 0.0);
+        }
+        b.object(ty[p.name], DVec3::new(x + w / 2.0, y + d / 2.0, if p.lift > 0.0 { 300.0 } else { 0.0 }), 0.0);
+        x += w + 500.0;
+        deep = deep.max(d);
+    }
+    // 建具：種類ごとに1つ。枠の色とガラスを順に変える
+    let holes = crate::doc::Fill::ALL.iter().skip(1).enumerate().map(|(n, (fill, _))| {
+        let tall = !fill.is_window();
+        crate::doc::Opening { at: 400.0 + n as f64 * 2100.0, sill: if tall { 0.0 } else { 700.0 }, w: 1700.0, h: if tall { 2100.0 } else { 1300.0 }, fill: *fill, flip: crate::doc::set_fitting_look(0, n % 5, n % 3) }
+    }).collect();
+    b.wall(ty["外壁 サイディング"], DVec3::new(0.0, -9000.0, 0.0), glam::DVec2::new(25_800.0, -9000.0), 2700.0, holes);
+    // 線材の断面
+    (x, y) = (0.0, y + deep + 1500.0);
+    for t in types.values().filter(|t| !matches!(t.section, Section::Plate { .. } | Section::Block { .. })) {
+        b.member(ty[&t.name], DVec3::new(x, y, 900.0), DVec3::new(x, y + 1500.0, 900.0));
+        x += t.section.size().0 + 250.0;
+        if x > 26_000.0 {
+            (x, y) = (0.0, y + 2500.0);
+        }
+    }
+    let items = b.items;
+    doc.commit("部品の見本", items);
     Ok(())
 }
 

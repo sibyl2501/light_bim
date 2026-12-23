@@ -39,6 +39,7 @@ mod store;
 mod symbols;
 mod streamer;
 mod tables;
+mod trim;
 mod underlay;
 
 use anyhow::{Context, Result, bail};
@@ -103,6 +104,8 @@ pub fn main() -> Result<()> {
             let out = args.text("--out").map_or_else(|| file.with_extension("lbim"), PathBuf::from);
             scenario::import(&file, &out)
         }
+        Some("catalog") => scenario::catalog(&PathBuf::from(args.text("--out").unwrap_or("target/catalog.lbim"))),
+        Some("finishes") => scenario::finishes(&PathBuf::from(args.text("--out").unwrap_or("target/finishes.lbim"))),
         Some("shot") => {
             let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
             scenario::shot(&file, &PathBuf::from(args.text("--out").unwrap_or("target/shot.png")), args.text("--press").unwrap_or(""))
