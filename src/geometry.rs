@@ -24,9 +24,13 @@ pub enum Kind {
     Sprinkler = 12,
     /// 断面と押し出しで表す汎用の立体。編集する部材はすべてこれか、単純な直方体になる。
     Solid = 13,
+    /// 断面を曲線に沿って動かした立体
+    Sweep = 14,
+    /// 開口や建具のある壁、カーテンウォール。円弧にもなる。
+    Panel = 15,
 }
 
-pub const KINDS: [(Kind, &str); 14] = [
+pub const KINDS: [(Kind, &str); 16] = [
     (Kind::Column, "柱"),
     (Kind::Light, "照明"),
     (Kind::Wall, "壁"),
@@ -41,6 +45,8 @@ pub const KINDS: [(Kind, &str); 14] = [
     (Kind::Pipe, "配管"),
     (Kind::Sprinkler, "スプリンクラー"),
     (Kind::Solid, "立体"),
+    (Kind::Sweep, "曲線材"),
+    (Kind::Panel, "壁面"),
 ];
 
 impl Kind {
@@ -60,7 +66,15 @@ impl Kind {
 pub struct Mesh {
     pub pos: Vec<[f32; 3]>,
     pub idx: Vec<u32>,
+    /// 頂点ごとの素材。空ならすべて BASE。
+    pub mat: Vec<u8>,
 }
+
+/// 部材そのものの素材。色は部材ごとに決まる。
+pub const BASE: u8 = 0;
+pub const FRAME: u8 = 1;
+pub const GLASS: u8 = 2;
+pub const DOOR: u8 = 3;
 
 pub type P2 = [f32; 2];
 
@@ -75,6 +89,14 @@ pub fn area2(p: &[P2]) -> f32 {
 
 fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<P2> {
     vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+}
+
+/// 並べ替えて、近すぎる値を除く
+fn breaks(v: impl Iterator<Item = f32>) -> Vec<f32> {
+    let mut v: Vec<f32> = v.collect();
+    v.sort_by(f32::total_cmp);
+    v.dedup_by(|a, b| *a - *b < 1e-4);
+    v
 }
 
 impl Mesh {
@@ -169,6 +191,139 @@ impl Mesh {
                 self.idx.extend([a, b, d, a, d, c]);
             }
             self.idx.extend([ring(last - 2, s), ring(last - 2, s + 1), top]);
+        }
+    }
+
+    /// 断面を stations に沿って動かす
+    fn sweep(&mut self, p: &[f32]) {
+        let n = p[3] as usize;
+        let v = |k: usize| Vec3::new(p[k], p[k + 1], p[k + 2]);
+        let rings = read_rings(&p[4 + n * 9..]);
+        // まっすぐな立体を作ってから、断面の列を曲線に合わせて置き直す
+        let mut flat = Mesh::default();
+        flat.extrude(&rings[0], &rings[1..], 0.0, 1.0, |a, b, w| [a, b, w]);
+        let ring = flat.pos.len() / 2;
+        for k in 0..n {
+            let at = 4 + k * 9;
+            let (o, side, up) = (v(at), v(at + 3), v(at + 6));
+            self.pos.extend(flat.pos[..ring].iter().map(|q| <[f32; 3]>::from(o + side * q[0] + up * q[1])));
+        }
+        let ring = ring as u32;
+        let last = (n as u32 - 1) * ring;
+        for t in flat.idx.chunks_exact(3) {
+            let ends = t.iter().filter(|i| **i < ring).count();
+            match ends {
+                3 => self.idx.extend(t),
+                0 => self.idx.extend(t.iter().map(|i| i - ring + last)),
+                // 側面は区間ごとに繰り返す
+                _ => (0..n as u32 - 1).for_each(|k| self.idx.extend(t.iter().map(|i| i + k * ring))),
+            }
+        }
+        // 押し出しの向きは side × up なので、曲線の進む向きと逆なら面を裏返す
+        let forward = v(4 + 9) - v(4);
+        if v(4 + 3).cross(v(4 + 6)).dot(forward) < 0.0 {
+            self.idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+        }
+    }
+
+    /// 開口や建具のある壁、カーテンウォール
+    fn panels(&mut self, p: &[f32]) {
+        let (cz, height, thick, n) = (p[3], p[4], p[5], p[6] as usize);
+        let line: Vec<&[f32]> = p[7..7 + n * 5].chunks_exact(5).collect();
+        let stops: Vec<f32> = line.iter().map(|l| l[4]).collect();
+        let (first, len) = (stops[0], stops[n - 1]);
+        // 長さ s、芯からの左へのずれ y、高さ z の位置
+        let at = |s: f32, y: f32, z: f32| {
+            let k = stops.partition_point(|v| *v <= s).clamp(1, n - 1);
+            let (a, b) = (line[k - 1], line[k]);
+            let t = ((s - a[4]) / (b[4] - a[4])).clamp(0.0, 1.0);
+            let mix = |i: usize| a[i] + (b[i] - a[i]) * t;
+            [mix(0) + mix(2) * y, mix(1) + mix(3) * y, z - cz]
+        };
+        let rest = &p[7 + n * 5..];
+        if rest[0] == 1.0 {
+            let (u, v, face, depth) = (rest[1], rest[2], rest[3], rest[4]);
+            let bars = |length: f32, pitch: f32| {
+                let k = (length / pitch - 0.05).ceil().max(1.0) as usize;
+                (0..=k).map(move |i| (length - face) * i as f32 / k as f32)
+            };
+            self.block(&at, &stops, [first, len], [-0.006, 0.006], [face * 0.5, height - face * 0.5], GLASS);
+            for s in bars(len - first, u) {
+                self.block(&at, &stops, [first + s, first + s + face], [-depth / 2.0, depth / 2.0], [0.0, height], FRAME);
+            }
+            for z in bars(height, v) {
+                self.block(&at, &stops, [first, len], [-depth * 0.4, depth * 0.4], [z, z + face], FRAME);
+            }
+            return;
+        }
+        let holes: Vec<&[f32]> = rest[2..].chunks_exact(5).take(rest[1] as usize).collect();
+        let empty = |s: f32, z: f32| holes.iter().any(|h| s > h[0] && s < h[2] && z > h[1] && z < h[3]);
+        let ss = breaks(stops.iter().copied().chain(holes.iter().flat_map(|h| [h[0], h[2]])));
+        let zs = breaks([0.0, height].into_iter().chain(holes.iter().flat_map(|h| [h[1], h[3]])));
+        self.cells(&at, &ss, &zs, thick / 2.0, |s, z| !empty(s, z));
+        self.mat.resize(self.pos.len(), BASE);
+        for h in holes {
+            let (s0, z0, s1, z1) = (h[0], h[1], h[2], h[3]);
+            let (w, y) = (0.05f32.min((s1 - s0) / 8.0), (thick / 2.0).min(0.06));
+            let glass = if h[4] == 1.0 { true } else if h[4] == 2.0 { false } else { continue };
+            for s in [s0, s1 - w] {
+                self.block(&at, &stops, [s, s + w], [-y, y], [z0, z1], FRAME);
+            }
+            self.block(&at, &stops, [s0 + w, s1 - w], [-y, y], [z1 - w, z1], FRAME);
+            if !glass {
+                self.block(&at, &stops, [s0 + w, s1 - w], [-0.02, 0.02], [z0, z1 - w], DOOR);
+                self.block(&at, &stops, [s1 - w - 0.16, s1 - w - 0.06], [-0.07, 0.07], [z0 + 0.98, z0 + 1.0], FRAME);
+                continue;
+            }
+            self.block(&at, &stops, [s0 + w, s1 - w], [-y, y], [z0, z0 + w], FRAME);
+            let panes = ((s1 - s0) / 1.0).round().max(1.0);
+            for i in 1..panes as i32 {
+                let s = s0 + (s1 - s0) * i as f32 / panes;
+                self.block(&at, &stops, [s - w / 2.0, s + w / 2.0], [-y * 0.7, y * 0.7], [z0 + w, z1 - w], FRAME);
+            }
+            self.block(&at, &stops, [s0 + w, s1 - w], [-0.004, 0.004], [z0 + w, z1 - w], GLASS);
+        }
+    }
+
+    /// 曲線に沿った直方体
+    fn block(&mut self, at: &impl Fn(f32, f32, f32) -> [f32; 3], stops: &[f32], s: [f32; 2], y: [f32; 2], z: [f32; 2], mat: u8) {
+        if s[1] - s[0] < 1e-4 || z[1] - z[0] < 1e-4 {
+            return;
+        }
+        let ss = breaks(stops.iter().copied().filter(|v| *v > s[0] && *v < s[1]).chain(s));
+        let (mid, half) = ((y[0] + y[1]) / 2.0, (y[1] - y[0]) / 2.0);
+        self.cells(&|a, b, c| at(a, b + mid, c), &ss, &z, half, |_, _| true);
+        self.mat.resize(self.pos.len(), mat);
+    }
+
+    /// 長さと高さで区切った升目のうち、filled のものだけを厚さ half×2 の立体にする
+    fn cells(&mut self, at: &impl Fn(f32, f32, f32) -> [f32; 3], ss: &[f32], zs: &[f32], half: f32, filled: impl Fn(f32, f32) -> bool) {
+        let (n, m) = (ss.len() as i32 - 1, zs.len() as i32 - 1);
+        let on = |i: i32, k: i32| {
+            i >= 0 && k >= 0 && i < n && k < m
+                && filled((ss[i as usize] + ss[i as usize + 1]) / 2.0, (zs[k as usize] + zs[k as usize + 1]) / 2.0)
+        };
+        let base = self.pos.len() as u32;
+        for s in ss {
+            for z in zs {
+                self.pos.extend([at(*s, -half, *z), at(*s, half, *z)]);
+            }
+        }
+        let v = |i: i32, k: i32, side: u32| base + (i as u32 * zs.len() as u32 + k as u32) * 2 + side;
+        let mut quad = |q: [u32; 4]| self.idx.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+        for i in 0..n {
+            for k in 0..m {
+                if !on(i, k) {
+                    continue;
+                }
+                let (j, l) = (i + 1, k + 1);
+                quad([v(i, k, 0), v(j, k, 0), v(j, l, 0), v(i, l, 0)]);
+                quad([v(j, k, 1), v(i, k, 1), v(i, l, 1), v(j, l, 1)]);
+                if !on(i - 1, k) { quad([v(i, k, 1), v(i, k, 0), v(i, l, 0), v(i, l, 1)]); }
+                if !on(j, k) { quad([v(j, k, 0), v(j, k, 1), v(j, l, 1), v(j, l, 0)]); }
+                if !on(i, k - 1) { quad([v(i, k, 1), v(j, k, 1), v(j, k, 0), v(i, k, 0)]); }
+                if !on(i, l) { quad([v(i, l, 0), v(j, l, 0), v(j, l, 1), v(i, l, 1)]); }
+            }
         }
     }
 
@@ -328,13 +483,7 @@ pub fn build(kind: Kind, p: &[f32]) -> Mesh {
         }
         Kind::Solid => {
             let (axis, h, s0, s1) = (p[3], p[4], p[5], p[6]);
-            let mut rings: Vec<Vec<P2>> = vec![];
-            let mut at = 8;
-            for _ in 0..p[7] as usize {
-                let n = p[at] as usize;
-                rings.push(p[at + 1..at + 1 + n * 2].chunks_exact(2).map(|c| [c[0], c[1]]).collect());
-                at += 1 + n * 2;
-            }
+            let rings = read_rings(&p[7..]);
             let Some((outer, holes)) = rings.split_first() else { return m };
             match axis as u8 {
                 0 => m.extrude(outer, holes, -h, h, |u, v, w| {
@@ -351,8 +500,95 @@ pub fn build(kind: Kind, p: &[f32]) -> Mesh {
                 _ => m.extrude(outer, holes, -h, h, |u, v, w| [u, v, w + u * s0 + v * s1]),
             }
         }
+        Kind::Sweep => m.sweep(p),
+        Kind::Panel => m.panels(p),
     }
     m
+}
+
+/// 曲線上の1か所での位置と断面の向き
+#[derive(Clone, Copy)]
+pub struct Station {
+    pub at: Vec3,
+    pub side: Vec3,
+    pub up: Vec3,
+}
+
+fn read_rings(p: &[f32]) -> Vec<Vec<P2>> {
+    let (mut rings, mut at) = (vec![], 1);
+    for _ in 0..p[0] as usize {
+        let n = p[at] as usize;
+        rings.push(p[at + 1..at + 1 + n * 2].chunks_exact(2).map(|c| [c[0], c[1]]).collect());
+        at += 1 + n * 2;
+    }
+    rings
+}
+
+/// 外接直方体の中心を原点に移したパラメータを作る。戻り値は (パラメータ, 移した量)。
+fn centred(points: impl Iterator<Item = Vec3>, body: impl FnOnce(Vec3) -> Vec<f32>) -> (Vec<f32>, Vec3) {
+    let (lo, hi) = points.fold((Vec3::MAX, Vec3::MIN), |(l, h), p| (l.min(p), h.max(p)));
+    let mut p = (hi - lo).to_array().to_vec();
+    p.extend(body((lo + hi) / 2.0));
+    (p, (lo + hi) / 2.0)
+}
+
+/// Kind::Sweep のパラメータを作る。rings は断面 (side 方向, up 方向)。
+pub fn sweep(stations: &[Station], rings: &[Vec<P2>]) -> (Vec<f32>, Vec3) {
+    let points = stations.iter().flat_map(|s| rings.iter().flatten().map(|p| s.at + s.side * p[0] + s.up * p[1]));
+    centred(points, |c| {
+        let mut p = vec![stations.len() as f32];
+        for s in stations {
+            p.extend((s.at - c).to_array().into_iter().chain(s.side.to_array()).chain(s.up.to_array()));
+        }
+        p.push(rings.len() as f32);
+        for r in rings {
+            p.push(r.len() as f32);
+            p.extend(r.iter().flatten());
+        }
+        p
+    })
+}
+
+/// 壁の開口。長さは壁の始点から曲線に沿って測る。
+#[derive(Clone, Copy, Debug)]
+pub struct Hole {
+    pub s0: f32,
+    pub z0: f32,
+    pub s1: f32,
+    pub z1: f32,
+    /// 0 は開口だけ、1 は窓、2 はドア
+    pub fill: u8,
+}
+
+pub enum PanelBody {
+    Wall(Vec<Hole>),
+    /// 方立と無目の間隔、見付け、見込み
+    Curtain { u: f32, v: f32, face: f32, depth: f32 },
+}
+
+/// Kind::Panel のパラメータを作る。line は壁の芯の (位置, 左向き, 始点からの長さ)。
+/// 両端の左向きは、留めにするときは長さを変えて斜めにしておく。
+pub fn panel(line: &[([f32; 2], [f32; 2], f32)], height: f32, thick: f32, body: &PanelBody) -> (Vec<f32>, Vec3) {
+    let points = line.iter().flat_map(|(p, n, _)| {
+        [-0.5, 0.5].into_iter().flat_map(move |k| {
+            let q = [p[0] + n[0] * thick * k, p[1] + n[1] * thick * k];
+            [Vec3::new(q[0], q[1], 0.0), Vec3::new(q[0], q[1], height)]
+        })
+    });
+    centred(points, |c| {
+        let mut p = vec![c.z, height, thick, line.len() as f32];
+        for (q, n, s) in line {
+            p.extend([q[0] - c.x, q[1] - c.y, n[0], n[1], *s]);
+        }
+        match body {
+            PanelBody::Wall(holes) => {
+                p.extend([0.0, holes.len() as f32]);
+                p.extend(holes.iter().flat_map(|h| [h.s0, h.z0, h.s1, h.z1, h.fill as f32]));
+            }
+            PanelBody::Curtain { u, v, face, depth } => p.extend([1.0, *u, *v, *face, *depth]),
+        }
+        p
+    })
 }
 
 /// Kind::Solid のパラメータを作る。rings は外周と穴で、外接長方形の中心を原点とする。
@@ -385,7 +621,7 @@ pub fn half_size(params: &[f32]) -> Vec3 {
 pub const CLUSTER_BYTES: usize = 1024;
 pub const CLUSTER_TRIS: usize = 64;
 const INDEX_BYTES: usize = CLUSTER_TRIS * 3;
-/// 1頂点は i16 が4つ（x, y, z, 予備）で8バイト
+/// 1頂点は i16 が4つ（x, y, z, 素材）で8バイト
 const CLUSTER_VERTS: usize = (CLUSTER_BYTES - INDEX_BYTES) / 8;
 
 /// 三角形64個以下のまとまり。大きさが固定なので、GPUメモリの断片化が起きない。
@@ -394,6 +630,12 @@ const CLUSTER_VERTS: usize = (CLUSTER_BYTES - INDEX_BYTES) / 8;
 #[derive(Clone, Copy)]
 #[repr(C, align(4))]
 pub struct Cluster(pub [u8; CLUSTER_BYTES]);
+
+impl Cluster {
+    pub fn is_glass(&self) -> bool {
+        self.0[INDEX_BYTES + 6] == GLASS
+    }
+}
 
 pub fn quantize(p: [f32; 3], half: Vec3) -> [i16; 4] {
     let q = |v: f32, h: f32| (v / h * 32767.0).round().clamp(-32767.0, 32767.0) as i16;
@@ -425,21 +667,27 @@ pub fn sharp_edges(mesh: &Mesh) -> std::collections::HashSet<(u32, u32)> {
 
 pub fn clusters(mesh: &Mesh, half: Vec3) -> Vec<Cluster> {
     let sharp = sharp_edges(mesh);
+    let mat = |v: u32| mesh.mat.get(v as usize).copied().unwrap_or(BASE);
+    let mut glass = false;
     let mut out = vec![];
     let mut cur = Cluster([0; CLUSTER_BYTES]);
     let (mut verts, mut tris) = (Vec::<u32>::new(), 0);
     for t in mesh.idx.chunks_exact(3) {
         let added = t.iter().filter(|v| !verts.contains(v)).count();
-        if tris == CLUSTER_TRIS || verts.len() + added > CLUSTER_VERTS {
+        // ガラスは別に描くので、同じクラスタに混ぜない
+        let clear = mat(t[0]) == GLASS;
+        if tris == CLUSTER_TRIS || verts.len() + added > CLUSTER_VERTS || clear != glass && tris > 0 {
             out.push(cur);
             cur = Cluster([0; CLUSTER_BYTES]);
             verts.clear();
             tris = 0;
         }
+        glass = clear;
         for (k, v) in t.iter().enumerate() {
             let slot = verts.iter().position(|x| x == v).unwrap_or_else(|| {
                 let at = INDEX_BYTES + verts.len() * 8;
-                let q = quantize(mesh.pos[*v as usize], half);
+                let mut q = quantize(mesh.pos[*v as usize], half);
+                q[3] = mat(*v) as i16;
                 cur.0[at..at + 8].copy_from_slice(bytemuck::cast_slice(&q));
                 verts.push(*v);
                 verts.len() - 1
@@ -479,8 +727,64 @@ mod tests {
             // 両端を斜めに切った垂木、留めにした窓付きの壁、勾配のある多角形の板
             (Kind::Solid, solid(0, 2.0, 0.4, 0.4, &[rect(-0.03, -0.05, 0.03, 0.05)])),
             (Kind::Solid, solid(1, 0.09, 1.0, -1.0, &[rect(-3.0, -1.4, 3.0, 1.4), rect(-1.0, -0.5, 1.0, 0.6)])),
+            (Kind::Sweep, arch()),
+            (Kind::Panel, curved(PanelBody::Wall(vec![
+                Hole { s0: 0.5, z0: 0.0, s1: 1.4, z1: 2.1, fill: 2 },
+                Hole { s0: 2.0, z0: 0.9, s1: 4.1, z1: 2.1, fill: 1 },
+            ]))),
+            (Kind::Panel, curved(PanelBody::Curtain { u: 1.5, v: 1.4, face: 0.05, depth: 0.15 })),
             (Kind::Solid, solid(2, 0.1, 0.4, 0.0, &[vec![[-3.0, -2.0], [3.0, -2.0], [3.0, 2.0], [0.0, 2.0], [0.0, 1.0], [-3.0, 1.0]]])),
         ]
+    }
+
+    /// 半径5m、中心角60度の壁面
+    fn curved(body: PanelBody) -> Vec<f32> {
+        let line: Vec<_> = (0..=12)
+            .map(|i| {
+                let a = (i as f32 * 5.0).to_radians();
+                ([5.0 * a.cos(), 5.0 * a.sin()], [-a.cos(), -a.sin()], 5.0 * a)
+            })
+            .collect();
+        panel(&line, 2.8, 0.15, &body).0
+    }
+
+    /// 半円のアーチ。断面は中空の角形。
+    fn arch() -> Vec<f32> {
+        let stations: Vec<_> = (0..=36)
+            .map(|i| {
+                let a = std::f32::consts::PI - (i as f32 * 5.0).to_radians();
+                let up = Vec3::new(a.cos(), 0.0, a.sin());
+                Station { at: up * 4.0, side: Vec3::Y, up }
+            })
+            .collect();
+        sweep(&stations, &[rect(-0.2, -0.2, 0.2, 0.2), rect(-0.18, -0.18, 0.18, 0.18)]).0
+    }
+
+    #[test]
+    fn curved_shapes_have_expected_volume() {
+        // 半円アーチ：断面積 × 図心の軌跡の長さ
+        let expect = (0.16 - 0.1296) * std::f32::consts::PI * 4.0;
+        assert!((build(Kind::Sweep, &arch()).volume() / expect - 1.0).abs() < 0.01);
+        // 円弧の壁：開口を除いた体積。開口だけなら建具の分は入らない。
+        let hole = |fill| Hole { s0: 2.0, z0: 0.9, s1: 4.0, z1: 2.1, fill };
+        let v = |f| build(Kind::Panel, &curved(PanelBody::Wall(vec![hole(f)]))).volume();
+        let expect = (5.0 * 60f32.to_radians() * 2.8 - 2.0 * 1.2) * 0.15;
+        assert!((v(0) / expect - 1.0).abs() < 0.01, "{} {expect}", v(0));
+        assert!(v(1) > v(0) && v(1) < v(0) + 0.1, "窓の枠とガラスが加わる");
+    }
+
+    #[test]
+    fn glass_is_kept_in_separate_clusters() {
+        let p = curved(PanelBody::Curtain { u: 1.5, v: 1.4, face: 0.05, depth: 0.15 });
+        let m = build(Kind::Panel, &p);
+        let c = clusters(&m, half_size(&p));
+        assert!(c.iter().any(Cluster::is_glass) && c.iter().any(|c| !c.is_glass()));
+        for c in &c {
+            for t in c.0[..INDEX_BYTES].chunks_exact(3).filter(|t| t[0] & 127 != t[1] & 127) {
+                let mat = c.0[INDEX_BYTES + (t[0] & 127) as usize * 8 + 6];
+                assert_eq!(mat == GLASS, c.is_glass());
+            }
+        }
     }
 
     #[test]

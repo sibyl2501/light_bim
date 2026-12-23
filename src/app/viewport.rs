@@ -4,7 +4,7 @@ use super::tools::Screen;
 use super::{App, Layout, Range, Tool};
 use crate::derive::Solid;
 use crate::doc::*;
-use crate::geometry::{self, Kind};
+use crate::geometry;
 use crate::pick;
 use egui::{Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use glam::{DVec3, Vec3};
@@ -120,7 +120,9 @@ impl App {
     /// Esc や右クリック：入力中の点 → ツール → 選択 の順に取り消す
     pub fn cancel(&mut self) {
         self.typed.clear();
-        if self.tool == Tool::Slab && !self.opt.rect && !self.points.is_empty() {
+        if self.arc_end.take().is_some() {
+            // 円弧の終点だけを取り消す
+        } else if self.polygon() && !self.points.is_empty() {
             self.points.pop();
         } else if !self.points.is_empty() {
             self.points.clear();
@@ -259,7 +261,7 @@ impl App {
             (v.iter().copied().fold(f64::MAX, f64::min), v.iter().copied().fold(f64::MIN, f64::max))
         };
         let (x, y) = (range(true), range(false));
-        let out = if pane == 0 { (s.cam.ortho as f64 * 140.0).clamp(800.0, 6000.0) } else { 2500.0 };
+        let out = if pane == 0 { (s.cam.ortho as f64 * 140.0).clamp(800.0, 60_000.0) } else { 2500.0 };
         let color = if pane == 0 { Color32::from_rgb(205, 75, 70) } else { Color32::from_rgba_unmultiplied(190, 60, 60, 110) };
         for along in [true, false] {
             let mut list: Vec<_> = data.grids.values().filter(|g| g.along_y == along).collect();
@@ -295,10 +297,10 @@ impl App {
         }
     }
 
-    fn overlay_draft(&mut self, p: &egui::Painter, s: &Screen, pane: usize, cursor: Option<Pos2>) {
+    fn overlay_draft(&mut self, painter: &egui::Painter, s: &Screen, pane: usize, cursor: Option<Pos2>) {
         let dot = |q: DVec3, c: Color32| {
             if let Some((o, _)) = s.at(q) {
-                p.rect(Rect::from_center_size(o, vec2(8.0, 8.0)), 0.0, Color32::WHITE, Stroke::new(1.8, c), StrokeKind::Middle);
+                painter.rect(Rect::from_center_size(o, vec2(8.0, 8.0)), 0.0, Color32::WHITE, Stroke::new(1.8, c), StrokeKind::Middle);
             }
         };
         let typed = self.typed_point();
@@ -314,41 +316,55 @@ impl App {
             let fine = elements.len() <= 60;
             for e in elements.iter().take(400) {
                 if let Some(solid) = self.model.preview(&self.doc.data, e) {
-                    draw_solid(p, s, &solid, fine);
+                    draw_solid(painter, s, &solid, fine);
                 }
             }
             // 入力した点を結ぶ線と長さ
-            let chain: Vec<DVec3> = self.points.iter().copied().chain([q]).collect();
+            // 円弧の通過点を決めている間は、両端を結ぶ弦を示す
+            let arc = self.arc_ends();
+            let chain: Vec<DVec3> = match arc {
+                Some((a, b)) => vec![a, b],
+                None => self.points.iter().copied().chain([q]).collect(),
+            };
             for (i, w) in chain.windows(2).enumerate() {
                 if let Some(l) = s.line(w[0], w[1]) {
-                    p.line_segment(l, Stroke::new(1.4, ACCENT));
+                    painter.line_segment(l, Stroke::new(1.4, ACCENT));
                     if i + 2 == chain.len() {
                         let (len, d) = (w[0].distance(w[1]), w[1] - w[0]);
                         let angle = d.truncate().to_angle().to_degrees().rem_euclid(360.0);
                         let mut text = number(len);
+                        if let Some((a, b)) = arc {
+                            let (a, b, p) = (a.truncate(), b.truncate(), q.truncate());
+                            let bulge = crate::path::bulge_through(a, b, p);
+                            let rise = number(bulge.abs() * len / 2.0);
+                            let r = len / 4.0 * (bulge.abs() + 1.0 / bulge.abs().max(1e-6));
+                            text = format!("弦 {text}  矢高 {rise}  半径 {}", if bulge == 0.0 { "-".into() } else { number(r) });
+                            tag(painter, l[0] + (l[1] - l[0]) / 2.0 + vec2(0.0, -14.0), &text, ACCENT);
+                            continue;
+                        }
                         if d.truncate().length() > 1.0 { text += &format!("  {}°", (angle * 10.0).round() / 10.0); }
                         if d.z.abs() > 1.0 { text += &format!("  高低差 {}", number(d.z)); }
-                        tag(p, l[0] + (l[1] - l[0]) / 2.0 + vec2(0.0, -14.0), &text, ACCENT);
+                        tag(painter, l[0] + (l[1] - l[0]) / 2.0 + vec2(0.0, -14.0), &text, ACCENT);
                     }
                 }
             }
         }
-        for q in &self.points {
+        for q in self.points.iter().chain(&self.arc_end) {
             dot(*q, ACCENT);
         }
         let Some(snap) = &self.snap else { return };
         for (a, b) in &snap.guides {
             if let Some(l) = s.line(*a, *b) {
-                p.extend(egui::Shape::dashed_line(&l, Stroke::new(1.0, GUIDE), 5.0, 4.0));
+                painter.extend(egui::Shape::dashed_line(&l, Stroke::new(1.0, GUIDE), 5.0, 4.0));
             }
         }
         dot(typed.unwrap_or(snap.p), GUIDE);
         if let Some(c) = cursor {
-            tag(p, c + vec2(0.0, 26.0), &snap.label, GUIDE);
+            tag(painter, c + vec2(0.0, 26.0), &snap.label, GUIDE);
             if !self.typed.is_empty() {
                 let ok = typed.is_some();
                 let text = format!("{}▏{}", self.typed, if ok { "  Enter で確定" } else { "" });
-                tag(p, c + vec2(0.0, 48.0), &text, if ok { ACCENT } else { Color32::from_rgb(190, 50, 50) });
+                tag(painter, c + vec2(0.0, 48.0), &text, if ok { ACCENT } else { Color32::from_rgb(190, 50, 50) });
             }
         }
         let _ = pane;
@@ -429,8 +445,8 @@ fn draw_solid(p: &egui::Painter, s: &Screen, solid: &Solid, fine: bool) {
             p.line_segment(l, stroke);
         }
     };
-    if let (Some(params), true) = (&solid.params, fine) {
-        let m = geometry::build(Kind::Solid, params);
+    if let (Some((kind, params)), true) = (&solid.params, fine) {
+        let m = geometry::build(*kind, params);
         for (a, b) in geometry::sharp_edges(&m) {
             line(m.pos[a as usize].into(), m.pos[b as usize].into());
         }

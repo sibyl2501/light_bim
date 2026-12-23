@@ -1,7 +1,7 @@
 //! 画面に出さずに、実際のクリックとキー入力で編集操作を試す。結果の画像も残す。
 
 use crate::app::{Action, Headless, Layout};
-use crate::build::Template;
+use crate::build::{RoofKind, Template, Twist};
 use crate::doc::{Body, Role};
 use anyhow::{Result, ensure};
 use egui::{Key, Modifiers, PointerButton};
@@ -35,6 +35,7 @@ pub fn run(out: &Path) -> Result<()> {
     let dir = out.join("files");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
+    cut_faces(&dir)?;
     let mut ui = Headless::new(&dir.join("edit.lbim"), 1320.0, 820.0, 2.0)?;
     ui.settle()?;
     ui.save(&out.join("01-new.png"))?;
@@ -98,7 +99,7 @@ pub fn run(out: &Path) -> Result<()> {
 
     // 多角形の床。最初の点に戻って閉じる。
     ui.app().run(Action::LevelUp);
-    ui.app().opt.rect = false;
+    ui.app().opt.shape = crate::app::Shape::Polygon;
     for (x, y) in [(0.0, 0.0), (12000.0, 0.0), (18000.0, 6000.0), (0.0, 12000.0), (0.0, 0.0)] {
         let p = plan(&mut ui, x, y);
         click(&mut ui, p)?;
@@ -117,7 +118,10 @@ pub fn run(out: &Path) -> Result<()> {
     ui.app().run(Action::Layout(Layout::Split));
     let n = ui.app().doc.data.elements.len();
     let ids: Vec<_> = ui.app().selected.iter().copied().collect();
-    let items = crate::build::copy_levels(&mut ui.app().doc, &ids, 1, 1);
+    let items = {
+        let level = ui.app().level;
+        crate::build::copy_levels(&mut ui.app().doc, &ids, 1, 1, level, Twist::NONE)
+    };
     ui.app().commit("上の階へ複写", items);
     let m = ui.app().doc.data.elements.len();
     ensure!(m == n + ids.len(), "複写: {n} → {m}");
@@ -156,7 +160,7 @@ pub fn run(out: &Path) -> Result<()> {
     let c1 = *ui.app().selected.iter().next().unwrap();
     let ty = ui.app().doc.data.elements[&c1].ty;
     let height = |ui: &mut Headless| ui.app().doc.data.types[&ty].section.size().1;
-    ui.click(1178.0, 607.0)?;
+    ui.click(1178.0, 637.0)?;
     ui.modifiers = Modifiers::COMMAND;
     ui.key(Key::A)?;
     ui.modifiers = Modifiers::NONE;
@@ -219,7 +223,7 @@ pub fn run(out: &Path) -> Result<()> {
     let xs = ui.app().doc.data.elements.values().map(|e| e.points()[0].x).fold(f64::MAX, f64::min);
     ensure!(xs == 12_000.0, "全角の数字で12m動かせない: {xs}");
     ui.key(Key::Y)?;
-    ui.app().opt.gable = false;
+    ui.app().opt.roof = RoofKind::Shed;
     for (x, y) in [(0.0, 0.0), (6000.0, 6000.0)] {
         let p = plan(&mut ui, x, y);
         click(&mut ui, p)?;
@@ -229,7 +233,94 @@ pub fn run(out: &Path) -> Result<()> {
     ui.app().run(Action::Fit);
     ui.save(&out.join("09-roof.png"))?;
 
-    for (t, name) in [(Template::House, "house"), (Template::Concrete, "concrete"), (Template::Tower, "tower")] {
+    // 曲線：円弧の壁に窓、円弧の梁、円形の床、カーテンウォール
+    ui.app().open(&dir.join("curves.lbim"), Some(Template::Empty))?;
+    ui.app().run(Action::Layout(Layout::Plan));
+    ui.settle()?;
+    ui.app().opt.arc = true;
+    ui.key(Key::K)?;
+    for (x, y) in [(0.0, 0.0), (12000.0, 0.0)] {
+        let p = plan(&mut ui, x, y);
+        click(&mut ui, p)?;
+    }
+    let p = plan(&mut ui, 6000.0, -2500.0);
+    ui.hover(p[0], p[1])?;
+    ui.text("3000")?;
+    ui.save(&out.join("11-arc.png"))?;
+    ui.key(Key::Enter)?;
+    ui.key(Key::Escape)?;
+    let wall = ui.app().doc.data.elements.values().find_map(|e| if let Body::Wall { bulge, .. } = e.body { Some(bulge) } else { None });
+    ensure!(wall.is_some_and(|b| (b - 0.5).abs() < 1e-9), "矢高3mの円弧にならない: {wall:?}");
+    ui.key(Key::O)?;
+    let p = plan(&mut ui, 6000.0, -3000.0);
+    click(&mut ui, p)?;
+    let hole = ui.app().doc.data.elements.values().find_map(|e| if let Body::Wall { openings, .. } = &e.body { openings.first().copied() } else { None });
+    ensure!(hole.is_some_and(|o| o.fill == crate::doc::Fill::Window), "円弧の壁に窓が入らない");
+    ui.key(Key::L)?;
+    for (x, y) in [(0.0, 12000.0), (12000.0, 12000.0), (6000.0, 15000.0)] {
+        let p = plan(&mut ui, x, y);
+        click(&mut ui, p)?;
+    }
+    ui.key(Key::Escape)?;
+    ensure!(count(&mut ui, Role::Curtain) == 1, "カーテンウォールが置けない");
+    ui.app().opt.arc = false;
+    ui.key(Key::F)?;
+    ui.app().opt.shape = crate::app::Shape::Circle;
+    for (x, y) in [(6000.0, 6000.0), (12000.0, 6000.0)] {
+        let p = plan(&mut ui, x, y);
+        click(&mut ui, p)?;
+    }
+    // 多角形の床の1辺を円弧にする
+    ui.app().run(Action::LevelUp);
+    ui.app().opt.shape = crate::app::Shape::Polygon;
+    for (x, y) in [(0.0, 0.0), (0.0, 12000.0)] {
+        let p = plan(&mut ui, x, y);
+        click(&mut ui, p)?;
+    }
+    ui.app().opt.arc = true;
+    for (x, y) in [(12000.0, 12000.0), (6000.0, 15000.0)] {
+        let p = plan(&mut ui, x, y);
+        click(&mut ui, p)?;
+    }
+    ui.app().opt.arc = false;
+    for (x, y) in [(12000.0, 0.0), (0.0, 0.0)] {
+        let p = plan(&mut ui, x, y);
+        click(&mut ui, p)?;
+    }
+    let corners = ui.app().doc.data.elements.values().filter_map(|e| if let Body::Slab { outline, .. } = &e.body { Some(outline.len()) } else { None }).collect::<Vec<_>>();
+    ensure!(corners.len() == 2 && corners.iter().all(|n| *n > 12), "曲線の床: {corners:?}");
+    // L字の寄棟
+    ui.app().run(Action::LevelUp);
+    ui.key(Key::Y)?;
+    (ui.app().opt.roof, ui.app().opt.roof_polygon) = (RoofKind::Hip, true);
+    for (x, y) in [(0.0, 0.0), (12000.0, 0.0), (12000.0, 6000.0), (6000.0, 6000.0), (6000.0, 12000.0), (0.0, 12000.0)] {
+        let p = plan(&mut ui, x, y);
+        click(&mut ui, p)?;
+    }
+    ui.save(&out.join("12-hip-draft.png"))?;
+    ui.key(Key::Enter)?;
+    ensure!(count(&mut ui, Role::Roof) == 6, "L字の寄棟: {}面", count(&mut ui, Role::Roof));
+    ui.app().run(Action::Layout(Layout::Split));
+    ui.settle()?;
+    ui.app().run(Action::Fit);
+    ui.key(Key::Escape)?;
+    ui.key(Key::V)?;
+    ui.save(&out.join("13-curves.png"))?;
+    // ヴォールト
+    ui.app().open(&dir.join("vault.lbim"), Some(Template::Empty))?;
+    ui.settle()?;
+    ui.key(Key::Y)?;
+    ui.app().opt.roof = RoofKind::Vault;
+    ui.app().opt.vault_rise = 3500.0;
+    for (x, y) in [(0.0, 0.0), (18000.0, 12000.0)] {
+        let p = plan(&mut ui, x, y);
+        click(&mut ui, p)?;
+    }
+    ensure!(count(&mut ui, Role::Girder) == 11, "ヴォールトの梁: {}", count(&mut ui, Role::Girder));
+    ui.key(Key::Escape)?;
+    ui.save(&out.join("14-vault.png"))?;
+
+    for (t, name) in [(Template::House, "house"), (Template::Concrete, "concrete"), (Template::Tower, "tower"), (Template::Twisted, "twisted")] {
         ui.app().open(&dir.join(format!("{name}.lbim")), Some(t))?;
         ui.save(&out.join(format!("10-{name}.png")))?;
         let app = ui.app();
@@ -241,7 +332,7 @@ pub fn run(out: &Path) -> Result<()> {
 }
 
 /// 高さ100mの見本と、それを並べて増やしたモデルで、操作ごとの時間を測る
-pub fn bench(out: &Path) -> Result<()> {
+pub fn bench(out: &Path, limit: usize) -> Result<()> {
     use crate::doc::{Item, Level};
     use crate::memory::{footprint, mb};
     use std::time::Instant;
@@ -249,9 +340,9 @@ pub fn bench(out: &Path) -> Result<()> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
     println!("| 部材 | 操作 | 中央値 ms | 95% ms | 最大 ms |\n|---|---|---|---|---|");
-    for copies in [1, 8, 30] {
+    for (template, copies) in [(Template::Twisted, 1), (Template::Tower, 1), (Template::Tower, 30)].into_iter().take(limit) {
         let mut ui = Headless::new(&dir.join("start.lbim"), 1320.0, 820.0, 2.0)?;
-        ui.app().open(&dir.join(format!("tower-{copies}.lbim")), Some(Template::Tower))?;
+        ui.app().open(&dir.join(format!("{template:?}-{copies}.lbim")), Some(template))?;
         // 見本のビルを、敷地に並べて増やす
         let base: Vec<_> = ui.app().doc.data.elements.values().cloned().collect();
         let mut items = vec![];
@@ -265,7 +356,7 @@ pub fn bench(out: &Path) -> Result<()> {
         }
         ui.app().commit("ビルを並べる", items);
         ui.settle()?;
-        let n = ui.app().doc.data.elements.len();
+        let n = format!("{template:?} {}", ui.app().doc.data.elements.len());
         let report = |name: &str, mut v: Vec<f32>| {
             v.sort_by(f32::total_cmp);
             let at = |p: f32| v[((v.len() - 1) as f32 * p) as usize];
@@ -328,7 +419,47 @@ pub fn bench(out: &Path) -> Result<()> {
         }
         report("5階の階高を変える（上の全部材が動く）", v);
         println!("| {n} | メモリ {:.0}MB |", mb(footprint().0));
-        ui.save(&out.join(format!("20-bench-{copies}.png")))?;
+        ui.save(&out.join(format!("20-bench-{template:?}-{copies}.png")))?;
+    }
+    Ok(())
+}
+
+/// ファイルを開いた直後の画面を画像にする
+pub fn shot(file: &Path, out: &Path) -> Result<()> {
+    let mut ui = Headless::new(file, 1320.0, 820.0, 2.0)?;
+    ui.save(out)?;
+    for p in &ui.app().panes {
+        println!("{:?}", p.stats);
+    }
+    Ok(())
+}
+
+/// 壁の底と基礎の上面が同じ高さでも、部材を置いた順番によらず、平面に切り口が塗られること
+fn cut_faces(dir: &Path) -> Result<()> {
+    use crate::build::{Builder, corners, type_ids};
+    use glam::DVec2;
+    for wall_first in [true, false] {
+        let mut ui = Headless::new(&dir.join(format!("cut-{wall_first}.lbim")), 1320.0, 820.0, 1.0)?;
+        ui.key(Key::Escape)?;
+        let doc = &mut ui.app().doc;
+        let ty = type_ids(&doc.data);
+        let mut b = Builder::new(doc);
+        for wall in [wall_first, !wall_first] {
+            if wall {
+                b.wall(ty["W18"], DVec3::new(0.0, 6000.0, 0.0), DVec2::new(18_000.0, 6000.0), 3500.0, vec![]);
+            } else {
+                b.slab(ty["FS べた基礎"], DVec3::ZERO, corners(DVec2::ZERO, DVec2::new(18_000.0, 12_000.0)), DVec2::ZERO);
+            }
+        }
+        let items = b.items;
+        ui.app().commit("壁と基礎", items);
+        ui.app().panes[0].cam.ortho = 4.0;
+        ui.settle()?;
+        let p = plan(&mut ui, 7500.0, 6000.0);
+        let rgb = ui.pixel(p[0] as u32, p[1] as u32)?;
+        let floor = plan(&mut ui, 7500.0, 5000.0);
+        let base = ui.pixel(floor[0] as u32, floor[1] as u32)?;
+        ensure!(rgb[0] < 80 && base[0] > 100, "切り口が塗られない（壁が先: {wall_first}）: 壁 {rgb:?} 基礎 {base:?}");
     }
     Ok(())
 }

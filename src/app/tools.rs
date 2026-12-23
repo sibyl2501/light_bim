@@ -1,8 +1,9 @@
 //! 作図ツール：スナップ、点の入力、部材の配置。
 
-use super::{App, Tool};
-use crate::build::{Builder, Items, Roof, corners, default_roof, type_ids};
+use super::{App, Shape, Tool};
+use crate::build::{Builder, Items, Roof, RoofKind, corners, default_roof, type_ids};
 use crate::doc::*;
+use crate::path::{Path, bulge_through};
 use crate::scene::CATEGORY_SHIFT;
 use egui::{Pos2, Rect};
 use glam::{DVec2, DVec3, Vec2, Vec3};
@@ -169,14 +170,20 @@ impl App {
                             outline.iter().for_each(|p| node(DVec3::new(p[0], p[1], z), "床の角", 1.0));
                         }
                     }
-                    Body::Member { a, b, .. } | Body::Wall { a, b, .. } | Body::Stair { a, b, .. } if look.hidden >> role & 1 == 0 => {
+                    Body::Member { a, b, .. } | Body::Wall { a, b, .. } | Body::Stair { a, b, .. } | Body::Curtain { a, b, .. } | Body::Shell { a, b, .. } if look.hidden >> role & 1 == 0 => {
                         let (a, b) = (data.at(a), data.at(b));
                         for p in [a, b] {
                             if seen(p.z) {
                                 node(p, "端点", 0.5);
                             }
                         }
-                        let m = (a + b) / 2.0;
+                        let mut m = (a + b) / 2.0;
+                        if let Some(p) = e.path().filter(|p| p.theta != 0.0) {
+                            m = p.point(p.len() / 2.0).extend(m.z);
+                            if let Some(c) = p.center().filter(|_| seen(a.z)) {
+                                node(c.extend(a.z), "円弧の中心", 2.0);
+                            }
+                        }
                         if seen(m.z) && a.truncate().distance(b.truncate()) > 1.0 {
                             node(m, "中点", 3.0);
                         }
@@ -227,15 +234,15 @@ impl App {
                 push(&mut lines, p, d, format!("通り芯 {}", g.name), limit);
             }
             for e in data.elements.values() {
-                let (Body::Member { a, b, .. } | Body::Wall { a, b, .. }) = &e.body else { continue };
+                let (Body::Member { a, .. } | Body::Wall { a, .. } | Body::Curtain { a, .. }) = &e.body else { continue };
                 if (data.z(a) - z).abs() > 1.0 || data.elements.len() > 200_000 {
                     continue;
                 }
-                let (a, b) = (a.xy(), b.xy());
-                let d = (b - a).normalize_or_zero();
-                let t = (at - a).dot(d);
-                if d != DVec2::ZERO && t > 0.0 && t < a.distance(b) {
-                    push(&mut lines, a, d, "部材の軸線".into(), limit);
+                let Some(path) = e.path().filter(|p| p.chord() > 1.0) else { continue };
+                let (_, t) = path.nearest(at);
+                if t > 0.0 && t < path.len() {
+                    // 円弧では、最も近い点での接線に合わせる
+                    push(&mut lines, path.point(t), path.tangent(t), "部材の軸線".into(), limit);
                 }
             }
         }
@@ -267,10 +274,33 @@ impl App {
         Some(Snap { p: p.extend(z), label: format!("{step}mm 刻み"), guides: vec![] })
     }
 
+    /// 円弧の通過点を入力する段階なら、円弧の両端
+    pub fn arc_ends(&self) -> Option<(DVec3, DVec3)> {
+        match (self.tool, &self.points[..]) {
+            (Tool::Beam | Tool::Wall | Tool::Curtain, [a, b]) if self.opt.arc => Some((*a, *b)),
+            (Tool::Slab, [.., a]) if self.polygon() => Some((*a, self.arc_end?)),
+            _ => None,
+        }
+    }
+
+    /// 角を順に入力して輪郭を描く状態か
+    pub fn polygon(&self) -> bool {
+        self.tool == Tool::Slab && self.opt.shape == Shape::Polygon
+            || self.tool == Tool::Roof && self.opt.roof == RoofKind::Hip && self.opt.roof_polygon
+    }
+
     /// 打ち込んだ数値から、次の点を決める
     pub fn typed_point(&self) -> Option<DVec3> {
+        let values = parse_input(&self.typed)?;
+        if let (Some((a, b)), [rise]) = (self.arc_ends(), &values[..]) {
+            // 円弧の通過点では、数値を矢高（弦からの膨らみ）として、カーソルのある側に膨らませる
+            let (p, q) = (a.truncate(), b.truncate());
+            let left = (q - p).normalize_or_zero().perp();
+            let side = (self.snap.as_ref()?.p.truncate() - p).dot(left).signum();
+            return Some(((p + q) / 2.0 + left * side * *rise).extend(b.z));
+        }
         let last = *self.points.last()?;
-        match parse_input(&self.typed)?[..] {
+        match values[..] {
             [len] => {
                 let to = self.snap.as_ref()?.p;
                 let d = (to - last).normalize_or_zero();
@@ -301,7 +331,9 @@ impl App {
                 "独立基礎を配置"
             }
             Tool::Beam => {
-                b.member(ty, last?, p);
+                let (from, to, bulge) = arc(&self.points, p)?;
+                let id = b.member(ty, from, to);
+                set_curve(&mut b.items, id, bulge, opt.rise / (from.distance(to) / 2.0).max(1.0), 0.0);
                 "梁を配置"
             }
             Tool::Slant => {
@@ -309,25 +341,42 @@ impl App {
                 if plan {
                     p.z = above;
                 }
-                b.member(ty, last?, p);
+                let from = last?;
+                let id = b.member(ty, from, p);
+                set_curve(&mut b.items, id, 0.0, opt.rise / (from.distance(p) / 2.0).max(1.0), 0.0);
                 "斜材を配置"
             }
-            Tool::Wall => {
-                let a = last?;
+            Tool::Wall | Tool::Curtain => {
+                let (a, p, bulge) = arc(&self.points, p)?;
                 let top = self.doc.data.sorted_levels().iter().map(|l| l.1.z).find(|l| *l > a.z + 500.0).unwrap_or(a.z + 3000.0);
                 let mut b2 = Builder::new(&mut self.doc);
-                let id = b2.wall(ty, a, p.truncate(), top, vec![]);
-                if let Some((_, Some(Item::Element(Element { body: Body::Wall { offset, .. }, .. })))) = b2.items.iter_mut().find(|i| i.0 == id) {
-                    *offset = opt.offset;
+                if self.tool == Tool::Curtain {
+                    let (a, b, top) = (b2.point(a), b2.point(p.truncate().extend(a.z)), b2.point(a.truncate().extend(top)));
+                    let (u, v) = opt.curtain;
+                    b2.add(ty, Body::Curtain { a, b, top, offset: opt.offset, bulge, u, v });
+                    return Some(("カーテンウォールを配置", b2.items));
                 }
+                let id = b2.wall(ty, a, p.truncate(), top, vec![]);
+                set_curve(&mut b2.items, id, bulge, 0.0, opt.offset);
                 return Some(("壁を配置", b2.items));
             }
             Tool::Slab => {
                 let mut ring = self.points.iter().map(|p| p.truncate()).collect::<Vec<_>>();
-                if opt.rect {
-                    ring = corners(first?.truncate(), p.truncate());
+                let (from, to) = (first?.truncate(), p.truncate());
+                if opt.shape == Shape::Rect {
+                    ring = corners(from, to);
+                } else if opt.shape == Shape::Circle {
+                    let r = from.distance(to);
+                    let n = ((r / 60.0).sqrt() * 8.0).clamp(24.0, 128.0) as usize / 4 * 4;
+                    let round = |v: DVec2| (v * 100.0).round() / 100.0;
+                    ring = (0..n).map(|i| round(from + DVec2::from_angle(i as f64 / n as f64 * std::f64::consts::TAU) * r)).collect();
+                } else if let Some(end) = self.arc_end {
+                    ring.extend(arc_points(*ring.last()?, end.truncate(), to));
                 } else if ring.last().is_none_or(|l| l.distance(p.truncate()) > 1.0) {
                     ring.push(p.truncate());
+                }
+                if ring.len() > 3 && ring[0].distance(ring[ring.len() - 1]) < 1.0 {
+                    ring.pop();
                 }
                 if ring.len() < 3 {
                     return None;
@@ -349,11 +398,25 @@ impl App {
             }
             Tool::Roof => {
                 let (lo, hi) = (first?.truncate().min(p.truncate()), first?.truncate().max(p.truncate()));
-                if (hi - lo).min_element() < 900.0 {
+                if (hi - lo).min_element() < 900.0 && !(opt.roof == RoofKind::Hip && opt.roof_polygon) {
                     return None;
                 }
-                let roof = Roof { gable: opt.gable, ridge_x: opt.ridge_x, pitch: opt.slope, eaves: opt.eaves, verge: opt.verge, ..default_roof(&names) };
-                b.roof(&roof, lo, hi, first?.z);
+                let roof = Roof {
+                    kind: opt.roof, ridge_x: opt.ridge_x, pitch: opt.slope, eaves: opt.eaves, verge: opt.verge,
+                    rise: opt.vault_rise, rib_pitch: opt.rib_pitch.max(100.0), ..default_roof(&names)
+                };
+                let z = first?.z;
+                match opt.roof {
+                    RoofKind::Vault => b.vault(&roof, lo, hi, z),
+                    RoofKind::Hip => {
+                        let mut ring = corners(lo, hi);
+                        if opt.roof_polygon {
+                            ring = self.points.iter().map(|p| p.truncate()).chain([p.truncate()]).collect();
+                        }
+                        b.hip_roof(&roof, &ring, z).ok()?;
+                    }
+                    _ => b.roof(&roof, lo, hi, z),
+                }
                 "小屋組を作成"
             }
             Tool::Move | Tool::Copy => {
@@ -383,7 +446,23 @@ impl App {
         let need = match self.tool {
             Tool::Column | Tool::Footing => 1,
             Tool::Spread => 4,
-            Tool::Slab if !self.opt.rect => {
+            Tool::Beam | Tool::Wall | Tool::Curtain if self.opt.arc => 3,
+            _ if self.polygon() => {
+                if self.opt.arc && self.tool == Tool::Slab && !self.points.is_empty() {
+                    let Some(end) = self.arc_end else {
+                        self.arc_end = Some(p);
+                        return;
+                    };
+                    let from = self.points[self.points.len() - 1];
+                    self.arc_end = None;
+                    let z = self.points[0].z;
+                    self.points.extend(arc_points(from.truncate(), end.truncate(), p.truncate()).into_iter().map(|q| q.extend(z)));
+                    if self.points.len() > 3 && self.points[0].distance(end) < 1.0 {
+                        self.points.pop();
+                        return self.finish();
+                    }
+                    return;
+                }
                 let close = self.points.len() >= 3 && self.points[0].distance(p) < 1.0;
                 if !close {
                     if self.points.last().is_none_or(|l| l.distance(p) > 1.0) {
@@ -402,11 +481,14 @@ impl App {
         if self.points.last().is_some_and(|l| l.distance(p) < 1.0) {
             return;
         }
-        let Some((label, items)) = self.draft(p, plan) else { return };
+        let Some((label, items)) = self.draft(p, plan) else {
+            return self.say("この位置には作れません。大きさや軒の出を確かめてください");
+        };
         self.commit(label, items);
+        let end = if need == 3 { self.points[1] } else { p };
         // 梁と壁は、続けて描けるよう終点を次の始点にする
         self.points = match self.tool {
-            Tool::Beam | Tool::Wall => vec![p],
+            Tool::Beam | Tool::Wall | Tool::Curtain => vec![end],
             _ => vec![],
         };
         if matches!(self.tool, Tool::Move) {
@@ -416,10 +498,12 @@ impl App {
 
     /// 多角形の入力を閉じる
     pub fn finish(&mut self) {
-        if self.tool == Tool::Slab && !self.opt.rect && self.points.len() >= 3 {
+        self.arc_end = None;
+        if self.polygon() && self.points.len() >= 3 {
             let last = self.points[self.points.len() - 1];
-            if let Some((label, items)) = self.draft(last, true) {
-                self.commit(label, items);
+            match self.draft(last, true) {
+                Some((label, items)) => self.commit(label, items),
+                None => self.say("輪郭が交差しているか、軒の出が大きすぎます"),
             }
         }
         self.points.clear();
@@ -429,24 +513,25 @@ impl App {
     /// 指した壁に開口をあける
     pub fn open_wall(&mut self, id: Id, hit: DVec3) {
         let Some(mut e) = self.doc.data.elements.get(&id).cloned() else { return };
-        let Body::Wall { a, b, openings, .. } = &mut e.body else {
+        let path = e.path();
+        let (Body::Wall { openings, .. }, Some(path)) = (&mut e.body, path) else {
             self.say("開口は壁の上でクリックしてください");
             return;
         };
-        let len = a.xy().distance(b.xy());
+        let len = path.len();
         let (w, h, sill) = self.opt.opening;
         if w >= len {
             self.say("開口の幅が壁より広くなっています");
             return;
         }
-        let t = (hit.truncate() - a.xy()).dot((b.xy() - a.xy()) / len);
+        let t = path.nearest(hit.truncate()).1;
         let step = self.opt.step.max(1.0);
         let at = (((t - w / 2.0) / step).round() * step).clamp(0.0, len - w);
         if openings.iter().any(|o| at < o.at + o.w && o.at < at + w && sill < o.sill + o.h && o.sill < sill + h) {
             self.say("ほかの開口と重なっています");
             return;
         }
-        openings.push(Opening { at, sill, w, h });
+        openings.push(Opening { at, sill, w, h, fill: self.opt.fill });
         self.commit("開口を追加", vec![(id, Some(Item::Element(e)))]);
     }
 
@@ -466,6 +551,30 @@ impl App {
             }
         }
         out
+    }
+}
+
+/// 入力した点から、始点・終点・bulge を決める。2点だけなら直線。
+fn arc(points: &[DVec3], p: DVec3) -> Option<(DVec3, DVec3, f64)> {
+    match points {
+        [a] => Some((*a, p, 0.0)),
+        [a, b] => Some((*a, *b, bulge_through(a.truncate(), b.truncate(), p.truncate()))),
+        _ => None,
+    }
+}
+
+/// a の次の点から b までを、p を通る円弧で結ぶ
+fn arc_points(a: DVec2, b: DVec2, p: DVec2) -> Vec<DVec2> {
+    let path = Path::new(a, b, bulge_through(a, b, p));
+    path.points().into_iter().skip(1).map(|p| (p * 100.0).round() / 100.0).collect()
+}
+
+fn set_curve(items: &mut Items, id: Id, curve: f64, rise: f64, shift: f64) {
+    let Some((_, Some(Item::Element(e)))) = items.iter_mut().find(|i| i.0 == id) else { return };
+    match &mut e.body {
+        Body::Member { bulge, arch, .. } => (*bulge, *arch) = (curve, rise.clamp(-1.0, 1.0)),
+        Body::Wall { bulge, offset, .. } => (*bulge, *offset) = (curve, shift),
+        _ => {}
     }
 }
 

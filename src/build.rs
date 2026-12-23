@@ -3,6 +3,8 @@
 
 use crate::derive::shift_level;
 use crate::doc::*;
+use crate::path::Path;
+use crate::roof;
 use glam::{DVec2, DVec3};
 use std::collections::HashMap;
 
@@ -12,6 +14,7 @@ const RC: Material = Material::Concrete;
 const WOOD: Material = Material::Timber;
 const STEEL: Material = Material::Steel;
 const PANEL: Material = Material::Panel;
+const GLASS: Material = Material::Glass;
 
 fn rect(b: f64, h: f64) -> Section {
     Section::Rect { b, h }
@@ -20,9 +23,30 @@ fn plate(t: f64) -> Section {
     Section::Plate { t }
 }
 
+/// 曲線や仕上げに使う符号
+fn design_presets() -> Vec<Type> {
+    let t = |name: &str, role, material, section, finish| Type { name: name.into(), role, material, section, finish };
+    use Role::*;
+    vec![
+        t("CW1 アルミ", Curtain, GLASS, rect(50.0, 150.0), 0),
+        t("CW2 太枠", Curtain, GLASS, rect(100.0, 250.0), 0),
+        t("隅木・谷木", Rafter, WOOD, rect(105.0, 150.0), 0),
+        t("アーチ梁", Girder, WOOD, rect(150.0, 360.0), 0),
+        t("屋根シェル", Roof, RC, plate(120.0), 6),
+        t("白い外壁", Wall, RC, plate(150.0), 1),
+        t("れんが壁", Wall, RC, plate(210.0), 3),
+        t("間仕切り", Wall, PANEL, plate(100.0), 1),
+    ]
+}
+
+/// 以前の版で作った建物に足りない符号
+pub fn missing_presets(data: &Data) -> Vec<Type> {
+    if data.types.values().any(|t| t.role == Role::Curtain) { vec![] } else { design_presets() }
+}
+
 /// 最初から用意しておく符号
 pub fn presets() -> Vec<Type> {
-    let t = |name: &str, role, material, section| Type { name: name.into(), role, material, section };
+    let t = |name: &str, role, material, section| Type { name: name.into(), role, material, section, finish: 0 };
     use Role::*;
     vec![
         t("通し柱", Column, WOOD, rect(120.0, 120.0)),
@@ -64,6 +88,9 @@ pub fn presets() -> Vec<Type> {
         t("SV2 鋼管", Brace, STEEL, Section::Round { d: 216.3, t: 8.2 }),
         t("DS 合成スラブ", Floor, RC, plate(150.0)),
     ]
+    .into_iter()
+    .chain(design_presets())
+    .collect()
 }
 
 /// "6000*3, 8000" のような書き方の間隔を読む
@@ -171,12 +198,12 @@ impl<'a> Builder<'a> {
     pub fn member(&mut self, ty: Id, a: DVec3, b: DVec3) -> Id {
         let align = self.doc.data.types.get(&ty).map_or(Align::Center, |t| t.role.align());
         let (a, b) = (self.point(a), self.point(b));
-        self.add(ty, Body::Member { a, b, roll: 0.0, align })
+        self.add(ty, Body::Member { a, b, roll: 0.0, align, bulge: 0.0, arch: 0.0 })
     }
 
     pub fn wall(&mut self, ty: Id, a: DVec3, b: DVec2, top: f64, openings: Vec<Opening>) -> Id {
         let (pa, pb, top) = (self.point(a), self.point(b.extend(a.z)), self.point(a.truncate().extend(top)));
-        self.add(ty, Body::Wall { a: pa, b: pb, top, offset: 0.0, openings })
+        self.add(ty, Body::Wall { a: pa, b: pb, top, offset: 0.0, openings, bulge: 0.0 })
     }
 
     pub fn slab(&mut self, ty: Id, at: DVec3, outline: Vec<DVec2>, slope: DVec2) -> Id {
@@ -242,7 +269,8 @@ impl<'a> Builder<'a> {
         let size = |data: &Data, ty: Id| data.types.get(&ty).map_or(0.0, |t| t.section.size().1);
         let rafter_v = size(&self.doc.data, r.rafter) * (1.0 + g * g).sqrt();
         // (軒の位置, 棟の位置)
-        let sides = if r.gable {
+        let gable = r.kind == RoofKind::Gable;
+        let sides = if gable {
             let mid = (lo.y + hi.y) / 2.0;
             vec![(lo.y, mid), (hi.y, mid)]
         } else {
@@ -257,16 +285,16 @@ impl<'a> Builder<'a> {
             while d < run - 100.0 {
                 let v = eave + sign * d;
                 self.member(r.purlin, at(lo.x, v, height(d)), at(hi.x, v, height(d)));
-                self.posts(r, &at, lo.x, hi.x, v, z, height(d));
+                self.posts(r, at(lo.x, v, height(d)), at(hi.x, v, height(d)), z);
                 d += r.purlin_pitch;
             }
             if s == 0 {
                 self.member(r.ridge, at(lo.x, top, height(run)), at(hi.x, top, height(run)));
-                self.posts(r, &at, lo.x, hi.x, top, z, height(run));
+                self.posts(r, at(lo.x, top, height(run)), at(hi.x, top, height(run)), z);
             }
             let (e, k) = (eave - sign * r.eaves, height(-r.eaves));
             // 片流れでは棟側にも軒の出をとる
-            let (t, h) = if r.gable { (top, height(run)) } else { (top + sign * r.eaves, height(run + r.eaves)) };
+            let (t, h) = if gable { (top, height(run)) } else { (top + sign * r.eaves, height(run + r.eaves)) };
             let (u0, u1) = (lo.x - r.verge, hi.x + r.verge);
             self.spread(r.rafter, [at(u0, e, k), at(u1, e, k)], [at(u0, t, h), at(u1, t, h)], r.rafter_pitch, true);
             let board = size(&self.doc.data, r.board) * (1.0 + g * g).sqrt();
@@ -276,36 +304,139 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// 母屋や棟木を支える束を、下で交わる梁の上に立てる。梁がなければ1820mm以下の間隔で立てる。
-    fn posts(&mut self, r: &Roof, at: &impl Fn(f64, f64, f64) -> DVec3, u0: f64, u1: f64, v: f64, z: f64, top: f64) {
+    /// 水平材 a〜b を支える束を、下で交わる梁の上に立てる。梁がなければ1820mm以下の間隔で立てる。
+    fn posts(&mut self, r: &Roof, a: DVec3, b: DVec3, z: f64) {
         let data = &self.doc.data;
         let made = self.items.iter().filter_map(|(_, i)| match i {
             Some(Item::Element(e)) => Some(e),
             _ => None,
         });
-        let mut us: Vec<f64> = data
+        let (p, d) = (a.truncate(), (b - a).truncate());
+        let mut ts: Vec<f64> = data
             .elements
             .values()
             .chain(made)
             .filter(|e| data.types.get(&e.ty).is_some_and(|t| matches!(t.role, Role::Girder | Role::Beam)))
             .filter_map(|e| {
-                let Body::Member { a, b, .. } = &e.body else { return None };
-                let (a, b) = (data.at(a), data.at(b));
-                let ((ua, va), (ub, vb)) = if r.ridge_x { ((a.x, a.y), (b.x, b.y)) } else { ((a.y, a.x), (b.y, b.x)) };
-                let hit = (a.z - z).abs() < 1.0 && (b.z - z).abs() < 1.0 && (ua - ub).abs() < 1.0
-                    && va.min(vb) <= v + 1.0 && va.max(vb) >= v - 1.0 && ua > u0 - 1.0 && ua < u1 + 1.0;
-                hit.then_some(ua)
+                let Body::Member { a: q0, b: q1, .. } = &e.body else { return None };
+                let (q0, q1) = (data.at(q0), data.at(q1));
+                if (q0.z - z).abs() > 1.0 || (q1.z - z).abs() > 1.0 {
+                    return None;
+                }
+                let (q, v) = (q0.truncate(), (q1 - q0).truncate());
+                let det = d.perp_dot(v);
+                if det.abs() < 0.05 * d.length() * v.length() {
+                    return None;
+                }
+                let (t, u) = ((q - p).perp_dot(v) / det, (q - p).perp_dot(d) / det);
+                let (et, eu) = (1.0 / d.length(), 1.0 / v.length());
+                (t > -et && t < 1.0 + et && u > -eu && u < 1.0 + eu).then_some(t.clamp(0.0, 1.0))
             })
             .collect();
-        us.sort_by(f64::total_cmp);
-        us.dedup_by(|a, b| (*a - *b).abs() < 1.0);
-        if us.len() < 2 {
-            let n = ((u1 - u0) / 1820.0 - 1e-6).ceil().max(1.0);
-            us = (0..=n as i32).map(|i| u0 + (u1 - u0) * i as f64 / n).collect();
+        ts.sort_by(f64::total_cmp);
+        ts.dedup_by(|a, b| (*a - *b) * d.length() < 1.0);
+        if ts.is_empty() {
+            let n = (d.length() / 1820.0 - 1e-6).ceil().max(1.0);
+            ts = (0..=n as i32).map(|i| i as f64 / n).collect();
         }
-        for u in us {
-            self.member(r.post, at(u, v, z), at(u, v, top));
+        for t in ts {
+            let c = p + d * t;
+            self.member(r.post, c.extend(z), c.extend(a.z));
         }
+    }
+
+    /// 軒の輪郭が任意の多角形の、寄棟の小屋組。ring は軸組の外周、z は桁の上端。
+    pub fn hip_roof(&mut self, r: &Roof, ring: &[DVec2], z: f64) -> Result<(), String> {
+        let mut ring = roof::simplify(ring);
+        if !roof::is_simple(&ring) {
+            return Err("輪郭が交差しているため、屋根を架けられません".into());
+        }
+        if roof::area(&ring) < 0.0 {
+            ring.reverse();
+        }
+        let out = roof::expand(&ring, r.eaves);
+        if !roof::is_simple(&out) {
+            return Err("軒の出が大きすぎて、屋根の輪郭が重なります".into());
+        }
+        let g = r.pitch / 10.0;
+        let low = z - r.eaves * g;
+        let size = |ty: Id| self.doc.data.types.get(&ty).map_or(0.0, |t| t.section.size().1);
+        let rafter_v = size(r.rafter) * (1.0 + g * g).sqrt();
+        let board = size(r.board) * (1.0 + g * g).sqrt();
+        // 隅木は、上端が垂木の上端とそろう高さまで下げる
+        let drop = rafter_v - size(r.hip) * (1.0 + g * g / 2.0).sqrt();
+        for f in roof::faces(&out) {
+            let (a, b) = (out[f.edge], out[(f.edge + 1) % out.len()]);
+            let d = (b - a).normalize();
+            let n = d.perp();
+            let lift = |p: DVec2| p.extend(low + (p - a).dot(n) * g);
+            self.slab(r.board, a.extend(low + rafter_v + board), f.outline.clone(), n * g);
+            // 垂木：軒に直角
+            let len = a.distance(b);
+            let mut s = len % r.rafter_pitch / 2.0;
+            while s <= len {
+                let p = a + d * s;
+                for (t0, t1) in roof::clip_line(&f.outline, p, n) {
+                    if t1 - t0 > 300.0 {
+                        self.member(r.rafter, lift(p + n * t0), lift(p + n * t1));
+                    }
+                }
+                s += r.rafter_pitch;
+            }
+            // 母屋：軒に平行
+            let depth = f.outline.iter().map(|p| (*p - a).dot(n)).fold(0.0, f64::max);
+            let mut t = r.eaves + r.purlin_pitch;
+            while t < depth - 100.0 {
+                let p = a + n * t;
+                for (s0, s1) in roof::clip_line(&f.outline, p, d) {
+                    if s1 - s0 > 300.0 {
+                        let (p, q) = (lift(p + d * s0), lift(p + d * s1));
+                        self.member(r.purlin, p, q);
+                        self.posts(r, p, q, z);
+                    }
+                }
+                t += r.purlin_pitch;
+            }
+            // 面どうしの境：水平なら棟木、傾いていれば隅木か谷木。隣の面と2回数えないよう、片方の向きだけを使う。
+            for i in 0..f.outline.len() {
+                let (p, q) = (f.outline[i], f.outline[(i + 1) % f.outline.len()]);
+                if (p.x, p.y) > (q.x, q.y) {
+                    continue;
+                }
+                let (p, q) = (lift(p), lift(q));
+                if p.z < low + 1.0 && q.z < low + 1.0 {
+                    if p.truncate().distance(q.truncate()) > 1.0 {
+                        continue; // 軒の辺
+                    }
+                } else if (p.z - q.z).abs() < 1.0 {
+                    self.member(r.ridge, p, q);
+                    self.posts(r, p, q, z);
+                } else {
+                    self.member(r.hip, p + DVec3::Z * drop, q + DVec3::Z * drop);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// アーチの梁を並べ、上に曲面の板を載せたヴォールト
+    pub fn vault(&mut self, r: &Roof, lo: DVec2, hi: DVec2, z: f64) {
+        let at = |u: f64, v: f64, z: f64| if r.ridge_x { DVec3::new(u, v, z) } else { DVec3::new(v, u, z) };
+        let (lo, hi) = if r.ridge_x { (lo, hi) } else { (DVec2::new(lo.y, lo.x), DVec2::new(hi.y, hi.x)) };
+        let arch = (r.rise / ((hi.y - lo.y) / 2.0)).clamp(0.01, 1.0);
+        let len = hi.x - lo.x;
+        let n = (len / r.rib_pitch - 1e-6).ceil().max(1.0);
+        for i in 0..=n as i32 {
+            let u = lo.x + len * i as f64 / n;
+            let (a, b) = (self.point(at(u, lo.y, z)), self.point(at(u, hi.y, z)));
+            self.add(r.rib, Body::Member { a, b, roll: 0.0, align: Align::Bottom, bulge: 0.0, arch });
+        }
+        let h = self.doc.data.types.get(&r.rib).map_or(0.0, |t| t.section.size().1);
+        let mid = (lo.x + hi.x) / 2.0;
+        // 梁と中心を共有する円弧にして、板の下面を梁の上端にそろえる
+        let (sin, cos) = (2.0 * arch.atan()).sin_cos();
+        let (a, b) = (self.point(at(mid, lo.y - h * sin, z + h * cos)), self.point(at(mid, hi.y + h * sin, z + h * cos)));
+        self.add(r.shell, Body::Shell { a, b, width: len + r.verge * 2.0, arch });
     }
 }
 
@@ -314,8 +445,16 @@ pub fn corners(a: DVec2, b: DVec2) -> Vec<DVec2> {
     vec![lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)]
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RoofKind {
+    Gable,
+    Shed,
+    Hip,
+    Vault,
+}
+
 pub struct Roof {
-    pub gable: bool,
+    pub kind: RoofKind,
     pub ridge_x: bool,
     /// 勾配（寸）
     pub pitch: f64,
@@ -329,21 +468,73 @@ pub struct Roof {
     pub ridge: Id,
     pub post: Id,
     pub board: Id,
+    /// 隅木・谷木
+    pub hip: Id,
+    /// ヴォールトの矢高、アーチ梁の間隔、梁、板
+    pub rise: f64,
+    pub rib_pitch: f64,
+    pub rib: Id,
+    pub shell: Id,
+}
+
+/// 階ごとの変形。回転（度）と拡大率は1階あたり。
+#[derive(Clone, Copy, Debug)]
+pub struct Twist {
+    pub angle: f64,
+    pub scale: f64,
+    pub center: DVec2,
+}
+
+impl Twist {
+    pub const NONE: Twist = Twist { angle: 0.0, scale: 1.0, center: DVec2::ZERO };
+
+    fn is_none(&self) -> bool {
+        self.angle == 0.0 && self.scale == 1.0
+    }
+
+    /// k 階分の変形
+    pub fn at(&self, p: DVec2, k: f64) -> DVec2 {
+        self.center + DVec2::from_angle((self.angle * k).to_radians()).rotate(p - self.center) * self.scale.powf(k)
+    }
 }
 
 /// 選択した部材を、from 階上から to 階上まで複写する。行き先の階がない部材は飛ばす。
-pub fn copy_levels(doc: &mut Doc, ids: &[Id], from: i32, to: i32) -> Items {
+/// twist があれば、base の階を起点に、点ごとの階に応じて回転・拡大する。元の部材も同じ規則で変形する。
+pub fn copy_levels(doc: &mut Doc, ids: &[Id], from: i32, to: i32, base: Id, twist: Twist) -> Items {
+    let order: HashMap<Id, i32> = doc.data.sorted_levels().iter().enumerate().map(|(i, l)| (l.0, i as i32)).collect();
+    let floor = order.get(&base).copied().unwrap_or(0);
+    let round = |p: DVec2| (p * 1000.0).round() / 1000.0;
     let mut items = vec![];
-    for n in from..=to {
-        if n == 0 {
-            continue;
-        }
+    let list = (!twist.is_none() && from > 0).then_some(0).into_iter().chain((from..=to).filter(|n| *n != 0));
+    for n in list {
         for id in ids {
             let Some(mut e) = doc.data.elements.get(id).cloned() else { continue };
             let moved: Vec<bool> = e.points_mut().into_iter().map(|p| shift_level(&doc.data, p, n)).collect();
-            if moved.into_iter().all(|m| m) {
-                items.push((doc.new_id(), Some(Item::Element(e))));
+            if !moved.into_iter().all(|m| m) {
+                continue;
             }
+            if !twist.is_none() {
+                let step = |p: &Point| (order.get(&p.level).copied().unwrap_or(0) - floor) as f64;
+                match &mut e.body {
+                    Body::Member { a, b, roll, .. } => {
+                        *roll += twist.angle * step(a);
+                        for p in [a, b] {
+                            p.set_xy(round(twist.at(p.xy(), step(p))));
+                        }
+                    }
+                    Body::Stair { a, b, .. } | Body::Shell { a, b, .. } => {
+                        for p in [a, b] {
+                            p.set_xy(round(twist.at(p.xy(), step(p))));
+                        }
+                    }
+                    // 壁と床は、下端・上面の階の位置に合わせる
+                    Body::Wall { a, .. } | Body::Curtain { a, .. } | Body::Slab { at: a, .. } => {
+                        let k = step(a);
+                        e.map_xy(|p| round(twist.at(p, k)));
+                    }
+                }
+            }
+            items.push((if n == 0 { *id } else { doc.new_id() }, Some(Item::Element(e))));
         }
     }
     items
@@ -360,14 +551,16 @@ pub enum Template {
     House,
     Concrete,
     Tower,
+    Twisted,
 }
 
 impl Template {
-    pub const ALL: [(Template, &str, &str); 4] = [
+    pub const ALL: [(Template, &str, &str); 5] = [
         (Template::Empty, "空の建物", "3階建て、6m間隔の通り芯だけを用意"),
         (Template::House, "木造2階建て", "基礎・土台・軸組・筋かい・切妻の小屋組"),
         (Template::Concrete, "RC造5階建て", "ラーメン構造、耐震壁、階段"),
         (Template::Tower, "高層ビル 高さ100m", "鉄骨造25階、コア、外周ブレース、上層のセットバック"),
+        (Template::Twisted, "ねじれた高層ビル 高さ100m", "曲面のカーテンウォール、階ごとの回転と絞り、円形のコア"),
     ];
 }
 
@@ -383,6 +576,11 @@ pub fn create(doc: &mut Doc, template: Template) {
             l.extend((1..25).map(|i| (format!("{}F", i + 1), 5200.0 + (i - 1) as f64 * 3950.0)));
             l.push(("RF".into(), 100_000.0));
             (l, vec![7200.0; 6], vec![9000.0, 7200.0, 9000.0])
+        }
+        Template::Twisted => {
+            let mut l: Vec<_> = (0..25).map(|i| (format!("{}F", i + 1), i as f64 * 4000.0)).collect();
+            l.push(("RF".into(), 100_000.0));
+            (l, vec![10_000.0; 4], vec![10_000.0; 4])
         }
         Template::Concrete => {
             let mut l: Vec<_> = (0..5).map(|i| (format!("{}F", i + 1), i as f64 * 3500.0)).collect();
@@ -413,6 +611,7 @@ pub fn create(doc: &mut Doc, template: Template) {
         Template::House => house(&mut b, &ty, &zs),
         Template::Concrete => concrete(&mut b, &ty, &zs),
         Template::Tower => tower(&mut b, &ty, &zs),
+        Template::Twisted => twisted(&mut b, &ty, &zs),
     }
     let items = b.items;
     doc.commit("見本の部材を配置", items);
@@ -500,7 +699,7 @@ fn house(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
 pub fn default_roof(ty: &HashMap<String, Id>) -> Roof {
     let id = |n: &str| ty.get(n).copied().unwrap_or(0);
     Roof {
-        gable: true,
+        kind: RoofKind::Gable,
         ridge_x: true,
         pitch: 4.0,
         eaves: 600.0,
@@ -512,6 +711,11 @@ pub fn default_roof(ty: &HashMap<String, Id>) -> Roof {
         ridge: id("棟木"),
         post: id("小屋束"),
         board: id("野地板"),
+        hip: ty.get("隅木・谷木").copied().unwrap_or(id("垂木")),
+        rise: 2000.0,
+        rib_pitch: 1820.0,
+        rib: ty.get("アーチ梁").copied().unwrap_or(id("胴差・桁")),
+        shell: ty.get("屋根シェル").copied().unwrap_or(id("野地板")),
     }
 }
 
@@ -540,9 +744,9 @@ fn concrete(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
         }
         b.slab(ty["S18"], v(0.0, 0.0, w[0]), corners(DVec2::new(xs[0], ys[1]), DVec2::new(1500.0, ys[2])), DVec2::ZERO);
         // 両妻面と階段室まわりの耐震壁
-        let door = vec![Opening { at: 1200.0, sill: 0.0, w: 1000.0, h: 2100.0 }];
+        let door = vec![Opening { at: 1200.0, sill: 0.0, w: 1000.0, h: 2100.0, fill: Fill::Door }];
         b.wall(ty["EW25"], v(xs[0], ys[1], w[0]), DVec2::new(xs[0], ys[2]), w[1], vec![]);
-        b.wall(ty["EW25"], v(xs[4], ys[0], w[0]), DVec2::new(xs[4], ys[1]), w[1], vec![Opening { at: 2500.0, sill: 900.0, w: 2400.0, h: 1200.0 }]);
+        b.wall(ty["EW25"], v(xs[4], ys[0], w[0]), DVec2::new(xs[4], ys[1]), w[1], vec![Opening { at: 2500.0, sill: 900.0, w: 2400.0, h: 1200.0, fill: Fill::Window }]);
         b.wall(ty["W18"], v(xs[1], ys[1], w[0]), DVec2::new(xs[1], ys[2]), w[1], door);
         if i + 2 < z.len() {
             let (from, to) = (b.point(v(1500.0, ys[2] - 1600.0, w[0])), b.point(v(5900.0, ys[2] - 1600.0, w[1])));
@@ -596,7 +800,7 @@ fn tower(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
             }
         }
         // コアの壁
-        let door = || vec![Opening { at: 2800.0, sill: 0.0, w: 1100.0, h: 2200.0 }];
+        let door = || vec![Opening { at: 2800.0, sill: 0.0, w: 1100.0, h: 2200.0, fill: Fill::Door }];
         for (p, q, o) in [
             ([xs[2], ys[1]], [xs[3], ys[1]], door()), ([xs[3], ys[1]], [xs[4], ys[1]], door()),
             ([xs[2], ys[2]], [xs[3], ys[2]], door()), ([xs[3], ys[2]], [xs[4], ys[2]], door()),
@@ -626,6 +830,65 @@ fn tower(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     }
 }
 
+/// 4つの円弧で囲んだ平面を、1階ごとに3.6度ずつ回しながら少しずつ絞る
+fn twisted(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
+    let center = DVec2::splat(20_000.0);
+    let twist = Twist { angle: 3.6, scale: 0.99, center };
+    let round = |p: DVec2| (p * 1000.0).round() / 1000.0;
+    // 角の位置。size は中心から角までの距離。
+    let corner = |i: usize, size: f64, k: f64| round(twist.at(center + DVec2::from_angle((45.0 + 90.0 * i as f64).to_radians()) * size, k));
+    let bulge = 0.12;
+    let side = |i: usize, size: f64, k: f64| Path::new(corner(i, size, k), corner((i + 1) % 4, size, k), bulge);
+    let third = (Path::new(DVec2::ZERO, DVec2::X, bulge).theta / 12.0).tan();
+    let (edge, inner, core) = (20_000.0, 18_400.0, 7000.0);
+    let floor = |k: f64| (0..4).flat_map(|i| {
+        let mut p = side(i, edge, k).points();
+        p.pop();
+        p
+    }).map(round).collect::<Vec<_>>();
+    // 柱は、各辺を3等分した点に立てる
+    let column = |i: usize, k: f64| {
+        let s = side(i / 3, inner, k);
+        round(s.point(s.len() * (i % 3) as f64 / 3.0))
+    };
+    let shaft: Vec<[f64; 2]> = (0..48).map(|i| round(center + DVec2::from_angle(i as f64 / 48.0 * std::f64::consts::TAU) * (core - 200.0)).into()).collect();
+    b.slab(ty["FS べた基礎"], center.extend(0.0), floor(0.0), DVec2::ZERO);
+    for (n, w) in z.windows(2).enumerate() {
+        let (k0, k1) = (n as f64, n as f64 + 1.0);
+        for i in 0..12 {
+            b.member(ty["C3 円柱"], column(i, k0).extend(w[0]), column(i, k1).extend(w[1]));
+            let (p, q) = (column(i, k1), column((i + 1) % 12, k1));
+            let (pa, pb) = (b.point(p.extend(w[1])), b.point(q.extend(w[1])));
+            b.add(ty["SG2"], Body::Member { a: pa, b: pb, roll: 0.0, align: Align::Top, bulge: third, arch: 0.0 });
+            let from = round(center + (p - center).normalize() * core);
+            b.member(ty["SB1"], from.extend(w[1]), p.extend(w[1]));
+        }
+        let slab = b.slab(ty["DS 合成スラブ"], center.extend(w[1]), floor(k1), DVec2::ZERO);
+        if n + 2 < z.len() {
+            if let Some((_, Some(Item::Element(Element { body: Body::Slab { holes, .. }, .. })))) = b.items.iter_mut().find(|i| i.0 == slab) {
+                holes.push(shaft.clone());
+            }
+        }
+        for i in 0..4 {
+            let s = side(i, edge, k0);
+            let (a, c, top) = (b.point(s.a.extend(w[0])), b.point(s.b.extend(w[0])), b.point(s.a.extend(w[1])));
+            b.add(ty["CW1 アルミ"], Body::Curtain { a, b: c, top, offset: 0.0, bulge, u: 1500.0, v: 1350.0 });
+        }
+        for sign in [1.0, -1.0] {
+            let p = DVec2::new(core * sign, 0.0);
+            let door = vec![Opening { at: core * std::f64::consts::FRAC_PI_2 - 600.0, sill: 0.0, w: 1200.0, h: 2200.0, fill: Fill::Door }];
+            let id = b.wall(ty["EW25"], (center - p).extend(w[0]), center + p, w[1], door);
+            if let Some((_, Some(Item::Element(Element { body: Body::Wall { bulge, .. }, .. })))) = b.items.iter_mut().find(|i| i.0 == id) {
+                *bulge = 1.0;
+            }
+        }
+        let run = if n % 2 == 0 { 2800.0 } else { -2800.0 };
+        let y = if n % 2 == 0 { 900.0 } else { -900.0 };
+        let (a, c) = (b.point((center + DVec2::new(-run, y)).extend(w[0])), b.point((center + DVec2::new(run, y)).extend(w[1])));
+        b.add(ty["ST15"], Body::Stair { a, b: c, width: 1500.0 });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,7 +896,10 @@ mod tests {
     use crate::scene::Scene;
 
     pub fn sample(t: Template) -> Doc {
-        let path = std::env::temp_dir().join(format!("light-bim-build-{t:?}-{}.lbim", std::process::id()));
+        // テストは並列に動くので、同じ見本でも別のファイルにする
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("light-bim-build-{}-{n}.lbim", std::process::id()));
         for s in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{s}", path.display()));
         }
@@ -651,7 +917,7 @@ mod tests {
 
     #[test]
     fn sample_buildings_have_no_structural_warnings() {
-        for t in [Template::House, Template::Concrete, Template::Tower] {
+        for t in [Template::House, Template::Concrete, Template::Tower, Template::Twisted] {
             let d = sample(t);
             let (mut m, mut s) = (Model::default(), Scene::default());
             m.rebuild(&d.data, &mut s);
@@ -685,7 +951,115 @@ mod tests {
         let id = b.member(ty["C1"], DVec3::ZERO, DVec3::new(0.0, 0.0, 3500.0));
         let items = b.items;
         d.commit("柱", items);
-        let items = copy_levels(&mut d, &[id], 1, 5);
+        let base = d.data.sorted_levels()[0].0;
+        let items = copy_levels(&mut d, &[id], 1, 5, base, Twist::NONE);
         assert_eq!(items.len(), 2, "階は RF までなので、2階と3階の分だけできる");
+
+        // ねじりながら複写すると、上の柱の下端は下の柱の上端につながる
+        let twist = Twist { angle: 10.0, scale: 0.9, center: DVec2::new(6000.0, 6000.0) };
+        let items = copy_levels(&mut d, &[id], 1, 2, base, twist);
+        assert_eq!((items.len(), items[0].0), (3, id), "元の柱も変形する");
+        let ends: Vec<_> = items.iter().map(|(_, i)| {
+            let Some(Item::Element(e)) = i else { unreachable!() };
+            let p = e.points();
+            (d.data.at(p[0]), d.data.at(p[1]))
+        }).collect();
+        assert!(ends.windows(2).all(|w| w[0].1 == w[1].0), "{ends:?}");
+        assert!(ends[2].1.truncate().distance(twist.center) < ends[0].0.truncate().distance(twist.center) * 0.74);
+    }
+
+    #[test]
+    fn reopened_building_has_identical_solids() {
+        for t in [Template::House, Template::Concrete, Template::Tower, Template::Twisted] {
+            let d = sample(t);
+            let solids = |d: &Doc| {
+                let (mut m, mut s) = (Model::default(), Scene::default());
+                m.rebuild(&d.data, &mut s);
+                let mut v: Vec<_> = (0..s.chunks.len()).flat_map(|c| s.chunk_range(c)).map(|k| {
+                    let i = s.instances[k];
+                    let params = if i.is_box() { vec![] } else { m.shape(i.shape).params.clone() };
+                    (s.ids[k], i.center, i.half, i.rot, i.style, params)
+                }).collect();
+                v.sort_by_key(|x| x.0);
+                v
+            };
+            let (before, path, data) = (solids(&d), d.path.clone(), d.data.clone());
+            drop(d);
+            let d = Doc::open(&path).unwrap();
+            assert_eq!(d.data.elements, data.elements, "{t:?}: 保存した部材が違う");
+            for (a, b) in before.iter().zip(&solids(&d)) {
+                assert_eq!(a, b, "{t:?}: {:?}", d.data.elements[&a.0]);
+            }
+        }
+    }
+
+    /// 座標が計算誤差ほどずれても、取り合いの結果が大きく変わらないこと
+    #[test]
+    fn solids_are_stable_against_rounding() {
+        for t in [Template::House, Template::Concrete, Template::Tower, Template::Twisted] {
+            let mut d = sample(t);
+            let range = |d: &Doc| {
+                let (mut m, mut s) = (Model::default(), Scene::default());
+                m.rebuild(&d.data, &mut s);
+                let mut v: Vec<_> = (0..s.chunks.len()).flat_map(|c| s.chunk_range(c)).map(|k| {
+                    let (c, h) = (glam::Vec3::from(s.instances[k].center), s.instances[k].world_half());
+                    (s.ids[k], c - h, c + h, m.net[&s.ids[k]].volume)
+                }).collect();
+                v.sort_by_key(|x| x.0);
+                v
+            };
+            let before = range(&d);
+            for (id, e) in d.data.elements.iter_mut() {
+                for (n, p) in e.points_mut().into_iter().enumerate() {
+                    let k = |s: u32| ((*id * 31 + n as u32 * 7 + s) % 5) as f64 - 2.0;
+                    p.set_xy(p.xy() + DVec2::new(k(1), k(3)) * 1e-7);
+                }
+            }
+            let after = range(&d);
+            assert_eq!(before.len(), after.len(), "{t:?}");
+            for (a, b) in before.iter().zip(&after) {
+                let off = (a.1 - b.1).abs().max((a.2 - b.2).abs()).max_element();
+                assert!(off < 1e-3 && (a.3 - b.3).abs() < 1e-4, "{t:?} {off}: {a:?} {b:?} {:?}", d.data.elements[&a.0]);
+            }
+        }
+    }
+
+    #[test]
+    fn vault_shell_sits_on_the_ribs() {
+        let mut d = sample(Template::Empty);
+        let ty = type_ids(&d.data);
+        let mut b = Builder::new(&mut d);
+        let roof = Roof { rise: 3500.0, ..default_roof(&ty) };
+        b.vault(&roof, DVec2::ZERO, DVec2::new(18_000.0, 12_000.0), 0.0);
+        let find = |shell: bool| b.items.iter().find_map(|(_, i)| match i {
+            Some(Item::Element(Element { body: Body::Shell { a, b, arch, .. }, .. })) if shell => Some((*a, *b, *arch)),
+            Some(Item::Element(Element { body: Body::Member { a, b, arch, .. }, .. })) if !shell => Some((*a, *b, *arch)),
+            _ => None,
+        }).unwrap();
+        // 鉛直面での円弧の中心と半径
+        let circle = |(a, b, arch): (Point, Point, f64)| {
+            let half = (b.y - a.y) / 2.0;
+            let r = half * (1.0 + arch * arch) / (2.0 * arch);
+            (d.data.z(&a) + arch * half - r, r)
+        };
+        let d_center = circle(find(true)).0 - circle(find(false)).0;
+        assert!(d_center.abs() < 0.01, "中心がずれている: {d_center}");
+        assert!((circle(find(true)).1 - circle(find(false)).1 - 360.0).abs() < 0.01, "梁せい360mmの分だけ外側");
+    }
+
+    #[test]
+    fn hip_roof_members_meet_the_boards() {
+        let mut d = sample(Template::Empty);
+        let ty = type_ids(&d.data);
+        let mut b = Builder::new(&mut d);
+        let ring: Vec<DVec2> = [[0.0, 0.0], [12.0, 0.0], [12.0, 5.0], [6.0, 5.0], [6.0, 11.0], [0.0, 11.0]].map(|p| DVec2::from(p) * 1000.0).to_vec();
+        b.hip_roof(&default_roof(&ty), &ring, 3500.0).unwrap();
+        let count = |n: &str| b.items.iter().filter(|(_, i)| matches!(i, Some(Item::Element(e)) if e.ty == ty[n])).count();
+        assert_eq!(count("野地板"), 6);
+        // 出隅5本と入隅1本に、棟どうしをつなぐ1本
+        assert_eq!((count("隅木・谷木"), count("棟木")), (7, 2));
+        assert!(count("垂木") > 60);
+        let crossed = [DVec2::ZERO, DVec2::splat(5000.0), DVec2::new(5000.0, 0.0), DVec2::new(0.0, 5000.0)];
+        assert!(b.hip_roof(&default_roof(&ty), &crossed, 0.0).is_err());
     }
 }

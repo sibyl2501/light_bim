@@ -1,8 +1,8 @@
 //! 上下左右のパネルと補助画面。
 
 use super::viewport::number;
-use super::{Action, App, Layout, Range, Tool};
-use crate::build::{self, Template, parse_spans};
+use super::{Action, App, Layout, Range, Shape, Tool};
+use crate::build::{self, RoofKind, Template, parse_spans};
 use crate::doc::*;
 use crate::memory::{footprint, mb};
 use egui::{Button, Color32, ComboBox, DragValue, Key, Modifiers, Panel, RichText, ScrollArea, Ui, vec2};
@@ -334,9 +334,13 @@ impl App {
     fn tool_panel(&mut self, ui: &mut Ui) {
         let info = self.tool.info();
         heading(ui, info.1);
+        let arc = self.arc_ends().is_some();
         for (i, h) in info.4.iter().enumerate() {
-            let now = i == self.points.len().min(info.4.len() - 1);
+            let now = !arc && i == self.points.len().min(info.4.len() - 1);
             ui.label(RichText::new(format!("{}. {h}", i + 1)).color(if now { ACCENT } else { MUTED }));
+        }
+        if self.opt.arc && matches!(self.tool, Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Slab) {
+            ui.label(RichText::new(ARC_HINT).color(if arc { ACCENT } else { MUTED }));
         }
         ui.add_space(4.0);
         let o = &mut self.opt;
@@ -344,21 +348,42 @@ impl App {
             row(ui, l, |ui| ui.add(DragValue::new(v).speed(5.0).range(r).suffix(unit).custom_parser(super::tools::expression)));
         };
         match self.tool {
-            Tool::Beam => drop(ui.checkbox(&mut o.upper, "上の階の高さに架ける")),
-            Tool::Wall => num(ui, "芯ずれ", &mut o.offset, " mm", -2000.0..=2000.0),
+            Tool::Beam => {
+                ui.checkbox(&mut o.upper, "上の階の高さに架ける");
+                ui.checkbox(&mut o.arc, "平面で円弧にする");
+                num(ui, "上への反り", &mut o.rise, " mm", -20_000.0..=20_000.0);
+            }
+            Tool::Slant => num(ui, "上への反り", &mut o.rise, " mm", -20_000.0..=20_000.0),
+            Tool::Wall | Tool::Curtain => {
+                ui.checkbox(&mut o.arc, "円弧にする");
+                num(ui, "芯ずれ", &mut o.offset, " mm", -2000.0..=2000.0);
+                if self.tool == Tool::Curtain {
+                    num(ui, "方立の間隔", &mut o.curtain.0, " mm", 100.0..=20_000.0);
+                    num(ui, "無目の間隔", &mut o.curtain.1, " mm", 100.0..=20_000.0);
+                }
+            }
             Tool::Slab => {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut o.rect, true, "長方形");
-                    ui.selectable_value(&mut o.rect, false, "多角形");
+                    ui.selectable_value(&mut o.shape, Shape::Rect, "長方形");
+                    ui.selectable_value(&mut o.shape, Shape::Polygon, "多角形");
+                    ui.selectable_value(&mut o.shape, Shape::Circle, "円（中心→半径）");
                 });
+                if o.shape == Shape::Polygon {
+                    ui.checkbox(&mut o.arc, "次の辺を円弧にする");
+                }
             }
             Tool::Footing => num(ui, "せい", &mut o.depth, " mm", 100.0..=10_000.0),
             Tool::Stair => num(ui, "幅", &mut o.stair, " mm", 300.0..=10_000.0),
             Tool::Opening => {
                 ui.horizontal(|ui| {
-                    if ui.button("窓").clicked() { o.opening = (1600.0, 1200.0, 900.0); }
-                    if ui.button("掃き出し窓").clicked() { o.opening = (1650.0, 2100.0, 0.0); }
-                    if ui.button("ドア").clicked() { o.opening = (900.0, 2100.0, 0.0); }
+                    if ui.button("窓").clicked() { (o.opening, o.fill) = ((1600.0, 1200.0, 900.0), Fill::Window); }
+                    if ui.button("掃き出し窓").clicked() { (o.opening, o.fill) = ((1650.0, 2100.0, 0.0), Fill::Window); }
+                    if ui.button("ドア").clicked() { (o.opening, o.fill) = ((900.0, 2100.0, 0.0), Fill::Door); }
+                });
+                row(ui, "建具", |ui| {
+                    for (v, n) in FILLS {
+                        ui.selectable_value(&mut o.fill, v, n);
+                    }
                 });
                 num(ui, "幅", &mut o.opening.0, " mm", 50.0..=50_000.0);
                 num(ui, "高さ", &mut o.opening.1, " mm", 50.0..=20_000.0);
@@ -370,16 +395,27 @@ impl App {
             }
             Tool::Roof => {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut o.gable, true, "切妻");
-                    ui.selectable_value(&mut o.gable, false, "片流れ");
+                    for (k, n) in [(RoofKind::Gable, "切妻"), (RoofKind::Shed, "片流れ"), (RoofKind::Hip, "寄棟"), (RoofKind::Vault, "ヴォールト")] {
+                        ui.selectable_value(&mut o.roof, k, n);
+                    }
                 });
-                ui.horizontal(|ui| {
+                if o.roof == RoofKind::Hip {
+                    ui.checkbox(&mut o.roof_polygon, "L字などの多角形に架ける");
+                }
+                if o.roof != RoofKind::Hip { ui.horizontal(|ui| {
                     ui.selectable_value(&mut o.ridge_x, true, "棟を東西に");
                     ui.selectable_value(&mut o.ridge_x, false, "棟を南北に");
-                });
-                num(ui, "勾配", &mut o.slope, " 寸", 0.5..=20.0);
-                num(ui, "軒の出", &mut o.eaves, " mm", 0.0..=3000.0);
-                num(ui, "けらばの出", &mut o.verge, " mm", 0.0..=3000.0);
+                }); }
+                if o.roof == RoofKind::Vault {
+                    num(ui, "矢高", &mut o.vault_rise, " mm", 100.0..=50_000.0);
+                    num(ui, "梁の間隔", &mut o.rib_pitch, " mm", 300.0..=20_000.0);
+                } else {
+                    num(ui, "勾配", &mut o.slope, " 寸", 0.5..=20.0);
+                    num(ui, "軒の出", &mut o.eaves, " mm", 0.0..=3000.0);
+                }
+                if o.roof != RoofKind::Hip {
+                    num(ui, "けらばの出", &mut o.verge, " mm", 0.0..=3000.0);
+                }
             }
             Tool::Copy => drop(row(ui, "回数", |ui| ui.add(DragValue::new(&mut o.copies).range(1..=200)))),
             _ => {}
@@ -427,8 +463,20 @@ impl App {
             next.name = name;
         }
         row(ui, "役割", |ui| ui.label(format!("{}・{}", t.role.label(), t.material.label())));
+        if t.role != Role::Curtain {
+            row(ui, "仕上げ", |ui| {
+                let name = |i: u8| if i == 0 { "材料の色" } else { FINISHES.get(i as usize - 1).copied().unwrap_or("") };
+                ComboBox::from_id_salt(("finish", id)).selected_text(name(t.finish)).show_ui(ui, |ui| {
+                    for i in 0..=FINISHES.len() as u8 {
+                        ui.selectable_value(&mut next.finish, i, name(i));
+                    }
+                });
+            });
+        }
         let plate = matches!(t.section, Section::Plate { .. });
-        if !plate {
+        if t.role == Role::Curtain {
+            ui.label(RichText::new("幅は枠の見付け、せいは枠の見込みです").small().color(MUTED));
+        } else if !plate {
             let kinds: [(&str, Section); 4] = {
                 let (b, h) = t.section.size();
                 [
@@ -516,7 +564,7 @@ impl App {
             if let Some(e) = self.doc.data.elements.get(i) {
                 *counts.entry(e.ty).or_default() += 1;
             }
-            volume += self.model.net.get(i).map_or(0.0, |n| n.1);
+            volume += self.model.net.get(i).map_or(0.0, |n| n.volume);
         }
         heading(ui, &format!("{} 個を選択中", number(ids.len() as f64)));
         for (t, n) in counts.iter().take(6) {
@@ -538,7 +586,10 @@ impl App {
         });
         let Some((&first, _)) = counts.iter().next() else { return };
         // 同じ種類の部材だけなら、符号をまとめて付け替えられる
-        let class = |t: &Type| [Tool::Slab, Tool::Wall, Tool::Stair].iter().position(|x| x.fits(t) && matches!(t.section, Section::Plate { .. }));
+        let class = |t: &Type| {
+            if t.role == Role::Curtain { return Some(9); }
+            [Tool::Slab, Tool::Wall, Tool::Stair].iter().position(|x| x.fits(t) && matches!(t.section, Section::Plate { .. }))
+        };
         let types = self.doc.data.types.clone();
         let kind = types.get(&first).map(class);
         if counts.keys().all(|t| types.get(t).map(class) == kind) {
@@ -595,7 +646,7 @@ impl App {
         };
         heading(ui, "位置（x, y と、階からの高さ）");
         match &mut next.body {
-            Body::Member { a, b, roll, align } => {
+            Body::Member { a, b, roll, align, bulge, arch } => {
                 let post = a.xy().distance(b.xy()) < 1.0;
                 if post {
                     let old = *a;
@@ -613,6 +664,8 @@ impl App {
                     *roll = v;
                 }
                 if !post {
+                    curve(ui, "円弧の矢高", bulge, a.xy().distance(b.xy()), id);
+                    curve(ui, "上への反り", arch, a.xy().distance(b.xy()), id);
                     row(ui, "基準の位置", |ui| {
                         for (v, n) in [(Align::Top, "上端"), (Align::Center, "中心"), (Align::Bottom, "下端")] {
                             ui.selectable_value(align, v, n);
@@ -620,7 +673,7 @@ impl App {
                     });
                 }
             }
-            Body::Wall { a, b, top, offset, openings } => {
+            Body::Wall { a, b, top, offset, openings, bulge } => {
                 place(ui, "a", "始点", a);
                 place(ui, "b", "終点", b);
                 height(ui, "a", "下端", a);
@@ -628,6 +681,7 @@ impl App {
                 if let Some(v) = row(ui, "芯ずれ", |ui| field(ui, ("offset", id), *offset, " mm", -5000.0..=5000.0)) {
                     *offset = v;
                 }
+                curve(ui, "円弧の矢高", bulge, a.xy().distance(b.xy()), id);
                 heading(ui, &format!("開口　{}か所", openings.len()));
                 let mut remove = None;
                 for (n, o) in openings.iter_mut().enumerate() {
@@ -638,6 +692,12 @@ impl App {
                                 if let Some(x) = field(ui, (k, n, id), *v, "", 0.0..=100_000.0) { *v = x; }
                             }).response.on_hover_text(h);
                         }
+                        let now = FILLS.iter().find(|f| f.0 == o.fill).map_or("", |f| f.1);
+                        ComboBox::from_id_salt(("fill", n, id)).selected_text(now).width(48.0).show_ui(ui, |ui| {
+                            for (v, n) in FILLS {
+                                ui.selectable_value(&mut o.fill, v, n);
+                            }
+                        });
                         if ui.small_button("×").clicked() {
                             remove = Some(n);
                         }
@@ -666,6 +726,28 @@ impl App {
                     });
                 }
             }
+            Body::Curtain { a, b, top, offset, bulge, u, v } => {
+                place(ui, "a", "始点", a);
+                place(ui, "b", "終点", b);
+                height(ui, "a", "下端", a);
+                height(ui, "top", "上端", top);
+                curve(ui, "円弧の矢高", bulge, a.xy().distance(b.xy()), id);
+                for (l, x, r) in [("芯ずれ", offset, -5000.0..=5000.0), ("方立の間隔", u, 100.0..=20_000.0), ("無目の間隔", v, 100.0..=20_000.0)] {
+                    if let Some(n) = row(ui, l, |ui| field(ui, (l, id), *x, " mm", r)) {
+                        *x = n;
+                    }
+                }
+            }
+            Body::Shell { a, b, width, arch } => {
+                place(ui, "a", "始点", a);
+                height(ui, "a", "始点の高さ", a);
+                place(ui, "b", "終点", b);
+                height(ui, "b", "終点の高さ", b);
+                if let Some(v) = row(ui, "幅", |ui| field(ui, ("shell", id), *width, " mm", 100.0..=200_000.0)) {
+                    *width = v;
+                }
+                curve(ui, "矢高", arch, a.xy().distance(b.xy()), id);
+            }
             Body::Stair { a, b, width } => {
                 place(ui, "a", "上り始め", a);
                 height(ui, "a", "下端", a);
@@ -679,9 +761,11 @@ impl App {
                 ui.label(RichText::new(format!("{n}段　蹴上げ {:.0}　踏面 {:.0}", rise / n, run / n)).color(MUTED));
             }
         }
-        if let Some((len, vol)) = self.model.net.get(&id) {
-            let len = if *len > 0.0 { format!("正味の長さ {} mm　", number(len * 1000.0)) } else { String::new() };
-            ui.label(RichText::new(format!("{len}体積 {vol:.3} m³")).color(MUTED));
+        if let Some(net) = self.model.net.get(&id) {
+            let (len, vol) = (net.length, net.volume);
+            let len = if len > 0.0 { format!("正味の長さ {} mm　", number(len * 1000.0)) } else { String::new() };
+            let area = if net.area > 0.0 { format!("面積 {:.2} m²　", net.area) } else { String::new() };
+            ui.label(RichText::new(format!("{len}{area}体積 {vol:.3} m³")).color(MUTED));
         }
         if next != e {
             self.commit("部材を変更", vec![(id, Some(Item::Element(next)))]);
@@ -697,6 +781,7 @@ impl App {
                     ui.label(RichText::new(m).color(Color32::from_rgb(170, 80, 10)));
                     ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
                 }
+                None if self.arc_ends().is_some() => drop(ui.label(ARC_HINT)),
                 None => drop(ui.label(format!("{}：{}", info.1, info.4[self.points.len().min(info.4.len() - 1)]))),
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -765,7 +850,7 @@ impl App {
             }
         }
 
-        if let Some((mut from, mut to)) = self.windows.copy_up {
+        if let Some((mut from, mut to, mut twist)) = self.windows.copy_up {
             let (mut open, mut done) = (true, false);
             center("上の階へ複写").open(&mut open).show(&ctx, |ui| {
                 ui.label(format!("選択した {} 個を複写します", self.selected.len()));
@@ -775,16 +860,28 @@ impl App {
                     ui.add(DragValue::new(&mut to).range(from..=100).suffix(" 階上"));
                     ui.label("まで");
                 });
+                heading(ui, "階ごとの変形（ねじれと絞り）");
+                row(ui, "回転", |ui| ui.add(DragValue::new(&mut twist.angle).speed(0.1).range(-45.0..=45.0).suffix("° / 階")));
+                let mut percent = twist.scale * 100.0;
+                row(ui, "拡大率", |ui| ui.add(DragValue::new(&mut percent).speed(0.1).range(50.0..=150.0).suffix("% / 階")));
+                twist.scale = percent / 100.0;
+                row(ui, "中心", |ui| {
+                    ui.add(DragValue::new(&mut twist.center.x).speed(50.0));
+                    ui.add(DragValue::new(&mut twist.center.y).speed(50.0));
+                });
+                if twist.angle != 0.0 || twist.scale != 1.0 {
+                    ui.label(RichText::new("作業中の階を起点に変形します。選択した部材も、上端が次の階の形に合うように変わります。").small().color(MUTED));
+                }
                 if ui.button("複写する").clicked() {
                     let ids: Vec<Id> = self.selected.iter().copied().collect();
-                    let items = build::copy_levels(&mut self.doc, &ids, from, to);
+                    let items = build::copy_levels(&mut self.doc, &ids, from, to, self.level, twist);
                     let n = items.len();
                     self.commit("上の階へ複写", items);
                     self.say(if n == 0 { "複写先の階がありません。先に階を追加してください".into() } else { format!("{n}個を複写しました") });
                     done = true;
                 }
             });
-            self.windows.copy_up = (open && !done).then_some((from, to));
+            self.windows.copy_up = (open && !done).then_some((from, to, twist));
         }
 
         if self.windows.quantities {
@@ -839,20 +936,22 @@ impl App {
     }
 
     fn quantities(&mut self, ui: &mut Ui) {
-        let mut rows: BTreeMap<(Material, Role, String), (usize, f64, f64, String)> = BTreeMap::new();
+        let mut rows: BTreeMap<(Material, Role, String), (usize, f64, crate::derive::Net, String)> = BTreeMap::new();
         for (id, e) in &self.doc.data.elements {
-            let (Some(t), Some((len, vol))) = (self.doc.data.types.get(&e.ty), self.model.net.get(id)) else { continue };
-            let r = rows.entry((t.material, t.role, t.name.clone())).or_insert((0, 0.0, 0.0, t.section.label()));
+            let (Some(t), Some(net)) = (self.doc.data.types.get(&e.ty), self.model.net.get(id)) else { continue };
+            let r = rows.entry((t.material, t.role, t.name.clone())).or_insert((0, 0.0, Default::default(), t.section.label()));
             r.0 += 1;
-            r.1 += len;
-            r.2 += vol;
+            r.1 += net.length;
+            r.2.volume += net.volume;
+            r.2.area += net.area;
         }
         ui.horizontal(|ui| {
             if ui.button("CSVに書き出す…").clicked() {
-                let mut csv = String::from("\u{feff}材料,役割,符号,断面,個数,長さm,体積m3,重量t\n");
-                for ((m, r, n), (c, l, v, s)) in &rows {
+                let mut csv = String::from("\u{feff}材料,役割,符号,断面,個数,長さm,面積m2,体積m3,重量t\n");
+                for ((m, r, n), (c, l, net, s)) in &rows {
+                    let (v, a) = (net.volume, net.area);
                     let w = if *m == Material::Steel { format!("{:.3}", v * 7.85) } else { String::new() };
-                    csv += &format!("{},{},{},{s},{c},{l:.3},{v:.4},{w}\n", m.label(), r.label(), n.replace(',', " "));
+                    csv += &format!("{},{},{},{s},{c},{l:.3},{a:.3},{v:.4},{w}\n", m.label(), r.label(), n.replace(',', " "));
                 }
                 if let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("数量表.csv").save_file() {
                     let text = match std::fs::write(&p, csv) {
@@ -865,18 +964,20 @@ impl App {
             ui.label(RichText::new("仕口で切り詰めた後の値です。RCの梁と床の重なりは差し引いていません。").small().color(MUTED));
         });
         ScrollArea::both().show(ui, |ui| {
-            egui::Grid::new("quantities").striped(true).num_columns(7).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
-                for h in ["材料", "役割", "符号", "断面", "個数", "長さ m", "体積 m³（鉄骨は t）"] {
+            egui::Grid::new("quantities").striped(true).num_columns(8).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
+                for h in ["材料", "役割", "符号", "断面", "個数", "長さ m", "面積 m²", "体積 m³（鉄骨は t）"] {
                     ui.label(RichText::new(h).strong());
                 }
                 ui.end_row();
-                for ((m, r, n), (c, l, v, s)) in &rows {
+                for ((m, r, n), (c, l, net, s)) in &rows {
+                    let v = net.volume;
                     ui.label(m.label());
                     ui.label(r.label());
                     ui.label(n);
                     ui.label(s);
                     ui.label(number(*c as f64));
                     ui.label(if *l > 0.0 { format!("{l:.1}") } else { "-".into() });
+                    ui.label(if net.area > 0.0 { format!("{:.1}", net.area) } else { "-".into() });
                     ui.label(if *m == Material::Steel { format!("{v:.2}（{:.1} t）", v * 7.85) } else { format!("{v:.2}") });
                     ui.end_row();
                 }
@@ -925,6 +1026,17 @@ impl App {
         } else if !close {
             self.windows.palette = Some((query, at));
         }
+    }
+}
+
+const ARC_HINT: &str = "円弧の通過点をクリック、または矢高を入力して Enter";
+const FILLS: [(Fill, &str); 3] = [(Fill::Open, "なし"), (Fill::Window, "窓"), (Fill::Door, "ドア")];
+
+/// 円弧を矢高（弦からの膨らみ、mm）で編集する
+fn curve(ui: &mut Ui, label: &str, bulge: &mut f64, chord: f64, id: Id) {
+    let half = (chord / 2.0).max(1.0);
+    if let Some(v) = row(ui, label, |ui| field(ui, (label, id), (*bulge * half).round(), " mm", -half..=half)) {
+        *bulge = v / half;
     }
 }
 

@@ -7,7 +7,7 @@ mod viewport;
 
 pub use shell::{Headless, run};
 
-use crate::build::{self, Builder, Items, Template};
+use crate::build::{self, Builder, Items, RoofKind, Template, Twist};
 use crate::camera::Camera;
 use crate::derive::Model;
 use crate::doc::*;
@@ -37,11 +37,12 @@ pub enum Tool {
     Roof,
     Move,
     Copy,
+    Curtain,
 }
 
 impl Tool {
     /// (ツール, 名前, キー, 別名, 点ごとの案内)
-    const ALL: [(Tool, &str, egui::Key, &str, &[&str]); 13] = {
+    const ALL: [(Tool, &str, egui::Key, &str, &[&str]); 14] = {
         use egui::Key::*;
         [
             (Tool::Select, "選択", V, "select せんたく", &["クリックで選択、ドラッグで範囲選択（左から右：完全に入るもの／右から左：掛かるもの）"]),
@@ -54,9 +55,10 @@ impl Tool {
             (Tool::Stair, "階段", T, "stair かいだん", &["上り始めをクリック", "上り終わりをクリック"]),
             (Tool::Opening, "開口", O, "opening window door かいこう 窓 ドア", &["壁の上をクリック"]),
             (Tool::Spread, "割付", R, "array spread わりつけ 根太 垂木 間柱 小梁", &["1本目の線の始点", "1本目の線の終点", "2本目の線の始点（1本目の始点と結ばれる側）", "2本目の線の終点"]),
-            (Tool::Roof, "小屋組", Y, "roof やね 屋根 切妻 片流れ", &["軸組の外周の角をクリック", "反対側の角をクリック"]),
+            (Tool::Roof, "小屋組", Y, "roof やね 屋根 切妻 片流れ 寄棟 ヴォールト", &["軸組の外周の角をクリック", "反対側の角をクリック（多角形では順に角をクリックし、Enter で閉じます）"]),
             (Tool::Move, "移動", G, "move いどう", &["基準点をクリック", "移動先をクリック、または距離を入力して Enter"]),
             (Tool::Copy, "複写", P, "copy ふくしゃ コピー", &["基準点をクリック", "複写先をクリック、または距離を入力して Enter"]),
+            (Tool::Curtain, "CW", L, "curtain wall カーテンウォール ガラス がらす", &["カーテンウォールの始点をクリック", "終点をクリック、または長さを入力して Enter"]),
         ]
     };
 
@@ -72,11 +74,12 @@ impl Tool {
             Tool::Column => matches!(t.role, Column | Stud) && !plate,
             Tool::Beam => matches!(t.role, Girder | Beam | Sill | Purlin | Footing) && !plate,
             Tool::Slant => matches!(t.role, Brace | Rafter | Column | Girder | Beam | Purlin) && !plate,
-            Tool::Spread => t.role != Footing && !plate,
+            Tool::Spread => !matches!(t.role, Footing | Curtain) && !plate,
             Tool::Wall => matches!(t.role, Wall | Footing) && plate,
             Tool::Slab => matches!(t.role, Floor | Roof | Footing) && plate,
             Tool::Footing => t.role == Footing && matches!(t.section, Section::Rect { .. } | Section::Round { .. }),
             Tool::Stair => t.role == Stair && plate,
+            Tool::Curtain => t.role == Curtain,
             _ => true,
         }
     }
@@ -92,6 +95,7 @@ impl Tool {
             Tool::Footing => "F1 独立基礎",
             Tool::Stair => "ST15",
             Tool::Spread => "B1",
+            Tool::Curtain => "CW1 アルミ",
             _ => "",
         }
     }
@@ -104,8 +108,14 @@ pub struct Options {
     pub step: f64,
     /// 梁を上の階の高さに架ける
     pub upper: bool,
-    /// 床を長方形で描く
-    pub rect: bool,
+    /// 床の描き方
+    pub shape: Shape,
+    /// 梁・壁・カーテンウォール・多角形の床の辺を、円弧で描く
+    pub arc: bool,
+    /// 梁と斜材を上に反らせる高さ（矢高）
+    pub rise: f64,
+    /// 方立と無目の間隔
+    pub curtain: (f64, f64),
     /// 独立基礎のせい
     pub depth: f64,
     /// 壁の芯からのずれ
@@ -113,10 +123,15 @@ pub struct Options {
     pub stair: f64,
     /// 開口の幅、高さ、下端の高さ
     pub opening: (f64, f64, f64),
+    pub fill: Fill,
     pub pitch: f64,
     pub ends: bool,
     pub copies: usize,
-    pub gable: bool,
+    pub roof: RoofKind,
+    /// 寄棟の輪郭を多角形で描く
+    pub roof_polygon: bool,
+    pub vault_rise: f64,
+    pub rib_pitch: f64,
     pub ridge_x: bool,
     pub slope: f64,
     pub eaves: f64,
@@ -126,11 +141,19 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Options {
-            step: 10.0, upper: false, rect: true, depth: 800.0, offset: 0.0, stair: 1200.0,
-            opening: (1600.0, 1200.0, 900.0), pitch: 455.0, ends: true, copies: 1,
-            gable: true, ridge_x: true, slope: 4.0, eaves: 600.0, verge: 455.0,
+            step: 10.0, upper: false, shape: Shape::Rect, arc: false, rise: 0.0, curtain: (1500.0, 1500.0), depth: 800.0, offset: 0.0, stair: 1200.0,
+            opening: (1600.0, 1200.0, 900.0), fill: Fill::Window, pitch: 455.0, ends: true, copies: 1,
+            roof: RoofKind::Gable, roof_polygon: false, vault_rise: 2000.0, rib_pitch: 1820.0, ridge_x: true, slope: 4.0, eaves: 600.0, verge: 455.0,
         }
     }
+}
+
+/// 床の描き方
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shape {
+    Rect,
+    Polygon,
+    Circle,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -220,7 +243,7 @@ impl Action {
 struct Windows {
     palette: Option<(String, usize)>,
     grids: Option<(String, String, bool)>,
-    copy_up: Option<(i32, i32)>,
+    copy_up: Option<(i32, i32, Twist)>,
     quantities: bool,
     checks: Option<Vec<(Id, String)>>,
     new: bool,
@@ -250,6 +273,8 @@ pub struct App {
     types: HashMap<Tool, Id>,
     pub opt: Options,
     pub points: Vec<DVec3>,
+    /// 多角形の辺を円弧で描くときの、入力済みの終点
+    pub arc_end: Option<DVec3>,
     pub snap: Option<Snap>,
     snap_plan: bool,
     pub typed: String,
@@ -270,8 +295,11 @@ pub struct App {
 
 impl App {
     pub fn new(gpu: Gpu, path: &Path) -> Result<App> {
-        let doc = Doc::open(path)?;
+        let mut doc = Doc::open(path)?;
         let fresh = doc.data.levels.is_empty();
+        if !fresh {
+            add_presets(&mut doc);
+        }
         let (mut model, mut scene) = (Model::default(), Scene::default());
         model.rebuild(&doc.data, &mut scene);
         let sources = (0..2).map(|_| model.source()).collect();
@@ -290,7 +318,7 @@ impl App {
         });
         let mut app = App {
             doc, model, engine, panes, layout: Layout::Split, level: 0, tool: Tool::Select, types: HashMap::new(),
-            opt: Options::default(), points: vec![], snap: None, snap_plan: true, typed: String::new(),
+            opt: Options::default(), points: vec![], arc_end: None, snap: None, snap_plan: true, typed: String::new(),
             selected: HashSet::new(), hovered: None, range: Range::All, hidden: 0, xray: true,
             windows: Windows { new: fresh, ..Default::default() }, message: None, marks: 0, edit_ms: 0.0, opened: false,
         };
@@ -330,6 +358,8 @@ impl App {
         let mut doc = Doc::open(path)?;
         if doc.data.levels.is_empty() {
             build::create(&mut doc, template.unwrap_or(Template::Empty));
+        } else {
+            add_presets(&mut doc);
         }
         self.doc = doc;
         self.reload();
@@ -365,7 +395,7 @@ impl App {
     fn travel(&mut self, forward: bool) {
         let label = if forward { self.doc.redo_label() } else { self.doc.undo_label() }.map(str::to_owned);
         // 建物を作った直後の状態より前には戻さない
-        if !forward && matches!(label.as_deref(), None | Some("建物を作成" | "通り芯を作成" | "見本の部材を配置")) {
+        if !forward && matches!(label.as_deref(), None | Some("建物を作成" | "通り芯を作成" | "見本の部材を配置" | "新しい符号を追加")) {
             return self.say("これ以上は元に戻せません");
         }
         match self.doc.travel(forward) {
@@ -410,6 +440,7 @@ impl App {
             return self.say("先に部材を選択してください");
         }
         self.tool = tool;
+        self.arc_end = None;
         self.points.clear();
         self.typed.clear();
         self.hovered = None;
@@ -530,7 +561,14 @@ impl App {
             Action::MirrorX => self.transform("左右反転", |p| DVec2::new(-p.x, p.y)),
             Action::MirrorY => self.transform("上下反転", |p| DVec2::new(p.x, -p.y)),
             Action::CopyUp if self.selected.is_empty() => self.say("先に部材を選択してください"),
-            Action::CopyUp => self.windows.copy_up = Some((1, 1)),
+            Action::CopyUp => {
+                // ねじりの中心は、床や通り芯の中央を初めの値にする
+                let c = |along| {
+                    let p = build::grid_positions(&self.doc.data, along);
+                    p.first().zip(p.last()).map_or(0.0, |(a, b)| (a + b) / 2.0)
+                };
+                self.windows.copy_up = Some((1, 1, Twist { center: DVec2::new(c(true), c(false)), ..Twist::NONE }));
+            }
             Action::GridColumns | Action::GridBeams | Action::GridSlabs => {
                 let tool = match a { Action::GridColumns => Tool::Column, Action::GridBeams => Tool::Beam, _ => Tool::Slab };
                 let Some(ty) = self.current_type(tool) else { return };
@@ -600,6 +638,12 @@ impl App {
         }
         self.windows.new = false;
     }
+}
+
+/// 以前の版で作った建物に、新しい符号を加える
+fn add_presets(doc: &mut Doc) {
+    let items = build::missing_presets(&doc.data).into_iter().map(|t| (doc.new_id(), Some(Item::Type(t)))).collect();
+    doc.commit("新しい符号を追加", items);
 }
 
 fn on_grid(doc: &mut Doc, ty: Id, z: f64, top: f64, tool: Tool) -> Items {

@@ -4,6 +4,7 @@
 //! そのため、符号や階高を変えると、参照している部材すべてに反映される。
 //! 変更は Edit（変更前と変更後の組）として記録し、保存とUndoの両方に使う。
 
+use crate::path::Path as Curve;
 use anyhow::{Context, Result, anyhow};
 use glam::{DVec2, DVec3};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -21,11 +22,12 @@ pub enum Material {
     Concrete,
     Steel,
     Panel,
+    Glass,
 }
 
 impl Material {
     pub fn label(self) -> &'static str {
-        ["木", "RC", "鉄骨", "面材"][self as usize]
+        ["木", "RC", "鉄骨", "面材", "ガラス"][self as usize]
     }
 }
 
@@ -45,15 +47,16 @@ pub enum Role {
     Roof,
     Footing,
     Stair,
+    Curtain,
 }
 
 impl Role {
-    pub const ALL: [Role; 13] = [
+    pub const ALL: [Role; 14] = [
         Self::Column, Self::Girder, Self::Beam, Self::Sill, Self::Stud, Self::Brace, Self::Purlin,
-        Self::Rafter, Self::Wall, Self::Floor, Self::Roof, Self::Footing, Self::Stair,
+        Self::Rafter, Self::Wall, Self::Floor, Self::Roof, Self::Footing, Self::Stair, Self::Curtain,
     ];
     pub fn label(self) -> &'static str {
-        ["柱", "大梁・桁", "小梁", "土台", "間柱", "筋かい・ブレース", "母屋・棟木", "垂木", "壁", "床", "屋根面", "基礎", "階段"]
+        ["柱", "大梁・桁", "小梁", "土台", "間柱", "筋かい・ブレース", "母屋・棟木", "垂木", "壁", "床", "屋根面", "基礎", "階段", "カーテンウォール"]
             [self as usize]
     }
     /// 線を描いて置く部材での、基準線と断面の位置関係
@@ -130,7 +133,15 @@ pub struct Type {
     pub role: Role,
     pub material: Material,
     pub section: Section,
+    /// 仕上げの色。0 なら材料の色、1以降は FINISHES の番号。
+    #[serde(default)]
+    pub finish: u8,
 }
+
+/// 仕上げの色の名前。shader.wgsl の COLORS（24番以降）と同じ順にする。
+pub const FINISHES: [&str; 12] = [
+    "白塗装", "打放し", "れんが", "木板", "黒塗装", "アルミ", "石灰岩", "濃灰タイル", "コルテン鋼", "緑青", "緑化", "紺塗装",
+];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Level {
@@ -178,15 +189,48 @@ pub struct Opening {
     pub sill: f64,
     pub w: f64,
     pub h: f64,
+    #[serde(default)]
+    pub fill: Fill,
+}
+
+/// 開口に入れる建具
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Fill {
+    #[default]
+    Open,
+    Window,
+    Door,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Body {
     /// 2点を結ぶ線材。roll は軸まわりの回転（度）。
-    Member { a: Point, b: Point, roll: f64, align: Align },
+    /// bulge は平面での円弧（Path を参照）、arch は鉛直面での円弧で、正なら上に反る。
+    Member {
+        a: Point,
+        b: Point,
+        roll: f64,
+        align: Align,
+        #[serde(default)]
+        bulge: f64,
+        #[serde(default)]
+        arch: f64,
+    },
     /// a から b へ伸びる壁。下端は a の高さ、上端は top の高さ（x, y は使わない）。
     /// offset は進行方向の左へのずれ。
-    Wall { a: Point, b: Point, top: Point, offset: f64, openings: Vec<Opening> },
+    Wall {
+        a: Point,
+        b: Point,
+        top: Point,
+        offset: f64,
+        openings: Vec<Opening>,
+        #[serde(default)]
+        bulge: f64,
+    },
+    /// カーテンウォール。u は方立の間隔、v は無目の間隔。ほかは壁と同じ。
+    Curtain { a: Point, b: Point, top: Point, offset: f64, bulge: f64, u: f64, v: f64 },
+    /// a から b へ架かる、幅 width の板。arch が正なら上に反るヴォールトになる。
+    Shell { a: Point, b: Point, width: f64, arch: f64 },
     /// 多角形の板。at は上面の高さと勾配の基準点、slope は x, y 方向の勾配。
     Slab { at: Point, outline: Vec<[f64; 2]>, holes: Vec<Vec<[f64; 2]>>, slope: [f64; 2] },
     /// a（下）から b（上）へ上る直線の階段
@@ -203,19 +247,28 @@ impl Element {
     /// 高さを決めている点（階を参照する点）
     pub fn points(&self) -> Vec<&Point> {
         match &self.body {
-            Body::Member { a, b, .. } | Body::Stair { a, b, .. } => vec![a, b],
-            Body::Wall { a, b, top, .. } => vec![a, b, top],
+            Body::Member { a, b, .. } | Body::Stair { a, b, .. } | Body::Shell { a, b, .. } => vec![a, b],
+            Body::Wall { a, b, top, .. } | Body::Curtain { a, b, top, .. } => vec![a, b, top],
             Body::Slab { at, .. } => vec![at],
         }
     }
     pub fn points_mut(&mut self) -> Vec<&mut Point> {
         match &mut self.body {
-            Body::Member { a, b, .. } | Body::Stair { a, b, .. } => vec![a, b],
-            Body::Wall { a, b, top, .. } => vec![a, b, top],
+            Body::Member { a, b, .. } | Body::Stair { a, b, .. } | Body::Shell { a, b, .. } => vec![a, b],
+            Body::Wall { a, b, top, .. } | Body::Curtain { a, b, top, .. } => vec![a, b, top],
             Body::Slab { at, .. } => vec![at],
         }
     }
-    /// 平面上の位置をまとめて変換する（移動・回転・鏡映）
+    /// 平面で見た芯の線。板には線がない。
+    pub fn path(&self) -> Option<Curve> {
+        let (a, b, bulge) = match &self.body {
+            Body::Member { a, b, bulge, .. } | Body::Wall { a, b, bulge, .. } | Body::Curtain { a, b, bulge, .. } => (a, b, *bulge),
+            Body::Stair { a, b, .. } | Body::Shell { a, b, .. } => (a, b, 0.0),
+            Body::Slab { .. } => return None,
+        };
+        Some(Curve::new(a.xy(), b.xy(), bulge))
+    }
+    /// 平面上の位置をまとめて変換する（移動・回転・鏡映・拡大）
     pub fn map_xy(&mut self, f: impl Fn(DVec2) -> DVec2) {
         // 向きが裏返る変換では、壁の寄りと勾配の向きも変わる
         let (o, i, j) = (f(DVec2::ZERO), f(DVec2::X), f(DVec2::Y));
@@ -223,18 +276,25 @@ impl Element {
         for p in self.points_mut() {
             p.set_xy(f(p.xy()));
         }
+        if i.perp_dot(j) < 0.0 {
+            if let Body::Member { bulge, .. } | Body::Wall { bulge, .. } | Body::Curtain { bulge, .. } = &mut self.body {
+                *bulge = -*bulge;
+            }
+        }
         match &mut self.body {
             Body::Member { roll, a, b, .. } if a.xy().distance(b.xy()) < 1.0 => {
                 *roll += i.y.atan2(i.x).to_degrees();
                 *roll = (*roll * 1e6).round() / 1e6 % 360.0;
             }
-            Body::Wall { offset, .. } if i.perp_dot(j) < 0.0 => *offset = -*offset,
+            Body::Wall { offset, .. } | Body::Curtain { offset, .. } if i.perp_dot(j) < 0.0 => *offset = -*offset,
             Body::Slab { outline, holes, slope, .. } => {
                 for p in outline.iter_mut().chain(holes.iter_mut().flatten()) {
                     *p = f(DVec2::from(*p)).into();
                 }
                 let g = DVec2::from(*slope);
-                *slope = [g.x * i.x + g.y * j.x, g.x * i.y + g.y * j.y];
+                // 拡大すると、同じ高さの差が長い距離に広がる
+                let k = i.length_squared().max(1e-12);
+                *slope = [(g.x * i.x + g.y * j.x) / k, (g.x * i.y + g.y * j.y) / k];
             }
             _ => {}
         }
@@ -594,10 +654,10 @@ mod tests {
         assert_eq!(outline[1], [0.0, 2.0]);
         let mut wall = Element {
             ty: 0,
-            body: Body::Wall { a: p(0.0, 0.0), b: p(5.0, 0.0), top: p(0.0, 0.0), offset: 50.0, openings: vec![] },
+            body: Body::Wall { a: p(0.0, 0.0), b: p(5.0, 0.0), top: p(0.0, 0.0), offset: 50.0, openings: vec![], bulge: 0.5 },
         };
         wall.map_xy(|p| DVec2::new(-p.x, p.y)); // 左右反転
-        let Body::Wall { offset, .. } = wall.body else { unreachable!() };
-        assert_eq!(offset, -50.0);
+        let Body::Wall { offset, bulge, .. } = wall.body else { unreachable!() };
+        assert_eq!((offset, bulge), (-50.0, -0.5));
     }
 }

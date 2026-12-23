@@ -4,7 +4,7 @@
 use crate::camera::{Camera, FOV_Y};
 use crate::geometry::{CLUSTER_BYTES, Cluster};
 use crate::occlusion::{DepthMap, Readback};
-use crate::pool::Pool;
+use crate::pool::{GLASS_SLOT, Pool};
 use crate::scene::{Instance, Scene};
 use crate::streamer::{Source, Streamer};
 use anyhow::{Context, Result};
@@ -54,10 +54,12 @@ impl Look {
     }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, Debug)]
 pub struct Stats {
     pub boxes: usize,
     pub clusters: usize,
+    /// clusters のうち、ガラスの数
+    pub glass: usize,
     /// 正確な形状で描くべきだが、まだ届いていない形状の数
     pub missing: usize,
     /// 隠れた部材の判定に使った深度が、今と違う視点のもの
@@ -167,8 +169,8 @@ pub struct Engine {
     pub scene: Scene,
     pub pool: Pool,
     streamer: Streamer,
-    /// 通常用と、高さで切断するとき用。それぞれ直方体とクラスタ。
-    pipelines: [[wgpu::RenderPipeline; 2]; 2],
+    /// 通常用と、高さで切断するとき用。それぞれ直方体、クラスタ、ガラス。
+    pipelines: [[wgpu::RenderPipeline; 3]; 2],
     layout: wgpu::BindGroupLayout,
     instances: wgpu::Buffer,
     /// instances を作り直すたびに増える番号
@@ -211,7 +213,13 @@ impl Engine {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry, topology, clip: bool| {
+        let pipeline = |entry, topology, clip: bool, glass: bool| {
+            let fragment = match (glass && cfg.samples == 4, clip) {
+                (true, false) => "fs_glass",
+                (true, true) => "fs_glass_clip",
+                (false, false) => "fs",
+                (false, true) => "fs_clip",
+            };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout),
@@ -236,7 +244,7 @@ impl Engine {
                 multisample: wgpu::MultisampleState { count: cfg.samples, ..Default::default() },
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
-                    entry_point: Some(if clip { "fs_clip" } else { "fs" }),
+                    entry_point: Some(fragment),
                     compilation_options: Default::default(),
                     targets: &[Some(format.into())],
                 }),
@@ -246,8 +254,9 @@ impl Engine {
         };
         let pipelines = [false, true].map(|clip| {
             [
-                pipeline("vs_box", wgpu::PrimitiveTopology::TriangleStrip, clip),
-                pipeline("vs_cluster", wgpu::PrimitiveTopology::TriangleList, clip),
+                pipeline("vs_box", wgpu::PrimitiveTopology::TriangleStrip, clip, false),
+                pipeline("vs_cluster", wgpu::PrimitiveTopology::TriangleList, clip, false),
+                pipeline("vs_cluster", wgpu::PrimitiveTopology::TriangleList, clip, true),
             ]
         });
         let mut engine = Engine {
@@ -399,6 +408,7 @@ impl Engine {
             ..Default::default()
         };
         let mut entries: Vec<[u32; 2]> = Vec::with_capacity(self.cfg.target_clusters);
+        let mut glass: Vec<[u32; 2]> = vec![];
         let mut missing: Vec<(f32, u32)> = vec![];
         let mut late = vec![];
         for (px, id) in visible.iter().flat_map(|v| &v.detail) {
@@ -407,13 +417,18 @@ impl Engine {
             if slots.is_empty() {
                 missing.push((*px, shape));
             }
-            if slots.is_empty() || entries.len() + slots.len() > MAX_CLUSTERS {
+            if slots.is_empty() || entries.len() + glass.len() + slots.len() > MAX_CLUSTERS {
                 late.push(*id);
             } else {
-                entries.extend(slots.iter().map(|s| [*id, *s]));
+                for s in slots {
+                    let list = if s & GLASS_SLOT != 0 { &mut glass } else { &mut entries };
+                    list.push([*id, s & !GLASS_SLOT]);
+                }
                 self.pool.touch(shape, self.frame);
             }
         }
+        stats.glass = glass.len();
+        entries.append(&mut glass);
         missing.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         let mut seen = std::collections::HashSet::new();
         missing.retain(|m| seen.insert(m.1));
@@ -471,6 +486,7 @@ impl Engine {
                 for (s, Cluster(bytes)) in slots.iter().zip(&data) {
                     self.gpu.queue.write_buffer(&self.geometry, *s as u64 * CLUSTER_BYTES as u64, bytes);
                 }
+                self.pool.mark_glass(shape, data.iter().map(Cluster::is_glass));
                 sent += data.len();
             } else {
                 // 使用中の形状だけで上限に達した。詳細に描く範囲を狭める。
@@ -543,12 +559,15 @@ impl Engine {
                 }),
                 ..Default::default()
             });
-            let [boxes, clusters] = &self.pipelines[(look.clip != NO_CLIP) as usize];
+            let [boxes, clusters, glass] = &self.pipelines[(look.clip != NO_CLIP) as usize];
             pass.set_bind_group(0, bind, &[]);
             pass.set_pipeline(clusters);
-            pass.draw(0..192, 0..stats.clusters as u32);
+            let solid = (stats.clusters - stats.glass) as u32;
+            pass.draw(0..192, 0..solid);
             pass.set_pipeline(boxes);
             pass.draw(0..14, 0..stats.boxes as u32);
+            pass.set_pipeline(glass);
+            pass.draw(0..192, solid..stats.clusters as u32);
         }
         let slot = key.and_then(|k| readback.encode(&mut encoder, k));
         self.gpu.queue.submit([encoder.finish()]);

@@ -1,6 +1,9 @@
 //! 形状キャッシュの管理。GPUバッファをクラスタ単位の固定長の区画に分け、
 //! 足りなくなったら、長く使っていない形状から破棄する。
 
+/// 区画番号に付ける、ガラスのクラスタの印
+pub const GLASS_SLOT: u32 = 1 << 31;
+
 #[derive(Default, Clone)]
 struct Entry {
     slots: Box<[u32]>,
@@ -36,6 +39,13 @@ impl Pool {
         &self.entries[shape as usize].slots
     }
 
+    /// 割り当てた区画のうち、ガラスのものに印を付ける
+    pub fn mark_glass(&mut self, shape: u32, glass: impl Iterator<Item = bool>) {
+        for (s, g) in self.entries[shape as usize].slots.iter_mut().zip(glass) {
+            *s |= if g { GLASS_SLOT } else { 0 };
+        }
+    }
+
     pub fn touch(&mut self, shape: u32, frame: u32) {
         self.entries[shape as usize].last_used = frame;
     }
@@ -68,7 +78,7 @@ impl Pool {
             match self.resident.last() {
                 Some(s) if entries[*s as usize].last_used < frame => {
                     let e = std::mem::take(&mut entries[*s as usize]);
-                    self.free.extend(e.slots.iter());
+                    self.free.extend(e.slots.iter().map(|s| s & !GLASS_SLOT));
                     self.resident.pop();
                     self.evicted += 1;
                 }
@@ -110,12 +120,14 @@ mod tests {
         for i in 0..5000u32 {
             let s = i * 7 % 1000;
             if p.slots(s).is_empty() {
-                p.allocate(s, 1 + (i % 9) as usize, i);
+                if p.allocate(s, 1 + (i % 9) as usize, i).is_some() {
+                    p.mark_glass(s, (0..9).map(|k| k % 2 == 0));
+                }
             } else {
                 p.touch(s, i);
             }
             let mut all: Vec<u32> = p.free.clone();
-            all.extend((0..1000).flat_map(|s| p.slots(s).to_vec()));
+            all.extend((0..1000).flat_map(|s| p.slots(s).iter().map(|v| v & !GLASS_SLOT).collect::<Vec<_>>()));
             all.sort();
             assert_eq!(all, (0..64).collect::<Vec<_>>());
         }

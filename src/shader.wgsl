@@ -64,20 +64,32 @@ fn vs_cluster(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) ->
         | ((index_byte(base, t + 2u) >> 7u) << 2u);
     let k = v % 3u;
     let bary = vec3f(f32(k == 0u), f32(k == 1u), f32(k == 2u));
-    return place(instances[e.x], vec3f(xy, z), bary, lines);
+    var i = instances[e.x];
+    // 枠・ガラス・ドアは、部材の色ではなく素材の色で描く
+    let material = clusters[at + 1u] >> 16u;
+    if material != 0u { i.style = (i.style & 0xffffff00u) | (20u + material); }
+    return place(i, vec3f(xy, z), bary, lines);
 }
 
-const COLORS = array<vec3f, 24>(
+const COLORS = array<vec3f, 40>(
     vec3f(0.62, 0.62, 0.60), vec3f(0.95, 0.93, 0.80), vec3f(0.80, 0.78, 0.74),
     vec3f(0.58, 0.57, 0.55), vec3f(0.55, 0.33, 0.27), vec3f(0.34, 0.50, 0.60),
     vec3f(0.55, 0.40, 0.26), vec3f(0.72, 0.56, 0.38), vec3f(0.24, 0.33, 0.45),
     vec3f(0.90, 0.92, 0.93), vec3f(0.38, 0.40, 0.42), vec3f(0.35, 0.52, 0.42),
     vec3f(0.75, 0.25, 0.20), vec3f(0.60, 0.60, 0.60), vec3f(0.60, 0.60, 0.60),
     vec3f(0.60, 0.60, 0.60),
-    // 16〜：木、コンクリート、鉄骨、面材、基礎
+    // 16〜20：木、コンクリート、鉄骨、面材、基礎
     vec3f(0.84, 0.64, 0.40), vec3f(0.74, 0.74, 0.71), vec3f(0.60, 0.27, 0.21),
-    vec3f(0.88, 0.77, 0.57), vec3f(0.60, 0.61, 0.62), vec3f(0.60, 0.60, 0.60),
-    vec3f(0.60, 0.60, 0.60), vec3f(0.60, 0.60, 0.60),
+    vec3f(0.88, 0.77, 0.57), vec3f(0.60, 0.61, 0.62),
+    // 21〜23：建具の枠、ガラス、ドア
+    vec3f(0.30, 0.32, 0.34), vec3f(0.38, 0.60, 0.70), vec3f(0.62, 0.42, 0.25),
+    // 24〜：仕上げ（doc.rs の FINISHES と同じ順）
+    vec3f(0.93, 0.93, 0.91), vec3f(0.80, 0.80, 0.78), vec3f(0.62, 0.30, 0.22),
+    vec3f(0.66, 0.44, 0.25), vec3f(0.16, 0.17, 0.18), vec3f(0.72, 0.74, 0.76),
+    vec3f(0.78, 0.70, 0.56), vec3f(0.36, 0.38, 0.41), vec3f(0.60, 0.40, 0.26),
+    vec3f(0.28, 0.46, 0.38), vec3f(0.36, 0.52, 0.24), vec3f(0.20, 0.32, 0.50),
+    vec3f(0.60, 0.60, 0.60), vec3f(0.60, 0.60, 0.60), vec3f(0.60, 0.60, 0.60),
+    vec3f(0.60, 0.60, 0.60),
 );
 
 // 輪郭線の濃さ。部材が画面上で小さいときは、線で塗りつぶさないよう薄くする。
@@ -108,7 +120,7 @@ fn shade(in: Varying, front: bool) -> vec4f {
     let line = outline(in);
     let view = select(in.rel, camera.dir, camera.ortho > 0.0);
     n = select(n, -n, dot(n, view) > 0.0);
-    var base = COLORS[min(in.style & 0xffu, 23u)];
+    var base = COLORS[min(in.style & 0xffu, 39u)];
     if (in.style & 0x100u) != 0u { base = mix(base, vec3f(0.08, 0.42, 0.95), 0.62); }
     else if (in.style & 0x200u) != 0u { base = mix(base, vec3f(0.35, 0.65, 1.0), 0.35); }
     if !front {
@@ -126,11 +138,49 @@ fn fs(in: Varying) -> @location(0) vec4f {
     return shade(in, true);
 }
 
-// 高さの範囲で切断するとき。裏面も描く。
+struct Cut {
+    @location(0) color: vec4f,
+    @builtin(frag_depth) depth: f32,
+}
+
+// 高さの範囲で切断するとき。切り取った先に見える裏面を、切り口として塗る。
+// 壁の底と床の上面のように同じ高さの面があると、描く順番によって切り口が消えるので、
+// 裏面を高さにして5mmだけ手前に寄せる。最も薄い面材（9mm）より小さくし、表の面とは逆転させない。
 @fragment
-fn fs_clip(in: Varying, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+fn fs_clip(in: Varying, @builtin(front_facing) front: bool) -> Cut {
     let color = shade(in, front);
     let z = in.rel.z + camera.eye.z;
     if z < camera.clip.x || z > camera.clip.y { discard; }
-    return color;
+    var depth = in.clip.z;
+    if !front {
+        let along = select(in.rel, camera.dir, camera.ortho > 0.0);
+        let t = min(0.005 / max(abs(along.z), 1e-6), 0.05 / max(length(along), 1e-6));
+        let p = camera.view_proj * vec4f(in.rel - along * t, 1.0);
+        depth = clamp(p.z / p.w, 0.0, 1.0);
+    }
+    return Cut(color, depth);
+}
+
+struct Glass {
+    @location(0) color: vec4f,
+    @builtin(sample_mask) mask: u32,
+}
+
+// ガラスは、1画素4標本のうち2つだけを塗って半透明に見せる。奥行き順の並べ替えが要らない。
+// 0番の標本は塗らないので、隠れた部材の判定ではガラスの奥まで見える。
+fn glass(color: vec4f) -> Glass {
+    return Glass(color, 10u);
+}
+
+@fragment
+fn fs_glass(in: Varying) -> Glass {
+    return glass(shade(in, true));
+}
+
+@fragment
+fn fs_glass_clip(in: Varying) -> Glass {
+    let color = shade(in, true);
+    let z = in.rel.z + camera.eye.z;
+    if z < camera.clip.x || z > camera.clip.y { discard; }
+    return glass(color);
 }

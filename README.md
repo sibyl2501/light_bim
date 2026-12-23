@@ -1,12 +1,13 @@
 # light-bim
 
-木造・RC・鉄骨の躯体を組み立てるBIMの試作。大規模なモデルを少ないメモリで扱うことと、操作の快適さを重視している。Rust、wgpu、egui で書いている。
+木造・RC・鉄骨の躯体と、曲面を含む外装を組み立てるBIMの試作。大規模なモデルを少ないメモリで扱うことと、操作の快適さを重視している。Rust、wgpu、egui で書いている。
 
-![高さ100mの見本](docs/images/editor-tower.jpg)
+![ねじれた高層ビルの見本](docs/images/editor-twisted.jpg)
 
 - 設計案：[docs/design.md](docs/design.md)
 - 検証1（100万部材の表示）：[docs/verification-1.md](docs/verification-1.md)
 - 検証2（高さ100mのビルの編集）：[docs/verification-2.md](docs/verification-2.md)
+- 検証3（曲面のあるビルの編集）：[docs/verification-3.md](docs/verification-3.md)
 
 ## 起動
 
@@ -32,6 +33,21 @@ scripts/bundle.sh && open target/LightBIM.app
 
 ツールのキーは画面の左に表示される。
 
+## 曲線と意匠
+
+| 作りたいもの | 方法 |
+|---|---|
+| 円弧の壁・梁・カーテンウォール | ツールの設定で「円弧」を選び、始点・終点・通過点の順にクリックする。通過点の代わりに矢高を打ってもよい |
+| アーチ | 梁か斜材の「上への反り」に矢高を入れる |
+| 曲線の床 | 「円」で描くか、多角形の途中で「次の辺を円弧にする」を選ぶ |
+| 寄棟、L字などの屋根 | 小屋組で「寄棟」を選ぶ。多角形では軒の角を順にクリックし、Enter で閉じる |
+| ヴォールト | 小屋組で「ヴォールト」を選ぶ |
+| 窓とドア | 開口ツールで建具を選び、壁をクリックする |
+| ねじれた建物、上へ絞った建物 | 部材を選んで「上の階へ」を押し、1階あたりの回転と拡大率を入れる |
+| 仕上げの色 | 符号の「仕上げ」で選ぶ |
+
+![曲線の壁とL字の寄棟](docs/images/editor-curves.jpg)
+
 ## 部材どうしの取り合い
 
 部材は通り芯や端点に合わせて置くだけでよく、端の位置は自動で決まる。
@@ -40,6 +56,7 @@ scripts/bundle.sh && open target/LightBIM.app
 - 木：梁が優先。管柱は梁の下端で止まり、通し柱では梁が止まる
 - 小梁は大梁の側面で止まり、梁や壁の角は隙間なく納まる
 - 梁の下の壁は、梁の下端で止まる
+- 円弧の壁や梁、傾いた柱でも同じように納まる（アーチは柱でだけ止まる）
 
 ## ソースの構成
 
@@ -50,6 +67,7 @@ scripts/bundle.sh && open target/LightBIM.app
 | `build.rs` | 一括配置、割付、小屋組、見本の建物 |
 | `app/` | 画面。`tools.rs` が作図とスナップ、`viewport.rs` が平面と3D、`panels.rs` がパネル、`shell.rs` がウィンドウ |
 | `scene.rs`、`pick.rs` | 表示用の索引、選択 |
+| `path.rs`、`roof.rs` | 円弧の計算、多角形から屋根面を求める計算 |
 | `geometry.rs` | 形状の生成、クラスタへの分割と量子化 |
 | `engine.rs`、`occlusion.rs`、`pool.rs`、`streamer.rs`、`shader.wgsl` | 描画、隠れた部材の判定、上限付きの形状キャッシュ |
 | `scenario.rs` | 画面に出さずに、クリックとキー入力で操作を試す自動確認と計測 |

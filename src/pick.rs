@@ -159,7 +159,7 @@ mod tests {
     use super::*;
     use crate::build::{Template, create, type_ids};
     use crate::camera::Camera;
-    use crate::doc::Doc;
+    use crate::doc::{Body, Doc, Fill, Item};
 
     #[test]
     fn picks_through_openings_and_respects_cut_height() {
@@ -167,6 +167,13 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut d = Doc::open(&path).unwrap();
         create(&mut d, Template::Concrete);
+        // 建具のない開口は通り抜け、窓を入れれば窓（壁の一部）に当たる
+        let glazed: Vec<_> = d.data.elements.iter().filter(|(_, e)| matches!(&e.body, Body::Wall { openings, .. } if !openings.is_empty())).map(|(i, e)| (*i, e.clone())).collect();
+        let opened = glazed.iter().cloned().map(|(i, mut e)| {
+            let Body::Wall { openings, .. } = &mut e.body else { unreachable!() };
+            openings.iter_mut().for_each(|o| o.fill = Fill::Open);
+            (i, Some(Item::Element(e)))
+        }).collect();
         let (mut m, mut s) = (Model::default(), Scene::default());
         m.rebuild(&d.data, &mut s);
         let ty = type_ids(&d.data);
@@ -183,7 +190,12 @@ mod tests {
         look.clip = crate::engine::NO_CLIP;
         let shoot = |z: f32| pick(&s, &m, &look, Vec3::new(30.0, 3.7, z), Vec3::NEG_X).map(|h| name(h.0));
         assert_eq!(shoot(0.5).as_deref(), Some("EW25"));
-        assert_ne!(shoot(1.5).as_deref(), Some("EW25"));
+        assert_eq!(shoot(1.5).as_deref(), Some("EW25"));
+        let changes = d.commit("建具を外す", opened);
+        m.update(&d.data, &mut s, &changes);
+        let name = |id: Id| ty.iter().find(|t| *t.1 == d.data.elements[&id].ty).unwrap().0.clone();
+        let hit = pick(&s, &m, &look, Vec3::new(30.0, 3.7, 1.5), Vec3::NEG_X).map(|h| name(h.0));
+        assert_ne!(hit.as_deref(), Some("EW25"));
         // 範囲選択：全体を囲めば全部材、端だけなら掛かるものだけ
         let look = Look::new(Camera::plan(Vec2::new(13.0, 6.75), 20.0, 20.0));
         assert_eq!(pick_rect(&s, &look, 1.0, Vec2::splat(-1.0), Vec2::splat(1.0), false).len(), d.data.elements.len());

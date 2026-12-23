@@ -158,7 +158,8 @@ pub fn run(db: &Path, cfg: Config, out: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn save(gpu: &Gpu, texture: &wgpu::Texture, path: &Path) -> Result<()> {
+/// 画像を RGBA で読み出す
+pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<Vec<u8>> {
     let (width, height) = (texture.width(), texture.height());
     let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -180,12 +181,15 @@ pub fn save(gpu: &Gpu, texture: &wgpu::Texture, path: &Path) -> Result<()> {
     buffer.map_async(wgpu::MapMode::Read, .., |_| {});
     gpu.wait()?;
     let data = buffer.get_mapped_range(..).context("画像を読み出せない")?;
-    let mut png = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), width, height);
+    Ok(data.chunks(row as usize).flat_map(|r| &r[..width as usize * 4]).copied().collect())
+}
+
+pub fn save(gpu: &Gpu, texture: &wgpu::Texture, path: &Path) -> Result<()> {
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut png = png::Encoder::new(file, texture.width(), texture.height());
     png.set_color(png::ColorType::Rgba);
     png.set_depth(png::BitDepth::Eight);
-    let mut out = png.write_header()?;
-    let pixels: Vec<u8> = data.chunks(row as usize).flat_map(|r| &r[..width as usize * 4]).copied().collect();
-    out.write_image_data(&pixels)?;
+    png.write_header()?.write_image_data(&read(gpu, texture)?)?;
     Ok(())
 }
 

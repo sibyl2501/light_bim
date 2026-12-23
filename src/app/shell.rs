@@ -205,6 +205,13 @@ impl Headless {
         self.step(vec![egui::Event::Text(s.into())])
     }
 
+    /// 画面上の1点の色（倍率1のとき）
+    pub fn pixel(&mut self, x: u32, y: u32) -> Result<[u8; 3]> {
+        let data = crate::bench::read(&self.shell.app.engine.gpu, &self.texture)?;
+        let i = ((y * self.texture.width() + x) * 4) as usize;
+        Ok([data[i], data[i + 1], data[i + 2]])
+    }
+
     pub fn save(&mut self, path: &Path) -> Result<()> {
         self.settle()?;
         crate::bench::save(&self.shell.app.engine.gpu, &self.texture, path)
