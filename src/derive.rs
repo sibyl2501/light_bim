@@ -484,7 +484,7 @@ impl<'a> Joiner<'a> {
                 let w = self.wall_line(id, e.path()?, (self.data.z(a), self.data.z(top)), true)?;
                 let (l, h) = ((w.l1 - w.l0) / 1000.0, (w.z1 - w.z0) / 1000.0);
                 let m = |v: f64| (v / 1000.0) as f32;
-                let body = PanelBody::Curtain { u: m(u.max(100.0)), v: m(v.max(100.0)), face: m(face), depth: m(depth) };
+                let body = PanelBody::Curtain { u: m(u.max(100.0)), v: m(v.max(100.0)), face: m(face), depth: m(depth), frame: ty.finish.min(4), glass: ty.inner.min(3) };
                 Some(w.solid(*offset, depth, &body, Net { length: l, volume: 0.0, area: l * h }))
             }
             Body::Railing { a, b, style, .. } => {
@@ -1054,7 +1054,9 @@ impl Model {
         for c in changes {
             match (&c.before, &c.after) {
                 (Some(Item::Type(a)), Some(Item::Type(b))) => {
-                    if (a.role, a.material, a.section, a.part) != (b.role, b.material, b.section, b.part) {
+                    // カーテンウォールは、枠の色とガラスの種類も形に含まれる
+                    let glazing = a.role == Role::Curtain && (a.finish, a.inner) != (b.finish, b.inner);
+                    if glazing || (a.role, a.material, a.section, a.part) != (b.role, b.material, b.section, b.part) {
                         types.insert(c.id, Some(a));
                     }
                 }

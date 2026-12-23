@@ -8,7 +8,7 @@ use crate::camera::Camera;
 use crate::derive::Model;
 use crate::engine::Gpu;
 use crate::geometry::{self, Kind, LAMP};
-use crate::palette::{LOOKS, Pattern, Row};
+use crate::palette::{LOOKS, Row};
 use crate::parts::Part;
 use crate::scene::Scene;
 use anyhow::{Result, ensure};
@@ -42,6 +42,8 @@ pub struct Settings {
     pub north: f64,
     /// 空気のかすみ（1 が晴天）
     pub haze: f64,
+    /// 雲の量（0〜1）
+    pub clouds: f32,
     /// 露出の補正（段）
     pub exposure: f32,
     pub lamps: bool,
@@ -54,7 +56,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             width: 1280, height: 720, samples: 256, bounces: 6, lens: 22.0, upright: true,
-            latitude: 35.68, longitude: 139.77, month: 4, day: 20, hour: 10.0, north: 0.0, haze: 1.0,
+            latitude: 35.68, longitude: 139.77, month: 4, day: 20, hour: 10.0, north: 0.0, haze: 1.0, clouds: 0.0,
             exposure: 0.0, lamps: true, white: false, denoise: true,
         }
     }
@@ -144,15 +146,17 @@ impl World {
             triangles.extend(tris);
         }
         let mut lights = vec![];
-        let mut grass: Option<f32> = None;
+        // 敷地の面のうち、いちばん広いもの：(広さ, 上面の高さ, 素材)
+        let mut site = (100.0f32, ground, 20u32);
         let items: Vec<Item> = order
             .iter()
             .map(|k| {
                 let i = &list[*k as usize];
                 let look = i.style & 255;
-                if i.is_box() && scene.looks[look as usize].pattern == Pattern::Leaf as u32 && i.half[0].min(i.half[1]) > 2.0 {
-                    // 芝生の敷地があれば、その外側も同じ高さの芝生として続ける
-                    grass = Some(grass.unwrap_or(f32::MIN).max(i.center[2] + i.half[2] - 0.001));
+                let area = i.half[0] * i.half[1] * 4.0;
+                if i.is_box() && i.category() == crate::derive::GROUND && area > site.0 {
+                    // 敷地の外側にも、同じ地面を続ける
+                    site = (area, i.center[2] + i.half[2] - 0.001, look);
                 }
                 if !i.is_box() {
                     let s = model.shape(i.shape);
@@ -168,7 +172,7 @@ impl World {
         if triangles.is_empty() {
             triangles.push(bytemuck::Zeroable::zeroed());
         }
-        Ok(World { nodes, items, triangles, lights, looks: scene.looks.iter().map(|l| l.linear()).collect(), ground: grass.unwrap_or(ground), ground_look: if grass.is_some() { 34 } else { 20 }, clip })
+        Ok(World { nodes, items, triangles, lights, looks: scene.looks.iter().map(|l| l.linear()).collect(), ground: site.1, ground_look: site.2, clip })
     }
 
     pub fn bytes(&self) -> usize {
@@ -199,13 +203,40 @@ fn mesh(s: &crate::model::Shape) -> Mesh {
         (a.min(b).min(c), a.max(b).max(c))
     }).collect();
     let (nodes, order) = bvh::build(&boxes, 3);
+    // 折れ目の浅い辺では、隣の面と向きを平均して、曲面を滑らかに見せる
+    let flat: Vec<Vec3> = list.iter().map(|t| {
+        let [a, b, c] = t.map(p);
+        (b - a).cross(c - a)
+    }).collect();
+    let mut around: Vec<Vec<u32>> = vec![vec![]; m.pos.len()];
+    for (n, t) in list.iter().enumerate() {
+        t.iter().for_each(|v| around[*v as usize].push(n as u32));
+    }
+    let smooth = |n: usize, v: u32| {
+        let own = flat[n].normalize_or_zero();
+        let sum: Vec3 = around[v as usize].iter().map(|k| flat[*k as usize]).filter(|f| f.normalize_or_zero().dot(own) > 0.77).sum();
+        pack_normal(sum.normalize_or(own))
+    };
     let tris = order.iter().map(|i| {
         let t = list[*i as usize];
         let [a, b, c] = t.map(p);
         let mat = m.mat.get(t[0] as usize).copied().unwrap_or(0) as u32;
-        Triangle { v: a.into(), mat, e1: (b - a).into(), p1: 0, e2: (c - a).into(), p2: 0 }
+        let n = t.map(|v| smooth(*i as usize, v));
+        Triangle { v: a.into(), mat: mat | n[0] << 8, e1: (b - a).into(), p1: n[1], e2: (c - a).into(), p2: n[2] }
     }).collect();
     (nodes, tris)
+}
+
+/// 向きを24ビットに収める（八面体に展開した位置を12ビットずつ）
+fn pack_normal(n: Vec3) -> u32 {
+    let k = n.abs().element_sum().max(1e-9);
+    let mut p = Vec2::new(n.x, n.y) / k;
+    if n.z < 0.0 {
+        let sign = |v: f32| if v >= 0.0 { 1.0 } else { -1.0 };
+        p = Vec2::new((1.0 - p.y.abs()) * sign(p.x), (1.0 - p.x.abs()) * sign(p.y));
+    }
+    let q = |v: f32| ((v * 0.5 + 0.5) * 4095.0).round() as u32;
+    q(p.x) | q(p.y) << 12
 }
 
 /// 照明器具の光源。glow は、日の当たる面の明るさ（約10万ルクス）を基準にした値。
@@ -217,6 +248,9 @@ fn light(p: Part, center: Vec3, half: Vec3) -> Light {
         Part::Downlight => (below, half.x * 0.8, Vec3::NEG_Z, 5.2),
         Part::CeilingLight => (below, half.x * 0.8, Vec3::NEG_Z, 1.2),
         // 壁付けの灯具と庭園灯：光る部分の中心から、全方向を照らす
+        Part::Panel => (below, half.x.min(half.y) * 0.9, Vec3::NEG_Z, 2.6),
+        // 街路灯：腕の先から下を照らす
+        Part::StreetLamp => (center + Vec3::Z * (half.z - 0.12), 0.14, Vec3::NEG_Z, 9.0),
         Part::Bracket => (center - Vec3::Z * 0.0, half.x * 0.9, Vec3::ZERO, 0.7),
         Part::Bollard => (center + Vec3::Z * half.z * 0.75, half.x * 0.6, Vec3::ZERO, 0.6),
         _ => {
@@ -251,7 +285,7 @@ struct Setup {
     exposure: f32,
     denoise: u32,
     passes: u32,
-    pad: u32,
+    clouds: f32,
 }
 
 /// 進行中のレンダリング
@@ -322,7 +356,7 @@ impl Render {
             exposure: 2f32.powf(s.exposure),
             denoise: s.denoise as u32,
             passes: SMOOTH as u32,
-            pad: 0,
+            clouds: s.clouds,
         };
         let filled = |label: &str, data: &[u8], usage| {
             let b = gpu.buffer(label, data.len().max(64) as u64, usage);

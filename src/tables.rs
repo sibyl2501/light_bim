@@ -316,7 +316,7 @@ mod tests {
         assert!(f.rows.iter().all(|r| r.len() == f.head.len() && f.widths.len() == f.head.len()));
         let bed = d.data.rooms.values().find(|r| r.name == "寝室").unwrap();
         let (got, h) = detected(&d.data, bed);
-        assert_eq!((got[0].as_str(), got[3].as_str(), h.round()), ("フローリング", "天井", 2400.0));
+        assert_eq!((got[0].as_str(), got[3].as_str(), h.round()), ("フロア オーク", "天井", 2400.0));
         assert_eq!(finishes(&d.data).rows.len(), 5);
         assert!(f.csv().starts_with('\u{feff}') && f.csv().lines().count() == f.rows.len() + 1);
     }

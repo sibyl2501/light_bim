@@ -37,6 +37,8 @@ pub enum Pattern {
     Frost = 22,
     /// 下から重ねて葺く板
     Shingle = 23,
+    /// 絵画の画面
+    Art = 24,
 }
 
 impl Pattern {
@@ -86,7 +88,7 @@ const GRAY: Look = look(0.60, 0.60, 0.60, 0.8, 0.0, Plain);
 
 /// 形状の中で使う素材（geometry::Mesh::mat）の番号から、表の位置を求める。BASE は部材ごとの色なので含まない。
 pub const fn of_material(mat: u8) -> u32 {
-    if mat <= 3 { 20 + mat as u32 } else { 36 + mat as u32 }
+    if mat <= 3 { 20 + mat as u32 } else if mat < 28 { 36 + mat as u32 } else { 64 + mat as u32 }
 }
 
 /// 画面と計算で使う素材の表の大きさ。後ろの半分は、色や目地を変えた符号のために使う。
@@ -187,6 +189,12 @@ pub const LOOKS: [Look; FREE] = {
     t[89] = look(0.92, 0.82, 0.56, 1.0, 0.0, Cloth);
     t[90] = look(0.74, 0.75, 0.76, 0.22, 1.0, Plain);
     t[91] = look(0.62, 0.65, 0.67, 0.45, 0.8, Plain);
+    // 92〜：部品の素材の続き（geometry.rs の 28 番以降と同じ順）
+    t[92] = look(0.34, 0.50, 0.55, 0.0, 0.0, Glass);
+    t[93] = look(0.80, 0.60, 0.48, 0.6, 0.0, Plain);
+    t[94] = look(0.17, 0.21, 0.31, 0.95, 0.0, Cloth);
+    t[95] = look(0.93, 0.92, 0.89, 0.9, 0.0, Plain);
+    t[96] = look(0.80, 0.74, 0.62, 0.85, 0.0, Art);
     t
 };
 
@@ -323,8 +331,12 @@ pub fn two_sided(t: &Type) -> bool {
 fn sides(t: &Type) -> (u32, u32) {
     let shown = |mut l: Box<dyn Iterator<Item = &Layer> + '_>| l.find_map(|l| of_stuff(l.stuff));
     let two = two_sided(t);
+    if t.role == Role::Curtain {
+        // 仕上げの番号は枠とガラスの種類に使う。遠くで簡略に描くときの色はガラスにする。
+        return (22, 0);
+    }
     let first = shown(Box::new(t.layers.iter())).filter(|_| two);
-    let base = if t.finish > 0 { of_finish(t.finish) } else { first.unwrap_or_else(|| of_role(t.material, t.role)) };
+    let base = if t.finish > 0 { of_finish(t.finish) } else { first.unwrap_or_else(|| t.part.and_then(|p| p.main()).map_or(of_role(t.material, t.role), of_material)) };
     let last = if t.inner > 0 { Some(of_finish(t.inner)) } else { shown(Box::new(t.layers.iter().rev())) };
     let inner = last.filter(|l| two && (*l != base || t.tint.is_some())).unwrap_or(0);
     (base.min(FREE as u32 - 1), inner.min(FREE as u32 - 1))

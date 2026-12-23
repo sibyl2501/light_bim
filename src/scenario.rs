@@ -441,7 +441,7 @@ pub fn run(out: &Path) -> Result<()> {
 }
 
 /// 高さ100mの見本と、それを並べて増やしたモデルで、操作ごとの時間を測る
-pub fn bench(out: &Path, limit: usize) -> Result<()> {
+pub fn bench(out: &Path, skip: usize, limit: usize) -> Result<()> {
     use crate::doc::{Item, Level};
     use crate::memory::{footprint, mb};
     use std::time::Instant;
@@ -449,7 +449,7 @@ pub fn bench(out: &Path, limit: usize) -> Result<()> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
     println!("| 部材 | 操作 | 中央値 ms | 95% ms | 最大 ms |\n|---|---|---|---|---|");
-    for (template, copies) in [(Template::Twisted, 1), (Template::Tower, 1), (Template::Tower, 30)].into_iter().take(limit) {
+    for (template, copies) in [(Template::Twisted, 1), (Template::Tower, 1), (Template::Tower, 30), (Template::HighRise, 1), (Template::Spiral, 1)].into_iter().skip(skip).take(limit) {
         let mut ui = Headless::new(&dir.join("start.lbim"), 1320.0, 820.0, 2.0)?;
         ui.app().open(&dir.join(format!("{template:?}-{copies}.lbim")), Some(template))?;
         // 見本のビルを、敷地に並べて増やす
@@ -955,8 +955,9 @@ fn exchange(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.key(Key::K)?;
     ui.step(vec![])?;
     // 線の端の近くでは、下図の端点に合う。間仕切り（x = 6370、厚さ100）と南の外壁の内側の面の角。
+    // 部屋の側には幅木の線があるので、壁の側から近づける。
     let p = plan(ui, 6420.0, 75.0);
-    ui.hover(p[0] + 3.0, p[1] - 3.0)?;
+    ui.hover(p[0] - 1.0, p[1] + 1.0)?;
     let s = ui.app().snap.clone().ok_or_else(|| anyhow::anyhow!("スナップしない"))?;
     ensure!(s.label.contains("下図") && s.p.distance(DVec3::new(6420.0, 75.0, 0.0)) < 1.0, "下図の線に合わない: {} {}", s.label, s.p);
     ui.save(&out.join("24-dxf.png"))?;
@@ -1020,6 +1021,23 @@ pub fn import(file: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 見本の建物をファイルに作る。name は一覧の名前の一部。
+pub fn sample(name: &str, path: &Path) -> Result<()> {
+    let list = Template::ALL.iter().map(|t| t.0).chain(Template::FRAMES.iter().map(|t| t.0));
+    let t = list.into_iter().find(|t| t.title().contains(name)).ok_or_else(|| anyhow::anyhow!("「{name}」という見本はない"))?;
+    let time = std::time::Instant::now();
+    let mut doc = crate::doc::Doc::open(path)?;
+    crate::build::create(&mut doc, t);
+    let mut model = crate::derive::Model::default();
+    model.rebuild(&doc.data, &mut Default::default());
+    let w = model.check(&doc.data);
+    println!("{}: {} 部材  形状 {}  点検 {}件  {:.2}秒", t.title(), doc.data.elements.len(), model.shape_count(), w.len(), time.elapsed().as_secs_f32());
+    for (_, text) in w.iter().take(12) {
+        println!("  {text}");
+    }
+    Ok(())
+}
+
 /// すべての仕上げの壁を並べ、後ろに屋根の仕上げを並べた見本を作る
 pub fn finishes(path: &Path) -> Result<()> {
     use crate::doc::{Doc, FINISHES, Item, Material, Section, Type};
@@ -1049,8 +1067,8 @@ pub fn finishes(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 追加した部品と断面を並べた見本を作る（見た目の確認用）
-pub fn catalog(path: &Path) -> Result<()> {
+/// 部品、建具、断面を並べた見本を作る（見た目の確認用）。only があれば、名前にその言葉を含む部品だけを並べる。
+pub fn catalog(path: &Path, only: Option<&str>) -> Result<()> {
     use crate::doc::{Doc, Section};
     let mut doc = Doc::open(path)?;
     crate::build::create(&mut doc, Template::Empty);
@@ -1060,7 +1078,7 @@ pub fn catalog(path: &Path) -> Result<()> {
     let types = doc.data.types.clone();
     let mut b = crate::build::Builder::new(&mut doc);
     let (mut x, mut y, mut deep) = (0.0, 0.0, 0.0f64);
-    for p in &crate::parts::PARTS {
+    for p in crate::parts::PARTS.iter().filter(|p| only.is_none_or(|o| o.split(',').any(|w| p.name.contains(w)))) {
         let (w, d) = (p.size[0], p.size[1]);
         if x + w > 26_000.0 {
             (x, y, deep) = (0.0, y + deep + 1200.0, 0.0);
@@ -1068,6 +1086,11 @@ pub fn catalog(path: &Path) -> Result<()> {
         b.object(ty[p.name], DVec3::new(x + w / 2.0, y + d / 2.0, if p.lift > 0.0 { 300.0 } else { 0.0 }), 0.0);
         x += w + 500.0;
         deep = deep.max(d);
+    }
+    if only.is_some() {
+        let items = b.items;
+        doc.commit("部品の見本", items);
+        return Ok(());
     }
     // 建具：種類ごとに1つ。枠の色とガラスを順に変える
     let holes = crate::doc::Fill::ALL.iter().skip(1).enumerate().map(|(n, (fill, _))| {
@@ -1156,7 +1179,7 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     let set = Settings {
         width: num("--width", 1280.0) as u32, height: num("--height", 720.0) as u32, samples: num("--samples", 128.0) as u32,
         month: num("--month", 4.0) as u32, day: num("--day", 20.0) as u32, hour: num("--hour", 10.0), lens: num("--lens", 22.0) as f32,
-        exposure: num("--exposure", 0.0) as f32, white: get("--white") == Some("1"), denoise: get("--denoise") != Some("0"), ..Default::default()
+        exposure: num("--exposure", 0.0) as f32, white: get("--white") == Some("1"), clouds: num("--clouds", 0.45) as f32, denoise: get("--denoise") != Some("0"), ..Default::default()
     };
     let ground = doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
     let t = std::time::Instant::now();

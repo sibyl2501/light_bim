@@ -8,7 +8,7 @@ struct Setup {
     sunlight: vec3f, ground: f32,
     clip: vec2f, size: vec2u,
     row: u32, rows: u32, ground_look: u32, lamp_gain: f32,
-    exposure: f32, denoise: u32, passes: u32, pad: u32,
+    exposure: f32, denoise: u32, passes: u32, clouds: f32,
 }
 @group(0) @binding(0) var<uniform> setup: Setup;
 @group(0) @binding(1) var<storage, read> total: array<vec4f>;
@@ -119,7 +119,7 @@ fn measure() {
             n += w;
         }
     }
-    meter[0] = 0.26 / exp2(sum / n);
+    meter[0] = 0.31 / exp2(sum / n);
 }
 
 // AgX による階調の変換（Benjamin Wrensch の近似式）
@@ -130,8 +130,8 @@ fn agx(v: vec3f) -> vec3f {
     let e4 = e2 * e2;
     var c = 15.5 * e4 * e2 - 40.14 * e4 * e + 31.96 * e4 - 6.868 * e2 * e + 0.4298 * e2 + 0.1191 * e - 0.00232;
     // 少しだけ締まった見た目にする
-    c = pow(max(c, vec3f(0.0)), vec3f(1.08));
-    c = max(vec3f(luminance(c)) + (c - luminance(c)) * 1.12, vec3f(0.0));
+    c = pow(max(c, vec3f(0.0)), vec3f(1.14));
+    c = max(vec3f(luminance(c)) + (c - luminance(c)) * 1.16, vec3f(0.0));
     let back = mat3x3f(vec3f(1.19687900, -0.0528968517, -0.0529716355), vec3f(-0.0980208811, 1.15190313, -0.0980434501), vec3f(-0.0990297504, -0.0989611768, 1.15107367));
     return clamp(back * c, vec3f(0.0), vec3f(1.0));
 }

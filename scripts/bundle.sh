@@ -1,6 +1,6 @@
 #!/bin/sh
 # 起動用の LightBIM.app と、本体を入れた「LightBIM_内部」フォルダを作る（出力: target/dist）。
-# 引数に desktop を付けると、デスクトップに置く。すでにあれば「LightBIM_内部」だけを差し替える。
+# 引数に desktop を付けると、デスクトップに置く。すでにあれば「LightBIM_内部」を差し替え、LightBIM.app はアイコンなどが変わったときだけ替える。
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --release
@@ -8,13 +8,16 @@ dist=target/dist
 inner=LightBIM_内部
 
 app=$dist/LightBIM.app/Contents
-mkdir -p "$app/MacOS"
+mkdir -p "$app/MacOS" "$app/Resources"
+# アイコンは scripts/icon.swift で描いたもの
+cp scripts/LightBIM.icns "$app/Resources/LightBIM.icns"
 cc -O2 -Wall -framework CoreFoundation scripts/launcher.c -o "$app/MacOS/LightBIM"
 cat > "$app/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleExecutable</key><string>LightBIM</string>
+  <key>CFBundleIconFile</key><string>LightBIM</string>
   <key>CFBundleIdentifier</key><string>local.light-bim</string>
   <key>CFBundleName</key><string>LightBIM</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -49,7 +52,14 @@ if pgrep -x LightBIM >/dev/null; then
   echo "LightBIM が起動しています。終了してから、もう一度実行してください。" >&2
   exit 1
 fi
-[ -e "$to/LightBIM.app" ] || ditto "$dist/LightBIM.app" "$to/LightBIM.app"
+# 起動用のアプリは、アイコンや設定が変わったときだけ入れ替える。毎回替えると、書類フォルダの使用の許可を聞き直される。
+same() { cmp -s "$app/$1" "$to/LightBIM.app/Contents/$1"; }
+if ! { same Info.plist && same Resources/LightBIM.icns; }; then
+  rm -rf "$to/LightBIM.app"
+  ditto "$dist/LightBIM.app" "$to/LightBIM.app"
+  touch "$to/LightBIM.app"
+  echo "デスクトップの LightBIM.app を新しくしました"
+fi
 # 途中で失敗しても古い本体が残るよう、写し終えてから入れ替える。前の版は1つだけ残す。
 new=$to/.$inner.new
 rm -rf "$new"

@@ -40,7 +40,7 @@ impl Studio {
     pub fn new() -> Self {
         let now = Instant::now();
         Studio {
-            settings: Settings { samples: 128, ..Default::default() },
+            settings: Settings { samples: 128, clouds: 0.45, ..Default::default() },
             world: None, render: None, made: None, image: None, changed: now, last: None, shown: now, error: None,
         }
     }
@@ -256,6 +256,10 @@ impl App {
         row(ui, "かすみ", |ui| {
             slide(ui);
             ui.add(Slider::new(&mut o.haze, 0.2..=6.0).step_by(0.1).show_value(false))
+        });
+        row(ui, "雲", |ui| {
+            slide(ui);
+            ui.add(Slider::new(&mut o.clouds, 0.0..=1.0).step_by(0.05).show_value(false))
         });
         let (alt, az) = o.sun();
         ui.label(muted(if alt > 0.0 { format!("太陽の高度 {alt:.1}°　方位 {az:.1}°（北から東回り）") } else { "太陽は沈んでいます".into() }));

@@ -144,7 +144,9 @@ pub fn room_edges(doc: &mut Doc, level: Id) -> Items {
             for e in data.elements.values() {
                 let (Body::Wall { a: p, top, offset, openings, bulge, .. }, Some(path)) = (&e.body, e.path()) else { continue };
                 let along = path.tangent(0.0);
-                if *bulge != 0.0 || along.perp_dot(d).abs() > 1e-3 || (path.a - a).perp_dot(d).abs() > 30.0 || data.z(p) > base + 500.0 || data.z(top) < base + 1000.0 {
+                // 壁の芯が、部屋の辺から内側へどれだけずれているか
+                let off = (path.a + along.perp() * *offset - a).dot(d.perp());
+                if *bulge != 0.0 || along.perp_dot(d).abs() > 1e-3 || off.abs() > 30.0 || data.z(p) > base + 500.0 || data.z(top) < base + 1000.0 {
                     continue;
                 }
                 let at = |s: f64| (path.point(s) - a).dot(d);
@@ -153,7 +155,7 @@ pub fn room_edges(doc: &mut Doc, level: Id) -> Items {
                     continue;
                 }
                 let thick = data.types.get(&e.ty).map_or(0.0, |t| t.section.size().0);
-                let k = thick / 2.0 + offset * along.perp().dot(d.perp());
+                let k = thick / 2.0 + off;
                 face = Some(face.map_or(k, |f: f64| f.max(k)));
                 for o in openings {
                     let (u, v) = (at(o.at), at(o.at + o.w));

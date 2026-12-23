@@ -714,14 +714,14 @@ impl App {
         l
     }
 
-    /// 建物全体の範囲（m）
+    /// 建物全体の範囲（m）。道路や周りの建物、家具は、柱や壁があれば数えない。
     fn bounds(&self) -> (Vec3, Vec3) {
         let mut lo = Vec3::MAX;
         let mut hi = Vec3::MIN;
-        // 敷地や植栽は、建物があれば数えない
         let s = &self.engine.scene;
+        let around = |c: u32| c == crate::derive::GROUND || [Role::Site, Role::Object, Role::Trim].iter().any(|r| *r as u32 == c);
         for site in [false, true] {
-            for i in (0..s.chunks.len()).flat_map(|c| &s.instances[s.chunk_range(c)]).filter(|i| (matches!(i.category(), c if c == Role::Site as u32 || c == crate::derive::GROUND)) == site) {
+            for i in (0..s.chunks.len()).flat_map(|c| &s.instances[s.chunk_range(c)]).filter(|i| around(i.category()) == site) {
                 lo = lo.min(Vec3::from(i.center) - i.world_half());
                 hi = hi.max(Vec3::from(i.center) + i.world_half());
             }
@@ -984,7 +984,7 @@ impl App {
     /// 建物を新しいファイルに作る
     fn new_file(&mut self, t: Template) {
         let dir = documents();
-        let name = Template::ALL.iter().find(|x| x.0 == t).map_or("建物", |x| x.1).replace(' ', "_");
+        let name = t.title().replace(' ', "_");
         let path = (1..).map(|i| dir.join(if i == 1 { format!("{name}.lbim") } else { format!("{name} {i}.lbim") })).find(|p| !p.exists());
         if let Some(Err(e)) = path.map(|p| self.open(&p, Some(t))) {
             self.say(format!("{e:#}"));

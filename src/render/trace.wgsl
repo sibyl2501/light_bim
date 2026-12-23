@@ -12,7 +12,7 @@ struct Setup {
     sunlight: vec3f, ground: f32,
     clip: vec2f, size: vec2u,
     row: u32, rows: u32, ground_look: u32, lamp_gain: f32,
-    exposure: f32, denoise: u32, passes: u32, pad: u32,
+    exposure: f32, denoise: u32, passes: u32, clouds: f32,
 }
 struct Node { min: vec3f, first: u32, max: vec3f, count: u32 }
 struct Item { center: vec3f, root: u32, half: vec3f, look: u32, rot: vec4f }
@@ -70,6 +70,16 @@ struct Hit {
     // 部材の座標での法線と素材
     normal: vec3f,
     mat: u32,
+    // 曲面を滑らかに見せるための法線
+    smooth_: vec3f,
+}
+
+// 24ビットに収めた向きを戻す
+fn unpack_normal(v: u32) -> vec3f {
+    let p = vec2f(f32(v & 4095u), f32((v >> 12u) & 4095u)) / 4095.0 * 2.0 - 1.0;
+    let z = 1.0 - abs(p.x) - abs(p.y);
+    let q = select(p, (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0)), z < 0.0);
+    return normalize(vec3f(q, z));
 }
 
 // 高さの範囲で切断しているとき、見える範囲にある点か
@@ -96,12 +106,12 @@ fn is_gap(mat: u32, p: vec3f) -> bool {
 }
 
 fn is_glass(item: u32, mat: u32) -> bool {
-    return mat == 2u || mat == 23u || mat == 24u || (mat == 0u && looks[items[item].look & 0xffu].pattern == 6u);
+    return mat == 2u || mat == 23u || mat == 24u || mat == 28u || (mat == 0u && looks[items[item].look & 0xffu].pattern == 6u);
 }
 
 // shadow が true なら、間に不透明なものがあるかだけを調べ、ガラスを通った割合を through に掛ける
 fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>) -> Hit {
-    var hit = Hit(far, BOX, vec3f(0.0), 0u);
+    var hit = Hit(far, BOX, vec3f(0.0), 0u, vec3f(0.0));
     var stack: array<u32, 40>;
     var sp = 0u;
     let inv = safe_inverse(d);
@@ -145,7 +155,7 @@ fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>
                         if !is_glass(k, 0u) { hit.item = k; return hit; }
                         *through *= 0.92;
                     } else {
-                        hit = Hit(t, k, s, 0u);
+                        hit = Hit(t, k, s, 0u, s);
                     }
                 } else {
                     // 形状の中の階層をたどる
@@ -176,12 +186,14 @@ fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>
                                 let v = f * dot(ld, q);
                                 let t = f * dot(tri.e2, q);
                                 if u < 0.0 || v < 0.0 || u + v > 1.0 || t <= 1e-5 || t >= hit.t || !shown(o.z + d.z * t) { continue; }
-                                if is_gap(tri.mat, lo + ld * t) { continue; }
+                                let mat = tri.mat & 255u;
+                                if is_gap(mat, lo + ld * t) { continue; }
                                 if shadow {
-                                    if !is_glass(k, tri.mat) { hit.item = k; return hit; }
-                                    *through *= select(select(0.92, 0.75, tri.mat == 23u), 0.35, tri.mat == 24u);
+                                    if !is_glass(k, mat) { hit.item = k; return hit; }
+                                    *through *= select(select(select(0.92, 0.75, mat == 23u), 0.35, mat == 24u), 0.72, mat == 28u);
                                 } else {
-                                    hit = Hit(t, k, normalize(cross(tri.e1, tri.e2)), tri.mat);
+                                    let n = unpack_normal(tri.mat >> 8u) * (1.0 - u - v) + unpack_normal(tri.p1) * u + unpack_normal(tri.p2) * v;
+                                    hit = Hit(t, k, normalize(cross(tri.e1, tri.e2)), mat, normalize(n));
                                 }
                             }
                         }
@@ -212,6 +224,35 @@ fn sky(d: vec3f) -> vec3f {
     let f = clamp(vec2f(u, v) - vec2f(i), vec2f(0.0), vec2f(1.0));
     let at = i.y * SKY.x + i.x;
     return mix(mix(sky_table[at].rgb, sky_table[at + 1u].rgb, f.x), mix(sky_table[at + SKY.x].rgb, sky_table[at + SKY.x + 1u].rgb, f.x), f.y);
+}
+
+// 地平線の山並み。雲を描くときだけ、遠くにかすんだ稜線を2重に重ねる。
+fn hills(d: vec3f, base: vec3f) -> vec3f {
+    if setup.clouds <= 0.0 || d.z > 0.09 { return base; }
+    let q = normalize(d.xy);
+    let far = 0.022 + 0.045 * noise(vec3f(q * 2.6, 2.0)) + 0.010 * noise(vec3f(q * 13.0, 5.0));
+    let near = 0.004 + 0.020 * noise(vec3f(q * 5.0, 8.0)) + 0.006 * noise(vec3f(q * 60.0, 1.0));
+    let haze = sky(vec3f(d.xy, 0.03));
+    let light = luminance(setup.sunlight) * 0.02 + luminance(haze) * 0.18;
+    if d.z < near { return mix(haze, vec3f(0.32, 0.46, 0.24) * light, 0.66); }
+    if d.z < far { return mix(haze, vec3f(0.30, 0.42, 0.42) * light, 0.34); }
+    return base;
+}
+
+// 薄い雲。空を高い所の平らな面に見立て、大きさの違う乱れを重ねる。
+fn clouds(d: vec3f, base: vec3f) -> vec3f {
+    if setup.clouds <= 0.0 || d.z < 0.015 { return base; }
+    let p = d.xy / (d.z + 0.10);
+    let q = vec3f(p.x * 0.55 + 3.1, p.y * 0.8 - 1.7, 0.5);
+    let warp = noise(q * 1.3) * 0.9;
+    let n = noise(q + warp) * 0.50 + noise(q * 2.3 + warp) * 0.26 + noise(q * 5.1 + 7.0) * 0.14 + noise(q * 11.0) * 0.07 + noise(q * 23.0) * 0.03;
+    let edge = 0.78 - 0.5 * setup.clouds;
+    let a = smoothstep(edge, edge + 0.26, n) * smoothstep(0.015, 0.16, d.z);
+    // 日の側の縁を明るく、厚い所を少し暗くする
+    let to = vec3f(setup.sun.xy * 0.35, 0.0);
+    let lit = clamp(0.5 + 2.2 * (n - noise(q + warp + to) * 0.62 - 0.19), 0.0, 1.0);
+    let white = vec3f(luminance(setup.sunlight)) * 0.075 * (0.75 + 0.5 * lit) + base * 0.55;
+    return mix(base, white, a * 0.92);
 }
 
 // ---- 素材 ----
@@ -274,7 +315,7 @@ fn height(l: Look, uv: vec2f, p: vec3f) -> f32 {
         }
         case 4u, 20u, 21u: { return 1.0 - groove(l.joint, uv, 0.005); }
         case 5u: { return noise(p * 38.0) * 0.6 + noise(p * 110.0) * 0.4; }
-        case 9u: { return 1.0 - groove(l.joint, uv, 0.010); }
+        case 9u: { return 1.0 - groove(l.joint, uv, 0.007); }
         case 10u: { return 1.0 - smoothstep(0.006, 0.016, abs(fract(uv.x / j.x + 0.5) - 0.5) * j.x); }
         case 11u: { return smoothstep(0.12, 0.38, abs(fract(uv.x / j.x) - 0.5)); }
         case 12u: {
@@ -365,7 +406,9 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
         }
         case 5u: {
             let g = noise(p * 0.7) * 0.5 + noise(p * 5.0) * 0.3 + noise(p * 45.0) * 0.4;
-            s.rgb *= vec3f(0.75 + 0.5 * g, 0.62 + 0.7 * g, 0.7 + 0.4 * g);
+            // 大きなむらと、葉先の細かい明暗
+            let patchy = 0.72 + 0.56 * noise(vec3f(p.xy * 0.23, 3.0));
+            s.rgb *= vec3f(0.75 + 0.5 * g, 0.62 + 0.7 * g, 0.7 + 0.4 * g) * mix(1.0, patchy, 0.55) * (0.72 + 0.56 * noise(vec3f(p.xy * 140.0, p.z * 40.0)));
         }
         case 8u: { s.rgb *= 0.85 + 0.3 * noise(p * 380.0); }
         case 9u: {
@@ -375,7 +418,7 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             if l.rgb.r > l.rgb.b * 1.3 || l.rough > 0.8 && l.rgb.r < 0.05 {
                 s.rgb *= 0.82 + 0.36 * noise(vec3f(uv.x * 55.0, uv.y * 2.2, id.x * 7.3));
             }
-            s.rgb *= 1.0 - 0.6 * groove(l.joint, uv, 0.004);
+            s.rgb *= 1.0 - 0.5 * groove(l.joint, uv, 0.0028);
         }
         case 10u: { s.rgb *= 0.96 + 0.08 * noise(vec3f(uv * 0.7, 1.0)); }
         case 12u: {
@@ -413,6 +456,15 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             let g = noise(p * 210.0) * 0.6 + noise(p * 480.0) * 0.4;
             s.rgb *= 0.45 + 1.1 * g;
             s.rgb *= 1.0 - 0.5 * groove(l.joint, uv, 0.003);
+        }
+        case 24u: {
+            // 抽象画：ゆがめた色の面と、絵の具の濃淡。絵ごとに配色を変える。
+            let k = f32(item % 251u);
+            let q = uv * 2.1 + vec2f(noise(vec3f(uv * 3.0, k)), noise(vec3f(uv * 3.0, k + 9.0))) * 1.3 + k;
+            let c = cells(q);
+            let a = c.y * 6.283 + k;
+            let tone = vec3f(0.42) + 0.36 * vec3f(sin(a), sin(a * 1.3 + 2.1), sin(a * 0.7 + 4.0));
+            s.rgb = mix(s.rgb, tone * tone, smoothstep(0.30, 0.42, hash(vec3f(floor(q), k)))) * (0.82 + 0.36 * noise(vec3f(uv * 60.0, k)));
         }
         case 23u: {
             let b = running(uv, j);
@@ -565,13 +617,19 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             if t > 1e-4 && t < hit.t && t < 2e4 { hit.t = t; hit.item = BOX; on_ground = true; }
         }
         if hit.item == BOX && !on_ground {
-            var c = sky(vec3f(d.xy, max(d.z, 0.0)));
+            var c = hills(d, clouds(d, sky(vec3f(d.xy, max(d.z, 0.0)))));
             if sharp && dot(d, setup.sun) > cos(setup.sun_size) && setup.sun.z > 0.0 {
                 // 鏡に映る太陽。強すぎる点を避けるため、明るさに上限を設ける。
                 c += min(setup.sunlight / (PI * setup.sun_size * setup.sun_size), vec3f(400.0));
             }
             out.light += limit(weight * c, select(12.0, 1e5, first));
             break;
+        }
+        // 遠くの物は、空気の分だけ地平線の空の色に近づける
+        if first && hit.t > 60.0 {
+            let far = 1.0 - exp(-(hit.t - 60.0) / 2600.0);
+            out.light += weight * far * sky(normalize(vec3f(d.xy, 0.03)));
+            weight *= 1.0 - far;
         }
         let p = o + d * hit.t;
         var n = vec3f(0.0, 0.0, 1.0);
@@ -591,7 +649,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             if hit.mat == 0u || hit.mat == 25u {
                 let inside = hit.mat == 25u || (side == 1u && it.root == BOX && hit.normal.y > 0.5) || (side == 2u && hit.normal.z < -0.3);
                 if inside && looks[look].inner != 0u { look = looks[look].inner; }
-            } else { look = select(36u + hit.mat, 20u + hit.mat, hit.mat < 4u); }
+            } else { look = select(select(36u + hit.mat, 20u + hit.mat, hit.mat < 4u), 64u + hit.mat, hit.mat >= 28u); }
             if looks[look].pattern == 22u {
                 // すりガラス：向きを散らして通す
                 weight *= vec3f(0.80, 0.83, 0.82);
@@ -607,7 +665,9 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
                 let c = abs(dot(n, d));
                 // 熱線反射ガラスは、多く反射し、通す光を減らす
                 let dark = hit.mat == 24u;
-                let f = select(0.04, 0.22, dark) + select(0.96, 0.78, dark) * pow(1.0 - c, 5.0);
+                let low = hit.mat == 28u;
+                let base = select(select(0.04, 0.22, dark), 0.13, low);
+                let f = base + (1.0 - base) * pow(1.0 - c, 5.0);
                 let pick = select(rand(), choice, first);
                 choice = fract(choice * 7.0 + 0.37);
                 if pick < f {
@@ -616,7 +676,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
                     d = reflect(d, m);
                     o = p + m * 5e-4;
                 } else {
-                    weight *= select(vec3f(0.955, 0.985, 0.975), vec3f(0.38, 0.46, 0.48), dark);
+                    weight *= select(select(vec3f(0.955, 0.985, 0.975), vec3f(0.38, 0.46, 0.48), dark), vec3f(0.80, 0.90, 0.88), low);
                     o = p + d * 5e-4;
                 }
                 continue;
@@ -638,7 +698,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             let local = unturn(it.rot, p - it.center);
             s = surface(look, local, hit.normal, it.half, hit.item);
             // 凹凸で面の裏側へ向いてしまう法線は使わない
-            let m = turn(it.rot, bump(look, local, hit.normal, hit.t)) * select(1.0, -1.0, back);
+            let m = turn(it.rot, bump(look, local, hit.smooth_, hit.t)) * select(1.0, -1.0, back);
             if dot(m, d) < -0.02 { n = m; }
         }
         if looks[look].pattern == 7u {

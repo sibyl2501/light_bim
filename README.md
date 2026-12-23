@@ -2,7 +2,7 @@
 
 木造・RC・鉄骨の躯体から、曲面の外装、建具、家具までを組み立て、図面・IFC・レンダリング画像を作れるBIMの試作。大規模なモデルを少ないメモリで扱うことと、操作の快適さを重視している。Rust、wgpu、egui で書いている。
 
-![見本の住宅のレンダリング](docs/images/render-outside.jpg)
+![見本の美術館のレンダリング](docs/images/sample-museum.jpg)
 
 - 設計案：[docs/design.md](docs/design.md)
 - 検証1（100万部材の表示）：[docs/verification-1.md](docs/verification-1.md)
@@ -14,6 +14,7 @@
 - 検証7（保存の安全性と、約10万部材での速さ）：[docs/verification-7.md](docs/verification-7.md)
 - 検証8（画面の作り直し）：[docs/verification-8.md](docs/verification-8.md)
 - 検証9（仕上げ、納まり、断面、部品の追加）：[docs/verification-9.md](docs/verification-9.md)
+- 検証10（見本の建物の作り直し）：[docs/verification-10.md](docs/verification-10.md)
 - 改善点の一覧：[docs/improvements.md](docs/improvements.md)
 
 ## 起動
@@ -27,7 +28,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 - `LightBIM.app`：起動だけを受け持つ小さなアプリ（`scripts/launcher.c`）。同じ場所かデスクトップにある `LightBIM_内部` を読み込む
 - `LightBIM_内部`：プログラム本体。更新するときは、アプリを終了して、このフォルダだけを差し替える
 
-もう一度 `scripts/bundle.sh desktop` を実行すると、`LightBIM_内部` だけが新しくなる。前の版は `target/dist/前の版` に1つ残るので、戻したいときはその中身を使う。
+もう一度 `scripts/bundle.sh desktop` を実行すると、`LightBIM_内部` が新しくなる。`LightBIM.app` は、アイコンや設定が変わったときだけ入れ替わる。前の版は `target/dist/前の版` に1つ残るので、戻したいときはその中身を使う。
 
 建物は `~/Documents/LightBIM/` に `.lbim`（SQLite）として保存する。変更は操作のたびに自動で保存され、開き直した後も元に戻せる。保存できないときは、画面の下に知らせを出し、保存できるまでやり直す。同じ建物は、1つの画面でだけ開ける。
 
@@ -82,7 +83,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 
 ## 部品と部屋
 
-- **部品（N）**：家具、水まわり、設備、照明、植栽、外構、窓まわり、構造金物など62種類。壁の近くでは背面が壁に付き、スペースキーで90度回る。寸法は符号で変えられる
+- **部品（N）**：家具、水まわり、設備、照明、植栽、外構、窓まわり、構造金物など74種類。壁の近くでは背面が壁に付き、スペースキーで90度回る。寸法は符号で変えられる
 - **開口（O）**：引違い窓、すべり出し窓、上げ下げ窓、片開き・両開きのドア、引き戸、折れ戸、シャッター、ガラリなど12種類。枠の色とガラスの種類も選べる。ドアはクリックした側へ開き、平面に開き方が描かれる
 - **階段（T）**：直進、L字、折り返し、らせん
 - **手すり（H）**：縦格子、ガラス、横桟。円弧にもなる
@@ -156,6 +157,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 | `doc.rs`、`save.rs` | 編集データ（符号、階、通り芯、部材）とUndo、ファイルへの保存 |
 | `derive.rs` | 部材の取り合いの計算、変更箇所だけの更新、躯体の点検 |
 | `build.rs`、`trim.rs` | 一括配置、割付、小屋組、見本の建物と、端の納まり |
+| `samples/` | 仕上げ、家具、街並みまで入った見本 |
 | `palette.rs`、`layers.rs`、`parts.rs` | 仕上げと素材の表、層の材料、部品の形 |
 | `app/` | 画面。`tools.rs` が作図とスナップ、`viewport.rs` が平面と3D、`panels.rs` がパネル、`theme.rs` が見た目と記号、`shell.rs` がウィンドウ |
 | `scene.rs`、`pick.rs` | 表示用の索引、選択 |

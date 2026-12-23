@@ -199,6 +199,7 @@ fn class(t: &Type, body: &Body) -> (&'static str, &'static str, &'static str) {
             Some(Part::Urinal) => ("IFCSANITARYTERMINAL", ".URINAL.", ""),
             Some(Part::WashCounter) => ("IFCSANITARYTERMINAL", ".WASHHANDBASIN.", ""),
             Some(Part::Island) => ("IFCSANITARYTERMINAL", ".SINK.", ""),
+            Some(Part::OaDesk) => ("IFCFURNITURE", ".DESK.", ""),
             Some(Part::DoubleBed) => ("IFCFURNITURE", ".BED.", ""),
             Some(Part::MeetingTable) => ("IFCFURNITURE", ".TABLE.", ""),
             Some(Part::Stool) => ("IFCFURNITURE", ".CHAIR.", ""),
@@ -698,7 +699,7 @@ mod tests {
 
     #[test]
     fn references_are_defined_and_ids_are_unique_and_stable() {
-        for t in [Template::Home, Template::House, Template::Concrete, Template::Twisted] {
+        for t in [Template::Home, Template::House, Template::Concrete, Template::Twisted, Template::Villa, Template::Office, Template::Museum] {
             let path = std::env::temp_dir().join(format!("light-bim-ifc-write-{t:?}-{}.lbim", std::process::id()));
             let _ = std::fs::remove_file(&path);
             let mut d = Doc::open(&path).unwrap();
@@ -715,11 +716,13 @@ mod tests {
                 assert_eq!(id, last + 1);
                 last = id;
                 // 参照はすべて、それより前に定義された行を指す
-                for r in rest.split('#').skip(1) {
+                // 文字列の中の # は参照ではない
+                let outside: String = rest.split('\'').step_by(2).collect();
+                for r in outside.split('#').skip(1) {
                     let n: u32 = r[..r.find(|c: char| !c.is_ascii_digit()).unwrap()].parse().unwrap();
                     assert!(n > 0 && n < id, "{l}");
                 }
-                if let Some((_, g)) = rest.split_once("('").filter(|g| g.1.as_bytes().get(22) == Some(&b'\'')) {
+                if let Some((_, g)) = rest.split_once("('").filter(|g| !g.0.contains("SURFACESTYLE") && g.1.as_bytes().get(22) == Some(&b'\'')) {
                     assert!(guids.insert(g[..22].to_owned()), "GlobalId が重複: {l}");
                     assert!(g.as_bytes()[0] <= b'3', "{l}");
                 }

@@ -70,7 +70,7 @@ fn vs_cluster(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) ->
     var i = instances[e.x];
     // 枠・ガラス・ドアは、部材の色ではなく素材の色で描く
     let material = clusters[at + 1u] >> 16u;
-    if material == 25u { i.style |= 0x800u; } else if material != 0u { i.style = (i.style & 0xffffff00u) | select(36u + material, 20u + material, material < 4u); }
+    if material == 25u { i.style |= 0x800u; } else if material != 0u { i.style = (i.style & 0xffffff00u) | select(select(36u + material, 20u + material, material < 4u), 64u + material, material >= 28u); }
     return place(i, e.x, vec3f(xy, z), bary, lines);
 }
 

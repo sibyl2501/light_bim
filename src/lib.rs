@@ -30,6 +30,7 @@ mod pool;
 mod region;
 mod render;
 mod roof;
+mod samples;
 mod save;
 mod scenario;
 mod scene;
@@ -104,7 +105,8 @@ pub fn main() -> Result<()> {
             let out = args.text("--out").map_or_else(|| file.with_extension("lbim"), PathBuf::from);
             scenario::import(&file, &out)
         }
-        Some("catalog") => scenario::catalog(&PathBuf::from(args.text("--out").unwrap_or("target/catalog.lbim"))),
+        Some("catalog") => scenario::catalog(&PathBuf::from(args.text("--out").unwrap_or("target/catalog.lbim")), args.text("--only")),
+        Some("sample") => scenario::sample(args.text("--name").unwrap_or("2階建ての住宅"), &PathBuf::from(args.text("--out").unwrap_or("target/sample.lbim"))),
         Some("finishes") => scenario::finishes(&PathBuf::from(args.text("--out").unwrap_or("target/finishes.lbim"))),
         Some("shot") => {
             let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
@@ -114,7 +116,7 @@ pub fn main() -> Result<()> {
             let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
             scenario::render(&file, &args.text("--out").map_or(PathBuf::from("target/render.png"), PathBuf::from), &args.0)
         }
-        Some("ui-bench") => scenario::bench(&PathBuf::from(args.text("--out").unwrap_or("target/ui")), args.number("--limit", 3)?),
+        Some("ui-bench") => scenario::bench(&PathBuf::from(args.text("--out").unwrap_or("target/ui")), args.number("--skip", 0)?, args.number("--limit", 3)?),
         Some("naive") => bench::naive(&db, args.number("--sample", 50_000)?),
         None | Some("--file") => {
             let file = args.text("--file").map(PathBuf::from).unwrap_or_else(latest);

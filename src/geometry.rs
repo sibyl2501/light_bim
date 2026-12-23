@@ -95,6 +95,7 @@ pub const LAMP: u8 = 10;
 pub const WOOD: u8 = 11;
 pub const SCREEN: u8 = 12;
 pub const MIRROR: u8 = 13;
+#[allow(dead_code)]
 pub const FIGURE: u8 = 14;
 pub const CAR: u8 = 15;
 pub const RUBBER: u8 = 16;
@@ -114,12 +115,22 @@ pub const INNER: u8 = 25;
 /// 亜鉛めっき
 pub const GALV: u8 = 26;
 pub const RED: u8 = 27;
+/// Low-E などの、少し反射するガラス
+pub const LOWE: u8 = 28;
+pub const SKIN: u8 = 29;
+pub const DENIM: u8 = 30;
+pub const PAPER: u8 = 31;
+pub const CANVAS: u8 = 32;
 /// 素材の番号の数
-pub const MATERIALS: u8 = 28;
+pub const MATERIALS: u8 = 33;
+
+/// 建具とカーテンウォールで選べる、枠の色とガラスの種類。並びは doc::FRAMES、GLASSES と同じ。
+const FRAME_MATS: [u8; 5] = [FRAME, FRAME_WHITE, FRAME_SILVER, FRAME_BRONZE, WOOD];
+const GLASS_MATS: [u8; 4] = [GLASS, FROST, TINT, LOWE];
 
 /// 向こう側が透けて見える素材か
 pub fn is_clear(mat: u8) -> bool {
-    matches!(mat, GLASS | TINT)
+    matches!(mat, GLASS | TINT | LOWE)
 }
 
 pub type P2 = [f32; 2];
@@ -474,16 +485,17 @@ impl Mesh {
         }
         if rest[0] == 1.0 {
             let (u, v, face, depth) = (rest[1], rest[2], rest[3], rest[4]);
+            let (frame, glass) = (FRAME_MATS[(rest[5] as usize).min(4)], GLASS_MATS[(rest[6] as usize).min(3)]);
             let bars = |length: f32, pitch: f32| {
                 let k = (length / pitch - 0.05).ceil().max(1.0) as usize;
                 (0..=k).map(move |i| (length - face) * i as f32 / k as f32)
             };
-            self.block(&at, &stops, [first, len], [-0.006, 0.006], [face * 0.5, height - face * 0.5], GLASS);
+            self.block(&at, &stops, [first, len], [-0.006, 0.006], [face * 0.5, height - face * 0.5], glass);
             for s in bars(len - first, u) {
-                self.block(&at, &stops, [first + s, first + s + face], [-depth / 2.0, depth / 2.0], [0.0, height], FRAME);
+                self.block(&at, &stops, [first + s, first + s + face], [-depth / 2.0, depth / 2.0], [0.0, height], frame);
             }
             for z in bars(height, v) {
-                self.block(&at, &stops, [first, len], [-depth * 0.4, depth * 0.4], [z, z + face], FRAME);
+                self.block(&at, &stops, [first, len], [-depth * 0.4, depth * 0.4], [z, z + face], frame);
             }
             return;
         }
@@ -516,8 +528,8 @@ impl Mesh {
             let (s0, z0, s1, z1) = (h[0], h[1], h[2], h[3]);
             let (code, flip) = (h[4] as u32 % 16, h[4] as u32 / 16);
             // 枠の色とガラスの種類（doc::Opening::flip）
-            let frame = [FRAME, FRAME_WHITE, FRAME_SILVER, FRAME_BRONZE, WOOD][(flip >> 2 & 7).min(4) as usize];
-            let glass = [GLASS, FROST, TINT, GLASS][(flip >> 5 & 3) as usize];
+            let frame = FRAME_MATS[(flip >> 2 & 7).min(4) as usize];
+            let glass = GLASS_MATS[(flip >> 5 & 3) as usize];
             if code == 0 {
                 continue;
             }
@@ -1001,7 +1013,8 @@ pub enum PanelBody {
     /// 上端の高さが変わる壁：(始点からの長さ, 右の面の高さ, 左の面の高さ)
     Sloped(Vec<Hole>, Vec<[f32; 3]>),
     /// 方立と無目の間隔、見付け、見込み
-    Curtain { u: f32, v: f32, face: f32, depth: f32 },
+    /// frame と glass は、枠の色とガラスの種類（doc::FRAMES、GLASSES の番号）
+    Curtain { u: f32, v: f32, face: f32, depth: f32, frame: u8, glass: u8 },
     /// 手すり。grade は進む長さあたりの上がり。
     Rail { style: u8, grade: f32 },
 }
@@ -1033,7 +1046,7 @@ pub fn panel(line: &[([f32; 2], [f32; 2], f32)], height: f32, thick: f32, body: 
                 p.push(tops.len() as f32);
                 p.extend(tops.iter().flatten());
             }
-            PanelBody::Curtain { u, v, face, depth } => p.extend([1.0, *u, *v, *face, *depth]),
+            PanelBody::Curtain { u, v, face, depth, frame, glass } => p.extend([1.0, *u, *v, *face, *depth, *frame as f32, *glass as f32]),
             PanelBody::Rail { style, grade } => p.extend([2.0, *style as f32, *grade]),
         }
         p
@@ -1183,7 +1196,7 @@ mod tests {
                 Hole { s0: 0.5, z0: 0.0, s1: 1.4, z1: 2.1, fill: 2, flip: 0 },
                 Hole { s0: 2.0, z0: 0.9, s1: 4.1, z1: 2.1, fill: 1, flip: 0 },
             ]))),
-            (Kind::Panel, curved(PanelBody::Curtain { u: 1.5, v: 1.4, face: 0.05, depth: 0.15 })),
+            (Kind::Panel, curved(PanelBody::Curtain { u: 1.5, v: 1.4, face: 0.05, depth: 0.15, frame: 0, glass: 0 })),
             (Kind::Panel, curved(PanelBody::Rail { style: 0, grade: 0.0 })),
             (Kind::Solid, solid(2, 0.1, 0.4, 0.0, &[vec![[-3.0, -2.0], [3.0, -2.0], [3.0, 2.0], [0.0, 2.0], [0.0, 1.0], [-3.0, 1.0]]])),
         ]
@@ -1255,7 +1268,7 @@ mod tests {
 
     #[test]
     fn glass_is_kept_in_separate_clusters() {
-        let p = curved(PanelBody::Curtain { u: 1.5, v: 1.4, face: 0.05, depth: 0.15 });
+        let p = curved(PanelBody::Curtain { u: 1.5, v: 1.4, face: 0.05, depth: 0.15, frame: 0, glass: 0 });
         let m = build(Kind::Panel, &p);
         let c = clusters(&m, half_size(&p));
         assert!(c.iter().any(Cluster::is_glass) && c.iter().any(|c| !c.is_glass()));

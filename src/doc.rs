@@ -184,6 +184,7 @@ pub struct Type {
     pub material: Material,
     pub section: Section,
     /// 仕上げの色。0 なら材料の色、1以降は FINISHES の番号。
+    /// カーテンウォールでは枠の色（FRAMES の番号）で、inner はガラスの種類（GLASSES の番号）。
     #[serde(default)]
     pub finish: u8,
     /// 家具や設備などの部品なら、その種類
@@ -303,7 +304,7 @@ pub struct Opening {
 
 /// 建具の枠の色とガラスの種類。並びは geometry.rs と合わせる。
 pub const FRAMES: [&str; 5] = ["黒", "白", "シルバー", "ブロンズ", "木"];
-pub const GLASSES: [&str; 3] = ["透明", "型板・すり", "熱線反射"];
+pub const GLASSES: [&str; 4] = ["透明", "型板・すり", "熱線反射", "Low-E"];
 
 /// flip から、枠の色とガラスの種類を読む
 pub fn fitting_look(flip: u8) -> (usize, usize) {

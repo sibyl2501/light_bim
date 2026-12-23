@@ -75,7 +75,7 @@ pub fn missing_presets(data: &Data) -> Vec<Type> {
     let mut v = if has(Role::Curtain) { vec![] } else { design_presets() };
     if !has(Role::Object) {
         v.extend(part_presets());
-    } else if !has(Role::Trim) {
+    } else {
         // 部品は後から増えたので、ないものだけを加える
         v.extend(part_presets().into_iter().filter(|t| t.part.is_some_and(|p| data.types.values().all(|o| o.part != Some(p)))));
     }
@@ -335,7 +335,7 @@ impl<'a> Builder<'a> {
     }
 
     /// from 番目より後に作った部材を、作り直せる小屋組としてまとめる
-    fn keep_roof(&mut self, from: usize, roof: &Roof, ring: &[DVec2], z: f64) {
+    pub fn keep_roof(&mut self, from: usize, roof: &Roof, ring: &[DVec2], z: f64) {
         let at = self.point(DVec3::new(0.0, 0.0, z));
         let members = self.items[from..].iter().map(|i| i.0).collect();
         let a = Assembly { roof: *roof, ring: ring.iter().map(|p| (*p).into()).collect(), at, members };
@@ -934,25 +934,46 @@ pub enum Template {
     Tower,
     Twisted,
     Home,
+    /// 仕上げと内装、周りの環境まで入った見本（samples）
+    Villa,
+    Office,
+    HighRise,
+    Spiral,
+    Museum,
     /// 符号だけのファイル。IFC を読み込むときに使う。
     Blank,
 }
 
 impl Template {
-    pub const ALL: [(Template, &str, &str); 6] = [
+    pub const ALL: [(Template, &str, &str); 7] = [
         (Template::Empty, "空の建物", "3階建て、6m間隔の通り芯だけを用意"),
-        (Template::Home, "平屋の住宅 家具付き", "仕上げ・建具・家具・庭まで入った、レンダリング向けの見本"),
-        (Template::House, "木造2階建て", "基礎・土台・軸組・筋かい・切妻の小屋組"),
-        (Template::Concrete, "RC造5階建て", "ラーメン構造、耐震壁、階段"),
-        (Template::Tower, "高層ビル 高さ100m", "鉄骨造25階、コア、外周ブレース、上層のセットバック"),
-        (Template::Twisted, "ねじれた高層ビル 高さ100m", "曲面のカーテンウォール、階ごとの回転と絞り、円形のコア"),
+        (Template::Home, "平屋の住宅", "木造の平屋。家具、建具、砂利と植栽の庭"),
+        (Template::Villa, "2階建ての住宅", "木造の軸組に、瓦屋根、塗り壁、バルコニー。間取り13室と家具、道路"),
+        (Template::Office, "事務所ビル 5階建て", "RC造。1階は店、上は事務室。ガラスとタイルの外装、屋上の設備、街並み"),
+        (Template::Museum, "美術館", "打放しの壁、薄い大屋根と天窓、水盤のある庭"),
+        (Template::HighRise, "高層ビル 高さ100m", "鉄骨造25階。段状のガラスの外装、各階の内装、ロビー、広場と街並み"),
+        (Template::Spiral, "ねじれた高層ビル 高さ100m", "階ごとに回転する曲面のガラス、円形のコア、水のある広場"),
     ];
+    /// 躯体だけの見本
+    pub const FRAMES: [(Template, &str); 4] = [(Template::House, "木造2階建て"), (Template::Concrete, "RC造5階建て"), (Template::Tower, "高層ビル"), (Template::Twisted, "ねじれた高層ビル")];
+
+    /// ファイルの名前に使う呼び方
+    pub fn title(self) -> String {
+        let full = Self::ALL.iter().find(|x| x.0 == self).map(|x| x.1.to_owned());
+        full.or_else(|| Self::FRAMES.iter().find(|x| x.0 == self).map(|x| format!("{} 躯体", x.1))).unwrap_or("建物".into())
+    }
+
+    /// 仕上げまで入った見本か
+    fn finished(self) -> bool {
+        matches!(self, Template::Home | Template::Villa | Template::Office | Template::HighRise | Template::Spiral | Template::Museum)
+    }
 }
 
 /// 空のファイルに、符号・階・通り芯と見本の部材を入れる
 pub fn create(doc: &mut Doc, template: Template) {
     let (levels, xs, ys): (Vec<(String, f64)>, Vec<f64>, Vec<f64>) = match template {
-        Template::House => {
+        Template::Museum => (vec![("GL".into(), 0.0), ("1F".into(), 450.0), ("RF".into(), 5870.0)], vec![8000.0; 5], vec![8000.0; 2]),
+        Template::House | Template::Villa => {
             let l = [("GL", 0.0), ("1F", 550.0), ("2F", 3500.0), ("軒高", 6300.0)];
             (l.map(|(n, z)| (n.into(), z)).to_vec(), vec![2730.0, 1820.0, 2730.0, 2730.0], vec![2730.0, 1820.0, 2730.0])
         }
@@ -960,18 +981,18 @@ pub fn create(doc: &mut Doc, template: Template) {
             let l = [("GL", 0.0), ("1F", 500.0), ("軒高", 3300.0)];
             (l.map(|(n, z)| (n.into(), z)).to_vec(), vec![3640.0, 2730.0, 3640.0], vec![3640.0, 910.0, 2730.0])
         }
-        Template::Tower => {
+        Template::Tower | Template::HighRise => {
             let mut l = vec![("1F".to_string(), 0.0)];
             l.extend((1..25).map(|i| (format!("{}F", i + 1), 5200.0 + (i - 1) as f64 * 3950.0)));
             l.push(("RF".into(), 100_000.0));
             (l, vec![7200.0; 6], vec![9000.0, 7200.0, 9000.0])
         }
-        Template::Twisted => {
+        Template::Twisted | Template::Spiral => {
             let mut l: Vec<_> = (0..25).map(|i| (format!("{}F", i + 1), i as f64 * 4000.0)).collect();
             l.push(("RF".into(), 100_000.0));
             (l, vec![10_000.0; 4], vec![10_000.0; 4])
         }
-        Template::Concrete => {
+        Template::Concrete | Template::Office => {
             let mut l: Vec<_> = (0..5).map(|i| (format!("{}F", i + 1), i as f64 * 3500.0)).collect();
             l.push(("RF".into(), 17_500.0));
             (l, vec![6500.0; 4], vec![7500.0, 6000.0])
@@ -984,7 +1005,12 @@ pub fn create(doc: &mut Doc, template: Template) {
         }
     };
     let mut items: Items = vec![];
-    for t in presets() {
+    let mut types = presets();
+    if template.finished() {
+        crate::samples::dress(template, &mut types);
+        types.extend(crate::samples::types());
+    }
+    for t in types {
         items.push((doc.new_id(), Some(Item::Type(t))));
     }
     for (name, z) in levels {
@@ -1005,10 +1031,22 @@ pub fn create(doc: &mut Doc, template: Template) {
         Template::Concrete => concrete(&mut b, &ty, &zs),
         Template::Tower => tower(&mut b, &ty, &zs),
         Template::Twisted => twisted(&mut b, &ty, &zs),
-        Template::Home => home(&mut b, &ty, &zs),
+        Template::Home => {
+            home(&mut b, &ty, &zs);
+            crate::samples::raise(template, &mut b, &ty, &zs);
+        }
+        t => crate::samples::raise(t, &mut b, &ty, &zs),
     }
     let items = b.items;
     doc.commit("見本の部材を配置", items);
+    if matches!(template, Template::Home | Template::Villa) {
+        // 壁と部屋ができてから、幅木と廻り縁を付ける
+        let mut items = vec![];
+        for (level, _) in doc.data.sorted_levels().iter().map(|l| (l.0, ())).collect::<Vec<_>>() {
+            items.extend(crate::trim::room_edges(doc, level));
+        }
+        doc.commit("見本の部材を配置", items);
+    }
 }
 
 fn house(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
@@ -1120,7 +1158,7 @@ pub fn default_roof(ty: &HashMap<String, Id>) -> Roof {
     }
 }
 
-fn concrete(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
+pub fn concrete(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     let v = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
     let (xs, ys) = (grid_positions(&b.doc.data, true), grid_positions(&b.doc.data, false));
     for x in &xs {
@@ -1156,7 +1194,7 @@ fn concrete(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     }
 }
 
-fn tower(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
+pub fn tower(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     let v = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
     let (xs, ys) = (grid_positions(&b.doc.data, true), grid_positions(&b.doc.data, false));
     let (nx, ny) = (xs.len(), ys.len());
@@ -1240,7 +1278,7 @@ fn home(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     let hall = ys[1];
     let ring = |g: f64| corners(DVec2::splat(-g), DVec2::new(w + g, d + g));
     b.slab(ty["FS べた基礎"], v(0.0, 0.0, floor - 15.0), ring(90.0), DVec2::ZERO);
-    b.slab(ty["地盤 芝生"], v(0.0, 0.0, 0.0), corners(DVec2::new(-9000.0, -11_000.0), DVec2::new(w + 9000.0, d + 6000.0)), DVec2::ZERO);
+    b.slab(ty["芝生"], v(0.0, 0.0, 0.0), corners(DVec2::new(-9000.0, -11_000.0), DVec2::new(w + 9000.0, d + 6000.0)), DVec2::ZERO);
     // 地面から土台までの基礎
     let edge = ring(0.0);
     for i in 0..4 {
@@ -1249,36 +1287,37 @@ fn home(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     }
     let (door, slide, glass, fixed, open) = (Fill::Door, Fill::SlideDoor, Fill::Sliding, Fill::Window, Fill::Casement);
     let hole = |at: f64, sill: f64, w: f64, h: f64, fill: Fill, flip: u8| Opening { at, sill, w, h, fill, flip };
+    let (outer, inner) = ("外壁 白い塗り壁 150", "間仕切り 壁紙仕上げ");
     let mut wall = |t: &str, p: [f64; 2], q: [f64; 2], o: Vec<Opening>| {
         b.wall(ty[t], v(p[0], p[1], floor), q.into(), eave, o);
     };
     // 外壁（反時計回り。左が室内）
-    wall("白い外壁", [0.0, 0.0], [w, 0.0], vec![
+    wall(outer, [0.0, 0.0], [w, 0.0], vec![
         hole(600.0, 0.0, 2600.0, 2100.0, glass, 0), hole(4200.0, 0.0, 1750.0, 2100.0, glass, 0), hole(7000.0, 0.0, 2550.0, 2100.0, glass, 0),
     ]);
-    wall("白い外壁", [w, 0.0], [w, d], vec![hole(1300.0, 900.0, 1200.0, 1100.0, open, 0), hole(5300.0, 1300.0, 700.0, 700.0, open, 0)]);
-    wall("白い外壁", [w, d], [0.0, d], vec![
+    wall(outer, [w, 0.0], [w, d], vec![hole(1300.0, 900.0, 1200.0, 1100.0, open, 0), hole(5300.0, 1300.0, 700.0, 700.0, open, 0)]);
+    wall(outer, [w, d], [0.0, d], vec![
         hole(1300.0, 1300.0, 700.0, 700.0, open, 0), hole(4600.0, 0.0, 950.0, 2200.0, door, 2), hole(5650.0, 300.0, 350.0, 1900.0, fixed, 0),
         hole(7600.0, 1100.0, 1650.0, 900.0, glass, 0),
     ]);
-    wall("白い外壁", [0.0, d], [0.0, 0.0], vec![hole(900.0, 1100.0, 1200.0, 900.0, open, 0), hole(5000.0, 700.0, 1400.0, 1300.0, glass, 0)]);
+    wall(outer, [0.0, d], [0.0, 0.0], vec![hole(900.0, 1100.0, 1200.0, 900.0, open, 0), hole(5000.0, 700.0, 1400.0, 1300.0, glass, 0)]);
     // 間仕切り：西側は居間と台所の一室。中央の北が玄関、東の北が水まわり、東の南が寝室。
-    wall("間仕切り", [xs[1], hall], [xs[1], d], vec![hole(700.0, 0.0, 800.0, 2000.0, slide, 0)]);
-    wall("間仕切り", [xs[2], 0.0], [xs[2], d], vec![hole(2650.0, 0.0, 800.0, 2000.0, slide, 0), hole(4000.0, 0.0, 750.0, 2000.0, slide, 1)]);
-    wall("間仕切り", [xs[1], hall], [xs[2], hall], vec![hole(300.0, 0.0, 800.0, 2000.0, door, 0)]);
-    wall("間仕切り", [xs[2], hall], [w, hall], vec![]);
-    wall("間仕切り", [xs[2] + 1820.0, hall], [xs[2] + 1820.0, d], vec![hole(500.0, 0.0, 700.0, 2000.0, slide, 0)]);
+    wall(inner, [xs[1], hall], [xs[1], d], vec![hole(700.0, 0.0, 800.0, 2000.0, slide, 0)]);
+    wall(inner, [xs[2], 0.0], [xs[2], d], vec![hole(2650.0, 0.0, 800.0, 2000.0, slide, 0), hole(4000.0, 0.0, 750.0, 2000.0, slide, 1)]);
+    wall(inner, [xs[1], hall], [xs[2], hall], vec![hole(300.0, 0.0, 800.0, 2000.0, door, 0)]);
+    wall(inner, [xs[2], hall], [w, hall], vec![]);
+    wall(inner, [xs[2] + 1820.0, hall], [xs[2] + 1820.0, d], vec![hole(500.0, 0.0, 700.0, 2000.0, slide, 0)]);
     let room = |x0: f64, y0: f64, x1: f64, y1: f64| corners(DVec2::new(x0, y0), DVec2::new(x1, y1));
-    b.slab(ty["フローリング"], v(0.0, 0.0, floor), room(0.0, 0.0, w, d), DVec2::ZERO);
+    b.slab(ty["フロア オーク"], v(0.0, 0.0, floor), room(0.0, 0.0, w, d), DVec2::ZERO);
     b.slab(ty["天井"], v(0.0, 0.0, floor + 2412.0), room(0.0, 0.0, w, d), DVec2::ZERO);
     let deck = room(300.0, -1900.0, xs[2] - 200.0, -100.0);
     b.slab(ty["ウッドデッキ"], v(0.0, 0.0, floor - 40.0), deck, DVec2::ZERO);
     crate::trim::deck(b, ty, DVec2::new(300.0, -1900.0), DVec2::new(xs[2] - 200.0, -100.0), floor - 80.0, 0.0);
-    b.slab(ty["舗装"], v(0.0, 0.0, 20.0), room(xs[1] + 200.0, d + 100.0, xs[2] - 200.0, d + 6000.0), DVec2::ZERO);
-    b.slab(ty["舗装"], v(0.0, 0.0, floor - 170.0), room(xs[1] + 300.0, d + 90.0, xs[2] - 300.0, d + 1400.0), DVec2::ZERO);
-    b.slab(ty["舗装"], v(0.0, 0.0, 180.0), room(xs[1] + 300.0, d + 1400.0, xs[2] - 300.0, d + 1700.0), DVec2::ZERO);
+    b.slab(ty["広場の石"], v(0.0, 0.0, 20.0), room(xs[1] + 200.0, d + 100.0, xs[2] - 200.0, d + 6000.0), DVec2::ZERO);
+    b.slab(ty["広場の石"], v(0.0, 0.0, floor - 170.0), room(xs[1] + 300.0, d + 90.0, xs[2] - 300.0, d + 1400.0), DVec2::ZERO);
+    b.slab(ty["広場の石"], v(0.0, 0.0, 180.0), room(xs[1] + 300.0, d + 1400.0, xs[2] - 300.0, d + 1700.0), DVec2::ZERO);
     let mut roof = default_roof(ty);
-    (roof.pitch, roof.eaves, roof.board) = (3.0, 750.0, ty["黒い屋根"]);
+    (roof.pitch, roof.eaves, roof.board) = (3.0, 750.0, ty["金属屋根"]);
     for (p, q) in [([0.0, 0.0], [w, 0.0]), ([w, 0.0], [w, d]), ([w, d], [0.0, d]), ([0.0, d], [0.0, 0.0])] {
         b.member(ty["胴差・桁"], v(p[0], p[1], eave), v(q[0], q[1], eave));
     }
@@ -1299,9 +1338,9 @@ fn home(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     put("冷蔵庫", 3140.0, d - 75.0 - 350.0, floor, 0.0);
     put("テーブル", 1900.0, 4350.0, floor, 0.0);
     for (x, y, a) in [(1500.0, 3780.0, 180.0), (2300.0, 3780.0, 180.0), (1500.0, 4920.0, 0.0), (2300.0, 4920.0, 0.0)] {
-        put("椅子", x, y, floor, a);
+        put("椅子 生成り", x, y, floor, a);
     }
-    put("ソファ", 560.0, 1500.0, floor, 90.0);
+    put("ソファ 生成り", 560.0, 1500.0, floor, 90.0);
     put("観葉植物", 500.0, 2950.0, floor, 0.0);
     put("テレビ台", xs[1] + 2200.0, 1500.0, floor, -90.0);
     put("本棚", xs[1] + 1900.0, hall - 210.0, floor, 0.0);
@@ -1311,7 +1350,7 @@ fn home(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     // 玄関と廊下
     put("ダウンライト", (xs[1] + xs[2]) / 2.0, d - 1300.0, floor + 2360.0, 0.0);
     // 寝室
-    put("ベッド", w - 1300.0, 1200.0, floor, -90.0);
+    put("ベッド 青灰", w - 1300.0, 1200.0, floor, -90.0);
     put("机", xs[2] + 900.0, hall - 410.0, floor, 0.0);
     put("事務椅子", xs[2] + 900.0, hall - 1050.0, floor, 180.0);
     put("収納", w - 1000.0, hall - 360.0, floor, 0.0);
@@ -1326,7 +1365,7 @@ fn home(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     for (t, x, y, a) in [
         ("広葉樹", -2600.0, -4600.0, 20.0), ("広葉樹", w + 3600.0, -3400.0, 140.0), ("針葉樹", -4200.0, 5200.0, 0.0),
         ("低木", 700.0, -2900.0, 0.0), ("低木", 1700.0, -3100.0, 60.0), ("低木", 5600.0, -2950.0, 100.0),
-        ("ベンチ", 4300.0, -3700.0, 170.0), ("乗用車", w + 2600.0, d + 1600.0, 180.0), ("人物", 6700.0, -3900.0, 30.0),
+        ("ベンチ", 4300.0, -3700.0, 170.0), ("乗用車 白", w + 2600.0, d + 1600.0, 180.0), ("人物 女性 白", 6700.0, -3900.0, 30.0),
     ] {
         put(t, x, y, 0.0, a);
     }
@@ -1350,7 +1389,15 @@ fn home(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
 }
 
 /// 4つの円弧で囲んだ平面を、1階ごとに3.6度ずつ回しながら少しずつ絞る
-fn twisted(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
+/// ねじれたビルの、高さ n 階での外周の辺 i。size は中心から角までの距離。
+pub fn twisted_side(i: usize, size: f64, n: f64) -> Path {
+    let center = DVec2::splat(20_000.0);
+    let twist = Twist { angle: 3.6, scale: 0.99, center };
+    let corner = |i: usize| (twist.at(center + DVec2::from_angle((45.0 + 90.0 * i as f64).to_radians()) * size, n) * 1000.0).round() / 1000.0;
+    Path::new(corner(i), corner((i + 1) % 4), 0.12)
+}
+
+pub fn twisted(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     let center = DVec2::splat(20_000.0);
     let twist = Twist { angle: 3.6, scale: 0.99, center };
     let round = |p: DVec2| (p * 1000.0).round() / 1000.0;
@@ -1436,7 +1483,7 @@ mod tests {
 
     #[test]
     fn sample_buildings_have_no_structural_warnings() {
-        for t in [Template::Home, Template::House, Template::Concrete, Template::Tower, Template::Twisted] {
+        for t in Template::ALL.iter().map(|x| x.0).chain(Template::FRAMES.iter().map(|x| x.0)) {
             let d = sample(t);
             let (mut m, mut s) = (Model::default(), Scene::default());
             m.rebuild(&d.data, &mut s);

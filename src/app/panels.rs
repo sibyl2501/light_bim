@@ -729,7 +729,17 @@ impl App {
             next.name = name;
         }
         row(ui, "役割", |ui| ui.label(format!("{}・{}", t.role.label(), t.material.label())));
-        if t.role != Role::Curtain && t.part.is_none() {
+        if t.role == Role::Curtain {
+            for (l, v, list) in [("枠の色", &mut next.finish, &FRAMES[..]), ("ガラス", &mut next.inner, &GLASSES[..])] {
+                row(ui, l, |ui| {
+                    ComboBox::from_id_salt((l, id)).selected_text(list[(*v as usize).min(list.len() - 1)]).show_ui(ui, |ui| {
+                        for (i, n) in list.iter().enumerate() {
+                            ui.selectable_value(v, i as u8, *n);
+                        }
+                    });
+                });
+            }
+        } else if t.part.is_none_or(|p| p.main().is_some()) {
             self.skin_editor(ui, id, &t, &mut next);
         }
         let plate = matches!(t.section, Section::Plate { .. });
@@ -867,7 +877,7 @@ impl App {
             _ => ("仕上げ", ""),
         };
         let layered = two && !t.layers.is_empty();
-        let base = if layered { "層に合わせる" } else { "材料の色" };
+        let base = if layered { "層に合わせる" } else if t.part.is_some() { "標準" } else { "材料の色" };
         finish_row(ui, ("finish", id), outer, base, &mut next.finish);
         if two {
             finish_row(ui, ("inner", id), inner, if layered { "層に合わせる" } else { "反対の面と同じ" }, &mut next.inner);
@@ -1368,6 +1378,17 @@ impl App {
                         pick = Some(t);
                     }
                 }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(muted("躯体だけの見本"));
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    for (t, name) in Template::FRAMES {
+                        if ui.add(act(name)).clicked() {
+                            pick = Some(t);
+                        }
+                    }
+                });
+                ui.add_space(4.0);
                 if ui.add(act("別のファイルを開く…")).clicked() {
                     self.windows.new = false;
                     self.run(Action::Open);
