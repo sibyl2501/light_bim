@@ -5,11 +5,13 @@ mod panels;
 mod render;
 mod shell;
 mod tables;
+mod theme;
 mod tools;
 mod underlay;
 mod viewport;
 
-pub use shell::{Headless, japanese_font, run};
+pub use shell::{Headless, run};
+pub use theme::japanese_font;
 pub use viewport::number;
 
 use crate::build::{self, Builder, Items, RoofKind, StairShape, Template, Twist};
@@ -57,6 +59,14 @@ pub enum Tool {
     Split,
     Underlay,
 }
+
+/// 道具の並べ方
+const GROUPS: [(&str, &[Tool]); 4] = [
+    ("編集", &[Tool::Select, Tool::Move, Tool::Copy, Tool::Parallel, Tool::Trim, Tool::Split]),
+    ("躯体", &[Tool::Column, Tool::Beam, Tool::Wall, Tool::Slab, Tool::Slant, Tool::Footing, Tool::Stair, Tool::Roof, Tool::Spread, Tool::Void]),
+    ("建具と部品", &[Tool::Opening, Tool::Curtain, Tool::Railing, Tool::Object]),
+    ("記入", &[Tool::Room, Tool::Dim, Tool::Underlay]),
+];
 
 impl Tool {
     /// (ツール, 名前, キー, 別名, 点ごとの案内)
@@ -219,11 +229,22 @@ pub enum Shape {
     Circle,
 }
 
+/// 中央に表示するもの。Split は平面と3Dを左右に並べる。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layout {
     Split,
     Plan,
     Space,
+    Sheets,
+    Tables,
+    Render,
+}
+
+impl Layout {
+    /// 作図する画面か（平面か3Dが出ているか）
+    pub fn modeling(self) -> bool {
+        matches!(self, Layout::Split | Layout::Plan | Layout::Space)
+    }
 }
 
 /// 3Dで表示する高さの範囲
@@ -296,8 +317,8 @@ impl Action {
         (Action::GridBeams, "通り芯すべてに梁を配置", "grid beam はり いっかつ", ""),
         (Action::GridSlabs, "通り芯の区画すべてに床を配置", "grid slab ゆか いっかつ", ""),
         (Action::Layout(Layout::Split), "平面と3Dを並べる", "split ならべる", "F1"),
-        (Action::Layout(Layout::Plan), "平面だけを表示", "plan へいめん", "F2"),
-        (Action::Layout(Layout::Space), "3Dだけを表示", "3d りったい", "F3"),
+        (Action::Layout(Layout::Plan), "平面を表示", "plan へいめん", "⌘1"),
+        (Action::Layout(Layout::Space), "3Dを表示", "3d りったい", "⌘2"),
         (Action::Range(Range::All), "3D：全体を表示", "all ぜんたい", ""),
         (Action::Range(Range::Cut), "3D：作業中の階で切断", "section cut せつだん", ""),
         (Action::Range(Range::Only), "3D：作業中の階だけを表示", "isolate かい", ""),
@@ -306,13 +327,13 @@ impl Action {
         (Action::LevelUp, "1つ上の階へ", "level up うえ", "PgUp"),
         (Action::LevelDown, "1つ下の階へ", "level down した", "PgDn"),
         (Action::Grids, "通り芯を編集…", "grid とおりしん", ""),
-        (Action::Quantities, "数量表…", "quantity すうりょう 体積", ""),
-        (Action::Drawings, "図面を書き出す（PDF・DXF）…", "drawing pdf dxf cad ずめん 平面図 断面図 立面図 伏図 印刷", "⌘P"),
-        (Action::Render, "レンダリング…", "render パース がぞう 写真 日影 太陽", "⌘R"),
+        (Action::Quantities, "数量表", "quantity すうりょう 体積", ""),
+        (Action::Drawings, "図面（PDF・DXFの書き出し）", "drawing pdf dxf cad ずめん 平面図 断面図 立面図 伏図 印刷", "⌘3"),
+        (Action::Render, "レンダリング", "render パース がぞう 写真 日影 太陽", "⌘5"),
         (Action::Ifc, "IFCを書き出す…", "ifc export かきだし", ""),
         (Action::OpenIfc, "IFCを読み込む…", "ifc import よみこみ revit archicad", ""),
         (Action::LoadUnderlay, "下図を読み込む（PDF・画像・DXF）…", "underlay pdf dxf png したず よみこみ cad", ""),
-        (Action::Tables, "面積表・建具表・仕上表・層構成表…", "table めんせき たてぐ しあげ ひょう 断熱", ""),
+        (Action::Tables, "面積表・建具表・仕上表・層構成表", "table めんせき たてぐ しあげ ひょう 断熱", "⌘4"),
         (Action::Check, "躯体を点検…", "check てんけん 警告", ""),
         (Action::New, "新しい建物…", "new しんき", "⌘N"),
         (Action::SaveCopy, "写しを保存…", "save copy ほぞん", "⇧⌘S"),
@@ -325,12 +346,12 @@ pub struct Windows {
     palette: Option<(String, usize)>,
     grids: Option<(String, String, bool)>,
     copy_up: Option<(i32, i32, Twist)>,
-    quantities: bool,
     checks: Option<Vec<(Id, String)>>,
     new: bool,
     drawings: Option<drawings::Drawings>,
     pub studio: Option<render::Studio>,
-    pub tables: Option<crate::tables::Kind>,
+    /// 階の一覧で、階高と名前を編集しているか
+    levels: bool,
     /// IFC を読み込んだ結果の説明
     pub report: Option<Vec<String>>,
 }
@@ -352,6 +373,10 @@ pub struct Pane {
     /// 最後に描いた条件。同じなら描き直さない。
     drawn: Option<(Look, u32, u64)>,
     pending: bool,
+    /// 建物の全体が入る視点に合わせてあるか。表示する大きさが分かる、次の描画で合わせる。
+    fitted: bool,
+    /// 全体が入る視点に合わせた直後の視点。ここから動かしていなければ、表示の大きさが変わったときに合わせ直す。
+    home: Option<Camera>,
     pub stats: crate::engine::Stats,
     drag: Option<viewport::Drag>,
     /// 画面上の位置
@@ -364,6 +389,10 @@ pub struct App {
     pub engine: Engine,
     pub panes: [Pane; 2],
     pub layout: Layout,
+    /// 作図の画面のうち、最後に開いていたもの
+    model_layout: Layout,
+    /// 「表」のタブで表示する表。None は数量表。
+    pub kind: Option<crate::tables::Kind>,
     pub level: Id,
     pub tool: Tool,
     types: HashMap<Tool, Id>,
@@ -388,7 +417,7 @@ pub struct App {
     checked: u64,
     pub under: underlay::Underlays,
     /// 表示中の表と、それを求めたときの編集の回数
-    table: Option<(u64, crate::tables::Kind, crate::tables::Table)>,
+    table: Option<(u64, Option<crate::tables::Kind>, crate::tables::Table)>,
     snap_plan: bool,
     pub typed: String,
     /// コピーした部材と、その元の階
@@ -409,7 +438,6 @@ pub struct App {
     marks: u64,
     /// 直近の編集にかかった時間（ms）
     pub edit_ms: f32,
-    opened: bool,
 }
 
 impl App {
@@ -431,15 +459,17 @@ impl App {
             target: None,
             drawn: None,
             pending: false,
+            fitted: false,
+            home: None,
             stats: Default::default(),
             drag: None,
             rect: egui::Rect::NOTHING,
         });
         let mut app = App {
-            doc, model, engine, panes, layout: Layout::Split, level: 0, tool: Tool::Select, types: HashMap::new(),
+            doc, model, engine, panes, layout: Layout::Plan, model_layout: Layout::Plan, kind: Some(crate::tables::Kind::Area), level: 0, tool: Tool::Select, types: HashMap::new(),
             opt: Options::default(), points: vec![], arc_end: None, snap: None, picked: None, pointed: None, regions: None, edits: 0, trouble: None, lines: None, uses: None, checked: 0, under: Default::default(), table: None, snap_plan: true, typed: String::new(), clipboard: None, filter: String::new(),
             selected: Selection::default(), summary: None, hovered: None, range: Range::All, hidden: 0, xray: true,
-            windows: Windows { new: fresh, ..Default::default() }, message: None, marks: 0, edit_ms: 0.0, opened: false,
+            windows: Windows { new: fresh, ..Default::default() }, message: None, marks: 0, edit_ms: 0.0,
         };
         if fresh {
             app.create(Template::Empty);
@@ -463,6 +493,9 @@ impl App {
         // 素材の番号はファイルごとに違うので、前の建物の画像は捨てる
         self.under = Default::default();
         self.picked = None;
+        if !self.layout.modeling() {
+            self.go(self.model_layout);
+        }
         self.fit();
     }
 
@@ -647,7 +680,7 @@ impl App {
         let z = self.doc.data.levels.get(&self.level).map_or(0.0, |l| l.z);
         let (m, top) = ((z / 1000.0) as f32, (self.next_z(z) / 1000.0) as f32);
         if pane == 0 {
-            l.background = [0.955, 0.96, 0.965];
+            l.background = [0.985, 0.985, 0.985];
             l.clip = Vec2::new(m - 1.3, m + 1.2);
             if self.tool == Tool::Beam && self.opt.upper {
                 l.clip += top - m;
@@ -656,7 +689,7 @@ impl App {
                 l.hidden |= FLOORS | 1 << crate::derive::GROUND;
             }
         } else {
-            l.background = [0.80, 0.85, 0.90];
+            l.background = [0.89, 0.90, 0.91];
             l.clip = match self.range {
                 Range::All => NO_CLIP,
                 Range::Cut => Vec2::new(f32::MIN, m + 1.5),
@@ -694,16 +727,30 @@ impl App {
         if lo.x > hi.x || lo.y > hi.y { (Vec3::splat(-5.0), Vec3::splat(5.0)) } else { (lo, hi) }
     }
 
+    /// 次に表示するとき、全体が入る視点にする
     fn fit(&mut self) {
+        self.panes.iter_mut().for_each(|p| p.fitted = false);
+    }
+
+    /// 表示する大きさに合わせて、全体が入る視点にする。left は、階の一覧で隠れる左側の幅。
+    fn fit_pane(&mut self, pane: usize, left: f32) {
         let (lo, hi) = self.bounds();
         let (mid, size) = ((lo + hi) / 2.0, hi - lo);
-        let aspect = |p: &Pane| p.target.as_ref().map_or(0.9, |t| t.2[0] as f32 / t.2[1] as f32);
-        // 通り芯の記号と寸法が入る余白をとる
-        let half = (size.y / 2.0 / 0.76).max(size.x / 2.0 / (aspect(&self.panes[0]) - 0.26).max(0.3)) + 0.6;
-        self.panes[0].cam = Camera::plan(mid.truncate(), 0.0, half);
-        let r = size.length() / 2.0 / (crate::camera::FOV_Y / 2.0).sin() / aspect(&self.panes[1]).min(1.0) * 0.82;
-        let dir = Vec3::new(-0.55, -0.75, 0.38).normalize();
-        self.panes[1].cam = Camera::look(mid + dir * r.max(5.0), mid);
+        let rect = self.panes[pane].rect;
+        let aspect = rect.width() / rect.height().max(1.0);
+        self.panes[pane].cam = if pane == 0 {
+            // 通り芯の記号と寸法が入る余白をとる
+            let free = (rect.width() - left).max(rect.width() * 0.5);
+            let half = (size.y / 2.0 / 0.76).max(size.x / 2.0 / (free / rect.height().max(1.0) - 0.26).max(0.3)) + 0.6;
+            let shift = (rect.width() - free) / 2.0 * 2.0 * half / rect.height().max(1.0);
+            Camera::plan(mid.truncate() - Vec2::new(shift, 0.0), 0.0, half)
+        } else {
+            let r = size.length() / 2.0 / (crate::camera::FOV_Y / 2.0).sin() / aspect.min(1.0) * 0.82;
+            let dir = Vec3::new(-0.55, -0.75, 0.38).normalize();
+            Camera::look(mid + dir * r.max(5.0), mid)
+        };
+        self.panes[pane].fitted = true;
+        self.panes[pane].home = Some(self.panes[pane].cam);
     }
 
     fn transform(&mut self, label: &str, f: impl Fn(DVec2) -> DVec2) {
@@ -728,7 +775,28 @@ impl App {
         self.commit(label, items);
     }
 
+    /// 中央の画面を切り替える
+    fn go(&mut self, to: Layout) {
+        self.layout = to;
+        if to.modeling() {
+            self.model_layout = to;
+        }
+        match to {
+            Layout::Sheets if self.windows.drawings.is_none() => self.windows.drawings = Some(drawings::Drawings::new()),
+            Layout::Render if self.windows.studio.is_none() => self.windows.studio = Some(render::Studio::new()),
+            _ => {}
+        }
+        // 下見は開いたときに作り直せるので、見ていない間は持たない
+        if let Some(d) = self.windows.drawings.as_mut().filter(|_| to != Layout::Sheets) {
+            d.rest();
+        }
+    }
+
     pub fn run(&mut self, a: Action) {
+        // 図面や表を見ているときに作図の操作を選んだら、作図の画面に戻る
+        if !self.layout.modeling() && matches!(a, Action::Tool(_) | Action::Fit | Action::Range(_) | Action::Grids | Action::Check | Action::CopyUp) {
+            self.go(self.model_layout);
+        }
         let z = self.work_z();
         let top = self.next_z(z);
         match a {
@@ -806,7 +874,7 @@ impl App {
                 self.commit(["通り芯に柱を配置", "通り芯に梁を配置", "通り芯に床を配置"][(tool != Tool::Column) as usize + (tool == Tool::Slab) as usize], items);
                 self.say(if skipped > 0 { format!("{n}個を配置しました（{skipped}か所はすでに部材があります）") } else { format!("{n}個を配置しました") });
             }
-            Action::Layout(l) => self.layout = l,
+            Action::Layout(l) => self.go(l),
             Action::Range(r) => self.range = r,
             Action::ShowAll => (self.hidden, self.range) = (0, Range::All),
             Action::Fit => self.fit(),
@@ -823,16 +891,18 @@ impl App {
                 };
                 self.windows.grids = Some((spans(true), spans(false), true));
             }
-            Action::Quantities => self.windows.quantities = true,
-            Action::Tables => self.windows.tables = Some(self.windows.tables.unwrap_or(crate::tables::Kind::Area)),
+            Action::Quantities => {
+                self.kind = None;
+                self.go(Layout::Tables);
+            }
+            Action::Tables => {
+                self.kind = self.kind.or(Some(crate::tables::Kind::Area));
+                self.go(Layout::Tables);
+            }
             Action::OpenIfc => self.pick_ifc(),
             Action::LoadUnderlay => self.pick_underlay(),
-            Action::Drawings => self.windows.drawings = Some(drawings::Drawings::new(&self.doc.data, &self.model)),
-            Action::Render => {
-                if self.windows.studio.is_none() {
-                    self.windows.studio = Some(render::Studio::new());
-                }
-            }
+            Action::Drawings => self.go(Layout::Sheets),
+            Action::Render => self.go(Layout::Render),
             Action::Ifc => {
                 let name = crate::export::name(&self.doc.path);
                 if let Some(p) = rfd::FileDialog::new().add_filter("IFC", &["ifc"]).set_file_name(format!("{name}.ifc")).save_file() {

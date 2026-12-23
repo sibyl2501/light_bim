@@ -1,8 +1,10 @@
-//! レンダリングの画面。3Dの視点をそのまま使い、条件を変えるとすぐに計算し直す。
+//! 「レンダリング」のタブ。3Dの視点をそのまま使い、条件を変えるとすぐに計算し直す。
 
 use super::App;
+use super::theme::{CANVAS, RED, choice, heading, main_act, muted, option, right, row};
+use super::viewport::Drag;
 use crate::render::{Render, Settings, World};
-use egui::{Color32, ComboBox, DragValue, Rect, RichText, Sense, Slider, Ui, pos2, vec2};
+use egui::{Color32, ComboBox, DragValue, Frame, Margin, Rect, RichText, Sense, Slider, Ui, pos2, vec2};
 use glam::Vec2;
 use std::time::{Duration, Instant};
 
@@ -51,19 +53,65 @@ impl Studio {
 impl App {
     pub(super) fn studio(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer) {
         let Some(mut s) = self.windows.studio.take() else { return };
-        self.progress(&mut s, ui.ctx(), renderer);
-        let mut open = true;
-        let ctx = ui.ctx().clone();
-        egui::Window::new("レンダリング").open(&mut open).default_size([1080.0, 620.0]).default_pos([120.0, 80.0]).show(&ctx, |ui| {
-            egui::Panel::left("studio").resizable(false).exact_size(236.0).show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.studio_panel(ui, &mut s));
+        let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(16, 0));
+        egui::Panel::right("studio").resizable(false).exact_size(278.0).frame(frame).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                self.studio_panel(ui, &mut s);
+                ui.add_space(16.0);
             });
-            egui::CentralPanel::default().show(ui, |ui| picture(ui, &s));
         });
-        if open {
-            self.windows.studio = Some(s);
-        } else if let Some(id) = s.image {
+        egui::CentralPanel::default().frame(Frame::new().fill(CANVAS).inner_margin(20)).show(ui, |ui| self.picture(ui, renderer, &mut s));
+        self.windows.studio = Some(s);
+    }
+
+    /// ほかのタブを見ている間に建物が変わったら、古くなった画像と形状を手放す
+    pub(super) fn rest(&mut self, renderer: &mut egui_wgpu::Renderer) {
+        if self.layout == super::Layout::Render {
+            return;
+        }
+        let version = self.engine.scene.version;
+        let Some(s) = self.windows.studio.as_mut().filter(|s| s.world.as_ref().is_some_and(|w| w.0.0 != version)) else { return };
+        (s.world, s.render, s.made) = (None, None, None);
+        if let Some(id) = s.image.take() {
             renderer.free_texture(&id);
+        }
+    }
+
+    /// 画像。その上でのドラッグと拡大で、3Dの視点を動かせる。動かしている間は3Dの表示を見せる。
+    fn picture(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer, s: &mut Studio) {
+        let area = ui.available_rect_before_wrap();
+        let size = vec2(s.settings.width as f32, s.settings.height as f32);
+        let k = (area.width() / size.x).min(area.height() / size.y).max(0.01);
+        let rect = Rect::from_center_size(area.center(), size * k);
+        self.panes[1].rect = rect;
+        if !self.panes[1].fitted {
+            self.fit_pane(1, 0.0);
+        }
+        let r = ui.interact(rect, ui.scope_id().with("picture"), Sense::click_and_drag());
+        self.navigate(ui, &r, 1);
+        // ここでは部材を選ばないので、範囲選択の代わりに視点を平行に動かす
+        if matches!(self.panes[1].drag, Some(Drag::Box(_))) {
+            self.panes[1].drag = Some(Drag::Pan);
+        }
+        if r.drag_stopped() {
+            self.panes[1].drag = None;
+        }
+        if r.hovered() && self.walking(ui) {
+            ui.ctx().request_repaint();
+        }
+        self.progress(s, ui.ctx(), renderer);
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 0.0, Color32::from_gray(200));
+        let current = s.made.as_ref().is_some_and(|m| m.0 == self.panes[1].cam);
+        match (s.image, &s.render) {
+            (Some(id), Some(r)) if r.done > 0 && current => {
+                p.image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            _ => {
+                // レンズで変わる画角に合わせて、3Dの表示を拡大か縮小して重ねる
+                let k = (crate::camera::FOV_Y / 2.0).tan() * s.settings.lens / 12.0;
+                self.paint(ui, renderer, 1, rect, Rect::from_center_size(rect.center(), rect.size() * k));
+            }
         }
     }
 
@@ -121,69 +169,73 @@ impl App {
     }
 
     fn studio_panel(&mut self, ui: &mut Ui, s: &mut Studio) {
+        ui.add_space(14.0);
         if let Some(e) = &s.error {
-            ui.label(RichText::new(e).color(Color32::from_rgb(190, 50, 50)));
+            ui.label(RichText::new(e).color(RED));
         }
-        if let Some(r) = &s.render {
-        let part = r.done as f32 / r.settings.samples as f32;
-        ui.add(egui::ProgressBar::new(part).text(if r.finished() { format!("完了　{:.0}秒", r.seconds) } else { format!("{} / {}", r.done, r.settings.samples) }));
-        if ui.add_enabled(r.done > 0, egui::Button::new("画像を保存…")).clicked() {
-            let name = format!("{}.png", crate::export::name(&self.doc.path));
-            if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name(name).save_file() {
-                let text = match crate::bench::save(&self.engine.gpu, &r.texture, &p) {
-                    Ok(()) => format!("保存しました：{}", p.display()),
-                    Err(e) => format!("保存できません：{e:#}"),
-                };
-                self.say(text);
-            }
-        }
-        }
-        ui.separator();
-        let o = &mut s.settings;
-        let title = |ui: &mut Ui, t: &str| {
-            ui.add_space(6.0);
-            ui.label(RichText::new(t).strong());
-        };
-        let muted = |t: String| RichText::new(t).small().color(Color32::from_gray(110));
-        ui.label(muted("3Dの視点、表示の範囲、隠した部材がそのまま使われます。切断して表示していれば、断面の画像になります。".into()));
-        title(ui, "画像");
-        let size = SIZES.iter().find(|v| (v.1, v.2) == (o.width, o.height)).map_or("", |v| v.0);
-        ComboBox::from_id_salt("size").width(200.0).selected_text(size).show_ui(ui, |ui| {
-            for (n, w, h) in SIZES {
-                if ui.selectable_label(n == size, n).clicked() {
-                    (o.width, o.height) = (w, h);
+        let (done, total, time) = s.render.as_ref().map_or((0, s.settings.samples, 0.0), |r| (r.done, r.settings.samples, r.seconds));
+        let finished = s.finished();
+        ui.horizontal(|ui| {
+            if ui.add_enabled(done > 0, main_act("画像を保存…")).clicked() {
+                let name = format!("{}.png", crate::export::name(&self.doc.path));
+                if let (Some(p), Some(r)) = (rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name(name).save_file(), &s.render) {
+                    let text = match crate::bench::save(&self.engine.gpu, &r.texture, &p) {
+                        Ok(()) => format!("保存しました：{}", p.display()),
+                        Err(e) => format!("保存できません：{e:#}"),
+                    };
+                    self.say(text);
                 }
             }
+            ui.label(muted(if finished { format!("完了　{time:.0}秒") } else { format!("計算中　{done} / {total}") }));
+        });
+        // 進み具合を、線の長さで示す
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), Sense::hover());
+        ui.painter().rect_filled(bar, 0.0, super::theme::FAINT);
+        ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * done as f32 / total.max(1) as f32, 3.0)), 0.0, super::theme::INK);
+        ui.label(muted("3Dの視点、表示の範囲、隠した部材がそのまま使われます。画像の上でのドラッグと拡大でも、視点を動かせます。"));
+        let o = &mut s.settings;
+        heading(ui, "画像");
+        let size = SIZES.iter().find(|v| (v.1, v.2) == (o.width, o.height)).map_or("", |v| v.0);
+        row(ui, "大きさ", |ui| {
+            ComboBox::from_id_salt("size").selected_text(size).show_ui(ui, |ui| {
+                for (n, w, h) in SIZES {
+                    if ui.selectable_label(n == size, n).clicked() {
+                        (o.width, o.height) = (w, h);
+                    }
+                }
+            });
         });
         ui.horizontal(|ui| {
             for (n, v) in QUALITY {
-                ui.selectable_value(&mut o.samples, v, n);
+                choice(ui, &mut o.samples, v, n);
             }
         });
         ui.checkbox(&mut o.denoise, "ノイズを除去する");
-        title(ui, "カメラ");
-        ui.horizontal(|ui| {
-            ui.label("レンズ");
-            ui.add(Slider::new(&mut o.lens, 12.0..=85.0).suffix(" mm").step_by(1.0));
+        heading(ui, "カメラ");
+        let slide = |ui: &mut Ui| {
+            ui.spacing_mut().slider_width = 88.0;
+            ui.spacing_mut().interact_size.x = 48.0;
+        };
+        row(ui, "レンズ", |ui| {
+            slide(ui);
+            ui.add(Slider::new(&mut o.lens, 12.0..=85.0).suffix(" mm").step_by(1.0))
+        });
+        row(ui, "明るさ", |ui| {
+            slide(ui);
+            ui.add(Slider::new(&mut o.exposure, -3.0..=3.0).step_by(0.1).suffix(" 段"))
         });
         ui.checkbox(&mut o.upright, "縦の線を平行にそろえる").on_hover_text("見上げても、柱や壁が内側へ傾きません");
-        ui.horizontal(|ui| {
-            ui.label("明るさ");
-            ui.add(Slider::new(&mut o.exposure, -3.0..=3.0).step_by(0.1).suffix(" 段"));
-        });
-        title(ui, "日時と場所");
+        heading(ui, "日時と場所");
         ui.horizontal(|ui| {
             for (n, m, d) in SEASONS {
-                if ui.selectable_label((o.month, o.day) == (m, d), n).clicked() {
+                if option(ui, (o.month, o.day) == (m, d), n).clicked() {
                     (o.month, o.day) = (m, d);
                 }
             }
         });
-        ui.horizontal(|ui| {
-            ui.add(DragValue::new(&mut o.month).range(1..=12).suffix(" 月"));
-            ui.add(DragValue::new(&mut o.day).range(1..=31).suffix(" 日"));
+        row(ui, "場所", |ui| {
             let city = CITIES.iter().find(|c| (c.1, c.2) == (o.latitude, o.longitude)).map_or("ほか", |c| c.0);
-            ComboBox::from_id_salt("city").width(64.0).selected_text(city).show_ui(ui, |ui| {
+            ComboBox::from_id_salt("city").selected_text(city).show_ui(ui, |ui| {
                 for (n, a, b) in CITIES {
                     if ui.selectable_label(n == city, n).clicked() {
                         (o.latitude, o.longitude) = (a, b);
@@ -191,33 +243,24 @@ impl App {
                 }
             });
         });
-        ui.add(Slider::new(&mut o.hour, 4.0..=20.0).step_by(0.25).custom_formatter(|v, _| format!("{}:{:02}", v as i32, (v.fract() * 60.0).round() as i32)));
+        row(ui, "日付", |ui| {
+            ui.spacing_mut().interact_size.x = 68.0;
+            right(ui, DragValue::new(&mut o.month).range(1..=12).suffix(" 月"));
+            right(ui, DragValue::new(&mut o.day).range(1..=31).suffix(" 日"));
+        });
+        row(ui, "時刻", |ui| {
+            slide(ui);
+            ui.add(Slider::new(&mut o.hour, 4.0..=20.0).step_by(0.25).custom_formatter(|v, _| format!("{}:{:02}", v as i32, (v.fract() * 60.0).round() as i32)))
+        });
+        row(ui, "北の向き", |ui| right(ui, DragValue::new(&mut o.north).speed(1.0).range(-180.0..=180.0).suffix("°")).on_hover_text("建物の上（+y）が、真北から東へ傾いている角度"));
+        row(ui, "かすみ", |ui| {
+            slide(ui);
+            ui.add(Slider::new(&mut o.haze, 0.2..=6.0).step_by(0.1).show_value(false))
+        });
         let (alt, az) = o.sun();
         ui.label(muted(if alt > 0.0 { format!("太陽の高度 {alt:.1}°　方位 {az:.1}°（北から東回り）") } else { "太陽は沈んでいます".into() }));
-        ui.horizontal(|ui| {
-            ui.label("北の向き");
-            ui.add(DragValue::new(&mut o.north).speed(1.0).range(-180.0..=180.0).suffix("°")).on_hover_text("建物の上（+y）が、真北から東へ傾いている角度");
-        });
-        ui.horizontal(|ui| {
-            ui.label("かすみ");
-            ui.add(Slider::new(&mut o.haze, 0.2..=6.0).step_by(0.1).show_value(false));
-        });
-        title(ui, "見せ方");
+        heading(ui, "見せ方");
         ui.checkbox(&mut o.lamps, "照明を点ける");
         ui.checkbox(&mut o.white, "白い模型にする");
-    }
-}
-
-fn picture(ui: &mut Ui, s: &Studio) {
-    let area = ui.available_rect_before_wrap().shrink(4.0);
-    ui.allocate_rect(area, Sense::hover());
-    let (Some(id), Some(r)) = (s.image, &s.render) else { return };
-    let size = vec2(r.settings.width as f32, r.settings.height as f32);
-    let k = (area.width() / size.x).min(area.height() / size.y);
-    let rect = Rect::from_center_size(area.center(), size * k);
-    let p = ui.painter_at(area);
-    p.rect_filled(rect, 0.0, Color32::from_gray(60));
-    if r.done > 0 {
-        p.image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
 }

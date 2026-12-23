@@ -105,7 +105,7 @@ pub fn main() -> Result<()> {
         }
         Some("shot") => {
             let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
-            scenario::shot(&file, &PathBuf::from(args.text("--out").unwrap_or("target/shot.png")))
+            scenario::shot(&file, &PathBuf::from(args.text("--out").unwrap_or("target/shot.png")), args.text("--press").unwrap_or(""))
         }
         Some("render") => {
             let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;

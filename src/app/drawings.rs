@@ -1,11 +1,12 @@
-//! 図面の書き出し画面。図面の選択、用紙と縮尺、下見。
+//! 「図面」のタブ。図面の選択、用紙と縮尺、下見、書き出し。
 
 use super::App;
+use super::theme::{CANVAS, act, choice, heading, item, main_act, row};
 use crate::derive::Model;
 use crate::doc::Data;
 use crate::export;
 use crate::sheet::{Dash, PAPERS, Page, Paper, Prim, Settings, Sheet, compose};
-use egui::{Color32, ComboBox, DragValue, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, pos2, vec2};
+use egui::{Color32, ComboBox, DragValue, FontId, Frame, Margin, Pos2, Rect, ScrollArea, Sense, Shape, Stroke, Ui, pos2, vec2};
 use glam::DVec2;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,6 +23,10 @@ struct Job {
 
 pub struct Drawings {
     list: Vec<(Sheet, bool)>,
+    /// 一覧を作ったときの編集の回数
+    made: Option<u64>,
+    /// 自分で追加した断面
+    own: Vec<Sheet>,
     paper: Paper,
     scale: f64,
     /// 追加する断面の (x で切るか, 位置, 奥行き)
@@ -33,20 +38,40 @@ pub struct Drawings {
 }
 
 impl Drawings {
-    pub fn new(data: &Data, model: &Model) -> Self {
-        let mid = |along| {
-            let g = crate::build::grid_positions(data, along);
-            g.first().zip(g.last()).map_or(0.0, |(a, b)| ((a + b) / 2.0).round())
-        };
+    pub fn new() -> Self {
         Drawings {
-            list: export::standard(data).into_iter().chain(export::tables(data, model)).map(|s| (s, true)).collect(),
+            list: vec![],
+            made: None,
+            own: vec![],
             paper: PAPERS[0],
             scale: 0.0,
-            cut: (true, mid(true), 6000.0),
+            cut: (true, 0.0, 6000.0),
             shown: 0,
             page: None,
             job: None,
         }
+    }
+
+    /// 建物の今の内容に合わせて、図面の一覧を作り直す。外した図面は外したままにする。
+    fn sync(&mut self, data: &Data, model: &Model, edits: u64) {
+        if self.made == Some(edits) {
+            return;
+        }
+        if self.made.is_none() {
+            let g = crate::build::grid_positions(data, true);
+            self.cut.1 = g.first().zip(g.last()).map_or(0.0, |(a, b)| ((a + b) / 2.0).round());
+        }
+        self.made = Some(edits);
+        let shown = self.list.get(self.shown).map(|s| s.0);
+        let old = std::mem::take(&mut self.list);
+        let sheets = export::standard(data).into_iter().chain(export::tables(data, model)).chain(self.own.iter().copied());
+        self.list = sheets.map(|s| (s, old.iter().find(|o| o.0 == s).is_none_or(|o| o.1))).collect();
+        self.shown = self.list.iter().position(|s| Some(s.0) == shown).unwrap_or(0);
+    }
+
+    /// 見ていない間、下見の図形を手放す
+    pub fn rest(&mut self) {
+        self.page = None;
     }
 
     pub fn page(&self) -> Option<&Page> {
@@ -89,6 +114,7 @@ impl App {
     /// 図面の書き出しを始める。path が .pdf なら1つのPDF、フォルダーなら図面ごとのDXF。
     pub fn export_drawings(&mut self, path: PathBuf, ctx: &egui::Context) {
         let Some(mut d) = self.windows.drawings.take() else { return };
+        d.sync(&self.doc.data, &self.model, self.edits);
         let sheets: Vec<Sheet> = d.list.iter().filter(|s| s.1).map(|s| s.0).collect();
         d.job = Some(start(self.doc.data.clone(), sheets, self.sheet_settings(d.paper, d.scale), path, ctx.clone()));
         self.windows.drawings = Some(d);
@@ -103,38 +129,15 @@ impl App {
         self.windows.drawings.as_ref()?.page()
     }
 
-    pub(super) fn drawings(&mut self, ui: &mut Ui) {
+    pub(super) fn sheets(&mut self, ui: &mut Ui) {
         let Some(mut d) = self.windows.drawings.take() else { return };
-        // 部材や階を消した後に残った図面は外す
-        d.list.retain(|(s, _)| !matches!(s, Sheet::Plan(l) | Sheet::Framing(l) if !self.doc.data.levels.contains_key(l)));
-        d.shown = d.shown.min(d.list.len().saturating_sub(1));
-        let mut open = true;
+        d.sync(&self.doc.data, &self.model, self.edits);
         let mut save = None;
-        let ctx = ui.ctx().clone();
-        egui::Window::new("図面の書き出し").open(&mut open).default_size([1040.0, 640.0]).default_pos([140.0, 70.0]).show(&ctx, |ui| {
-            egui::Panel::left("sheets").resizable(false).exact_size(250.0).show(ui, |ui| save = self.sheet_list(ui, &mut d));
-            egui::CentralPanel::default().show(ui, |ui| self.preview(ui, &mut d));
-        });
-        if let Some(job) = &d.job {
-            let r = match job.result.try_recv() {
-                Err(TryRecvError::Disconnected) => Some(Err(anyhow::anyhow!("図面の書き出しの途中で問題が起きました"))),
-                r => r.ok(),
-            };
-            if let Some(r) = r {
-                self.say(match r {
-                    Ok(p) => format!("図面を書き出しました：{}", p.display()),
-                    Err(e) => format!("{e:#}"),
-                });
-                d.job = None;
-            }
-        }
-        if !open {
-            if let Some(j) = &d.job {
-                j.stop.store(true, Ordering::Relaxed);
-            }
-            return;
-        }
+        let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(16, 0));
+        egui::Panel::left("sheets").resizable(false).exact_size(278.0).frame(frame).show(ui, |ui| save = self.sheet_list(ui, &mut d));
+        egui::CentralPanel::default().frame(Frame::new().fill(CANVAS).inner_margin(20)).show(ui, |ui| self.preview(ui, &mut d));
         self.windows.drawings = Some(d);
+        let ctx = ui.ctx().clone();
         if save == Some(true) {
             if let Some(p) = rfd::FileDialog::new().set_title("DXFを保存するフォルダーを選ぶ").pick_folder() {
                 self.export_drawings(p, &ctx);
@@ -147,70 +150,93 @@ impl App {
         }
     }
 
+    /// 裏で進めている書き出しが終わったら知らせる。ほかのタブを見ている間も確かめる。
+    pub(super) fn finish_export(&mut self) {
+        let Some(job) = self.windows.drawings.as_ref().and_then(|d| d.job.as_ref()) else { return };
+        let r = match job.result.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("図面の書き出しの途中で問題が起きました")),
+            Ok(r) => r,
+        };
+        if let Some(d) = &mut self.windows.drawings {
+            d.job = None;
+        }
+        self.say(match r {
+            Ok(p) => format!("図面を書き出しました：{}", p.display()),
+            Err(e) => format!("{e:#}"),
+        });
+    }
+
     /// 左側：図面の一覧と設定。書き出すボタンが押されたら、DXF かどうかを返す。
     fn sheet_list(&mut self, ui: &mut Ui, d: &mut Drawings) -> Option<bool> {
-        ui.horizontal(|ui| {
-            ui.label("用紙");
-            ComboBox::from_id_salt("paper").width(60.0).selected_text(d.paper.name).show_ui(ui, |ui| {
+        heading(ui, "用紙");
+        row(ui, "大きさ", |ui| {
+            ComboBox::from_id_salt("paper").selected_text(d.paper.name).show_ui(ui, |ui| {
                 for p in PAPERS {
                     ui.selectable_value(&mut d.paper, p, p.name);
                 }
             });
-            ui.label("縮尺");
-            let name = |s: f64| if s == 0.0 { "自動".to_owned() } else { format!("1/{s}") };
-            ComboBox::from_id_salt("scale").width(70.0).selected_text(name(d.scale)).show_ui(ui, |ui| {
+        });
+        let name = |s: f64| if s == 0.0 { "自動".to_owned() } else { format!("1/{s}") };
+        row(ui, "縮尺", |ui| {
+            ComboBox::from_id_salt("scale").selected_text(name(d.scale)).show_ui(ui, |ui| {
                 for s in [0.0, 30.0, 50.0, 100.0, 150.0, 200.0, 300.0, 500.0] {
                     ui.selectable_value(&mut d.scale, s, name(s));
                 }
             });
         });
+        heading(ui, "図面");
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
             for (n, v) in [("すべて選ぶ", true), ("すべて外す", false)] {
-                if ui.small_button(n).clicked() {
+                if ui.add(act(n)).clicked() {
                     d.list.iter_mut().for_each(|s| s.1 = v);
                 }
             }
         });
-        let height = (ui.available_height() - 175.0).max(80.0);
+        let height = (ui.available_height() - 232.0).max(80.0);
         ScrollArea::vertical().max_height(height).auto_shrink(false).show(ui, |ui| {
             for (i, (s, on)) in d.list.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
                     ui.checkbox(on, "");
-                    if ui.selectable_label(d.shown == i, s.title(&self.doc.data)).clicked() {
+                    if item(ui, d.shown == i, &s.title(&self.doc.data), "").clicked() {
                         d.shown = i;
                     }
                 });
             }
         });
-        ui.separator();
-        ui.label(RichText::new("断面を追加").strong());
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut d.cut.0, true, "x =");
-            ui.selectable_value(&mut d.cut.0, false, "y =");
+        heading(ui, "断面を追加");
+        row(ui, "切る位置", |ui| {
+            choice(ui, &mut d.cut.0, true, "x");
+            choice(ui, &mut d.cut.0, false, "y");
             ui.add(DragValue::new(&mut d.cut.1).speed(50.0).suffix(" mm"));
         });
-        ui.horizontal(|ui| {
-            ui.label("奥行き");
+        row(ui, "奥行き", |ui| {
+            ui.spacing_mut().interact_size.x = 76.0;
             ui.add(DragValue::new(&mut d.cut.2).speed(50.0).range(100.0..=500_000.0).suffix(" mm"));
-            if ui.button("追加").clicked() {
-                d.list.push((Sheet::Section { along_y: d.cut.0, at: d.cut.1, depth: d.cut.2 }, true));
+            if ui.add(act("追加")).clicked() {
+                let s = Sheet::Section { along_y: d.cut.0, at: d.cut.1, depth: d.cut.2 };
+                d.own.push(s);
+                d.list.push((s, true));
                 d.shown = d.list.len() - 1;
             }
         });
-        ui.separator();
+        ui.add_space(14.0);
         let n = d.list.iter().filter(|s| s.1).count();
         match &d.job {
             Some(j) => {
                 let done = j.done.load(Ordering::Relaxed);
                 ui.label(format!("{done} / {} 枚を作成中…", j.total));
-                if ui.button("中止").clicked() {
+                if ui.add(act("中止")).clicked() {
                     j.stop.store(true, Ordering::Relaxed);
                 }
                 None
             }
             None => {
-                let pdf = ui.add_enabled(n > 0, egui::Button::new(format!("{n} 枚をPDFに書き出す…"))).clicked();
-                let dxf = ui.add_enabled(n > 0, egui::Button::new(format!("{n} 枚をDXFに書き出す…"))).on_hover_text("図面ごとに1つのファイルを、選んだフォルダーに作ります。長さは実寸です").clicked();
+                let pdf = ui.add_enabled(n > 0, main_act(format!("{n}枚をPDFに書き出す…"))).clicked();
+                ui.add_space(4.0);
+                let dxf = ui.add_enabled(n > 0, act(format!("{n}枚をDXFに書き出す…"))).on_hover_text("図面ごとに1つのファイルを、選んだフォルダーに作ります。長さは実寸です").clicked();
                 (pdf || dxf).then_some(dxf)
             }
         }
@@ -226,13 +252,12 @@ impl App {
             d.page = Some((sheet, d.paper, d.scale, version, page));
         }
         let Some(page) = d.page() else { return };
-        let area = ui.available_rect_before_wrap().shrink(6.0);
+        let area = ui.available_rect_before_wrap();
         let k = (area.width() / page.size.x as f32).min(area.height() / page.size.y as f32);
         let paper = Rect::from_center_size(area.center(), vec2(page.size.x as f32, page.size.y as f32) * k);
         ui.allocate_rect(area, Sense::hover());
         let p = ui.painter_at(area);
-        p.rect_filled(paper.translate(vec2(2.0, 2.0)), 0.0, Color32::from_gray(200));
-        p.rect_filled(paper, 0.0, Color32::WHITE);
+        p.rect(paper, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(190)), egui::StrokeKind::Outside);
         paint(&p, page, |q| pos2(paper.left() + q.x as f32 * k, paper.bottom() - q.y as f32 * k), k);
     }
 }

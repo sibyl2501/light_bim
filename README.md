@@ -12,6 +12,7 @@
 - 検証5（部品とレンダリング）：[docs/verification-5.md](docs/verification-5.md)
 - 検証6（住宅を描く機能、設計の情報、DXFとIFCの受け渡し）：[docs/verification-6.md](docs/verification-6.md)
 - 検証7（保存の安全性と、約10万部材での速さ）：[docs/verification-7.md](docs/verification-7.md)
+- 検証8（画面の作り直し）：[docs/verification-8.md](docs/verification-8.md)
 - 改善点の一覧：[docs/improvements.md](docs/improvements.md)
 
 ## 起動
@@ -29,6 +30,26 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 
 建物は `~/Documents/LightBIM/` に `.lbim`（SQLite）として保存する。変更は操作のたびに自動で保存され、開き直した後も元に戻せる。保存できないときは、画面の下に知らせを出し、保存できるまでやり直す。同じ建物は、1つの画面でだけ開ける。
 
+## 画面
+
+![作図の画面](docs/images/ui-split.jpg)
+
+上のタブで、中央の画面を切り替える。
+
+| タブ | キー | 内容 |
+|---|---|---|
+| 平面、3D | ⌘1、⌘2 | 作図の画面。「並べる」（F1）で、左右に並べて同時に見られる |
+| 図面 | ⌘3 | 図面の一覧と下見。PDF と DXF に書き出す |
+| 表 | ⌘4 | 面積表、建具表、仕上表、層構成表、数量表 |
+| レンダリング | ⌘5 | 3Dの視点からの画像。画像の上でも視点を動かせる |
+
+- **左**：道具。記号の右上の文字が、切り替えるキー
+- **作図面の左上**：階の一覧。▼が作業中の階で、「階を編集」で階高や名前を変えられる
+- **右**：道具の設定、または選択した部材の寸法と位置
+- **「表示」のメニュー**：3Dで見せる高さの範囲、分類ごとの表示
+
+図面、表、レンダリングのタブからは、Esc で作図の画面に戻る。
+
 ## 操作
 
 | 操作 | 方法 |
@@ -45,8 +66,6 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 | 取り消し | Esc、右クリック |
 | 機能の検索 | ⌘K（ひらがなや英語でも探せる） |
 
-ツールのキーは画面の左に表示される。
-
 ## 編集
 
 - **延長切断（I）**：境界にする部材か通り芯を選び、延ばすか切る部材の、残す側をクリックする。「2本を角にそろえる」も選べる
@@ -57,7 +76,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 - **小屋組の作り直し**：小屋組の部材を1つ選ぶと、右の欄で全体の勾配や軒の出を変えられる
 - **下図（3）**：PDF、画像、DXF を平面に敷いてなぞる
 
-![DXF を下図にした平面](docs/images/editor-underlay.jpg)
+![PDF を下図にした平面](docs/images/ui-underlay.jpg)
 
 ## 部品と部屋
 
@@ -67,9 +86,9 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 - **手すり（H）**：縦格子、ガラス、横桟。円弧にもなる
 - **部屋（Z）**：壁に囲まれた範囲をクリックすると、部屋になる。壁を動かすと範囲と面積も変わる。仕上げも入力できる
 - **層構成**：壁・床・屋根・天井の符号で、材料と厚さを層ごとに決める
-- **表**：面積表、建具表、仕上表、層構成表。CSV と図面に書き出せる
+- **表**：面積表、建具表、仕上表、層構成表、数量表。CSV に書き出せる。数量表のほかは図面にも載せられる
 
-## レンダリング（⌘R）
+## レンダリング（⌘5）
 
 3Dの視点のまま、太陽と空の光、照明、素材の反射を計算した画像を作る。緯度と日時から太陽の位置を求めるので、日当たりの確認にも使える。3Dを階で切断していれば、断面の画像になる。
 
@@ -88,15 +107,15 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 | ねじれた建物、上へ絞った建物 | 部材を選んで「上の階へ」を押し、1階あたりの回転と拡大率を入れる |
 | 仕上げの色 | 符号の「仕上げ」で選ぶ |
 
-![曲線の壁とL字の寄棟](docs/images/editor-curves.jpg)
+![曲線の壁とL字の寄棟](docs/images/ui-curves.jpg)
 
 ## 書き出しと読み込み
 
-- **図面（⌘P）**：平面図、伏図（梁と柱の符号入り）、断面図、立面図、表を、PDF か DXF にする。通り芯と階高の寸法は自動で入る
+- **図面（⌘3）**：平面図、伏図（梁と柱の符号入り）、断面図、立面図、表を、PDF か DXF にする。通り芯と階高の寸法は自動で入る
 - **寸法ツール（M）**：2点と寸法線の位置をクリックすると、平面に寸法を書き込める。図面にも載る
 - **IFC**：「ファイル」から IFC4 で書き出す。読み込みは IFC2X3 と IFC4 に対応し、新しい建物のファイルを作る
 
-![図面の下見](docs/images/editor-sheets.jpg)
+![図面の下見](docs/images/ui-sheets.jpg)
 
 ## 部材どうしの取り合い
 
@@ -116,7 +135,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 | `doc.rs`、`save.rs` | 編集データ（符号、階、通り芯、部材）とUndo、ファイルへの保存 |
 | `derive.rs` | 部材の取り合いの計算、変更箇所だけの更新、躯体の点検 |
 | `build.rs` | 一括配置、割付、小屋組、見本の建物 |
-| `app/` | 画面。`tools.rs` が作図とスナップ、`viewport.rs` が平面と3D、`panels.rs` がパネル、`shell.rs` がウィンドウ |
+| `app/` | 画面。`tools.rs` が作図とスナップ、`viewport.rs` が平面と3D、`panels.rs` がパネル、`theme.rs` が見た目と記号、`shell.rs` がウィンドウ |
 | `scene.rs`、`pick.rs` | 表示用の索引、選択 |
 | `parts.rs`、`palette.rs`、`symbols.rs` | 部品の形状、素材の色と質感、平面の記号 |
 | `render/` | レンダリング。`trace.wgsl` が光の計算、`finish.wgsl` がノイズ除去と階調、`sun.rs` が太陽と空、`bvh.rs` が交差計算の階層 |

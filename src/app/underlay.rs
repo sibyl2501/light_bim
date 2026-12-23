@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-const MUTED: Color32 = Color32::from_gray(110);
+use super::theme::MUTED;
 
 /// 裏で読み込んだ結果
 enum Arrived {
@@ -278,7 +278,7 @@ impl App {
 
     /// 右の欄：下図の一覧と設定
     pub(super) fn underlay_panel(&mut self, ui: &mut Ui) {
-        if ui.button("下図を読み込む…").clicked() {
+        if ui.add(super::theme::act("下図を読み込む…")).clicked() {
             self.pick_underlay();
         }
         ui.label(RichText::new("PDF、DXF、PNG、JPEGなど。作業中の階の平面に敷きます。").small().color(MUTED));
@@ -299,7 +299,7 @@ impl App {
                 if ui.checkbox(&mut shown, "").on_hover_text("表示する").changed() {
                     self.commit("下図の表示を切り替え", vec![(*id, Some(Item::Underlay(Underlay { shown, ..u.clone() })))]);
                 }
-                if ui.selectable_label(self.under.current == Some(*id), name).clicked() {
+                if super::theme::item(ui, self.under.current == Some(*id), name, "").clicked() {
                     self.under.current = Some(*id);
                 }
             });
@@ -312,16 +312,19 @@ impl App {
         ui.separator();
         let mut next = u.clone();
         for (k, l) in ["x", "y"].iter().enumerate() {
-            if let Some(v) = super::panels::row(ui, &format!("位置 {l}"), |ui| super::panels::field(ui, ("under", k, id), u.at[k], " mm", -1e8..=1e8)) {
+            if let Some(v) = super::theme::row(ui, &format!("位置 {l}"), |ui| super::panels::field(ui, ("under", k, id), u.at[k], " mm", -1e8..=1e8)) {
                 next.at[k] = v;
             }
         }
-        if let Some(v) = super::panels::row(ui, "向き", |ui| super::panels::field(ui, ("under angle", id), u.angle, "°", -360.0..=360.0)) {
+        if let Some(v) = super::theme::row(ui, "向き", |ui| super::panels::field(ui, ("under angle", id), u.angle, "°", -360.0..=360.0)) {
             next.angle = v;
         }
         let key = ui.scope_id().with(("alpha", id));
         let mut alpha = ui.data(|d| d.get_temp::<f64>(key)).unwrap_or(u.alpha);
-        let r = super::panels::row(ui, "濃さ", |ui| ui.add(egui::Slider::new(&mut alpha, 0.1..=1.0).show_value(false)));
+        let r = super::theme::row(ui, "濃さ", |ui| {
+            ui.spacing_mut().slider_width = 130.0;
+            ui.add(egui::Slider::new(&mut alpha, 0.1..=1.0).show_value(false))
+        });
         ui.data_mut(|d| d.insert_temp(key, alpha));
         if r.drag_stopped() || r.changed() && !r.dragged() {
             next.alpha = alpha;
@@ -341,7 +344,7 @@ impl App {
         if next != u {
             self.commit("下図の設定を変更", vec![(id, Some(Item::Underlay(next)))]);
         }
-        if ui.button("この下図を削除").clicked() {
+        if ui.add(super::theme::act("この下図を削除")).clicked() {
             // ほかの下図で使っていなければ、素材も消す
             let shared = self.doc.data.underlays.iter().any(|(i, o)| *i != id && o.asset == u.asset);
             let mut items = vec![(id, None)];
@@ -374,7 +377,7 @@ impl App {
                     });
                 });
                 ui.label(RichText::new("紙に縮小して印刷したPDFなどは、読み込んだ後に2点の長さで縮尺を合わせられます。").small().color(MUTED));
-                go = ui.button("読み込む").clicked();
+                go = ui.add(super::theme::main_act("読み込む")).clicked();
             });
             if go {
                 self.load_underlay(a.path, a.page, a.paper);

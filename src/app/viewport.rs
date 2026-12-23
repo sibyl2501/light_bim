@@ -1,7 +1,9 @@
 //! 平面と3Dの表示、視点の操作、クリックとドラッグの処理。
 
+use super::theme::{BLUE as GUIDE, INK, LINE, RED as ACCENT};
 use super::tools::Screen;
 use super::{App, Layout, Range, Tool};
+use crate::camera::Camera;
 use crate::derive::Solid;
 use crate::doc::*;
 use crate::geometry;
@@ -17,9 +19,6 @@ pub enum Drag {
     Grip(usize, Option<glam::DVec2>),
 }
 
-const ACCENT: Color32 = Color32::from_rgb(20, 105, 230);
-const GUIDE: Color32 = Color32::from_rgb(230, 110, 30);
-
 impl App {
     /// 表示領域の位置と視点（操作の自動確認用）
     pub fn screen(&self, pane: usize) -> Screen {
@@ -32,7 +31,15 @@ impl App {
             return;
         }
         let r = ui.interact(rect, ui.scope_id().with(("pane", pane)), Sense::click_and_drag());
+        if self.panes[pane].rect.size() != rect.size() {
+            // 平面の視点の高さは作業中の階で変わるので、比べない
+            let p = &mut self.panes[pane];
+            p.fitted &= !p.home.is_some_and(|h| Camera { eye: h.eye.truncate().extend(if pane == 0 { p.cam.eye.z } else { h.eye.z }), ..h } == p.cam);
+        }
         self.panes[pane].rect = rect;
+        if !self.panes[pane].fitted {
+            self.fit_pane(pane, if pane == 0 { super::panels::LEVELS } else { 0.0 });
+        }
         self.navigate(ui, &r, pane);
         let screen = Screen { rect, cam: self.panes[pane].cam };
         let cursor = r.hover_pos();
@@ -102,7 +109,7 @@ impl App {
             self.panes[pane].drag = None;
         }
 
-        self.paint(ui, renderer, pane, rect);
+        self.paint(ui, renderer, pane, rect, rect);
         let screen = Screen { rect, cam: self.panes[pane].cam };
         let p = ui.painter_at(rect);
         if pane == 0 {
@@ -135,7 +142,7 @@ impl App {
         }
         self.overlay_draft(&p, &screen, pane, cursor);
         if let (Some(Drag::Box(from)), Some(to)) = (&self.panes[pane].drag, ui.input(|i| i.pointer.latest_pos())) {
-            let c = if to.x < from.x { Color32::from_rgb(40, 150, 80) } else { ACCENT };
+            let c = if to.x < from.x { GUIDE } else { ACCENT };
             p.rect(Rect::from_two_pos(*from, to), 0.0, c.gamma_multiply(0.12), Stroke::new(1.0, c), StrokeKind::Inside);
         }
         self.caption(&p, rect, pane);
@@ -173,12 +180,12 @@ impl App {
         }
     }
 
-    fn walking(&self, ui: &Ui) -> bool {
+    pub(super) fn walking(&self, ui: &Ui) -> bool {
         use egui::Key::*;
         ui.input(|i| !i.modifiers.command && [W, A, S, D, Q, E].iter().any(|k| i.key_down(*k)))
     }
 
-    fn navigate(&mut self, ui: &Ui, r: &egui::Response, pane: usize) {
+    pub(super) fn navigate(&mut self, ui: &Ui, r: &egui::Response, pane: usize) {
         let rect = r.rect;
         let screen = Screen { rect, cam: self.panes[pane].cam };
         let z = self.work_z();
@@ -265,8 +272,8 @@ impl App {
         self.panes[pane].cam = cam;
     }
 
-    /// 条件が変わったときだけ描き直し、画像として貼る
-    fn paint(&mut self, ui: &Ui, renderer: &mut egui_wgpu::Renderer, pane: usize, rect: Rect) {
+    /// 条件が変わったときだけ rect の大きさで描き直し、to の位置に画像として貼る
+    pub(super) fn paint(&mut self, ui: &Ui, renderer: &mut egui_wgpu::Renderer, pane: usize, rect: Rect, to: Rect) {
         let ppp = ui.ctx().pixels_per_point();
         let size = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
         let look = self.look(pane);
@@ -293,7 +300,7 @@ impl App {
             p.drawn = Some(key);
         }
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        ui.painter().image(*id, rect, uv, Color32::WHITE);
+        ui.painter_at(rect).image(*id, to, uv, Color32::WHITE);
     }
 
     fn overlay_grid(&self, p: &egui::Painter, s: &Screen, pane: usize) {
@@ -305,7 +312,7 @@ impl App {
         };
         let (x, y) = (range(true), range(false));
         let out = if pane == 0 { (s.cam.ortho as f64 * 140.0).clamp(800.0, 60_000.0) } else { 2500.0 };
-        let color = if pane == 0 { Color32::from_rgb(205, 75, 70) } else { Color32::from_rgba_unmultiplied(190, 60, 60, 110) };
+        let color = if pane == 0 { Color32::from_gray(120) } else { Color32::from_black_alpha(80) };
         for along in [true, false] {
             let mut list: Vec<_> = data.grids.values().filter(|g| g.along_y == along).collect();
             list.sort_by(|a, b| a.pos.total_cmp(&b.pos));
@@ -318,15 +325,15 @@ impl App {
                 let (a, b) = (at(g.pos, other.0 - out), at(g.pos, other.1 + out * 0.5));
                 if let Some(l) = s.line(a, b) {
                     if pane == 0 {
-                        p.extend(egui::Shape::dotted_line(&l, color.gamma_multiply(0.55), 5.0, 0.8));
+                        chain(p, l, Stroke::new(1.0, Color32::from_gray(176)));
                     } else {
                         p.line_segment(l, Stroke::new(1.0, color));
                     }
                 }
                 if let Some((c, depth)) = s.at(a).filter(|a| pane == 0 || a.1 < 250.0) {
                     let r = if pane == 0 { 12.0 } else { (200.0 / depth).clamp(6.0, 11.0) };
-                    p.circle(c, r, Color32::from_white_alpha(235), Stroke::new(1.0, color));
-                    p.text(c, Align2::CENTER_CENTER, &g.name, FontId::proportional(r * 0.85), Color32::from_gray(50));
+                    p.circle(c, r, Color32::from_white_alpha(240), Stroke::new(1.0, color));
+                    p.text(c, Align2::CENTER_CENTER, &g.name, FontId::proportional(r * 0.85), INK);
                 }
                 // 平面では通り芯の間隔を寸法として示す
                 if let (0, Some(n)) = (pane, list.get(i + 1)) {
@@ -368,9 +375,9 @@ impl App {
                 continue;
             }
             for (dy, size, text) in [(-7.0, 12.0, room.name.clone()), (7.0, 10.0, format!("{:.2} m²", room.area()))] {
-                let g = p.layout_no_wrap(text, FontId::proportional(size), Color32::from_rgb(30, 80, 60));
+                let g = p.layout_no_wrap(text, FontId::proportional(size), INK);
                 let r = Rect::from_center_size(c + vec2(0.0, dy), g.size());
-                p.rect_filled(r.expand(1.0), 2.0, Color32::from_white_alpha(200));
+                p.rect_filled(r.expand(1.0), 0.0, Color32::from_white_alpha(200));
                 p.galley(r.min, g, Color32::BLACK);
             }
         }
@@ -383,7 +390,7 @@ impl App {
         }
         for g in self.grips() {
             if let Some((c, _)) = s.at(g) {
-                p.rect(Rect::from_center_size(c, vec2(9.0, 9.0)), 1.0, Color32::WHITE, Stroke::new(1.8, ACCENT), StrokeKind::Middle);
+                p.rect(Rect::from_center_size(c, vec2(8.0, 8.0)), 0.0, Color32::WHITE, Stroke::new(1.8, ACCENT), StrokeKind::Middle);
             }
         }
     }
@@ -511,39 +518,52 @@ impl App {
             if !self.typed.is_empty() {
                 let ok = typed.is_some();
                 let text = format!("{}▏{}", self.typed, if ok { "  Enter で確定" } else { "" });
-                tag(painter, c + vec2(0.0, 48.0), &text, if ok { ACCENT } else { Color32::from_rgb(190, 50, 50) });
+                tag(painter, c + vec2(0.0, 48.0), &text, if ok { ACCENT } else { Color32::from_gray(110) });
             }
         }
         let _ = pane;
     }
 
-    /// 表示中の内容と、隠れているものを左上に示す
+    /// ふつうと違う条件で表示しているときだけ、左下に書く
     fn caption(&self, p: &egui::Painter, rect: Rect, pane: usize) {
         let level = self.doc.data.levels.get(&self.level).map_or("", |l| l.name.as_str());
-        let mut text = if pane == 0 {
-            format!("平面　{level}{}", if self.tool == Tool::Beam && self.opt.upper { "（上の階の梁）" } else { "" })
-        } else {
-            match self.range {
-                Range::All => "3D　全体".into(),
-                Range::Cut => format!("3D　{level} の床上1.5mで切断中"),
-                Range::Only => format!("3D　{level} だけを表示中"),
-            }
-        };
+        let mut text = vec![];
+        if pane == 0 && self.tool == Tool::Beam && self.opt.upper {
+            text.push("上の階の梁を表示中".to_owned());
+        }
+        match self.range {
+            Range::Cut if pane == 1 => text.push(format!("{level} の床上1.5mで切断中")),
+            Range::Only if pane == 1 => text.push(format!("{level} だけを表示中")),
+            _ => {}
+        }
         let hidden: Vec<_> = Role::ALL.iter().filter(|r| self.hidden >> **r as u32 & 1 == 1).map(|r| r.label()).collect();
         if !hidden.is_empty() {
-            text += &format!("　｜　非表示：{}", hidden.join("、"));
+            text.push(format!("非表示：{}", hidden.join("、")));
         }
-        let g = p.layout_no_wrap(text, FontId::proportional(12.0), Color32::from_gray(60));
-        let r = Rect::from_min_size(rect.min + vec2(10.0, 10.0), g.size() + vec2(16.0, 8.0));
-        p.rect_filled(r, 5.0, Color32::from_white_alpha(225));
-        p.galley(r.min + vec2(8.0, 4.0), g, Color32::BLACK);
+        if text.is_empty() {
+            return;
+        }
+        let g = p.layout_no_wrap(text.join("　　"), FontId::proportional(11.5), INK);
+        let r = Rect::from_min_size(rect.left_bottom() - vec2(0.0, g.size().y + 10.0), g.size() + vec2(20.0, 10.0));
+        p.rect_filled(r, 0.0, Color32::from_white_alpha(236));
+        p.galley(r.min + vec2(10.0, 5.0), g, INK);
+    }
+
+    /// 3Dの右上：表示する高さの範囲
+    fn range_bar(&mut self, ctx: &egui::Context, view: Rect) {
+        let mut run = None;
+        egui::Area::new(egui::Id::unique("range")).fixed_pos(view.right_top()).pivot(Align2::RIGHT_TOP).constrain(false).fade_in(false).show(ctx, |ui| {
+            egui::Frame::new().fill(Color32::from_white_alpha(236)).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| self.ranges(ui, &mut run));
+        });
+        if let Some(a) = run {
+            self.run(a);
+        }
     }
 
     /// 2つの表示領域を並べる
     pub fn viewports(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer) {
         let rect = ui.available_rect_before_wrap();
         match self.layout {
-            Layout::Plan => self.viewport(ui, renderer, 0, rect),
             Layout::Space => self.viewport(ui, renderer, 1, rect),
             Layout::Split => {
                 let id = ui.scope_id().with("split");
@@ -557,11 +577,33 @@ impl App {
                     k = (k + r.drag_delta().x / rect.width()).clamp(0.15, 0.85);
                     ui.data_mut(|d| d.insert_temp(id, k));
                 }
-                let c = if r.hovered() || r.dragged() { ACCENT } else { Color32::from_gray(190) };
-                ui.painter().vline(x, rect.y_range(), Stroke::new(2.0, c));
+                let c = if r.hovered() || r.dragged() { INK } else { LINE };
+                ui.painter().vline(x, rect.y_range(), Stroke::new(if r.hovered() || r.dragged() { 2.0 } else { 1.0 }, c));
+            }
+            _ => self.viewport(ui, renderer, 0, rect),
+        }
+        // 見えていない方の画像は、表示するときに作り直せるので手放す
+        for (pane, hidden) in [(0, Layout::Space), (1, Layout::Plan)] {
+            if self.layout == hidden {
+                let p = &mut self.panes[pane];
+                p.pending = false;
+                p.drawn = None;
+                if let Some((_, id, _)) = p.target.take() {
+                    renderer.free_texture(&id);
+                }
             }
         }
+        let ctx = ui.ctx().clone();
+        self.levels(&ctx, rect);
+        if self.layout != Layout::Plan {
+            self.range_bar(&ctx, rect);
+        }
     }
+}
+
+/// 一点鎖線
+fn chain(p: &egui::Painter, l: [Pos2; 2], pen: Stroke) {
+    p.extend(egui::Shape::dashed_line_with_offset(&l, pen, &[14.0, 2.0], &[3.0, 3.0], 0.0));
 }
 
 /// 3桁ごとに区切った mm
@@ -580,7 +622,7 @@ pub fn number(v: f64) -> String {
 fn tag(p: &egui::Painter, at: Pos2, text: &str, color: Color32) {
     let g = p.layout_no_wrap(text.into(), FontId::proportional(12.0), Color32::WHITE);
     let r = Rect::from_center_size(at, g.size() + vec2(10.0, 4.0));
-    p.rect_filled(r, 4.0, color.gamma_multiply(0.92));
+    p.rect_filled(r, 0.0, color);
     p.galley(r.min + vec2(5.0, 2.0), g, Color32::WHITE);
 }
 

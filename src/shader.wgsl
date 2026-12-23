@@ -100,10 +100,11 @@ fn shade(in: Varying, front: bool) -> vec4f {
     let view = select(in.rel, camera.dir, camera.ortho > 0.0);
     n = select(n, -n, dot(n, view) > 0.0);
     var base = COLORS[min(in.style & 0xffu, 63u)];
-    if (in.style & 0x100u) != 0u { base = mix(base, vec3f(0.08, 0.42, 0.95), 0.62); }
-    else if (in.style & 0x200u) != 0u { base = mix(base, vec3f(0.35, 0.65, 1.0), 0.35); }
+    if (in.style & 0x100u) != 0u { base = mix(base, vec3f(0.96, 0.17, 0.09), 0.82); }
+    else if (in.style & 0x200u) != 0u { base = mix(base, vec3f(1.0, 0.62, 0.48), 0.38); }
     if !front {
-        // 切断面から見える裏面は塗りつぶし、切り口として見せる
+        // 切断面から見える裏面は塗りつぶし、切り口として見せる。選んだ部材は赤のまま塗り、平面でも見分けられるようにする。
+        if (in.style & 0x100u) != 0u { return vec4f(base * 0.9, 1.0); }
         return vec4f(mix(base * 0.35, vec3f(0.12, 0.14, 0.18), 0.5), 1.0);
     }
     let sun = max(dot(n, normalize(vec3f(-0.4, -0.7, 0.8))), 0.0);

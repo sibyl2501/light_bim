@@ -23,6 +23,7 @@ hayro = "0.10.0"
 i_overlay = "9.4.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "webp"] }
 libc = "0.2.192"
+memmap2 = "0.9.12"
 png = "0.18.1"
 pollster = "1.0.3"
 rayon = "1.12.0"

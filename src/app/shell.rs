@@ -2,9 +2,10 @@
 //! 実際のクリックやキー入力と同じ流れで操作を試せるようにする。
 
 use super::App;
+use super::theme::style;
 use crate::engine::Gpu;
 use anyhow::{Context as _, Result};
-use egui::{Context, FontData, FontDefinitions, FontFamily, RawInput, ViewportId};
+use egui::{Context, RawInput, ViewportId};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,6 +18,22 @@ struct Shell {
     ctx: Context,
     renderer: egui_wgpu::Renderer,
     app: App,
+    /// 直前のフレームで画面に出した文字と、その位置（操作の自動確認用）
+    texts: Option<Vec<(String, egui::Rect)>>,
+}
+
+/// 描く図形から、文字だけを取り出す
+fn texts(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
+    match shape {
+        egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, clip, out)),
+        egui::Shape::Text(t) => {
+            let r = t.visual_bounding_rect();
+            if clip.contains(r.center()) {
+                out.push((t.galley.text().to_owned(), r));
+            }
+        }
+        _ => {}
+    }
 }
 
 impl Shell {
@@ -24,12 +41,16 @@ impl Shell {
         let ctx = Context::default();
         style(&ctx);
         let renderer = egui_wgpu::Renderer::new(&gpu.device, format, Default::default());
-        Ok(Shell { ctx, renderer, app: App::new(gpu, path)? })
+        Ok(Shell { ctx, renderer, app: App::new(gpu, path)?, texts: None })
     }
 
     /// 1フレーム分のUIを処理して描く。次に描き直すまでの時間を返す。
     fn frame(&mut self, input: RawInput, target: &wgpu::TextureView, size: [u32; 2]) -> (egui::PlatformOutput, Duration) {
         let out = self.ctx.run_ui(input, |ui| self.app.ui(ui, &mut self.renderer));
+        if let Some(list) = &mut self.texts {
+            list.clear();
+            out.shapes.iter().for_each(|s| texts(&s.shape, s.clip_rect, list));
+        }
         let jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: out.pixels_per_point };
         let gpu = &self.app.engine.gpu;
@@ -61,41 +82,6 @@ impl Shell {
     }
 }
 
-/// OSに入っている日本語フォントを使う
-pub fn japanese_font() -> Option<Vec<u8>> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir("/System/Library/Fonts")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('ヒ') && n.to_string_lossy().ends_with("W3.ttc")))
-        .collect();
-    files.extend(["C:/Windows/Fonts/YuGothM.ttc", "C:/Windows/Fonts/meiryo.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"].map(PathBuf::from));
-    files.into_iter().find_map(|f| std::fs::read(f).ok())
-}
-
-fn style(ctx: &Context) {
-    let mut fonts = FontDefinitions::default();
-    if let Some(data) = japanese_font() {
-        fonts.font_data.insert("jp".into(), Arc::new(FontData::from_owned(data).tweak(egui::FontTweak { y_offset_factor: 0.11, ..Default::default() })));
-        for f in [FontFamily::Proportional, FontFamily::Monospace] {
-            fonts.families.entry(f).or_default().insert(0, "jp".into());
-        }
-    }
-    ctx.set_fonts(fonts);
-    ctx.set_theme(egui::Theme::Light);
-    ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(6.0, 5.0);
-        s.spacing.button_padding = egui::vec2(7.0, 3.0);
-        s.interaction.selectable_labels = false;
-        s.visuals.panel_fill = egui::Color32::from_gray(249);
-        s.visuals.selection.bg_fill = egui::Color32::from_rgb(205, 225, 252);
-        s.visuals.selection.stroke.color = egui::Color32::from_rgb(10, 70, 170);
-    });
-    // 拡大・縮小はUIではなく図面に対して行う
-    ctx.options_mut(|o| o.zoom_with_keyboard = false);
-}
-
 // ---- 画面に出さない実行 ----
 
 pub struct Headless {
@@ -115,7 +101,8 @@ impl Headless {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let texture = gpu.target((w * scale) as u32, (h * scale) as u32, format);
         let view = texture.create_view(&Default::default());
-        let shell = Shell::new(gpu, format, path)?;
+        let mut shell = Shell::new(gpu, format, path)?;
+        shell.texts = Some(vec![]);
         Ok(Headless { shell, texture, view, size: egui::vec2(w, h), scale, time: 0.0, modifiers: Default::default(), pointer: Default::default() })
     }
 
@@ -170,6 +157,13 @@ impl Headless {
         // 続けてクリックしても、ダブルクリックと見なされないだけの間をあける
         self.time += 0.6;
         self.step(vec![])
+    }
+
+    /// 画面に出ている文字の位置。同じ文字がいくつもあるときは、上から n 番目（0から数える）。
+    pub fn find(&self, text: &str, n: usize) -> Result<egui::Rect> {
+        let mut list: Vec<egui::Rect> = self.shell.texts.iter().flatten().filter(|t| t.0 == text).map(|t| t.1).collect();
+        list.sort_by(|a, b| a.top().total_cmp(&b.top()).then(a.left().total_cmp(&b.left())));
+        list.get(n).copied().with_context(|| format!("画面に「{text}」がない"))
     }
 
     pub fn drag(&mut self, from: [f32; 2], to: [f32; 2], button: egui::PointerButton) -> Result<()> {

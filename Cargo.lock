@@ -1518,6 +1518,7 @@ dependencies = [
  "i_overlay",
  "image",
  "libc",
+ "memmap2",
  "png",
  "pollster",
  "rayon",

@@ -41,6 +41,9 @@ pub fn run(out: &Path) -> Result<()> {
     ui.save(&out.join("01-new.png"))?;
     ui.key(Key::Escape)?;
     ui.settle()?;
+    ui.save(&out.join("01b-plan.png"))?;
+    ui.app().run(Action::Layout(Layout::Split));
+    ui.settle()?;
 
     // 柱：通り芯の交点の近くをクリックすると、交点に立つ
     ui.key(Key::C)?;
@@ -160,7 +163,8 @@ pub fn run(out: &Path) -> Result<()> {
     let c1 = *ui.app().selected.iter().next().unwrap();
     let ty = ui.app().doc.data.elements[&c1].ty;
     let height = |ui: &mut Headless| ui.app().doc.data.types[&ty].section.size().1;
-    ui.click(1178.0, 637.0)?;
+    let c = ui.find("せい", 0)?.center();
+    ui.click(1290.0, c.y)?;
     ui.modifiers = Modifiers::COMMAND;
     ui.key(Key::A)?;
     ui.modifiers = Modifiers::NONE;
@@ -428,6 +432,7 @@ pub fn run(out: &Path) -> Result<()> {
     ensure!(ui.app().windows.studio.as_ref().is_some_and(|s| s.finished()), "レンダリングが終わらない");
     ui.save(&out.join("18-render.png"))?;
 
+    tabs(&mut ui, &dir)?;
     editing(&mut ui, &dir, out)?;
     exchange(&mut ui, &dir, out)?;
     println!("操作の確認はすべて成功  画像: {}", out.display());
@@ -458,6 +463,8 @@ pub fn bench(out: &Path, limit: usize) -> Result<()> {
             }
         }
         ui.app().commit("ビルを並べる", items);
+        // 平面と3Dの両方を描く、いちばん重い表示で測る
+        ui.app().run(Action::Layout(Layout::Split));
         ui.settle()?;
         let n = format!("{template:?} {}", ui.app().doc.data.elements.len());
         let report = |name: &str, mut v: Vec<f32>| {
@@ -695,10 +702,88 @@ fn editing(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     // 表
     ui.app().run(Action::Tables);
     ui.save(&out.join("23-tables.png"))?;
-    ui.app().windows.tables = None;
     let app = ui.app();
     let warnings = app.model.check(&app.doc.data);
     println!("編集の試験: {} 部材  点検 {}件", ui.app().doc.data.elements.len(), warnings.len());
+    Ok(())
+}
+
+/// タブの切り替え、道具のタイル、階の一覧、レンダリングの画像の上での視点の操作
+fn tabs(ui: &mut Headless, dir: &Path) -> Result<()> {
+    use crate::app::Tool;
+    ui.app().open(&dir.join("tabs.lbim"), Some(Template::Concrete))?;
+    let press = |ui: &mut Headless, text: &str, n: usize| -> Result<()> {
+        let c = ui.find(text, n)?.center();
+        ui.click(c.x, c.y)?;
+        ui.settle()
+    };
+    // 文字をクリックして切り替え、それぞれの画面の中身が出ること
+    for (tab, layout, inside) in [
+        ("図面", Layout::Sheets, "用紙"), ("表", Layout::Tables, "数量表"), ("レンダリング", Layout::Render, "日時と場所"),
+        ("3D", Layout::Space, "この階で切断"), ("平面", Layout::Plan, "階を編集"), ("並べる", Layout::Split, "この階で切断"), ("並べる", Layout::Plan, "階を編集"),
+    ] {
+        press(ui, tab, 0)?;
+        ensure!(ui.app().layout == layout, "{tab} に切り替わらない: {:?}", ui.app().layout);
+        ui.find(inside, 0)?;
+    }
+    // キーでも切り替わり、図面のタブでは道具や削除のキーが働かない
+    let n = ui.app().doc.data.elements.len();
+    ui.app().run(Action::SelectAll);
+    ui.modifiers = Modifiers::COMMAND;
+    ui.key(Key::Num3)?;
+    ui.modifiers = Modifiers::NONE;
+    ui.key(Key::C)?;
+    ui.key(Key::Backspace)?;
+    let app = ui.app();
+    ensure!(app.layout == Layout::Sheets && app.tool == Tool::Select && app.doc.data.elements.len() == n, "見えていない部材を編集した");
+    ui.key(Key::Escape)?;
+    ensure!(ui.app().layout == Layout::Plan, "Esc で作図の画面に戻らない");
+    ui.app().selected.clear();
+    // 道具のタイル
+    press(ui, "壁", 0)?;
+    ensure!(ui.app().tool == Tool::Wall, "タイルで道具を選べない");
+    ui.key(Key::Escape)?;
+    // 階の一覧で作業中の階を選び、階高を打ち替えると、上の階がまとめて動く
+    press(ui, "3F", 0)?;
+    let app = ui.app();
+    ensure!(app.doc.data.levels[&app.level].name == "3F", "階を選べない");
+    press(ui, "階を編集", 0)?;
+    let z = |ui: &mut Headless, name: &str| ui.app().doc.data.levels.values().find(|l| l.name == name).map_or(0.0, |l| l.z);
+    let (z3, z4, z5) = (z(ui, "3F"), z(ui, "4F"), z(ui, "5F"));
+    let y = ui.find("3F", 0)?.center().y;
+    let left = ui.app().screen(0).rect.left();
+    ui.click(left + 140.0, y)?;
+    ui.modifiers = Modifiers::COMMAND;
+    ui.key(Key::A)?;
+    ui.modifiers = Modifiers::NONE;
+    ui.text("4200")?;
+    ui.key(Key::Enter)?;
+    ui.settle()?;
+    let d = 4200.0 - (z4 - z3);
+    ensure!(d != 0.0 && z(ui, "4F") == z4 + d && z(ui, "5F") == z5 + d, "階高を変えられない: {} {}", z(ui, "4F"), z(ui, "5F"));
+    ui.app().run(Action::Undo);
+    press(ui, "編集を終える", 0)?;
+    // 「全体表示」の後は、タブや並べ方が変わって大きさが変わっても、全体が入り続ける
+    ui.app().run(Action::Fit);
+    for l in [Layout::Plan, Layout::Split, Layout::Plan] {
+        ui.app().run(Action::Layout(l));
+        ui.settle()?;
+        let (a, b) = (plan(ui, 0.0, 0.0), plan(ui, 26_000.0, 13_500.0));
+        let r = ui.app().screen(0).rect;
+        ensure!(r.contains(a.into()) && r.contains(b.into()), "{l:?} で全体が入らない: {a:?} {b:?} {r:?}");
+    }
+    // レンダリングの画像の上をドラッグすると視点が回り、部材は選ばれない
+    ui.app().run(Action::Render);
+    ui.settle()?;
+    let (eye, c) = (ui.app().panes[1].cam.eye, ui.app().screen(1).rect.center());
+    ui.drag([c.x, c.y], [c.x + 90.0, c.y - 20.0], PointerButton::Primary)?;
+    ensure!(ui.app().panes[1].cam.eye.distance(eye) > 1.0 && ui.app().selected.is_empty(), "画像の上で視点が回らない");
+    // 建物を変えると、ほかのタブにいる間に古い画像を手放す
+    ui.app().run(Action::Layout(Layout::Plan));
+    ui.app().run(Action::GridSlabs);
+    ui.settle()?;
+    ensure!(ui.app().windows.studio.as_ref().is_some_and(|s| s.render.is_none()), "古くなった画像が残る");
+    println!("タブの試験: 成功");
     Ok(())
 }
 
@@ -803,8 +888,21 @@ pub fn import(file: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn shot(file: &Path, out: &Path) -> Result<()> {
+/// 建物を開いた画面を画像にする。press に / で区切って書いた文字を、順に押してから撮る。
+/// 同じ文字がいくつもあるときは「文字#2」のように上からの番号（0から数える）を、文字のない場所は「@0.5,0.5」のように画面の割合を書く。
+pub fn shot(file: &Path, out: &Path, press: &str) -> Result<()> {
     let mut ui = Headless::new(file, 1320.0, 820.0, 2.0)?;
+    ui.settle()?;
+    for s in press.split('/').filter(|s| !s.is_empty()) {
+        if let Some((x, y)) = s.strip_prefix('@').and_then(|p| p.split_once(',')) {
+            ui.click(x.parse::<f32>()? * 1320.0, y.parse::<f32>()? * 820.0)?;
+        } else {
+            let (text, n) = s.split_once('#').map_or((s, 0), |(t, n)| (t, n.parse().unwrap_or(0)));
+            let c = ui.find(text, n)?.center();
+            ui.click(c.x, c.y)?;
+        }
+        ui.settle()?;
+    }
     ui.save(out)?;
     for p in &ui.app().panes {
         println!("{:?}", p.stats);
@@ -833,7 +931,8 @@ fn cut_faces(dir: &Path) -> Result<()> {
         ui.app().commit("壁と基礎", items);
         ui.app().panes[0].cam.ortho = 4.0;
         ui.settle()?;
-        let p = plan(&mut ui, 7500.0, 6000.0);
+        // 壁の芯には通り芯の線が重なるので、厚さ180mmの中で少しずらす
+        let p = plan(&mut ui, 7500.0, 6050.0);
         let rgb = ui.pixel(p[0] as u32, p[1] as u32)?;
         let floor = plan(&mut ui, 7500.0, 5000.0);
         let base = ui.pixel(floor[0] as u32, floor[1] as u32)?;

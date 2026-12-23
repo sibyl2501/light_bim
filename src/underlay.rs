@@ -62,7 +62,7 @@ pub fn load(path: &Path, page: usize, paper: f64) -> Result<Loaded> {
             let pdf = open_pdf(path)?;
             let (w, h) = pdf.pages().get(page).context("そのページはない")?.render_dimensions();
             let k = LIMIT / w.max(h).max(1.0);
-            let font: Option<Arc<Vec<u8>>> = crate::app::japanese_font().map(Arc::new);
+            let font: Option<Arc<&'static [u8]>> = crate::app::japanese_font().map(Arc::new);
             let settings = InterpreterSettings {
                 // 埋め込まれていない日本語の文字は、端末のフォントで描く
                 font_resolver: Arc::new(move |q| match q {
