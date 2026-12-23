@@ -169,8 +169,8 @@ pub fn types() -> Vec<Type> {
         // 外構
         t("芝生", Site, PN, plate(150.0), 11, 0, Some([84, 102, 54])),
         t("車道", Site, RC, plate(100.0), 33, 0, Some([74, 75, 78])),
-        joint(t("歩道", Site, RC, plate(120.0), 34, 0, Some([146, 141, 134])), 300.0, 100.0),
-        joint(t("広場の石", Site, RC, plate(120.0), 31, 0, Some([150, 146, 140])), 900.0, 450.0),
+        joint(t("歩道", Site, RC, plate(120.0), 34, 0, Some([128, 124, 118])), 300.0, 100.0),
+        joint(t("広場の石", Site, RC, plate(120.0), 31, 0, Some([126, 122, 116])), 900.0, 450.0),
         t("白線", Site, PN, plate(4.0), 1, 0, None),
         t("砂利 白", Site, RC, plate(60.0), 32, 0, Some([196, 190, 178])),
         t("水面", Site, PN, plate(60.0), 35, 0, None),

@@ -9,6 +9,7 @@ struct Setup {
     clip: vec2f, size: vec2u,
     row: u32, rows: u32, ground_look: u32, lamp_gain: f32,
     exposure: f32, denoise: u32, passes: u32, clouds: f32,
+    lawn: u32, pad_a: u32, pad_b: u32, pad_c: u32,
 }
 @group(0) @binding(0) var<uniform> setup: Setup;
 @group(0) @binding(1) var<storage, read> total: array<vec4f>;

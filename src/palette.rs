@@ -39,6 +39,8 @@ pub enum Pattern {
     Shingle = 23,
     /// 絵画の画面
     Art = 24,
+    Grass = 25,
+    Bark = 26,
 }
 
 impl Pattern {
@@ -132,15 +134,15 @@ pub const LOOKS: [Look; FREE] = {
     t[31] = rich(0.36, 0.38, 0.41, 0.35, 0.0, Tile, [0.3, 0.3], 0.0015);
     t[32] = look(0.60, 0.40, 0.26, 0.9, 0.1, Concrete);
     t[33] = look(0.28, 0.46, 0.38, 0.6, 0.3, Plain);
-    t[34] = rich(0.40, 0.46, 0.28, 1.0, 0.0, Leaf, [0.0, 0.0], 0.02);
+    t[34] = look(0.40, 0.46, 0.28, 1.0, 0.0, Grass);
     t[35] = look(0.20, 0.32, 0.50, 0.5, 0.0, Plain);
     // 40〜：部品の素材（geometry.rs の CERAMIC 以降と同じ順）
     t[40] = look(0.90, 0.90, 0.88, 0.12, 0.0, Plain);
     t[41] = look(0.34, 0.37, 0.42, 0.95, 0.0, Cloth);
     t[42] = look(0.07, 0.07, 0.08, 0.4, 0.0, Plain);
     t[43] = look(0.75, 0.76, 0.78, 0.15, 1.0, Plain);
-    t[44] = look(0.32, 0.42, 0.20, 0.8, 0.0, Leaf);
-    t[45] = look(0.28, 0.20, 0.14, 0.95, 0.0, Plain);
+    t[44] = look(0.33, 0.38, 0.20, 0.5, 0.0, Leaf);
+    t[45] = rich(0.42, 0.36, 0.30, 0.95, 0.0, Bark, [0.0, 0.0], 0.012);
     t[46] = look(1.00, 0.86, 0.66, 1.0, 0.0, Lamp);
     t[47] = look(0.60, 0.42, 0.25, 0.45, 0.0, Wood);
     t[48] = look(0.02, 0.02, 0.025, 0.1, 0.0, Plain);
@@ -351,7 +353,7 @@ mod tests {
     fn finishes_and_layers_map_to_the_table() {
         // 仕上げの名前と、表の見た目が対応していること
         let look = |name: &str| LOOKS[of_finish(FINISHES.iter().position(|f| *f == name).unwrap() as u8 + 1) as usize].pattern;
-        for (n, p) in [("れんが", Brick), ("緑化", Leaf), ("しっくい", Stucco), ("畳", Tatami), ("和瓦", Kawara), ("スレート屋根", Shingle), ("大理石", Marble), ("水面", Water), ("合板", Wood)] {
+        for (n, p) in [("れんが", Brick), ("緑化", Grass), ("しっくい", Stucco), ("畳", Tatami), ("和瓦", Kawara), ("スレート屋根", Shingle), ("大理石", Marble), ("水面", Water), ("合板", Wood)] {
             assert_eq!(look(n), p, "{n}");
         }
         assert!((of_finish(FINISHES.len() as u8) as usize) < FREE);

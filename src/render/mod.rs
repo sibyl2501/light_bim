@@ -78,6 +78,8 @@ pub struct World {
     /// 素材の表（光の計算に使う色）
     looks: Vec<Row>,
     ground: f32,
+    /// 芝の1区画の階層の先頭。なければ BOX。
+    lawn: u32,
     ground_look: u32,
     pub clip: Vec2,
 }
@@ -172,7 +174,21 @@ impl World {
         if triangles.is_empty() {
             triangles.push(bytemuck::Zeroable::zeroed());
         }
-        Ok(World { nodes, items, triangles, lights, looks: scene.looks.iter().map(|l| l.linear()).collect(), ground: site.1, ground_look: site.2, clip })
+        // 芝のある敷地では、近くの地面に敷く芝を1区画だけ持つ
+        let grass = |look: u32| scene.looks.get(look as usize).is_some_and(|l| l.pattern == crate::palette::Pattern::Grass as u32);
+        let lawn = if grass(site.2) || items.iter().any(|i| grass(i.look & 255)) {
+            let (n, t) = (nodes.len() as u32, triangles.len() as u32);
+            let (tree, tris) = pack(&crate::foliage::lawn());
+            nodes.extend(tree.into_iter().map(|mut k| {
+                k.first += if k.count > 0 { t } else { n };
+                k
+            }));
+            triangles.extend(tris);
+            n
+        } else {
+            BOX
+        };
+        Ok(World { nodes, items, triangles, lights, lawn, looks: scene.looks.iter().map(|l| l.linear()).collect(), ground: site.1, ground_look: site.2, clip })
     }
 
     pub fn bytes(&self) -> usize {
@@ -195,7 +211,14 @@ fn side(category: u32) -> u32 {
 }
 
 fn mesh(s: &crate::model::Shape) -> Mesh {
-    let m = geometry::build(s.kind, &s.params);
+    // 植栽は、葉を1枚ずつ作った形に替える
+    let plant = (s.kind == Kind::Part).then(|| Part::from_u8(s.params[3] as u8)).flatten();
+    let plant = plant.and_then(|p| crate::foliage::grow(p, s.params[0] / 2.0, s.params[1] / 2.0, s.params[2]));
+    pack(&plant.unwrap_or_else(|| geometry::build(s.kind, &s.params)))
+}
+
+/// 三角形を、計算用の階層と並びにする
+fn pack(m: &geometry::Mesh) -> Mesh {
     let p = |i: u32| Vec3::from(m.pos[i as usize]);
     let list: Vec<[u32; 3]> = m.idx.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).filter(|t| (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length_squared() > 1e-16).collect();
     let boxes: Vec<_> = list.iter().map(|t| {
@@ -286,6 +309,8 @@ struct Setup {
     denoise: u32,
     passes: u32,
     clouds: f32,
+    lawn: u32,
+    pad: [u32; 3],
 }
 
 /// 進行中のレンダリング
@@ -357,6 +382,8 @@ impl Render {
             denoise: s.denoise as u32,
             passes: SMOOTH as u32,
             clouds: s.clouds,
+            lawn: world.lawn,
+            pad: [0; 3],
         };
         let filled = |label: &str, data: &[u8], usage| {
             let b = gpu.buffer(label, data.len().max(64) as u64, usage);

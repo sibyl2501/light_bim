@@ -15,6 +15,7 @@
 - 検証8（画面の作り直し）：[docs/verification-8.md](docs/verification-8.md)
 - 検証9（仕上げ、納まり、断面、部品の追加）：[docs/verification-9.md](docs/verification-9.md)
 - 検証10（見本の建物の作り直し）：[docs/verification-10.md](docs/verification-10.md)
+- 検証11（樹木、芝生、舗装、木目の作り直し）：[docs/verification-11.md](docs/verification-11.md)
 - 改善点の一覧：[docs/improvements.md](docs/improvements.md)
 
 ## 起動
@@ -157,6 +158,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 | `doc.rs`、`save.rs` | 編集データ（符号、階、通り芯、部材）とUndo、ファイルへの保存 |
 | `derive.rs` | 部材の取り合いの計算、変更箇所だけの更新、躯体の点検 |
 | `build.rs`、`trim.rs` | 一括配置、割付、小屋組、見本の建物と、端の納まり |
+| `foliage.rs` | レンダリングで使う木、低木、生け垣、芝の細かい形 |
 | `samples/` | 仕上げ、家具、街並みまで入った見本 |
 | `palette.rs`、`layers.rs`、`parts.rs` | 仕上げと素材の表、層の材料、部品の形 |
 | `app/` | 画面。`tools.rs` が作図とスナップ、`viewport.rs` が平面と3D、`panels.rs` がパネル、`theme.rs` が見た目と記号、`shell.rs` がウィンドウ |

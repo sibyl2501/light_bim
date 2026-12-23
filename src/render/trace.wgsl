@@ -13,6 +13,7 @@ struct Setup {
     clip: vec2f, size: vec2u,
     row: u32, rows: u32, ground_look: u32, lamp_gain: f32,
     exposure: f32, denoise: u32, passes: u32, clouds: f32,
+    lawn: u32, pad_a: u32, pad_b: u32, pad_c: u32,
 }
 struct Node { min: vec3f, first: u32, max: vec3f, count: u32 }
 struct Item { center: vec3f, root: u32, half: vec3f, look: u32, rot: vec4f }
@@ -95,14 +96,74 @@ fn enter(n: Node, o: vec3f, inv: vec3f, far: f32) -> f32 {
     return select(1e30, t0, t0 <= t1);
 }
 
-fn safe_inverse(d: vec3f) -> vec3f {
-    return 1.0 / select(d, vec3f(1e-8), abs(d) < vec3f(1e-8));
+// 芝1区画の1辺と、葉の高さの上限（m）。foliage.rs の LAWN と TALL に合わせる。
+const LAWN = 0.8;
+const TALL = 0.05;
+struct Grass { t: f32, normal: vec3f, id: u32 }
+
+// 高さ ground の地面に敷いた芝との交差。区画ごとに90度単位で向きを変え、繰り返しを目立たなくする。
+fn lawn(o: vec3f, d: vec3f, far: f32, ground: f32) -> Grass {
+    var out = Grass(1e30, vec3f(0.0), 0u);
+    var at = 1e-5;
+    var stack: array<u32, 32>;
+    for (var step = 0; step < 6 && at < far; step++) {
+        let cell = floor((o.xy + d.xy * (at + 1e-5)) / LAWN);
+        let c = (cell + 0.5) * LAWN;
+        let edge = (c + sign(d.xy) * LAWN * 0.5 - o.xy) / select(d.xy, vec2f(1e-9), abs(d.xy) < vec2f(1e-9));
+        let end = min(far, max(min(abs(edge.x), abs(edge.y)), at + 1e-4));
+        // 区画の向き
+        let q = u32(hash(vec3f(cell, 11.0)) * 4.0) & 3u;
+        let k = vec2f(array(1.0, 0.0, -1.0, 0.0)[q], array(0.0, 1.0, 0.0, -1.0)[q]);
+        let r = o.xy - c;
+        let lo = vec3f(r.x * k.x + r.y * k.y, r.y * k.x - r.x * k.y, o.z - ground);
+        let ld = vec3f(d.x * k.x + d.y * k.y, d.y * k.x - d.x * k.y, d.z);
+        let li = safe_inverse(ld);
+        var best = end;
+        var sp = 0u;
+        var m = setup.lawn;
+        if enter(nodes[m], lo, li, best) < 1e29 {
+            loop {
+                let c = nodes[m];
+                if c.count == 0u {
+                    let a = enter(nodes[c.first], lo, li, best);
+                    let b = enter(nodes[c.first + 1u], lo, li, best);
+                    let near = select(c.first + 1u, c.first, a <= b);
+                    if min(a, b) < 1e29 {
+                        if max(a, b) < 1e29 && sp < 32u { stack[sp] = c.first + c.first + 1u - near; sp += 1u; }
+                        m = near;
+                        continue;
+                    }
+                } else {
+                    for (var i = c.first; i < c.first + c.count; i++) {
+                        let tri = triangles[i];
+                        let p = cross(ld, tri.e2);
+                        let det = dot(tri.e1, p);
+                        if abs(det) < 1e-14 { continue; }
+                        let f = 1.0 / det;
+                        let s = lo - tri.v;
+                        let u = f * dot(s, p);
+                        let q = cross(s, tri.e1);
+                        let v = f * dot(ld, q);
+                        let t = f * dot(tri.e2, q);
+                        if u < 0.0 || v < 0.0 || u + v > 1.0 || t < at || t >= best { continue; }
+                        best = t;
+                        let n = normalize(cross(tri.e1, tri.e2));
+                        out = Grass(t, vec3f(n.x * k.x - n.y * k.y, n.x * k.y + n.y * k.x, n.z), i);
+                    }
+                }
+                if sp == 0u { break; }
+                sp -= 1u;
+                m = stack[sp];
+            }
+        }
+        if out.t < 1e29 { return out; }
+        at = end + 1e-5;
+    }
+    return out;
 }
 
-// 植栽の葉：形状の表面を細かく抜き、葉の隙間を作る
-fn is_gap(mat: u32, p: vec3f) -> bool {
-    if mat != 8u { return false; }
-    return noise(p * 19.0) * 0.7 + noise(p * 47.0) * 0.3 < 0.52;
+fn safe_inverse(d: vec3f) -> vec3f {
+    return 1.0 / select(d, vec3f(1e-8), abs(d) < vec3f(1e-8));
 }
 
 fn is_glass(item: u32, mat: u32) -> bool {
@@ -187,7 +248,6 @@ fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>
                                 let t = f * dot(tri.e2, q);
                                 if u < 0.0 || v < 0.0 || u + v > 1.0 || t <= 1e-5 || t >= hit.t || !shown(o.z + d.z * t) { continue; }
                                 let mat = tri.mat & 255u;
-                                if is_gap(mat, lo + ld * t) { continue; }
                                 if shadow {
                                     if !is_glass(k, mat) { hit.item = k; return hit; }
                                     *through *= select(select(select(0.92, 0.75, mat == 23u), 0.35, mat == 24u), 0.72, mat == 28u);
@@ -304,6 +364,30 @@ fn cells(p: vec2f) -> vec2f {
     return vec2f(near.y - near.x, id);
 }
 
+// 樹皮：縦に長い割れ目
+fn bark(p: vec3f) -> f32 {
+    let w = noise(p * vec3f(9.0, 9.0, 4.0)) * 1.5;
+    let a = 1.0 - abs(2.0 * noise(vec3f(p.x * 34.0 + w, p.y * 34.0 - w, p.z * 5.5)) - 1.0);
+    let b = 1.0 - abs(2.0 * noise(vec3f(p.x * 90.0, p.y * 90.0, p.z * 19.0 + w)) - 1.0);
+    return 1.0 - pow(a, 3.0) * 0.75 - pow(b, 3.0) * 0.25;
+}
+
+// 芝の色のむら。日なたの乾いた所、よく茂った所、葉ごとの違い。
+fn meadow(rgb: vec3f, q: vec2f) -> vec3f {
+    let wide = noise(vec3f(q * 0.11, 3.0)) * 0.55 + noise(vec3f(q * 0.47, 7.0)) * 0.45;
+    let near = noise(vec3f(q * 7.0, 9.0)) * 0.35 + noise(vec3f(q * 31.0, 2.0)) * 0.30 + noise(vec3f(q * 120.0, 5.0)) * 0.35;
+    let dry = smoothstep(0.42, 0.80, wide * 0.55 + near * 0.45);
+    let lush = mix(rgb * vec3f(0.55, 0.62, 0.62), rgb * vec3f(1.12, 1.02, 1.05), near);
+    return mix(lush, rgb * vec3f(1.75, 1.18, 1.45), dry * 0.55);
+}
+
+// 歩く面の汚れ：雨の跡のような大きなむらと、小さな染み
+fn worn(q: vec2f) -> f32 {
+    let wide = noise(vec3f(q * 0.31, 1.0)) * 0.5 + noise(vec3f(q * 1.3, 5.0)) * 0.3 + noise(vec3f(q * 5.2, 8.0)) * 0.2;
+    let spot = smoothstep(0.70, 0.80, noise(vec3f(q * 6.5, 12.0)));
+    return (0.76 + 0.44 * wide) * (1.0 - 0.13 * spot);
+}
+
 // 表面の高さ（0〜1）。光の当たり方だけに使い、形は変えない。
 fn height(l: Look, uv: vec2f, p: vec3f) -> f32 {
     let j = max(l.joint, vec2f(0.001));
@@ -314,7 +398,7 @@ fn height(l: Look, uv: vec2f, p: vec3f) -> f32 {
             return (1.0 - max(grid_line(uv.y, j.y, 0.012), grid_line(b.x, j.x, 0.012))) * (0.85 + 0.15 * noise(p * 120.0));
         }
         case 4u, 20u, 21u: { return 1.0 - groove(l.joint, uv, 0.005); }
-        case 5u: { return noise(p * 38.0) * 0.6 + noise(p * 110.0) * 0.4; }
+        case 26u: { return bark(p); }
         case 9u: { return 1.0 - groove(l.joint, uv, 0.007); }
         case 10u: { return 1.0 - smoothstep(0.006, 0.016, abs(fract(uv.x / j.x + 0.5) - 0.5) * j.x); }
         case 11u: { return smoothstep(0.12, 0.38, abs(fract(uv.x / j.x) - 0.5)); }
@@ -378,7 +462,14 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             }
             let g = noise(vec3f(q.x * 1.3, q.y * 26.0, q.z * 26.0) + id * 11.3);
             let fine = noise(vec3f(q.x * 9.0, q.y * 190.0, q.z * 190.0) + id);
-            s.rgb *= tone * (0.78 + 0.30 * g + 0.12 * fine);
+            // 年輪：丸太の芯をずらして斜めに切ったときに出る、山形の筋
+            let k = vec3f(hash(vec3f(id, 1.0, 2.0)), hash(vec3f(id, 3.0, 4.0)), hash(vec3f(id, 5.0, 6.0)));
+            let bend = (noise(vec3f(q.x * 0.9, q.y * 5.0, id)) - 0.5) * 0.035;
+            let ring = length(vec2f(q.y - floor(q.y / 0.12) * 0.12 * step(0.6, h.y) + (k.x - 0.5) * 0.11 + bend, q.z + 0.015 + 0.05 * k.y + q.x * (k.z - 0.5) * 0.07));
+            let year = fract(ring * 105.0 + noise(vec3f(q.x * 2.0, q.y * 30.0, id)) * 0.7);
+            let late = smoothstep(0.35, 0.92, year) * (1.0 - smoothstep(0.92, 1.0, year));
+            let grain = tone * (0.84 + 0.24 * g + 0.14 * fine);
+            s.rgb *= mix(vec3f(1.05, 1.03, 1.0), vec3f(0.74, 0.65, 0.56), late * 0.62) * grain;
             s.rough = clamp(s.rough + 0.12 * (g - 0.5), 0.15, 1.0);
         }
         case 2u: {
@@ -396,7 +487,8 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             let b = running(uv, j);
             let m = max(grid_line(uv.y, j.y, 0.009), grid_line(b.x, j.x, 0.009));
             let k = hash(vec3f(floor(b.x / j.x), b.y, 2.0));
-            s.rgb = mix(s.rgb * (0.72 + 0.5 * k) * (0.9 + 0.2 * noise(p * 90.0)), vec3f(0.45, 0.43, 0.40), m);
+            s.rgb = mix(s.rgb * (0.72 + 0.5 * k) * (0.9 + 0.2 * noise(p * 90.0)), min(vec3f(0.45, 0.43, 0.40), s.rgb * 0.7), m);
+            if n.z > 0.9 { s.rgb *= worn(p.xy) * (0.86 + 0.28 * noise(p * 260.0)); }
         }
         case 4u: {
             let m = max(grid_line(uv.x, j.x, 0.003), grid_line(uv.y, j.y, 0.003));
@@ -405,10 +497,10 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             s.rough = mix(s.rough, 0.95, m);
         }
         case 5u: {
-            let g = noise(p * 0.7) * 0.5 + noise(p * 5.0) * 0.3 + noise(p * 45.0) * 0.4;
-            // 大きなむらと、葉先の細かい明暗
-            let patchy = 0.72 + 0.56 * noise(vec3f(p.xy * 0.23, 3.0));
-            s.rgb *= vec3f(0.75 + 0.5 * g, 0.62 + 0.7 * g, 0.7 + 0.4 * g) * mix(1.0, patchy, 0.55) * (0.72 + 0.56 * noise(vec3f(p.xy * 140.0, p.z * 40.0)));
+            // 葉：木ごと、枝ごと、葉ごとに少しずつ色を変える
+            let tree = hash(vec3f(f32(item % 509u), 2.0, 7.0));
+            let g = noise(p * 1.6) * 0.5 + noise(p * 17.0) * 0.5;
+            s.rgb *= mix(vec3f(0.62, 0.74, 0.62), vec3f(1.22, 1.12, 0.86), g) * mix(vec3f(0.88, 0.95, 1.0), vec3f(1.12, 1.03, 0.85), tree);
         }
         case 8u: { s.rgb *= 0.85 + 0.3 * noise(p * 380.0); }
         case 9u: {
@@ -441,7 +533,21 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             let c = cells(uv / 0.028);
             s.rgb *= (0.55 + 0.8 * c.y) * (0.45 + 0.55 * smoothstep(0.0, 0.25, c.x));
         }
-        case 17u: { s.rgb *= 0.93 + 0.10 * noise(p * 3.0) + 0.06 * noise(p * 55.0); }
+        case 17u: {
+            if n.z > 0.9 && l.rgb.g < 0.12 {
+                // アスファルト：骨材の粒、すり減りのむら、細いひび
+                let grit = noise(p * 190.0) * 0.6 + noise(p * 420.0) * 0.4;
+                let q = p.xy * 0.55 + 0.35 * vec2f(noise(vec3f(p.xy * 2.1, 1.0)), noise(vec3f(p.xy * 2.1, 4.0)));
+                let crack = (1.0 - smoothstep(0.0, 0.010, cells(q).x)) * smoothstep(0.55, 0.75, noise(vec3f(p.xy * 0.4, 6.0)));
+                s.rgb *= worn(p.xy) * (0.55 + 0.9 * grit) * (1.0 - 0.6 * crack);
+            } else { s.rgb *= 0.93 + 0.10 * noise(p * 3.0) + 0.06 * noise(p * 55.0); }
+        }
+        case 25u: { s.rgb = meadow(s.rgb, p.xy + p.z) * 0.86; }
+        case 26u: {
+            let k = bark(p);
+            let moss = smoothstep(0.62, 0.8, noise(p * vec3f(6.0, 6.0, 2.5) + 4.0));
+            s.rgb = mix(s.rgb * (0.30 + 0.85 * k) * (0.85 + 0.3 * noise(p * 140.0)), vec3f(0.20, 0.21, 0.13) * (0.5 + 0.6 * k), moss * 0.35);
+        }
         case 19u: { s.rgb *= 0.70 + 0.55 * noise(p * 330.0); }
         case 20u: {
             // 大理石：ゆがめた縞を脈にする
@@ -455,6 +561,9 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
         case 21u: {
             let g = noise(p * 210.0) * 0.6 + noise(p * 480.0) * 0.4;
             s.rgb *= 0.45 + 1.1 * g;
+            // 石1枚ごとの濃淡と、外で使うざらついた面の汚れ
+            s.rgb *= 0.90 + 0.20 * hash(vec3f(floor(uv / j), 8.0));
+            if n.z > 0.9 && l.rough > 0.2 { s.rgb *= mix(1.0, worn(p.xy), 0.75); }
             s.rgb *= 1.0 - 0.5 * groove(l.joint, uv, 0.003);
         }
         case 24u: {
@@ -562,6 +671,13 @@ fn sunshine(p: vec3f, n: vec3f, v: vec3f, s: Surface) -> vec3f {
     return f.value * setup.sunlight * visible(p, l, 1e5);
 }
 
+// 葉の裏から差す日光が、葉を通って見える分
+fn glow_through(p: vec3f, n: vec3f, through: vec3f) -> vec3f {
+    let c = -dot(n, setup.sun);
+    if setup.sun.z <= 0.0 || c <= 0.0 { return vec3f(0.0); }
+    return through / PI * c * setup.sunlight * visible(p - n * 5e-4, setup.sun, 1e5);
+}
+
 fn lamplight(p: vec3f, n: vec3f, v: vec3f, s: Surface) -> vec3f {
     if setup.lights == 0u { return vec3f(0.0); }
     let i = lights[min(u32(rand() * f32(setup.lights)), setup.lights - 1u)];
@@ -631,7 +747,11 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             out.light += weight * far * sky(normalize(vec3f(d.xy, 0.03)));
             weight *= 1.0 - far;
         }
-        let p = o + d * hit.t;
+        var p = o + d * hit.t;
+        // 芝の葉に当たったか、周りの葉に遮られずに届く光の割合
+        var blade = false;
+        var shade = 1.0;
+        var floor_ = p.z;
         var n = vec3f(0.0, 0.0, 1.0);
         // 凹凸を付ける前の向き
         var plain = n;
@@ -681,7 +801,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
                 }
                 continue;
             }
-            if back && (setup.clip.y < 1e8 || setup.clip.x > -1e8) {
+            if back && hit.mat != 8u && (setup.clip.y < 1e8 || setup.clip.x > -1e8) {
                 // 切断した部材の内側が見えているので、切り口として塗る
                 if first { out.rgb = vec3f(1.0); out.normal = vec3f(0.0, 0.0, 1.0); out.depth = hit.t; }
                 out.light += weight * vec3f(0.018, 0.02, 0.024) * (luminance(setup.sunlight) * 0.3 + luminance(sky(vec3f(0.0, 0.0, 1.0))) * 3.0);
@@ -689,17 +809,38 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             }
             if back { n = -n; }
             plain = n;
-            if hit.mat == 8u {
-                // 葉は向きがばらばらなので、法線を揺らす
-                let k = floor(unturn(it.rot, p - it.center) * 23.0);
-                n = normalize(n + 1.1 * (vec3f(hash(k), hash(k + 5.1), hash(k + 9.3)) - 0.5));
-                if dot(n, d) > 0.0 { n = normalize(n - 2.0 * dot(n, d) * d); }
-            }
             let local = unturn(it.rot, p - it.center);
             s = surface(look, local, hit.normal, it.half, hit.item);
             // 凹凸で面の裏側へ向いてしまう法線は使わない
             let m = turn(it.rot, bump(look, local, hit.smooth_, hit.t)) * select(1.0, -1.0, back);
             if dot(m, d) < -0.02 { n = m; }
+        }
+        if looks[look].pattern == 25u && plain.z > 0.9 && setup.white == 0u {
+            floor_ = p.z;
+            // 芝：近くでは、敷いた芝の葉に当たる所を探す。遠くは平均の色にし、間は確率で混ぜる。
+            let field = meadow(looks[look].rgb, p.xy);
+            s.rgb = field * 0.66;
+            if first && setup.lawn != BOX && rand() > smoothstep(10.0, 24.0, hit.t) {
+                let back = min(TALL / max(-d.z, 1e-3), hit.t);
+                let g = lawn(p - d * back, d, back, p.z);
+                if g.t < back {
+                    let at = p - d * (back - g.t);
+                    let h = clamp((at.z - p.z) / TALL, 0.0, 1.0);
+                    let k = hash(vec3f(f32(g.id % 9973u), 3.0, 5.0));
+                    // 根元は黄色く暗く、葉先は明るい。ところどころに枯れた葉を混ぜる。
+                    s.rgb = field * mix(vec3f(0.95, 0.72, 0.65), vec3f(1.25, 1.30, 1.15), h) * (0.72 + 0.56 * k);
+                    if k > 0.93 { s.rgb = vec3f(0.30, 0.25, 0.13) * (0.5 + 0.7 * h); }
+                    s.rough = 0.55;
+                    n = select(g.normal, -g.normal, dot(g.normal, d) > 0.0);
+                    blade = true;
+                    p = at;
+                    // 周りの葉が空を隠す分
+                    shade = mix(0.34, 1.0, h);
+                } else {
+                    s.rgb = mix(vec3f(0.070, 0.060, 0.034), field * 0.7, 0.65);
+                    shade = 0.40;
+                }
+            }
         }
         if looks[look].pattern == 7u {
             if first { out.rgb = vec3f(1.0); out.normal = n; out.depth = hit.t; }
@@ -714,18 +855,44 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
         }
         let v = -d;
         o = p + plain * 5e-4;
-        let direct = sunshine(o, n, v, s) + lamplight(o, n, v, s);
+        var direct = sunshine(o, n, v, s) + lamplight(o, n, v, s);
+        // 薄い葉は、光の一部を黄緑にして裏へ通す
+        let thin = (looks[look].pattern == 5u || blade) && setup.white == 0u;
+        let through = s.rgb * vec3f(0.95, 0.95, 0.42);
+        if blade { plain = n; }
+        if thin { direct += glow_through(p, plain, through); }
+        if shade < 1.0 {
+            // 日光は、出ていく向きに別の葉があれば届かない
+            let up = (1.0 - select(0.0, (p.z - floor_) / TALL, blade)) * TALL / max(setup.sun.z, 0.05);
+            if setup.sun.z > 0.0 && lawn(p + setup.sun * 1e-3, setup.sun, up, floor_).t < up { direct *= 0.12; }
+            weight *= shade;
+        }
         out.light += limit(weight * direct, select(12.0, 1e5, first));
         diffuse += 1u;
         if diffuse >= setup.bounces { break; }
+        if thin && rand() < 0.4 {
+            let r = sqrt(rand());
+            let a = rand() * 2.0 * PI;
+            d = basis(-plain) * vec3f(r * cos(a), r * sin(a), sqrt(max(1.0 - r * r, 0.0)));
+            o = p - plain * 5e-4;
+            weight *= through / 0.4;
+            let q = clamp(max(weight.r, max(weight.g, weight.b)) * 1.6, 0.08, 1.0);
+            if rand() > q { break; }
+            weight /= q;
+            sharp = false;
+            first = false;
+            continue;
+        }
+        if thin { weight /= 0.6; }
         let l = sample_direction(s, n, v);
         if dot(l, plain) <= 0.0 { break; }
         let f = evaluate(s, n, v, l);
         if f.pdf <= 1e-7 { break; }
         weight *= f.value / f.pdf;
         // 寄与の小さい経路は、確率で打ち切る
-        if diffuse > 2u {
-            let q = clamp(max(weight.r, max(weight.g, weight.b)), 0.05, 0.95);
+        // 葉や芝は反射する光が少ないので、早くから打ち切る
+        if diffuse > 2u || thin {
+            let q = clamp(max(weight.r, max(weight.g, weight.b)) * select(1.0, 1.6, thin), 0.05, select(0.95, 1.0, thin));
             if rand() > q { break; }
             weight /= q;
         }
