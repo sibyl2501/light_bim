@@ -1,7 +1,7 @@
 //! 上下左右のパネルと補助画面。
 
 use super::viewport::number;
-use super::{Action, App, Layout, Range, Shape, Tool};
+use super::{Action, App, Layout, Range, Shape, Summary, Tool};
 use crate::build::{self, RoofKind, StairShape, Template, parse_spans};
 use crate::parts::GROUPS;
 use crate::doc::*;
@@ -91,15 +91,22 @@ impl App {
         self.underlay_dialogs(&ctx);
         self.receive(&ctx);
         self.studio(ui, renderer);
-        let ids = (self.selected.clone(), self.hovered);
         let before = self.engine.scene.dirty.len();
-        self.model.highlight(&mut self.engine.scene, &ids.0, ids.1);
+        self.model.highlight(&mut self.engine.scene, &self.selected, self.hovered);
         if self.engine.scene.dirty.len() != before {
             self.marks += 1;
             ui.ctx().request_repaint();
         }
-        if let Some(e) = self.doc.error.lock().unwrap().take() {
-            self.message = Some((e, std::time::Instant::now()));
+        // 保存できていない間は、知らせを出し続ける
+        let trouble = self.doc.trouble();
+        if trouble.is_none() && self.trouble.is_some() {
+            self.say("保存できました");
+        }
+        self.trouble = trouble;
+        // 保存は別のスレッドで進むので、操作の直後は、失敗していないかをもう一度見に来る
+        if self.trouble.is_some() || self.checked != self.edits {
+            self.checked = self.edits;
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(900));
         }
     }
 
@@ -656,7 +663,7 @@ impl App {
     /// 符号の編集。変更すると、同じ符号の部材すべてに反映される。
     fn type_editor(&mut self, ui: &mut Ui, id: Id, selection: bool) {
         let Some(t) = self.doc.data.types.get(&id).cloned() else { return };
-        let used = self.doc.data.elements.values().filter(|e| e.ty == id).count();
+        let used = self.used(id);
         heading(ui, &format!("符号「{}」の断面", t.name));
         let note = if used > 0 { format!("変更すると {} 個すべてに反映されます", number(used as f64)) } else { "まだ使われていません".into() };
         ui.label(RichText::new(note).color(if used > 0 { ACCENT } else { MUTED }));
@@ -757,7 +764,7 @@ impl App {
                 let new = self.doc.new_id();
                 let mut items: build::Items = vec![(new, Some(Item::Type(Type { name, ..t.clone() })))];
                 if selection {
-                    for i in &self.selected {
+                    for i in self.selected.iter() {
                         if let Some(e) = self.doc.data.elements.get(i).filter(|e| e.ty == id) {
                             items.push((*i, Some(Item::Element(Element { ty: new, body: e.body.clone() }))));
                         }
@@ -775,16 +782,20 @@ impl App {
     }
 
     fn properties(&mut self, ui: &mut Ui) {
-        let ids: Vec<Id> = self.selected.iter().copied().collect();
-        let mut counts: BTreeMap<Id, usize> = BTreeMap::new();
-        let mut volume = 0.0;
-        for i in &ids {
-            if let Some(e) = self.doc.data.elements.get(i) {
-                *counts.entry(e.ty).or_default() += 1;
+        let key = (self.edits, self.selected.stamp());
+        if self.summary.as_ref().is_none_or(|s| s.0 != key) {
+            let mut s = Summary::default();
+            for i in self.selected.iter() {
+                if let Some(e) = self.doc.data.elements.get(i) {
+                    *s.counts.entry(e.ty).or_default() += 1;
+                }
+                s.volume += self.model.net.get(i).map_or(0.0, |n| n.volume);
             }
-            volume += self.model.net.get(i).map_or(0.0, |n| n.volume);
+            s.roof = self.doc.data.roofs.iter().find(|(_, r)| r.members.iter().any(|m| self.selected.contains(m))).map(|r| *r.0);
+            self.summary = Some((key, s));
         }
-        heading(ui, &format!("{} 個を選択中", number(ids.len() as f64)));
+        let Some((_, Summary { counts, volume, roof })) = self.summary.clone() else { return };
+        heading(ui, &format!("{} 個を選択中", number(self.selected.len() as f64)));
         for (t, n) in counts.iter().take(6) {
             if let Some(t) = self.doc.data.types.get(t) {
                 ui.label(format!("{}　{}　×{n}", t.name, t.section.label()));
@@ -829,16 +840,15 @@ impl App {
                 });
             });
             if let Some(ty) = pick {
-                let items = ids.iter().filter_map(|i| Some((*i, Some(Item::Element(Element { ty, body: self.doc.data.elements.get(i)?.body.clone() }))))).collect();
+                let items = self.selected.iter().filter_map(|i| Some((*i, Some(Item::Element(Element { ty, body: self.doc.data.elements.get(i)?.body.clone() }))))).collect();
                 self.commit("符号を付け替え", items);
             }
         }
-        let roof = self.doc.data.roofs.iter().find(|(_, r)| r.members.contains(&ids[0])).map(|r| *r.0);
         if let Some(r) = roof {
             ui.separator();
             self.roof_editor(ui, r);
         }
-        if let [id] = ids[..] {
+        if let Some(id) = self.selected.iter().copied().next().filter(|_| self.selected.len() == 1) {
             ui.separator();
             self.element_editor(ui, id);
         }
@@ -1115,6 +1125,9 @@ impl App {
     fn bottom(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let info = self.tool.info();
+            if let Some(t) = &self.trouble {
+                ui.label(RichText::new(t).strong().color(Color32::from_rgb(200, 30, 30)));
+            }
             let recent = self.message.as_ref().filter(|m| m.1.elapsed().as_secs_f32() < 6.0).map(|m| m.0.clone());
             match recent {
                 Some(m) => {

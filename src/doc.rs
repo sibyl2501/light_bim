@@ -6,17 +6,19 @@
 
 use crate::asset::Asset;
 use crate::build::Roof;
+use crate::ids::IdMap;
 use crate::layers::Layer;
 use crate::parts::Part;
 use crate::path::Path as Curve;
+use crate::save::{self, Lock, Message, Record, Status};
 use anyhow::{Context, Result, anyhow};
 use glam::{DVec2, DVec3};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::mpsc::{Sender, channel};
 
 pub type Id = u32;
 
@@ -490,6 +492,12 @@ pub enum Item {
     Underlay(Underlay),
 }
 
+impl Item {
+    pub fn element(&self) -> Option<&Element> {
+        if let Item::Element(e) = self { Some(e) } else { None }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Change {
     pub id: Id,
@@ -502,7 +510,7 @@ pub struct Data {
     pub levels: BTreeMap<Id, Level>,
     pub grids: BTreeMap<Id, Grid>,
     pub types: BTreeMap<Id, Type>,
-    pub elements: HashMap<Id, Element>,
+    pub elements: IdMap<Element>,
     pub dims: BTreeMap<Id, Dim>,
     pub rooms: BTreeMap<Id, Room>,
     pub roofs: BTreeMap<Id, Assembly>,
@@ -580,13 +588,6 @@ impl Data {
 
 // ---- 保存 ----
 
-enum Message {
-    /// 変更を記録し、history の位置を cursor にする。record が None なら Undo/Redo。
-    Apply { changes: Vec<Change>, record: Option<String>, cursor: i64, next: Id },
-    Load { seq: i64, reply: Sender<Result<Vec<Change>>> },
-    Copy { to: PathBuf, reply: Sender<Result<()>> },
-}
-
 pub struct Doc {
     pub data: Data,
     pub path: PathBuf,
@@ -596,41 +597,53 @@ pub struct Doc {
     /// 操作の名前。先頭から cursor 個が適用済み。
     labels: Vec<String>,
     cursor: usize,
+    /// labels の先頭より前にある履歴の数
+    base: usize,
+    /// 読むだけで開いたときは None
     writer: Option<Sender<Message>>,
     thread: Option<std::thread::JoinHandle<()>>,
-    /// 保存に失敗したときの内容
-    pub error: Arc<Mutex<Option<String>>>,
+    status: Status,
+    /// 書き込みを終えた後に外れるよう、thread より後に置く
+    _lock: Option<Lock>,
 }
 
 impl Doc {
-    /// ファイルを開く。なければ作る。
+    /// ファイルを開く。なければ作る。開いている間は、ほかの画面から開けない。
     pub fn open(path: &Path) -> Result<Doc> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let db = Connection::open(path).with_context(|| format!("{} を開けない", path.display()))?;
-        db.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA cache_size = -8192;
-             CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, json TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS history (seq INTEGER PRIMARY KEY, label TEXT NOT NULL, changes TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
-        )
-        .with_context(|| format!("{} は light-bim のファイルではない", path.display()))?;
+        let lock = Lock::take(path)?;
+        let db = save::open(path)?;
+        let mut doc = Self::load(path, &db)?;
+        let (tx, rx) = channel();
+        let (status, file) = (doc.status.clone(), path.to_owned());
+        doc.thread = Some(std::thread::spawn(move || save::write_loop(db, file, rx, &status)));
+        (doc.writer, doc._lock) = (Some(tx), Some(lock));
+        Ok(doc)
+    }
+
+    /// 内容を読むだけで開く。編集中のファイルでもよい。変更しても、ファイルには書かない。
+    pub fn view(path: &Path) -> Result<Doc> {
+        anyhow::ensure!(path.exists(), "{} がない", path.display());
+        Self::load(path, &save::connect(path)?)
+    }
+
+    fn load(path: &Path, db: &Connection) -> Result<Doc> {
         let mut data = Data::default();
         {
             let mut q = db.prepare("SELECT id, json FROM items")?;
             let mut rows = q.query([])?;
             while let Some(r) = rows.next()? {
-                let item = serde_json::from_str(r.get_ref(1)?.as_str()?)?;
-                data.set(r.get(0)?, Some(item));
+                let id: Id = r.get(0)?;
+                let item = serde_json::from_str(r.get_ref(1)?.as_str()?).with_context(|| format!("この版では読めない内容がある（番号 {id}）"))?;
+                data.set(id, Some(item));
             }
         }
         let meta = |key: &str| -> Result<Option<i64>> {
             Ok(db.query_row("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0)).optional()?)
         };
-        let (next, cursor) = (meta("next")?.unwrap_or(1) as Id, meta("cursor")?.unwrap_or(0) as usize);
+        let (next, cursor) = (meta("next")?.unwrap_or(1) as Id, meta("cursor")?.unwrap_or(0).max(0) as usize);
         let uid = match meta("uid")? {
             Some(v) => v as u64,
             None => {
@@ -640,25 +653,39 @@ impl Doc {
                 v
             }
         };
-        let labels = db
-            .prepare("SELECT label FROM history ORDER BY seq")?
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?;
-        let error = Arc::new(Mutex::new(None));
+        let rows = db
+            .prepare("SELECT seq, label FROM history ORDER BY seq")?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(usize, String)>>>()?;
+        // 履歴の途中が抜けていたら、今の位置を含む、続いている部分だけを使う
+        let mut from = 0;
+        let mut to = rows.len();
+        for i in 1..rows.len() {
+            if rows[i].0 != rows[i - 1].0 + 1 {
+                if rows[i].0 <= cursor {
+                    from = i;
+                } else {
+                    to = to.min(i);
+                }
+            }
+        }
+        let base = rows.get(from).map_or(cursor, |r| r.0 - 1);
+        let labels: Vec<String> = rows.into_iter().take(to).skip(from).map(|r| r.1).collect();
+        let cursor = cursor.saturating_sub(base).min(labels.len());
+        Ok(Doc { data, path: path.into(), next, uid, cursor, labels, base, writer: None, thread: None, status: Status::default(), _lock: None })
+    }
+
+    /// 保存できていないときの理由
+    pub fn trouble(&self) -> Option<String> {
+        self.status.lock().unwrap().clone()
+    }
+
+    /// ここまでの変更を書き終えるまで待つ
+    #[cfg(test)]
+    pub fn sync(&self) {
         let (tx, rx) = channel();
-        let failed = error.clone();
-        let thread = std::thread::spawn(move || write_loop(db, rx, &failed));
-        Ok(Doc {
-            data,
-            path: path.into(),
-            next,
-            uid,
-            cursor: cursor.min(labels.len()),
-            labels,
-            writer: Some(tx),
-            thread: Some(thread),
-            error,
-        })
+        self.send(Message::Load { seq: 0, reply: tx });
+        let _ = rx.recv();
     }
 
     pub fn new_id(&mut self) -> Id {
@@ -674,30 +701,26 @@ impl Doc {
     }
 
     fn send(&self, m: Message) {
-        if self.writer.as_ref().is_none_or(|w| w.send(m).is_err()) {
-            *self.error.lock().unwrap() = Some("保存処理が止まっている".into());
+        if self.writer.as_ref().is_some_and(|w| w.send(m).is_err()) {
+            *self.status.lock().unwrap() = Some("保存処理が止まっています。写しを保存できないため、アプリを開き直してください".into());
         }
     }
 
     /// 変更を適用して記録する。実際に変わった分だけを返す。
     /// 変更に伴って決まる内容（部屋の輪郭など）も求め、1回の操作として一緒に記録する。
-    pub fn commit(&mut self, label: &str, items: Vec<(Id, Option<Item>)>) -> Vec<Change> {
-        let mut changes: Vec<Change> = vec![];
+    pub fn commit(&mut self, label: &str, items: Vec<(Id, Option<Item>)>) -> Arc<Vec<Change>> {
+        let mut changes: Vec<Change> = Vec::with_capacity(items.len());
         self.apply(items, &mut changes);
         let more = crate::follow::follow(&self.data, &changes);
         self.apply(more, &mut changes);
+        let changes = Arc::new(changes);
         if changes.is_empty() {
             return changes;
         }
         self.labels.truncate(self.cursor);
         self.labels.push(label.into());
         self.cursor += 1;
-        self.send(Message::Apply {
-            changes: changes.clone(),
-            record: Some(label.into()),
-            cursor: self.cursor as i64,
-            next: self.next,
-        });
+        self.send(Message::Apply(Record { changes: changes.clone(), label: Some(label.into()), cursor: (self.base + self.cursor) as i64, next: self.next }));
         changes
     }
 
@@ -720,13 +743,16 @@ impl Doc {
     }
 
     /// 元に戻す（forward が false）、またはやり直す。変更内容をディスクから読む。
-    pub fn travel(&mut self, forward: bool) -> Result<Vec<Change>> {
+    pub fn travel(&mut self, forward: bool) -> Result<Arc<Vec<Change>>> {
         let seq = if forward { self.cursor + 1 } else { self.cursor };
         if seq == 0 || seq > self.labels.len() {
-            return Ok(vec![]);
+            return Ok(Default::default());
+        }
+        if self.trouble().is_some() {
+            return Err(save::refused());
         }
         let (tx, rx) = channel();
-        self.send(Message::Load { seq: seq as i64, reply: tx });
+        self.send(Message::Load { seq: (self.base + seq) as i64, reply: tx });
         let mut changes = rx.recv().map_err(|_| anyhow!("履歴を読めない"))??;
         if !forward {
             changes.reverse();
@@ -734,21 +760,20 @@ impl Doc {
                 std::mem::swap(&mut c.before, &mut c.after);
             }
         }
-        for c in &changes {
+        let changes = Arc::new(changes);
+        for c in changes.iter() {
             self.data.set(c.id, c.after.clone());
         }
         self.cursor = if forward { seq } else { seq - 1 };
-        self.send(Message::Apply {
-            changes: changes.clone(),
-            record: None,
-            cursor: self.cursor as i64,
-            next: self.next,
-        });
+        self.send(Message::Apply(Record { changes: changes.clone(), label: None, cursor: (self.base + self.cursor) as i64, next: self.next }));
         Ok(changes)
     }
 
     /// 別の場所へ写しを保存する
     pub fn copy_to(&self, to: &Path) -> Result<()> {
+        if self.trouble().is_some() {
+            return Err(save::refused());
+        }
         let (tx, rx) = channel();
         self.send(Message::Copy { to: to.into(), reply: tx });
         rx.recv().map_err(|_| anyhow!("保存処理が止まっている"))?
@@ -763,58 +788,6 @@ impl Drop for Doc {
             let _ = t.join();
         }
     }
-}
-
-fn write_loop(mut db: Connection, rx: Receiver<Message>, failed: &Mutex<Option<String>>) {
-    while let Ok(m) = rx.recv() {
-        match m {
-            Message::Apply { changes, record, cursor, next } => {
-                if let Err(e) = write(&mut db, &changes, record, cursor, next) {
-                    *failed.lock().unwrap() = Some(format!("保存できない: {e}"));
-                }
-            }
-            Message::Load { seq, reply } => {
-                let read = || -> Result<Vec<Change>> {
-                    let json: String =
-                        db.query_row("SELECT changes FROM history WHERE seq = ?", [seq], |r| r.get(0))?;
-                    Ok(serde_json::from_str(&json)?)
-                };
-                let _ = reply.send(read());
-            }
-            Message::Copy { to, reply } => {
-                let copy = || -> Result<()> {
-                    // 途中で失敗しても元のファイルを壊さないよう、別名で作ってから置き換える
-                    let tmp = to.with_extension("lbim-tmp");
-                    let _ = std::fs::remove_file(&tmp);
-                    db.execute("VACUUM INTO ?", [tmp.to_string_lossy()])?;
-                    std::fs::rename(&tmp, &to)?;
-                    Ok(())
-                };
-                let _ = reply.send(copy());
-            }
-        }
-    }
-}
-
-fn write(db: &mut Connection, changes: &[Change], record: Option<String>, cursor: i64, next: Id) -> Result<()> {
-    let tx = db.transaction()?;
-    {
-        let mut put = tx.prepare_cached("INSERT OR REPLACE INTO items VALUES (?, ?)")?;
-        let mut del = tx.prepare_cached("DELETE FROM items WHERE id = ?")?;
-        for c in changes {
-            match &c.after {
-                Some(i) => put.execute(params![c.id, serde_json::to_string(i)?])?,
-                None => del.execute([c.id])?,
-            };
-        }
-        if let Some(label) = record {
-            tx.execute("DELETE FROM history WHERE seq >= ?", [cursor])?;
-            tx.execute("INSERT INTO history VALUES (?, ?, ?)", params![cursor, label, serde_json::to_string(changes)?])?;
-        }
-        tx.execute("INSERT OR REPLACE INTO meta VALUES ('cursor', ?), ('next', ?)", params![cursor, next])?;
-    }
-    tx.commit()?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -859,7 +832,7 @@ pub mod tests {
         drop(d);
         let d = Doc::open(&path).unwrap();
         assert_eq!((d.data.levels[&id].z, d.undo_label()), (500.0, Some("別の変更")));
-        assert!(d.error.lock().unwrap().is_none());
+        assert!(d.trouble().is_none());
         let copy = temp("copy");
         d.copy_to(&copy).unwrap();
         assert_eq!(Doc::open(&copy).unwrap().data.levels[&id].z, 500.0);

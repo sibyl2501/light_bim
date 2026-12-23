@@ -11,7 +11,7 @@ use egui::{Color32, ComboBox, Pos2, Rect, RichText, Stroke, Ui, pos2, vec2};
 use glam::DVec2;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 const MUTED: Color32 = Color32::from_gray(110);
 
@@ -91,10 +91,23 @@ impl App {
         });
     }
 
+    /// 裏の処理が異常終了した状態を作る（操作の自動確認用）
+    pub fn lose_job(&mut self) {
+        self.under.job = Some(("試験".into(), channel().1));
+    }
+
     /// 裏の読み込みが終わっていれば、建物に加える
     pub fn receive(&mut self, ctx: &egui::Context) {
         let Some((_, rx)) = &self.under.job else { return };
-        let Ok(arrived) = rx.try_recv() else { return ctx.request_repaint_after(std::time::Duration::from_millis(100)) };
+        let arrived = match rx.try_recv() {
+            Ok(a) => a,
+            Err(TryRecvError::Empty) => return ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+            Err(TryRecvError::Disconnected) => {
+                // 裏の処理が、結果を返さずに終わった
+                self.under.job = None;
+                return self.say("読み込みの途中で問題が起きました。ファイルが壊れているか、対応していない書き方が含まれています");
+            }
+        };
         self.under.job = None;
         match arrived {
             Arrived::Underlay(Ok(l)) => self.place_underlay(l),

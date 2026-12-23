@@ -521,7 +521,31 @@ pub fn bench(out: &Path, limit: usize) -> Result<()> {
             })?);
         }
         report("5階の階高を変える（上の全部材が動く）", v);
+        // 前の版と比べられるよう、ここまでの操作の後のメモリも記録する
         println!("| {n} | メモリ {:.0}MB |", mb(footprint().0));
+        let (ty, id) = (columns[0].1.ty, columns[0].0);
+        for (name, section) in [("柱の符号の仕上げを変える", false), ("柱の符号の断面を変える", true)] {
+            let v = (0..8).map(|i| {
+                let mut t = ui.app().doc.data.types[&ty].clone();
+                if section {
+                    t.section = crate::doc::Section::Tube { b: 500.0 + i as f64 * 10.0, h: 500.0, t: 22.0 };
+                } else {
+                    t.finish = 1 + i as u8;
+                }
+                let mut items = Some(vec![(ty, Some(Item::Type(t)))]);
+                timed(&mut ui, &mut |ui| {
+                    if let Some(i) = items.take() { ui.app().commit("符号を変更", i); }
+                    ui.step(vec![])
+                })
+            }).collect::<Result<_>>()?;
+            report(name, v);
+        }
+        ui.app().selected = [id].into();
+        ui.app().run(Action::SelectSame);
+        let picked = ui.app().selected.len();
+        let v = (0..60).map(|i| timed(&mut ui, &mut |ui| ui.hover(s.left() + 60.0 + i as f32 * 3.0, s.center().y + 20.0))).collect::<Result<_>>()?;
+        report(&format!("柱 {picked} 本を選択してから、カーソルを動かす"), v);
+        println!("| {n} | 符号の変更と大量選択の後のメモリ {:.0}MB |", mb(footprint().0));
         ui.save(&out.join(format!("20-bench-{template:?}-{copies}.png")))?;
     }
     Ok(())
@@ -692,7 +716,7 @@ fn wait(ui: &mut Headless) -> Result<()> {
 /// 下図、DXF、IFC の受け渡し
 fn exchange(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     // 見本の住宅の平面図を、PDF と DXF にする
-    let doc = crate::doc::Doc::open(&dir.join("home.lbim"))?;
+    let doc = crate::doc::Doc::view(&dir.join("home.lbim"))?;
     let mut model = crate::derive::Model::default();
     model.rebuild(&doc.data, &mut Default::default());
     let level = doc.data.sorted_levels()[1].0;
@@ -723,6 +747,11 @@ fn exchange(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     let id = *ui.app().doc.data.underlays.keys().next().unwrap();
     ui.app().commit("下図を削除", vec![(id, None)]);
 
+    // 裏の読み込みが結果を返さずに終わっても、読み込み中のままにならない
+    ui.app().lose_job();
+    ui.step(vec![])?;
+    ensure!(ui.app().under.busy().is_none(), "失敗した読み込みが終わらない");
+
     // PDF：縮尺 1/50 として読み込み、わざと狂わせてから2点の長さで合わせる
     ui.app().load_underlay(dir.join("plan.pdf"), 0, 100.0);
     wait(ui)?;
@@ -743,7 +772,7 @@ fn exchange(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.save(&out.join("25-pdf.png"))?;
     // 開き直しても残っている
     let size = ui.app().doc.data.assets.len();
-    drop(crate::doc::Doc::open(&dir.join("trace.lbim")));
+    ensure!(crate::doc::Doc::open(&dir.join("trace.lbim")).is_err(), "編集中のファイルを、もう1つ開けてしまう");
 
     // IFC：書き出した住宅を読み込む
     let i = crate::ifc_read::load(&dir.join("home.ifc"))?;
@@ -818,7 +847,7 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     use crate::render::{Render, Settings, World};
     let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(String::as_str);
     let num = |k: &str, d: f64| get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let doc = crate::doc::Doc::open(file)?;
+    let doc = crate::doc::Doc::view(file)?;
     let (mut model, mut scene) = (crate::derive::Model::default(), crate::scene::Scene::default());
     model.rebuild(&doc.data, &mut scene);
     let v: Vec<f32> = get("--view").unwrap_or("-9,-13,2,55,2").split(',').filter_map(|v| v.parse().ok()).collect();

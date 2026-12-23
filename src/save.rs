@@ -1,0 +1,448 @@
+//! 建物のファイルへの書き込み。編集を待たせないよう、別のスレッドで順番に行う。
+//!
+//! 書けなかった変更は捨てず、書けるまで順番を保って待たせる。その間に終了しても失わないよう、
+//! 待っている変更は「建物.lbim.pending」に控えておき、次に開いたときに書き込む。
+
+use crate::doc::{Change, Id};
+use anyhow::{Context, Result, anyhow, bail};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// ファイルの形式の版。前の版で読めなくなる変更（項目の種類の追加など）をしたら増やす。
+pub const FORMAT: i64 = 1;
+
+/// 書けないときに、やり直すまでの間隔
+const RETRY: Duration = Duration::from_millis(400);
+/// 終了するときに、書けるのを待つ時間の上限
+const LAST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 8 });
+
+/// 1回分の変更。history の位置を cursor にする。label が None なら Undo/Redo。
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Record {
+    /// 画面側の処理と共有し、大きな変更でも写しを作らない
+    pub changes: Arc<Vec<Change>>,
+    pub label: Option<String>,
+    pub cursor: i64,
+    pub next: Id,
+}
+
+pub enum Message {
+    Apply(Record),
+    Load { seq: i64, reply: Sender<Result<Vec<Change>>> },
+    Copy { to: PathBuf, reply: Sender<Result<()>> },
+}
+
+/// 保存できていないときの理由。保存できたら None に戻る。
+pub type Status = Arc<Mutex<Option<String>>>;
+
+/// まだ書いていない変更の控え
+#[derive(Serialize, Deserialize)]
+struct Pending {
+    /// 控えたときの、ファイルに書き終えた回数。合わなければ、控えは古い。
+    writes: i64,
+    records: Vec<Record>,
+}
+
+fn pending_path(path: &Path) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".pending");
+    p.into()
+}
+
+fn meta(db: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
+    db.query_row("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0)).optional()
+}
+
+/// ファイルを使っている間、ほかの画面で開けないようにする印。閉じるか、異常終了すれば自動で外れる。
+pub struct Lock {
+    _file: File,
+}
+
+impl Lock {
+    pub fn take(path: &Path) -> Result<Lock> {
+        // 建物の隣に余分なファイルを作らないよう、一時フォルダに、場所から決まる名前で置く
+        let dir = std::env::temp_dir().join("light-bim-locks");
+        std::fs::create_dir_all(&dir)?;
+        let name = path.file_name().context("ファイルの名前がない")?;
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let full = std::fs::canonicalize(path).or_else(|_| std::fs::canonicalize(parent).map(|p| p.join(name)))?;
+        let key = full.as_os_str().as_encoded_bytes().iter().fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01B3));
+        let file = File::options().create(true).truncate(false).write(true).open(dir.join(format!("{key:016x}.lock")))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Lock { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => bail!("「{}」は、ほかの LightBIM で開いています。変更が失われないよう、先にそちらを閉じてください", name.to_string_lossy()),
+            // 排他の仕組みがない場所では、開けなくなるより、印なしで開く
+            Err(std::fs::TryLockError::Error(_)) => Ok(Lock { _file: file }),
+        }
+    }
+}
+
+/// 形式を確かめて、書き込める状態で開く。控えがあれば、先に書き込む。
+pub fn open(path: &Path) -> Result<Connection> {
+    let mut db = connect(path)?;
+    db.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA cache_size = -8192;
+         CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, json TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS history (seq INTEGER PRIMARY KEY, label TEXT NOT NULL, changes TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
+    )
+    .with_context(|| format!("{} に書き込めない", path.display()))?;
+    db.pragma_update(None, "user_version", FORMAT)?;
+    recover(&mut db, path)?;
+    Ok(db)
+}
+
+/// 形式を確かめて開く。書き込みはしない。
+pub fn connect(path: &Path) -> Result<Connection> {
+    let db = Connection::open(path).with_context(|| format!("{} を開けない", path.display()))?;
+    // 長く待つと、その間は保存できていないことを知らせられない
+    db.busy_timeout(RETRY)?;
+    let strange = || format!("{} は LightBIM のファイルではない", path.display());
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).with_context(strange)?;
+    let (tables, ours): (i64, i64) = db
+        .query_row("SELECT COUNT(*), COALESCE(SUM(name IN ('items', 'history', 'meta')), 0) FROM sqlite_master WHERE type = 'table'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .with_context(strange)?;
+    if tables > 0 && ours < 3 {
+        bail!(strange());
+    }
+    if version > FORMAT {
+        bail!("このファイルは、新しい版の LightBIM で作られています（形式 {version}、この版が読めるのは {FORMAT} まで）。「LightBIM_内部」フォルダを新しいものに差し替えてください");
+    }
+    Ok(db)
+}
+
+fn recover(db: &mut Connection, path: &Path) -> Result<()> {
+    let file = pending_path(path);
+    let Ok(text) = std::fs::read(&file) else { return Ok(()) };
+    let kept = || file.with_extension("pending-old");
+    let Ok(p) = serde_json::from_slice::<Pending>(&text) else {
+        // 読めない控えは消さずに残し、次からは読まない
+        let _ = std::fs::rename(&file, kept());
+        return Ok(());
+    };
+    let done = meta(db, "writes")?.unwrap_or(0) - p.writes;
+    // 途中まで書けていれば、残りだけを書く。回数が合わない控えは、古いので使わない。
+    if (0..=p.records.len() as i64).contains(&done) {
+        for r in &p.records[done as usize..] {
+            write(db, r).context("前回保存できなかった変更を書き込めない")?;
+        }
+    }
+    let _ = std::fs::remove_file(&file);
+    Ok(())
+}
+
+pub fn write_loop(mut db: Connection, path: PathBuf, rx: Receiver<Message>, status: &Status) {
+    let mut queue: VecDeque<Message> = VecDeque::new();
+    let mut closing: Option<Instant> = None;
+    // 控えに入っている変更の数
+    let mut noted = 0;
+    loop {
+        // 届いている分を受け取る。書けていない間は、次に試すまで待ちながら受け取る。
+        let stuck = status.lock().unwrap().is_some();
+        if closing.is_none() {
+            let first = if queue.is_empty() {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else if stuck {
+                rx.recv_timeout(RETRY)
+            } else {
+                Err(RecvTimeoutError::Timeout)
+            };
+            match first {
+                Ok(m) => queue.push_back(m),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => closing = Some(Instant::now()),
+            }
+            loop {
+                match rx.try_recv() {
+                    Ok(m) => queue.push_back(m),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        closing.get_or_insert_with(Instant::now);
+                        break;
+                    }
+                }
+            }
+        } else if stuck {
+            std::thread::sleep(RETRY);
+        }
+        while let Some(m) = queue.pop_front() {
+            match m {
+                Message::Apply(r) => match write(&mut db, &r) {
+                    Ok(()) => {
+                        if status.lock().unwrap().take().is_some() && queue.is_empty() {
+                            let _ = std::fs::remove_file(pending_path(&path));
+                            noted = 0;
+                        }
+                    }
+                    Err(e) => {
+                        *status.lock().unwrap() = Some(format!("保存できません（{e}）。保存できるまで自動でやり直します"));
+                        queue.push_front(Message::Apply(r));
+                        break;
+                    }
+                },
+                Message::Load { seq, reply } => {
+                    let read = || -> Result<Vec<Change>> {
+                        let json: String = db.query_row("SELECT changes FROM history WHERE seq = ?", [seq], |r| r.get(0))?;
+                        Ok(serde_json::from_str(&json)?)
+                    };
+                    let _ = reply.send(read());
+                }
+                Message::Copy { to, reply } => {
+                    let _ = reply.send(copy(&db, &to));
+                }
+            }
+        }
+        if noted > 0 && queue.is_empty() {
+            let _ = std::fs::remove_file(pending_path(&path));
+            noted = 0;
+        }
+        if !queue.is_empty() {
+            // 書けない間に頼まれた読み出しは、画面を待たせないよう、すぐに断る
+            queue.retain(|m| match m {
+                Message::Apply(_) => true,
+                Message::Load { reply, .. } => {
+                    let _ = reply.send(Err(refused()));
+                    false
+                }
+                Message::Copy { reply, .. } => {
+                    let _ = reply.send(Err(refused()));
+                    false
+                }
+            });
+            if queue.len() != noted && note(&db, &path, &queue).is_ok() {
+                noted = queue.len();
+            }
+        }
+        match closing {
+            Some(_) if queue.is_empty() => return,
+            // 控えが残っていれば、次に開いたときに書き込まれる
+            Some(t) if t.elapsed() > LAST => return,
+            _ => {}
+        }
+    }
+}
+
+pub fn refused() -> anyhow::Error {
+    anyhow!("前の変更を保存できていないため、今は実行できません")
+}
+
+/// 書けていない変更を控える
+fn note(db: &Connection, path: &Path, queue: &VecDeque<Message>) -> Result<()> {
+    let records = queue.iter().filter_map(|m| if let Message::Apply(r) = m { Some(r.clone()) } else { None }).collect();
+    let p = Pending { writes: meta(db, "writes")?.unwrap_or(0), records };
+    let (to, tmp) = (pending_path(path), path.with_extension("pending-tmp"));
+    std::fs::write(&tmp, serde_json::to_vec(&p)?)?;
+    std::fs::rename(&tmp, &to)?;
+    Ok(())
+}
+
+fn copy(db: &Connection, to: &Path) -> Result<()> {
+    // 途中で失敗しても元のファイルを壊さないよう、別名で作ってから置き換える
+    let tmp = to.with_extension("lbim-tmp");
+    let _ = std::fs::remove_file(&tmp);
+    db.execute("VACUUM INTO ?", [tmp.to_string_lossy()])?;
+    std::fs::rename(&tmp, to)?;
+    Ok(())
+}
+
+/// JSON にする。先に長さを数えて、必要な分だけの領域を使う。
+/// 伸ばしながら書くと、大きな変更では途中の領域が空いたまま残り、メモリの使用量が増える。
+fn json(v: &impl Serialize) -> Result<String> {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut n = Count(0);
+    serde_json::to_writer(&mut n, v)?;
+    let mut out = Vec::with_capacity(n.0);
+    serde_json::to_writer(&mut out, v)?;
+    Ok(String::from_utf8(out)?)
+}
+
+fn write(db: &mut Connection, r: &Record) -> Result<()> {
+    let tx = db.transaction()?;
+    {
+        let mut put = tx.prepare_cached("INSERT OR REPLACE INTO items VALUES (?, ?)")?;
+        let mut del = tx.prepare_cached("DELETE FROM items WHERE id = ?")?;
+        for c in r.changes.iter() {
+            match &c.after {
+                Some(i) => put.execute(params![c.id, serde_json::to_string(i)?])?,
+                None => del.execute([c.id])?,
+            };
+        }
+        if let Some(label) = &r.label {
+            tx.execute("DELETE FROM history WHERE seq >= ?", [r.cursor])?;
+            tx.execute("INSERT INTO history VALUES (?, ?, ?)", params![r.cursor, label, json(r.changes.as_ref())?])?;
+        }
+        let writes = meta(&tx, "writes")?.unwrap_or(0) + 1;
+        tx.execute("INSERT OR REPLACE INTO meta VALUES ('cursor', ?), ('next', ?), ('writes', ?)", params![r.cursor, r.next, writes])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::{Doc, Item, Level};
+
+    fn level(name: &str) -> Option<Item> {
+        Some(Item::Level(Level { name: name.into(), z: 0.0 }))
+    }
+    fn names(d: &Doc) -> Vec<String> {
+        d.data.levels.values().map(|l| l.name.clone()).collect()
+    }
+    fn add(d: &mut Doc, name: &str) {
+        let id = d.new_id();
+        d.commit(name, vec![(id, level(name))]);
+    }
+    fn wait(d: &Doc, stuck: bool) {
+        let t = Instant::now();
+        while d.trouble().is_some() != stuck && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(d.trouble().is_some(), stuck, "{:?}", d.trouble());
+    }
+    /// ほかの処理がファイルを使っている状態にする
+    fn block(p: &Path) -> Connection {
+        let c = Connection::open(p).unwrap();
+        c.busy_timeout(Duration::from_secs(5)).unwrap();
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
+        c
+    }
+
+    #[test]
+    fn failed_writes_are_retried_in_order() {
+        let p = crate::doc::tests::temp("save-retry");
+        let mut d = Doc::open(&p).unwrap();
+        add(&mut d, "A");
+        d.sync();
+        let other = block(&p);
+        add(&mut d, "B");
+        add(&mut d, "C");
+        wait(&d, true);
+        // 待たせずに断り、画面の内容は変えない
+        assert!(d.travel(false).is_err());
+        assert_eq!(names(&d), ["A", "B", "C"]);
+        add(&mut d, "D");
+        other.execute_batch("COMMIT").unwrap();
+        wait(&d, false);
+        d.sync();
+        assert!(!pending_path(&p).exists(), "書き終えた控えは消える");
+        assert_eq!(d.travel(false).unwrap().len(), 1);
+        drop(d);
+        let mut d = Doc::open(&p).unwrap();
+        assert_eq!(names(&d), ["A", "B", "C"]);
+        for _ in 0..3 {
+            d.travel(false).unwrap();
+        }
+        assert!(names(&d).is_empty());
+    }
+
+    #[test]
+    fn changes_left_at_exit_are_recovered_on_next_open() {
+        let p = crate::doc::tests::temp("save-exit");
+        let mut d = Doc::open(&p).unwrap();
+        add(&mut d, "A");
+        d.sync();
+        let other = block(&p);
+        add(&mut d, "B");
+        add(&mut d, "C");
+        wait(&d, true);
+        drop(d); // 書けないまま終了する
+        assert!(pending_path(&p).exists());
+        other.execute_batch("COMMIT").unwrap();
+        drop(other);
+        let mut d = Doc::open(&p).unwrap();
+        assert_eq!((names(&d), d.undo_label()), (vec!["A".into(), "B".into(), "C".into()], Some("C")));
+        assert!(!pending_path(&p).exists());
+        d.travel(false).unwrap();
+        assert_eq!(names(&d), ["A", "B"]);
+    }
+
+    #[test]
+    fn stale_notes_do_not_overwrite_newer_changes() {
+        let p = crate::doc::tests::temp("save-stale");
+        let mut d = Doc::open(&p).unwrap();
+        add(&mut d, "A");
+        d.sync();
+        let r = Record { changes: Default::default(), label: Some("古い".into()), cursor: 1, next: 9 };
+        std::fs::write(pending_path(&p), serde_json::to_vec(&Pending { writes: 0, records: vec![] }).unwrap()).unwrap();
+        add(&mut d, "B");
+        drop(d);
+        let d = Doc::open(&p).unwrap();
+        assert_eq!((names(&d), d.undo_label()), (vec!["A".into(), "B".into()], Some("B")));
+        drop(d);
+        // 1つ目だけ書けた後に終わった控えでは、書けていない2つ目だけを書く
+        let two = Record { changes: Default::default(), label: Some("続き".into()), cursor: 3, next: 9 };
+        std::fs::write(pending_path(&p), serde_json::to_vec(&Pending { writes: 1, records: vec![r, two] }).unwrap()).unwrap();
+        assert_eq!(Doc::open(&p).unwrap().undo_label(), Some("続き"));
+    }
+
+    #[test]
+    fn a_file_cannot_be_opened_twice_but_can_be_viewed() {
+        let p = crate::doc::tests::temp("save-twice");
+        let mut a = Doc::open(&p).unwrap();
+        add(&mut a, "A");
+        a.sync();
+        let e = Doc::open(&p).err().expect("2つ目が開けてしまう").to_string();
+        assert!(e.contains("ほかの LightBIM で開いています"), "{e}");
+        let mut v = Doc::view(&p).unwrap();
+        assert_eq!(names(&v), ["A"]);
+        // 読むだけで開いたものへの変更は、ファイルに書かれない
+        add(&mut v, "X");
+        drop(v);
+        drop(a);
+        assert_eq!(names(&Doc::open(&p).unwrap()), ["A"]);
+    }
+
+    #[test]
+    fn newer_or_unrelated_files_are_refused() {
+        let p = crate::doc::tests::temp("save-newer");
+        drop(Doc::open(&p).unwrap());
+        Connection::open(&p).unwrap().pragma_update(None, "user_version", FORMAT + 1).unwrap();
+        let e = Doc::open(&p).err().unwrap().to_string();
+        assert!(e.contains("新しい版"), "{e}");
+        let p = crate::doc::tests::temp("save-other");
+        Connection::open(&p).unwrap().execute_batch("CREATE TABLE photos (id INTEGER)").unwrap();
+        assert!(Doc::open(&p).is_err());
+        let tables: i64 = Connection::open(&p).unwrap().query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get(0)).unwrap();
+        assert_eq!(tables, 1, "関係のないファイルを書き換えない");
+    }
+
+    #[test]
+    fn files_damaged_by_older_versions_can_still_be_undone() {
+        let p = crate::doc::tests::temp("save-gap");
+        let mut d = Doc::open(&p).unwrap();
+        for n in ["A", "B", "C", "D"] {
+            add(&mut d, n);
+        }
+        drop(d);
+        // 以前の版で保存に失敗したファイルでは、履歴の途中が抜けている
+        Connection::open(&p).unwrap().execute("DELETE FROM history WHERE seq = 2", []).unwrap();
+        let mut d = Doc::open(&p).unwrap();
+        assert_eq!(d.undo_label(), Some("D"));
+        d.travel(false).unwrap();
+        d.travel(false).unwrap();
+        assert_eq!((names(&d), d.undo_label()), (vec!["A".into(), "B".into()], None), "抜けた所より前へは戻さない");
+        add(&mut d, "E");
+        d.travel(false).unwrap();
+        d.travel(true).unwrap();
+        drop(d);
+        assert_eq!(names(&Doc::open(&p).unwrap()), ["A", "B", "E"]);
+    }
+}

@@ -111,7 +111,8 @@ impl App {
         self.overlay_grid(&p, &screen, pane);
         if pane == 0 {
             let line = Stroke::new(1.0, Color32::from_rgb(150, 130, 95));
-            for ring in self.floor_outlines().iter().filter(|_| self.xray) {
+            self.plan_lines();
+            for ring in self.lines.iter().flat_map(|l| &l.1).filter(|_| self.xray) {
                 for i in 0..ring.len() {
                     if let Some(s) = screen.line(ring[i], ring[(i + 1) % ring.len()]) {
                         p.extend(egui::Shape::dashed_line(&s, line, 6.0, 3.0));
@@ -339,11 +340,20 @@ impl App {
         }
     }
 
+    /// 床の輪郭と建具の記号を用意する。編集や表示の条件が変わるまでは、前に求めたものを使う。
+    fn plan_lines(&mut self) {
+        let clip = self.look(0).clip;
+        let key = (self.edits, self.level, self.hidden, clip.to_array().map(f32::to_bits));
+        if self.lines.as_ref().is_none_or(|l| l.0 != key) {
+            self.lines = Some((key, self.floor_outlines(), crate::symbols::openings(&self.doc.data, self.level)));
+        }
+    }
+
     /// 平面だけに描くもの：建具の記号、部屋の名前、動かせる点
     fn overlay_plan(&mut self, p: &egui::Painter, s: &Screen) {
         let z = self.work_z();
         let ink = Stroke::new(1.0, Color32::from_rgb(120, 85, 55));
-        for path in crate::symbols::openings(&self.doc.data, self.level) {
+        for path in self.lines.iter().flat_map(|l| &l.2) {
             p.add(egui::Shape::line(path.iter().filter_map(|q| Some(s.at(q.extend(z))?.0)).collect(), ink));
         }
         let edge = Stroke::new(1.0, Color32::from_rgb(70, 130, 100));

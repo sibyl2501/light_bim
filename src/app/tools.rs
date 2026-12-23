@@ -4,12 +4,13 @@ use super::{App, Shape, Tool};
 use crate::build::{Builder, Items, Roof, RoofKind, StairShape, Stairs, close_gables, corners, cut_floors, default_roof, new_roof, stair_void, type_ids};
 use crate::doc::*;
 use crate::edit;
+use crate::ids::IdSet;
 use crate::path::{Path, bulge_through};
 use crate::region::{Region, Ring};
 use crate::scene::CATEGORY_SHIFT;
 use egui::{Pos2, Rect};
 use glam::{DVec2, DVec3, Vec2, Vec3};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// スナップした点（mm）と、その理由
 #[derive(Clone, Debug)]
@@ -163,7 +164,9 @@ impl App {
                 }
             }
             let seen = |z: f64| z / 1000.0 >= look.clip.x as f64 - 0.01 && z / 1000.0 <= look.clip.y as f64 + 0.01;
-            for e in data.elements.values() {
+            // 平面では、カーソルの近くにある部材だけを調べる
+            let near = raw.filter(|_| plan).and_then(|c| self.model.near(c.truncate(), self.reach(screen, cursor, 12.0)));
+            for e in self.listed(&near) {
                 let role = data.types.get(&e.ty).map_or(0, |t| t.role as u32);
                 match &e.body {
                     // 平面では床を透かして見せるので、床の角にはいつでも合わせられる
@@ -241,9 +244,10 @@ impl App {
                 let (p, d) = if g.along_y { (DVec2::new(g.pos, 0.0), DVec2::Y) } else { (DVec2::new(0.0, g.pos), DVec2::X) };
                 push(&mut lines, p, d, format!("通り芯 {}", g.name), limit);
             }
-            for e in data.elements.values() {
+            let near = Some(at).filter(|_| plan).and_then(|c| self.model.near(c, self.reach(screen, cursor, 9.0)));
+            for e in self.listed(&near) {
                 let (Body::Member { a, .. } | Body::Wall { a, .. } | Body::Curtain { a, .. }) = &e.body else { continue };
-                if (data.z(a) - z).abs() > 1.0 || data.elements.len() > 200_000 {
+                if (data.z(a) - z).abs() > 1.0 || near.is_none() && data.elements.len() > 200_000 {
                     continue;
                 }
                 let Some(path) = e.path().filter(|p| p.chord() > 1.0) else { continue };
@@ -285,6 +289,15 @@ impl App {
         let base = last.map_or(DVec2::ZERO, |l| l.truncate());
         let p = base + ((at - base) / step).round() * step;
         Some(Snap { p: p.extend(z), label: format!("{step}mm 刻み"), guides: vec![] })
+    }
+
+    /// 番号の一覧にある部材。一覧がなければ全部材。
+    fn listed<'a>(&'a self, ids: &'a Option<Vec<Id>>) -> Box<dyn Iterator<Item = &'a Element> + 'a> {
+        let all = &self.doc.data.elements;
+        match ids {
+            Some(v) => Box::new(v.iter().filter_map(|i| all.get(i))),
+            None => Box::new(all.values()),
+        }
     }
 
     /// 画面で px 分の長さが、作業面で何 mm になるか
@@ -527,7 +540,7 @@ impl App {
                         b.items.push((to, Some(Item::Element(e))));
                     }
                     // 小屋組をまるごと動かしたら、作り直すための情報も付いていくようにする
-                    let whole: HashSet<Id> = selected.iter().copied().collect();
+                    let whole: IdSet = selected.iter().copied().collect();
                     for (id, item) in crate::edit::carry(&b.doc.data, &whole, |q| q + d.truncate() * n as f64, d.z * n as f64) {
                         let Some(Item::Roof(mut r)) = item else { continue };
                         r.members = r.members.iter().filter_map(|m| new.get(m).copied()).collect();

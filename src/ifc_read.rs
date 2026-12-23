@@ -820,6 +820,45 @@ mod tests {
         }
     }
 
+    /// 書き出した IFC の数字や記号をでたらめに変えても、必ず終わり、異常終了しないこと
+    #[test]
+    fn damaged_files_never_hang_or_crash() {
+        let mut d = Doc::open(&crate::doc::tests::temp("ifc-damage")).unwrap();
+        create(&mut d, Template::House);
+        let mut m = Model::default();
+        m.rebuild(&d.data, &mut Scene::default());
+        // 部材を減らし、回転体と円弧も加えて、いろいろな処理を通す
+        let ids: Vec<Id> = { let mut v: Vec<Id> = d.data.elements.keys().copied().collect(); v.sort(); v.into_iter().step_by(12).collect() };
+        d.data.elements.retain(|i, _| ids.contains(i));
+        let text = crate::ifc::write(&d.data, &m, "x", 1, "2026-01-01T00:00:00");
+        let more = "#900001=IFCCARTESIANPOINT((0.,0.,0.));\n#900002=IFCDIRECTION((0.,1.,0.));\n#900003=IFCAXIS1PLACEMENT(#900001,#900002);\n\
+            #900004=IFCAXIS2PLACEMENT3D(#900001,$,$);\n#900005=IFCCARTESIANPOINT((500.,0.));\n#900006=IFCAXIS2PLACEMENT2D(#900005,$);\n\
+            #900007=IFCCIRCLE(#900006,100.);\n#900008=IFCTRIMMEDCURVE(#900007,(IFCPARAMETERVALUE(0.)),(IFCPARAMETERVALUE(3.)),.T.,.PARAMETER.);\n\
+            #900009=IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#900008);\n#900010=IFCCOMPOSITECURVE((#900009),.F.);\n\
+            #900011=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#900010);\n#900012=IFCREVOLVEDAREASOLID(#900011,#900004,#900003,6.28);\n\
+            #900013=IFCSHAPEREPRESENTATION($,'Body','SweptSolid',(#900012));\n#900014=IFCPRODUCTDEFINITIONSHAPE($,$,(#900013));\n\
+            #900015=IFCBUILDINGELEMENTPROXY('x',$,'x',$,$,$,#900014,$,$);\nENDSEC;\nEND-ISO";
+        let good = text.replacen("ENDSEC;\nEND-ISO", more, 1).into_bytes();
+        assert!(read(File::parse(good.clone()).unwrap()).unwrap().elements.len() > 5);
+        let mut x = 88172645463325252u64;
+        let mut rand = |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n as u64) as usize };
+        let start = std::time::Instant::now();
+        for _ in 0..400 {
+            let mut b = good.clone();
+            for _ in 0..1 + rand(8) {
+                // 半分は、回転体と円弧のある末尾を変える
+                let i = if rand(2) == 0 { b.len() - 1 - rand(1300) } else { rand(b.len()) };
+                match rand(3) {
+                    0 => b[i] = b"0123456789.,()#$'-*E"[rand(20)],
+                    1 => drop(b.splice(i..i, b"99999999".to_vec())),
+                    _ => drop(b.drain(i..(i + rand(30)).min(b.len()))),
+                }
+            }
+            let _ = File::parse(b).and_then(read);
+        }
+        assert!(start.elapsed().as_secs() < 60, "終わるまでに時間がかかりすぎる");
+    }
+
     #[test]
     fn walls_are_read_from_rectangles_and_arcs() {
         let p = |v: &[[f64; 2]]| v.iter().map(|p| DVec2::from(*p)).collect::<Vec<_>>();

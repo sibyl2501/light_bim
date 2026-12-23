@@ -105,6 +105,8 @@ struct Reader {
     paths: Vec<(u16, Vec<DVec2>)>,
     /// (レイヤー, 位置, 文字の高さの向き, 文字)
     texts: Vec<(u16, DVec2, DVec2, String)>,
+    /// 調べた要素の数。ブロックの入れ子が深い図面でも、必ず終わるようにする。
+    seen: usize,
     /// 出力した点の数。繰り返しの多い図面で際限なく増えないようにする。
     count: usize,
 }
@@ -141,7 +143,8 @@ impl Reader {
     }
 
     fn put(&mut self, e: &Entity, to: &DAffine2, parent: Option<u16>, depth: usize) {
-        if depth > 12 || self.count >= MOST || e.num(67) == Some(1.0) || e.num(60) == Some(1.0) {
+        self.seen += 1;
+        if depth > 12 || self.count >= MOST || self.seen > MOST * 4 || e.num(67) == Some(1.0) || e.num(60) == Some(1.0) {
             return;
         }
         let name = e.text(8).unwrap_or("0").trim().to_owned();
@@ -310,7 +313,7 @@ pub fn read(bytes: &[u8]) -> Result<(Lines, Vec<u16>)> {
         let code = rows.next()?.trim().parse::<i32>().ok()?;
         Some((code, rows.next()?.to_owned()))
     });
-    let mut r = Reader { blocks: HashMap::new(), layers: vec![], index: HashMap::new(), paths: vec![], texts: vec![], count: 0 };
+    let mut r = Reader { blocks: HashMap::new(), layers: vec![], index: HashMap::new(), paths: vec![], texts: vec![], seen: 0, count: 0 };
     // まず、0 の行で区切られた要素の列にする
     let mut list: Vec<Entity> = vec![];
     for (code, v) in &mut pairs {

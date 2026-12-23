@@ -10,7 +10,7 @@ use glam::DVec2;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 /// 裏で進めている書き出し
 struct Job {
@@ -116,7 +116,11 @@ impl App {
             egui::CentralPanel::default().show(ui, |ui| self.preview(ui, &mut d));
         });
         if let Some(job) = &d.job {
-            if let Ok(r) = job.result.try_recv() {
+            let r = match job.result.try_recv() {
+                Err(TryRecvError::Disconnected) => Some(Err(anyhow::anyhow!("図面の書き出しの途中で問題が起きました"))),
+                r => r.ok(),
+            };
+            if let Some(r) = r {
                 self.say(match r {
                     Ok(p) => format!("図面を書き出しました：{}", p.display()),
                     Err(e) => format!("{e:#}"),

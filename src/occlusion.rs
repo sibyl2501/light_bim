@@ -51,13 +51,33 @@ impl DepthMap {
         }
     }
 
-    /// 中心 center、半分の寸法 half の直方体が完全に隠れているか
-    pub fn hides(&self, center: Vec3, half: Vec3) -> bool {
+    /// min〜max にあった部材が動いたので、その範囲では何も隠れていないことにする。
+    /// 判定できない位置なら false を返す。そのときは、この深度全体を使えない。
+    pub fn open(&mut self, min: Vec3, max: Vec3) -> bool {
+        let (center, half) = ((min + max) / 2.0, (max - min) / 2.0);
+        let Some((x0, x1, y0, y1, _)) = self.project(center, half) else { return false };
+        for (level, (w, h, d)) in self.levels.iter_mut().enumerate() {
+            let size = (1u32 << level) as f32;
+            // 境目の誤差を見込んで、1区画ずつ広げる
+            let range = |a: f32, b: f32, n: usize| {
+                let (a, b) = ((a / size).floor() - 1.0, (b / size).floor() + 1.0);
+                (b >= 0.0 && a < n as f32).then(|| (a.max(0.0) as usize, (b as usize).min(n - 1)))
+            };
+            let (Some((x0, x1)), Some((y0, y1))) = (range(x0, x1, *w), range(y0, y1, *h)) else { continue };
+            for y in y0..=y1 {
+                d[y * *w + x0..=y * *w + x1].fill(f32::MAX);
+            }
+        }
+        true
+    }
+
+    /// 直方体の、画面上の範囲（区画の単位）と、最も近い奥行き。視点に近すぎるものは None。
+    fn project(&self, center: Vec3, half: Vec3) -> Option<(f32, f32, f32, f32, f32)> {
         let (dir, right, up) = self.axes;
         let c = center - self.cam.eye;
         let near = c.dot(dir) - half.dot(dir.abs());
         if near < 0.5 {
-            return false;
+            return None;
         }
         // 画面上の範囲を広めに見積もる。奥行きの両端で投影し、外側を採る。
         let far = c.dot(dir) + half.dot(dir.abs());
@@ -69,6 +89,12 @@ impl DepthMap {
         };
         let (x0, x1) = span(right, self.center.0);
         let (y0, y1) = span(-up, self.center.1);
+        Some((x0, x1, y0, y1, near))
+    }
+
+    /// 中心 center、半分の寸法 half の直方体が完全に隠れているか
+    pub fn hides(&self, center: Vec3, half: Vec3) -> bool {
+        let Some((x0, x1, y0, y1, near)) = self.project(center, half) else { return false };
         let (w, h, _) = self.levels[0];
         if x0 < 0.0 || y0 < 0.0 || x1 >= w as f32 || y1 >= h as f32 {
             return false; // 前の画面の外は判定できない
@@ -232,6 +258,20 @@ mod tests {
         assert!(!m.hides(Vec3::new(20.0, 0.2, 0.0), half), "壁の端からはみ出す");
         assert!(!m.hides(Vec3::new(10.4, 3.0, 0.0), half), "壁に食い込む");
         assert!(!m.hides(Vec3::new(20.0, 40.0, 0.0), half), "画面の外");
+    }
+
+    #[test]
+    fn opened_area_no_longer_hides_anything() {
+        let (mut m, half) = (map(), Vec3::splat(0.5));
+        let (behind, beside) = (Vec3::new(20.0, 5.0, 0.0), Vec3::new(20.0, 12.0, 0.0));
+        assert!(m.hides(behind, half) && m.hides(beside, half));
+        // 壁の一部（視線の途中、奥行き10m）にあった部材が動いた
+        assert!(m.open(Vec3::new(9.8, 2.0, -0.4), Vec3::new(10.2, 3.0, 0.4)));
+        assert!(!m.hides(behind, half), "動いた部材の奥は、隠れていないことにする");
+        assert!(m.hides(beside, half), "離れた所の判定は残る");
+        // 粗い段でも同じ
+        assert!(!m.hides(Vec3::new(30.0, 9.0, 0.0), Vec3::new(1.0, 5.0, 6.0)));
+        assert!(!m.open(Vec3::splat(-1.0), Vec3::splat(1.0)), "視点を含む範囲は判定できない");
     }
 
     #[test]

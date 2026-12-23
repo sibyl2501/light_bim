@@ -14,7 +14,7 @@ pub struct Path {
 impl Path {
     /// bulge は中心角の1/4の正接。移動・回転・拡大をしても変わらない。
     pub fn new(a: DVec2, b: DVec2, bulge: f64) -> Self {
-        let theta = 4.0 * bulge.atan();
+        let theta = if bulge == 0.0 { 0.0 } else { 4.0 * bulge.atan() };
         Path { a, b, theta: if theta.abs() < 1e-4 { 0.0 } else { theta } }
     }
 

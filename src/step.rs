@@ -238,7 +238,8 @@ impl Parser<'_> {
                 Some(Val::Null)
             }
             c if c.is_ascii_digit() || c == b'-' || c == b'+' => {
-                Some(Val::Num(self.take(|c| c.is_ascii_digit() || b"+-.eE".contains(&c)).trim_start_matches('+').parse().ok()?))
+                let v: f64 = self.take(|c| c.is_ascii_digit() || b"+-.eE".contains(&c)).trim_start_matches('+').parse().ok()?;
+                v.is_finite().then_some(Val::Num(v))
             }
             c if c.is_ascii_alphabetic() => {
                 let name = self.take(|c| c.is_ascii_alphanumeric() || c == b'_').to_uppercase();

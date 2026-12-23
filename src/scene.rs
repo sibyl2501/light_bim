@@ -2,6 +2,7 @@
 //! 編集したときは、関係するまとまりだけを作り直す。
 
 use glam::{Mat3, Quat, Vec3};
+use std::collections::VecDeque;
 use std::ops::Range;
 
 /// 常にメモリへ置く部材の索引。1つ48バイトで、GPUにも同じ並びで送る。
@@ -85,11 +86,34 @@ pub struct Scene {
     pub dirty: Vec<Range<u32>>,
     /// 内容が変わるたびに増える番号
     pub version: u32,
+    /// 動かしたか消した部材が、前にあった範囲：(そのときの version, 最小, 最大)
+    pub vacated: VecDeque<(u32, Vec3, Vec3)>,
+    /// これより前の version については、vacated が残っていない
+    pub forgotten: u32,
 }
+
+/// 覚えておく範囲の数
+const VACATED: usize = 512;
 
 impl Scene {
     pub fn with_capacity(n: usize) -> Self {
         Scene { instances: Vec::with_capacity(n), ..Default::default() }
+    }
+
+    /// 部材が前にあった範囲を記録する。多すぎるときは記録をやめ、隠れた部材の判定を初めからやり直させる。
+    pub fn vacate(&mut self, old: Vec<(Vec3, Vec3)>) {
+        self.version += 1;
+        if old.len() > VACATED {
+            self.vacated.clear();
+            self.forgotten = self.version;
+            return;
+        }
+        self.vacated.extend(old.into_iter().map(|(a, b)| (self.version, a, b)));
+        while self.vacated.len() > VACATED {
+            if let Some(v) = self.vacated.pop_front() {
+                self.forgotten = v.0;
+            }
+        }
     }
 
     /// 並び順を保ったまま末尾に加える（読み込み専用のモデル用）
@@ -101,9 +125,9 @@ impl Scene {
         self.chunks.push(Chunk { min, max, groups, first: first as u32, count, capacity: count });
     }
 
-    /// まとまり c の中身を入れ替える。c が末尾の次なら新しく作る。
-    pub fn set_chunk(&mut self, c: usize, mut items: Vec<(Instance, u32)>) {
-        items.sort_by_key(|i| group_key(&i.0));
+    /// まとまり c の中身を入れ替える。c が末尾の次なら新しく作る。items は group_key の順に並べておく。
+    pub fn set_chunk(&mut self, c: usize, items: Vec<(Instance, u32)>) {
+        debug_assert!(items.is_sorted_by_key(|i| group_key(&i.0)));
         let count = items.len() as u32;
         if c == self.chunks.len() {
             self.chunks.push(Chunk { min: Vec3::MAX, max: Vec3::MIN, groups: vec![], first: 0, count: 0, capacity: 0 });
@@ -222,7 +246,9 @@ mod tests {
             let n = step * 13 % 400;
             expect[c.min(s.chunks.len())] = (0..n).map(|k| step * 1000 + k).collect();
             let c = c.min(s.chunks.len());
-            s.set_chunk(c, expect[c].iter().map(|n| item(*n)).collect());
+            let mut items: Vec<_> = expect[c].iter().map(|n| item(*n)).collect();
+            items.sort_by_key(|i| group_key(&i.0));
+            s.set_chunk(c, items);
         }
         s.check();
         for c in 0..s.chunks.len() {

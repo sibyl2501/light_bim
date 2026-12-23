@@ -161,6 +161,8 @@ pub struct View {
     bind: Option<(u32, wgpu::BindGroup)>,
     attachments: Option<Attachments>,
     depth_map: Option<DepthMap>,
+    /// 部材を変えた後に手直しした深度か。描き直して、新しい深度に置き換える。
+    patched: bool,
     detail_px: f32,
 }
 
@@ -294,6 +296,7 @@ impl Engine {
             bind: None,
             attachments: None,
             depth_map: None,
+            patched: false,
             detail_px: DETAIL_PX,
         }
     }
@@ -399,7 +402,18 @@ impl Engine {
         if occlusion {
             let _ = self.gpu.device.poll(wgpu::PollType::Poll);
             if let Some(m) = view.attachments.as_mut().and_then(|a| a.readback.take()) {
-                view.depth_map = Some(m);
+                (view.depth_map, view.patched) = (Some(m), false);
+            }
+            // 深度を描いた後に部材を変えていたら、変わった部材の前の範囲だけを判定から外して使い続ける
+            if let Some(m) = view.depth_map.as_mut().filter(|m| m.key.1 != self.scene.version) {
+                let from = m.key.1;
+                let known = from >= self.scene.forgotten;
+                if known && self.scene.vacated.iter().filter(|v| v.0 > from).all(|(_, a, b)| m.open(*a, *b)) {
+                    m.key.1 = self.scene.version;
+                    view.patched = true;
+                } else {
+                    view.depth_map = None;
+                }
             }
         }
 
@@ -407,7 +421,7 @@ impl Engine {
         let mut stats = Stats {
             cull_ms: start.elapsed().as_secs_f32() * 1e3,
             detail_px: view.detail_px,
-            stale: occlusion && view.depth_map.as_ref().is_none_or(|m| m.key != key),
+            stale: occlusion && (view.patched || view.depth_map.as_ref().is_none_or(|m| m.key != key)),
             ..Default::default()
         };
         let mut entries: Vec<[u32; 2]> = Vec::with_capacity(self.cfg.target_clusters);

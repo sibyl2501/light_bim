@@ -28,7 +28,7 @@ pollster = "1.0.3"
 rayon = "1.12.0"
 rfd = "0.18.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
-serde = { version = "1.0.230", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 ttf-parser = "0.25.1"
 wgpu = "30.0.2"

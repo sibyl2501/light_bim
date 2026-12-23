@@ -11,6 +11,8 @@
 - 検証4（図面とIFCの書き出し）：[docs/verification-4.md](docs/verification-4.md)
 - 検証5（部品とレンダリング）：[docs/verification-5.md](docs/verification-5.md)
 - 検証6（住宅を描く機能、設計の情報、DXFとIFCの受け渡し）：[docs/verification-6.md](docs/verification-6.md)
+- 検証7（保存の安全性と、約10万部材での速さ）：[docs/verification-7.md](docs/verification-7.md)
+- 改善点の一覧：[docs/improvements.md](docs/improvements.md)
 
 ## 起動
 
@@ -25,7 +27,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 
 もう一度 `scripts/bundle.sh desktop` を実行すると、`LightBIM_内部` だけが新しくなる。前の版は `target/dist/前の版` に1つ残るので、戻したいときはその中身を使う。
 
-建物は `~/Documents/LightBIM/` に `.lbim`（SQLite）として保存する。変更は操作のたびに自動で保存され、開き直した後も元に戻せる。
+建物は `~/Documents/LightBIM/` に `.lbim`（SQLite）として保存する。変更は操作のたびに自動で保存され、開き直した後も元に戻せる。保存できないときは、画面の下に知らせを出し、保存できるまでやり直す。同じ建物は、1つの画面でだけ開ける。
 
 ## 操作
 
@@ -111,7 +113,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 | ファイル | 内容 |
 |---|---|
 | `lib.rs`、`main.rs` | コマンドの入り口。`lib.rs` は、起動用のアプリが読み込む本体にもなる |
-| `doc.rs` | 編集データ（符号、階、通り芯、部材）、自動保存、Undo |
+| `doc.rs`、`save.rs` | 編集データ（符号、階、通り芯、部材）とUndo、ファイルへの保存 |
 | `derive.rs` | 部材の取り合いの計算、変更箇所だけの更新、躯体の点検 |
 | `build.rs` | 一括配置、割付、小屋組、見本の建物 |
 | `app/` | 画面。`tools.rs` が作図とスナップ、`viewport.rs` が平面と3D、`panels.rs` がパネル、`shell.rs` がウィンドウ |

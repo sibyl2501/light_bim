@@ -104,7 +104,7 @@ pub fn write_pdf(path: &Path, pages: &[Page]) -> Result<()> {
 pub fn command(file: &Path, out: &Path) -> Result<()> {
     anyhow::ensure!(file.exists(), "{} がない", file.display());
     std::fs::create_dir_all(out)?;
-    let doc = Doc::open(file)?;
+    let doc = Doc::view(file)?;
     let mut model = Model::default();
     model.rebuild(&doc.data, &mut Scene::default());
     let name = name(file);

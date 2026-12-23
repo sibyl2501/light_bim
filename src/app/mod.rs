@@ -18,12 +18,13 @@ use crate::derive::Model;
 use crate::doc::*;
 use crate::edit;
 use crate::engine::{Config, Engine, Gpu, Look, NO_CLIP, View};
+use crate::ids::Selection;
 use crate::path::Path as Curve;
 use crate::region::Region;
 use crate::scene::Scene;
 use anyhow::Result;
 use glam::{DVec2, DVec3, Vec2, Vec3};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tools::{FLOORS, Snap};
@@ -334,6 +335,16 @@ pub struct Windows {
     pub report: Option<Vec<String>>,
 }
 
+/// 選択した部材の集計
+#[derive(Clone, Default)]
+pub struct Summary {
+    /// 符号ごとの数
+    counts: BTreeMap<Id, usize>,
+    volume: f64,
+    /// 選択した部材が属する小屋組
+    roof: Option<Id>,
+}
+
 pub struct Pane {
     view: View,
     pub cam: Camera,
@@ -368,6 +379,13 @@ pub struct App {
     /// 壁に囲まれた範囲。編集の回数と階が変わったら求め直す。
     regions: Option<(u64, Id, Vec<Region>)>,
     edits: u64,
+    /// 保存できていない理由と、それを最後に確かめたときの編集の回数
+    trouble: Option<String>,
+    /// 平面に重ねる床の輪郭と建具の記号、それを求めたときの条件
+    lines: Option<((u64, Id, u32, [u32; 2]), Vec<Vec<DVec3>>, Vec<Vec<DVec2>>)>,
+    /// 符号ごとの使用数と、それを数えたときの編集の回数
+    uses: Option<(u64, HashMap<Id, usize>)>,
+    checked: u64,
     pub under: underlay::Underlays,
     /// 表示中の表と、それを求めたときの編集の回数
     table: Option<(u64, crate::tables::Kind, crate::tables::Table)>,
@@ -377,7 +395,9 @@ pub struct App {
     clipboard: Option<(Id, Vec<Element>)>,
     /// 部品の一覧を絞り込む言葉
     filter: String,
-    pub selected: HashSet<Id>,
+    pub selected: Selection,
+    /// 選択した部材の集計と、それを求めたときの編集の回数・選択の番号
+    summary: Option<((u64, u64), Summary)>,
     hovered: Option<Id>,
     range: Range,
     /// 隠している分類（ビットごと）
@@ -417,8 +437,8 @@ impl App {
         });
         let mut app = App {
             doc, model, engine, panes, layout: Layout::Split, level: 0, tool: Tool::Select, types: HashMap::new(),
-            opt: Options::default(), points: vec![], arc_end: None, snap: None, picked: None, pointed: None, regions: None, edits: 0, under: Default::default(), table: None, snap_plan: true, typed: String::new(), clipboard: None, filter: String::new(),
-            selected: HashSet::new(), hovered: None, range: Range::All, hidden: 0, xray: true,
+            opt: Options::default(), points: vec![], arc_end: None, snap: None, picked: None, pointed: None, regions: None, edits: 0, trouble: None, lines: None, uses: None, checked: 0, under: Default::default(), table: None, snap_plan: true, typed: String::new(), clipboard: None, filter: String::new(),
+            selected: Selection::default(), summary: None, hovered: None, range: Range::All, hidden: 0, xray: true,
             windows: Windows { new: fresh, ..Default::default() }, message: None, marks: 0, edit_ms: 0.0, opened: false,
         };
         if fresh {
@@ -459,6 +479,11 @@ impl App {
 
     /// 別のファイルに切り替える
     pub fn open(&mut self, path: &Path, template: Option<Template>) -> Result<()> {
+        let real = |p: &Path| p.canonicalize().ok();
+        if real(path).is_some() && real(path) == real(&self.doc.path) {
+            self.say("この建物は、すでに開いています");
+            return Ok(());
+        }
         let mut doc = Doc::open(path)?;
         if doc.data.levels.is_empty() {
             build::create(&mut doc, template.unwrap_or(Template::Empty));
@@ -469,6 +494,18 @@ impl App {
         self.reload();
         self.enter();
         Ok(())
+    }
+
+    /// 符号を使っている部材の数
+    fn used(&mut self, ty: Id) -> usize {
+        if self.uses.as_ref().is_none_or(|u| u.0 != self.edits) {
+            let mut n = HashMap::new();
+            for e in self.doc.data.elements.values() {
+                *n.entry(e.ty).or_default() += 1;
+            }
+            self.uses = Some((self.edits, n));
+        }
+        self.uses.as_ref().and_then(|u| u.1.get(&ty)).copied().unwrap_or(0)
     }
 
     fn say(&mut self, text: impl Into<String>) {

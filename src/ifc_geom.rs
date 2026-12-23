@@ -393,11 +393,10 @@ impl<'a> Reader<'a> {
                 };
                 let (Some(a), Some(mut b1)) = (turn(r.at(1)), turn(r.at(2))) else { return vec![] };
                 let full = std::f64::consts::TAU;
-                if sense {
-                    while b1 <= a + 1e-9 { b1 += full; }
-                } else {
-                    while b1 >= a - 1e-9 { b1 -= full; }
-                }
+                // a から1周以内になるよう、同じ向きの角度に直す
+                let gap = if sense { (b1 - a).rem_euclid(full) } else { (a - b1).rem_euclid(full) };
+                let gap = if gap <= 1e-9 { full } else { gap };
+                b1 = if sense { a + gap } else { a - gap };
                 self.round(&b, a, b1)
             }
             _ => vec![],
@@ -662,6 +661,8 @@ fn arc3(a: DVec3, m: DVec3, b: DVec3) -> Vec<DVec3> {
 
 fn revolve(p: &Profile, o: DVec3, d: DVec3, turn: f64) -> Tris {
     let mut t = Tris::default();
+    // 壊れたファイルの大きな角度で、面が際限なく増えるのを防ぐ
+    let turn = turn.clamp(-std::f64::consts::TAU, std::f64::consts::TAU);
     let n = (turn.abs() / 7.5f64.to_radians()).ceil().max(2.0) as usize;
     let whole = (turn.abs() - std::f64::consts::TAU).abs() < 1e-6;
     let at = |k: usize| -> Vec<Vec<DVec3>> {

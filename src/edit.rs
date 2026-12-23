@@ -2,10 +2,10 @@
 
 use crate::build::Items;
 use crate::doc::{Body, Data, Element, Id, Item, Opening, Point};
+use crate::ids::IdSet;
 use crate::path::Path;
 use crate::region::{Ring, subtract};
 use glam::DVec2;
-use std::collections::HashSet;
 
 /// 線の上の位置 s。0〜長さの外なら、線を延ばした先を指す。
 fn at(p: &Path, s: f64) -> DVec2 {
@@ -213,7 +213,7 @@ pub fn cut_slabs(data: &Data, only: impl Fn(Id, &Element) -> bool, rings: &[Ring
 }
 
 /// 小屋組の部材をすべて動かすとき、作り直すための情報も同じように動かす
-pub fn carry(data: &Data, moved: &HashSet<Id>, f: impl Fn(DVec2) -> DVec2, dz: f64) -> Items {
+pub fn carry(data: &Data, moved: &IdSet, f: impl Fn(DVec2) -> DVec2, dz: f64) -> Items {
     data.roofs
         .iter()
         .filter(|(_, r)| r.members.iter().all(|m| moved.contains(m) || !data.elements.contains_key(m)))

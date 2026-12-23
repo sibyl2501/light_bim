@@ -243,6 +243,10 @@ pub fn run(path: PathBuf) -> Result<()> {
     events.set_control_flow(ControlFlow::Wait);
     let mut main = Main { path, run: None, error: None };
     events.run_app(&mut main)?;
+    if let Some(e) = &main.error {
+        // 画面を出せないまま終わると理由が分からないので、知らせてから終わる
+        rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("LightBIM を開けません").set_description(format!("{e:#}")).show();
+    }
     main.error.map_or(Ok(()), Err)
 }
 

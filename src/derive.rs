@@ -9,12 +9,13 @@
 
 use crate::cover::Cover;
 use crate::asset::{Content, split_key};
-use crate::doc::{Align, Body, Change, Data, Element, Fill, Id, Item, Material, Opening, Point, Role, Section};
+use crate::doc::{Align, Body, Change, Data, Element, Fill, Id, Item, Material, Opening, Point, Role, Section, Type};
 use crate::geometry::{self, Hole, Kind, P2, PanelBody, Station, solid};
 use crate::model::Shape;
+use crate::ids::{Build, CellMap, IdMap, IdSet, Selection};
 use crate::layers::Layer;
 use crate::path::Path;
-use crate::scene::{BOX, CATEGORY_SHIFT, HOVERED, Instance, SELECTED, Scene};
+use crate::scene::{BOX, CATEGORY_SHIFT, HOVERED, Instance, SELECTED, Scene, group_key};
 use crate::streamer::Source;
 use glam::{DMat3, DQuat, DVec2, DVec3, Vec3};
 use rayon::prelude::*;
@@ -47,23 +48,28 @@ pub struct Net {
 /// 部材を平面上の位置から探すための索引
 #[derive(Default)]
 struct Plan {
-    cells: HashMap<(i32, i32), Vec<Id>>,
+    cells: CellMap<Vec<Id>>,
+    /// 吸着先になる点のうち、cells では見つからないもの（床の角、階段の端、円弧の中心など）
+    spots: CellMap<Vec<Id>>,
     /// 屋根の面と、その平面での範囲
-    roofs: HashMap<Id, (DVec2, DVec2)>,
+    roofs: IdMap<(DVec2, DVec2)>,
 }
 
 fn cell(p: DVec2) -> (i32, i32) {
     ((p.x / CELL).floor() as i32, (p.y / CELL).floor() as i32)
 }
 
+fn section_size(e: &Element, data: &Data) -> (f64, f64) {
+    data.types.get(&e.ty).map_or((0.0, 0.0), |t| t.section.size())
+}
+
 /// 部材の軸が通る区画。断面の幅だけ広めに採る。
-fn cells(e: &Element, data: &Data) -> HashSet<(i32, i32)> {
-    let mut out = HashSet::new();
+fn cells(e: &Element, (w, h): (f64, f64)) -> HashSet<(i32, i32), Build> {
+    let mut out = HashSet::default();
     let path = match (&e.body, e.path()) {
         (Body::Member { .. } | Body::Wall { .. } | Body::Curtain { .. }, Some(p)) => p,
         _ => return out,
     };
-    let (w, h) = data.types.get(&e.ty).map_or((0.0, 0.0), |t| t.section.size());
     let r = w.max(h) + 10.0;
     let len = path.len();
     let n = (len / (CELL / 2.0)).ceil().max(1.0) as i32;
@@ -77,10 +83,39 @@ fn cells(e: &Element, data: &Data) -> HashSet<(i32, i32)> {
     out
 }
 
+/// 吸着先になる点のある区画
+fn spots(e: &Element) -> HashSet<(i32, i32), Build> {
+    let mut out: HashSet<(i32, i32), Build> = HashSet::default();
+    match &e.body {
+        Body::Slab { outline, slope: [0.0, 0.0], .. } => out.extend(outline.iter().map(|p| cell((*p).into()))),
+        Body::Stair { a, b, .. } | Body::Shell { a, b, .. } => out.extend([a.xy(), b.xy(), (a.xy() + b.xy()) / 2.0].map(cell)),
+        Body::Member { .. } | Body::Wall { .. } | Body::Curtain { .. } => out.extend(e.path().and_then(|p| p.center()).map(cell)),
+        _ => {}
+    }
+    out
+}
+
+fn replace(cells: &mut CellMap<Vec<Id>>, id: Id, old: &HashSet<(i32, i32), Build>, new: &HashSet<(i32, i32), Build>) {
+    if old == new {
+        return;
+    }
+    for k in old {
+        if let Some(v) = cells.get_mut(k) {
+            v.retain(|i| *i != id);
+        }
+    }
+    for k in new {
+        cells.entry(*k).or_default().push(id);
+    }
+}
+
 impl Plan {
     fn insert(&mut self, id: Id, e: &Element, data: &Data) {
-        for c in cells(e, data) {
+        for c in cells(e, section_size(e, data)) {
             self.cells.entry(c).or_default().push(id);
+        }
+        for c in spots(e) {
+            self.spots.entry(c).or_default().push(id);
         }
         if let Some(c) = Cover::new(e, data) {
             self.roofs.insert(id, c.bounds());
@@ -102,6 +137,7 @@ impl Plan {
 }
 
 /// 線材1本を、仕口の計算に使う値へ直したもの
+#[derive(Clone, Copy)]
 struct Bar {
     id: Id,
     a: DVec3,
@@ -180,15 +216,56 @@ fn overlap(a: (f64, f64), b: (f64, f64)) -> bool {
 struct Joiner<'a> {
     data: &'a Data,
     plan: &'a Plan,
+    /// 先に求めておいた線材。多くの部材を求め直すとき、隣の部材から何度も使われるので、計算を1回で済ませる。
+    ready: Option<Ready>,
 }
 
-impl Joiner<'_> {
+/// 先に求めた線材と、番号から引く表
+struct Ready {
+    bars: Vec<Bar>,
+    /// 番号から bars の位置を引く表。なければ u32::MAX。
+    at: Vec<u32>,
+}
+
+impl Ready {
+    fn get(&self, id: Id) -> Option<Bar> {
+        self.bars.get(*self.at.get(id as usize)? as usize).copied()
+    }
+}
+
+impl<'a> Joiner<'a> {
+    fn new(data: &'a Data, plan: &'a Plan) -> Self {
+        Joiner { data, plan, ready: None }
+    }
+
+    /// すべての線材を先に求めておく
+    fn prepared(data: &'a Data, plan: &'a Plan) -> Self {
+        // 必要な分だけを1度に確保し、少しずつ求めて詰める。伸ばしながら確保すると、使い終わった領域が残りやすい。
+        let list: Vec<(&Id, &Element)> = data.elements.iter().filter(|(_, e)| matches!(e.body, Body::Member { .. })).collect();
+        let mut bars: Vec<Bar> = Vec::with_capacity(list.len());
+        for part in list.chunks(1 << 13) {
+            bars.extend(part.par_iter().filter_map(|(i, e)| Bar::new(**i, e, data)).collect::<Vec<_>>());
+        }
+        let mut at = vec![u32::MAX; bars.iter().map(|b| b.id as usize + 1).max().unwrap_or(0)];
+        for (k, b) in bars.iter().enumerate() {
+            at[b.id as usize] = k as u32;
+        }
+        Joiner { data, plan, ready: Some(Ready { bars, at }) }
+    }
+
+    fn bar(&self, id: Id) -> Option<Bar> {
+        match &self.ready {
+            Some(r) => r.get(id),
+            None => Bar::new(id, self.data.elements.get(&id)?, self.data),
+        }
+    }
+
     fn bars(&self, p: DVec2, except: Id) -> impl Iterator<Item = Bar> {
         self.plan
             .near(p)
             .iter()
             .filter(move |i| **i != except)
-            .filter_map(|i| Bar::new(*i, self.data.elements.get(i)?, self.data))
+            .filter_map(|i| self.bar(*i))
     }
 
     /// 線材の端を詰める長さ（負なら伸ばす）。end は端の位置、dir は部材の内側へ向かう向き。
@@ -354,7 +431,10 @@ impl Joiner<'_> {
     fn slice(&self, id: Id, e: &Element, slice: Option<(f64, f64)>) -> Option<Solid> {
         let ty = self.data.types.get(&e.ty)?;
         match &e.body {
-            Body::Member { .. } => self.member(&Bar::new(id, e, self.data)?, &ty.section),
+            Body::Member { .. } => {
+                let ready = self.ready.as_ref().and_then(|r| r.get(id));
+                self.member(&ready.or_else(|| Bar::new(id, e, self.data))?, &ty.section)
+            },
             Body::Wall { a, top, offset, openings, attach, .. } => {
                 let full = ty.section.size().0;
                 let (offset, t) = slice.map_or((*offset, full), |(from, t)| (offset - full / 2.0 + from + t / 2.0, t));
@@ -835,6 +915,15 @@ pub fn color(m: Material, r: Role, finish: u8) -> u32 {
     }
 }
 
+/// 色の番号と、表示を切り替えるための分類
+fn style(data: &Data, e: &Element) -> Option<u32> {
+    let t = data.types.get(&e.ty)?;
+    // 敷地の面は、植栽とは別に表示を切り替える
+    let ground = t.role == Role::Site && matches!(e.body, Body::Slab { .. });
+    let category = if ground { GROUND } else { t.role as u32 };
+    Some(color(t.material, t.role, t.finish) | category << CATEGORY_SHIFT)
+}
+
 /// 建物全体の立体と、それを表示用の索引へ反映する処理
 #[derive(Default)]
 pub struct Model {
@@ -843,9 +932,12 @@ pub struct Model {
     shape_ids: HashMap<Vec<u32>, u32>,
     chunk_ids: HashMap<(i32, i32, i32), usize>,
     /// 部材が入っているまとまり
-    home: HashMap<Id, usize>,
-    pub net: HashMap<Id, Net>,
-    flags: HashMap<Id, u32>,
+    home: IdMap<usize>,
+    pub net: IdMap<Net>,
+    /// 選択中の部材の印と、それを求めたときの選択の番号、指している部材
+    flags: IdMap<u32>,
+    shown: u64,
+    hovered: Option<Id>,
 }
 
 impl Model {
@@ -855,6 +947,26 @@ impl Model {
             let s = shapes.read().unwrap()[id as usize].clone();
             Ok(Shape { kind: s.kind, params: s.params.clone() })
         })
+    }
+
+    /// 点 p から r（mm）以内に、端点・中点・角・円弧の中心・軸線のどれかがある部材。
+    /// 少し遠いものも含む。範囲が広すぎて、全部を調べた方が早いときは None。
+    pub fn near(&self, p: DVec2, r: f64) -> Option<Vec<Id>> {
+        // 索引は線を約1mごとに区切って作るので、その分だけ広く探す
+        let r = r + CELL / 2.0;
+        if r > 60_000.0 {
+            return None;
+        }
+        let (lo, hi) = (cell(p - r), cell(p + r));
+        let mut out: Vec<Id> = vec![];
+        for x in lo.0..=hi.0 {
+            for y in lo.1..=hi.1 {
+                out.extend([&self.plan.cells, &self.plan.spots].iter().filter_map(|m| m.get(&(x, y))).flatten());
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
     }
 
     pub fn shape_count(&self) -> usize {
@@ -867,7 +979,7 @@ impl Model {
 
     /// 置いてある部材の、取り合いを考慮した立体
     pub fn solid(&self, data: &Data, id: Id) -> Option<Solid> {
-        Joiner { data, plan: &self.plan }.solid(id, data.elements.get(&id)?)
+        Joiner::new(data, &self.plan).solid(id, data.elements.get(&id)?)
     }
 
     /// 層ごとの立体。層のない部材や、分けられない形では空。
@@ -876,7 +988,7 @@ impl Model {
         if t.layers.len() < 2 || !matches!(e.body, Body::Wall { .. } | Body::Slab { .. }) {
             return vec![];
         }
-        let joiner = Joiner { data, plan: &self.plan };
+        let joiner = Joiner::new(data, &self.plan);
         let mut from = 0.0;
         t.layers
             .iter()
@@ -890,7 +1002,7 @@ impl Model {
 
     /// まだ置いていない部材の立体
     pub fn preview(&self, data: &Data, e: &Element) -> Option<Solid> {
-        Joiner { data, plan: &self.plan }.solid(Id::MAX, e)
+        Joiner::new(data, &self.plan).solid(Id::MAX, e)
     }
 
     /// 全部材を求め直す
@@ -899,52 +1011,78 @@ impl Model {
         for (id, e) in &data.elements {
             self.plan.insert(*id, e, data);
         }
-        let all: Vec<Id> = data.elements.keys().chain(self.home.keys()).copied().collect();
-        self.place(data, scene, all.into_iter().collect());
+        let all: IdSet = data.elements.keys().chain(self.home.keys()).copied().collect();
+        self.place(data, scene, &all);
     }
 
     /// 変更した部材と、その影響を受ける部材だけを求め直す
     pub fn update(&mut self, data: &Data, scene: &mut Scene, changes: &[Change]) {
-        // 階や符号の変更は、参照している部材の変更として扱う
-        let shared: HashSet<Id> = changes
-            .iter()
-            .filter(|c| !matches!((&c.before, &c.after), (Some(Item::Element(_)), _) | (_, Some(Item::Element(_)))))
-            .filter(|c| !matches!((&c.before, &c.after), (Some(Item::Grid(_)), _) | (_, Some(Item::Grid(_)))))
-            .map(|c| c.id)
-            .collect();
-        if !shared.is_empty() {
-            let hit = data.elements.values().any(|e| shared.contains(&e.ty) || e.points().iter().any(|p| shared.contains(&p.level)));
-            if hit {
-                return self.rebuild(data, scene);
-            }
-        }
-        let mut touched = HashSet::new();
-        let mut cells_hit = HashSet::new();
+        // 形の変わる符号（変更前の内容）、色だけが変わる符号、高さの変わる階、差し替わった素材
+        let (mut types, mut paints, mut levels, mut assets) = (HashMap::new(), HashSet::new(), HashSet::new(), HashSet::new());
         for c in changes {
-            if let Some(Item::Element(e)) = &c.before {
-                for k in cells(e, data) {
-                    if let Some(v) = self.plan.cells.get_mut(&k) {
-                        v.retain(|i| *i != c.id);
+            match (&c.before, &c.after) {
+                (Some(Item::Type(a)), Some(Item::Type(b))) => {
+                    if (a.role, a.material, a.section, a.part) != (b.role, b.material, b.section, b.part) {
+                        types.insert(c.id, Some(a));
+                    } else if a.finish != b.finish {
+                        paints.insert(c.id);
                     }
-                    cells_hit.insert(k);
                 }
-                touched.insert(c.id);
-            }
-            if let Some(Item::Element(e)) = &c.after {
-                self.plan.insert(c.id, e, data);
-                cells_hit.extend(cells(e, data));
-                touched.insert(c.id);
+                (Some(Item::Type(a)), _) => drop(types.insert(c.id, Some(a))),
+                (_, Some(Item::Type(_))) => drop(types.insert(c.id, None)),
+                (Some(Item::Level(a)), Some(Item::Level(b))) if a.z == b.z => {}
+                (Some(Item::Level(_)), _) | (_, Some(Item::Level(_))) => drop(levels.insert(c.id)),
+                (Some(Item::Asset(_)), _) | (_, Some(Item::Asset(_))) => drop(assets.insert(c.id)),
+                _ => {}
             }
         }
+        // 変更前の断面は、索引から外す位置を決めるのに使う
+        let size = |ty: Id| match types.get(&ty) {
+            Some(before) => before.map(|t: &Type| t.section.size()),
+            None => data.types.get(&ty).map(|t| t.section.size()),
+        }.unwrap_or_default();
+        let direct: IdSet = changes.iter().filter(|c| matches!((&c.before, &c.after), (Some(Item::Element(_)), _) | (_, Some(Item::Element(_))))).map(|c| c.id).collect();
+        let mut moves: Vec<(Id, Option<&Element>, Option<&Element>)> = changes
+            .iter()
+            .filter(|c| direct.contains(&c.id))
+            .map(|c| (c.id, c.before.as_ref().and_then(Item::element), c.after.as_ref().and_then(Item::element)))
+            .collect();
+        if !types.is_empty() || !levels.is_empty() || !assets.is_empty() {
+            let hit: Vec<(&Id, &Element)> = data
+                .elements
+                .par_iter()
+                .filter(|(id, e)| {
+                    let shape = matches!(&e.body, Body::Mesh { shape, .. } if assets.contains(shape));
+                    (shape || types.contains_key(&e.ty) || e.points().iter().any(|p| levels.contains(&p.level))) && !direct.contains(*id)
+                })
+                .collect();
+            moves.extend(hit.into_iter().map(|(id, e)| (*id, Some(e), Some(e))));
+        }
+
+        let mut touched: IdSet = IdSet::with_capacity_and_hasher(moves.len() * 2, Build::default());
+        let mut cells_hit: HashSet<(i32, i32), Build> = HashSet::default();
         // 屋根が変わったら、上端を屋根に合わせている壁も求め直す
         let mut roofs = vec![];
-        for c in changes {
-            roofs.extend(self.plan.roofs.get(&c.id).copied());
-            if !matches!(&c.after, Some(Item::Element(e)) if Cover::new(e, data).is_some()) {
-                self.plan.roofs.remove(&c.id);
+        // 大半の部材が変わるなら、隣を探さずに全部材を求め直す
+        let most = moves.len() * 3 > data.elements.len();
+        if most {
+            touched.extend(data.elements.keys());
+        }
+        for (id, before, after) in &moves {
+            touched.insert(*id);
+            // 高さだけが変わった部材は、平面の索引はそのままでよい
+            let still = !direct.contains(id) && after.is_some_and(|e| !types.contains_key(&e.ty));
+            if still && most && self.plan.roofs.is_empty() {
+                continue;
             }
-            if let Some(Item::Element(e)) = &c.before {
-                roofs.extend(Cover::new(e, data).map(|c| c.bounds()));
+            let (old, new) = (before.map(|e| cells(e, size(e.ty))).unwrap_or_default(), after.map(|e| cells(e, section_size(e, data))).unwrap_or_default());
+            replace(&mut self.plan.cells, *id, &old, &new);
+            replace(&mut self.plan.spots, *id, &before.map(spots).unwrap_or_default(), &after.map(spots).unwrap_or_default());
+            cells_hit.extend(old.into_iter().chain(new));
+            roofs.extend(self.plan.roofs.remove(id));
+            if let Some(c) = after.and_then(|e| Cover::new(e, data)) {
+                roofs.push(c.bounds());
+                self.plan.roofs.insert(*id, c.bounds());
             }
         }
         if !roofs.is_empty() {
@@ -955,107 +1093,175 @@ impl Model {
                 roofs.iter().any(|(lo, hi)| (mid - r).cmple(*hi).all() && (mid + r).cmpge(*lo).all()).then_some(*id)
             }));
         }
-        for k in cells_hit {
+        for k in cells_hit.into_iter().filter(|_| !most) {
             touched.extend(self.plan.cells.get(&k).into_iter().flatten());
         }
-        self.place(data, scene, touched);
+        self.place(data, scene, &touched);
+        if !paints.is_empty() {
+            self.repaint(data, scene, &paints, &touched);
+        }
     }
 
-    fn place(&mut self, data: &Data, scene: &mut Scene, ids: HashSet<Id>) {
-        let joiner = Joiner { data, plan: &self.plan };
-        let mut solids: Vec<(Id, Option<(Solid, u32)>)> = ids
-            .par_iter()
-            .map(|id| {
-                let made = data.elements.get(id).and_then(|e| {
-                    let t = data.types.get(&e.ty)?;
-                    // 敷地の面は、植栽とは別に表示を切り替える
-                    let ground = t.role == Role::Site && matches!(e.body, Body::Slab { .. });
-                    let category = if ground { GROUND } else { t.role as u32 };
-                    let style = color(t.material, t.role, t.finish) | category << CATEGORY_SHIFT;
-                    Some((joiner.solid(*id, e)?, style))
-                });
-                (*id, made)
-            })
-            .collect();
-        solids.sort_by_key(|s| s.0);
+    /// 形はそのままで、色だけを変える
+    fn repaint(&self, data: &Data, scene: &mut Scene, types: &HashSet<Id>, done: &IdSet) {
+        let ids: IdSet = data.elements.iter().filter(|(i, e)| types.contains(&e.ty) && !done.contains(*i)).map(|e| *e.0).collect();
+        let homes: HashSet<usize> = ids.iter().filter_map(|i| self.home.get(i)).copied().collect();
+        for c in homes {
+            let range = scene.chunk_range(c);
+            for k in range.clone() {
+                let Some(e) = Some(scene.ids[k]).filter(|i| ids.contains(i)).and_then(|i| data.elements.get(&i)) else { continue };
+                let s = &mut scene.instances[k].style;
+                *s = *s & !0xFF | style(data, e).unwrap_or(0) & 0xFF;
+            }
+            scene.dirty.push(range.start as u32..range.end as u32);
+            scene.version += 1;
+        }
+    }
 
+    fn place(&mut self, data: &Data, scene: &mut Scene, ids: &IdSet) {
+        // 一部だけなら、必要な線材をその都度求める方が速い
+        let joiner = if ids.len() * 4 > data.elements.len() { Joiner::prepared(data, &self.plan) } else { Joiner::new(data, &self.plan) };
+        /// 立体と、形状を共有するための鍵
+        struct Made {
+            id: Id,
+            solid: Solid,
+            style: u32,
+            key: Vec<u32>,
+        }
+        let mut list: Vec<Id> = ids.iter().copied().collect();
+        list.par_sort_unstable();
         let mut groups: HashMap<usize, Vec<(Instance, Id)>> = HashMap::new();
-        for id in &ids {
+        for id in ids {
             if let Some(c) = self.home.remove(id) {
                 groups.entry(c).or_default();
             }
             self.net.remove(id);
         }
-        for (id, made) in solids {
-            let Some((s, style)) = made else { continue };
-            let boxed = s.params.is_none();
-            let shape = s.params.map_or(0, |(kind, p)| {
-                let key: Vec<u32> = std::iter::once(kind as u32).chain(p.iter().map(|v| v.to_bits())).collect();
-                let shapes = &self.shapes;
-                *self.shape_ids.entry(key).or_insert_with(|| {
-                    let mut list = shapes.write().unwrap();
-                    list.push(Arc::new(Shape { kind, params: p }));
-                    list.len() as u32 - 1
-                })
-            });
-            let k = (s.center / DVec3::new(24.0, 24.0, 8.0)).floor().as_ivec3();
-            let next = self.chunk_ids.len();
-            let c = *self.chunk_ids.entry((k.x, k.y, k.z)).or_insert(next);
-            let flags = self.flags.get(&id).copied().unwrap_or(0);
-            let i = Instance {
-                // 床と梁の上面が同じ高さだと、面が重なってちらつくので、表示だけ床を2mm上げる
-                center: (s.center + DVec3::Z * if style >> CATEGORY_SHIFT == Role::Floor as u32 { 0.002 } else { 0.0 }).as_vec3().into(),
-                shape,
-                half: s.half.into(),
-                style: style | flags | if boxed { BOX } else { 0 },
-                rot: s.rot.as_quat().to_array(),
-            };
-            groups.entry(c).or_default().push((i, id));
-            self.home.insert(id, c);
-            self.net.insert(id, s.net);
+        // 立体は少しずつ求め、一時的に使うメモリを抑える
+        for part in list.chunks(1 << 14) {
+            let made: Vec<Made> = part
+                .par_iter()
+                .filter_map(|id| {
+                let e = data.elements.get(id)?;
+                let (solid, style) = (joiner.solid(*id, e)?, style(data, e)?);
+                let key = solid.params.as_ref().map_or(vec![], |(kind, p)| std::iter::once(*kind as u32).chain(p.iter().map(|v| v.to_bits())).collect());
+                Some(Made { id: *id, solid, style, key })
+            })
+                .collect();
+            for Made { id, solid: s, style, key } in made {
+                let boxed = s.params.is_none();
+                let shape = s.params.map_or(0, |(kind, p)| {
+                    let shapes = &self.shapes;
+                    *self.shape_ids.entry(key).or_insert_with(|| {
+                        let mut list = shapes.write().unwrap();
+                        list.push(Arc::new(Shape { kind, params: p }));
+                        list.len() as u32 - 1
+                    })
+                });
+                let k = (s.center / DVec3::new(24.0, 24.0, 8.0)).floor().as_ivec3();
+                let next = self.chunk_ids.len();
+                let c = *self.chunk_ids.entry((k.x, k.y, k.z)).or_insert(next);
+                let flags = self.flag(id);
+                let i = Instance {
+                    // 床と梁の上面が同じ高さだと、面が重なってちらつくので、表示だけ床を2mm上げる
+                    center: (s.center + DVec3::Z * if style >> CATEGORY_SHIFT == Role::Floor as u32 { 0.002 } else { 0.0 }).as_vec3().into(),
+                    shape,
+                    half: s.half.into(),
+                    style: style | flags | if boxed { BOX } else { 0 },
+                    rot: s.rot.as_quat().to_array(),
+                };
+                groups.entry(c).or_default().push((i, id));
+                self.home.insert(id, c);
+                self.net.insert(id, s.net);
+            }
         }
         let mut order: Vec<_> = groups.into_iter().collect();
         order.sort_by_key(|g| g.0);
-        for (c, mut items) in order {
-            if c < scene.chunks.len() {
-                // 影響を受けなかった部材はそのまま残す
-                for k in scene.chunk_range(c) {
-                    if !ids.contains(&scene.ids[k]) {
-                        items.push((scene.instances[k], scene.ids[k]));
-                    }
+        // 影響を受けなかった部材はそのまま残す
+        let vacated: Vec<Vec<(Vec3, Vec3)>> = if ids.len() > 4096 {
+            vec![]
+        } else {
+            // 形か位置の変わった部材が、前にあった範囲
+            let next: IdMap<&Instance> = order.iter().flat_map(|g| &g.1).map(|(i, id)| (*id, i)).collect();
+            order
+                .iter()
+                .filter(|(c, _)| *c < scene.chunks.len())
+                .map(|(c, _)| {
+                    let old = scene.chunk_range(*c).filter(|k| ids.contains(&scene.ids[*k])).map(|k| (&scene.instances[k], scene.ids[k]));
+                    let moved = old.filter(|(i, id)| next.get(id).is_none_or(|n| (n.center, n.shape, n.half, n.rot) != (i.center, i.shape, i.half, i.rot)));
+                    moved.map(|(i, _)| (Vec3::from(i.center) - i.world_half(), Vec3::from(i.center) + i.world_half())).collect()
+                })
+                .collect()
+        };
+        let ready: Vec<_> = order
+            .into_par_iter()
+            .map(|(c, mut items)| {
+                if c < scene.chunks.len() {
+                    items.extend(scene.chunk_range(c).filter(|k| !ids.contains(&scene.ids[*k])).map(|k| (scene.instances[k], scene.ids[k])));
                 }
-            }
+                items.sort_by_key(|i| group_key(&i.0));
+                (c, items)
+            })
+            .collect();
+        for (c, items) in ready {
             scene.set_chunk(c, items);
+        }
+        if ids.len() > 4096 {
+            // 一度に大きく変わったときは、隠れた部材の判定を初めからやり直す
+            scene.vacated.clear();
+            scene.version += 1;
+            scene.forgotten = scene.version;
+        } else {
+            scene.vacate(vacated.concat());
         }
     }
 
-    /// 選択中・指している部材の印を付け替える
-    pub fn highlight(&mut self, scene: &mut Scene, selected: &HashSet<Id>, hovered: Option<Id>) {
-        let mut next: HashMap<Id, u32> = selected.iter().map(|i| (*i, SELECTED)).collect();
-        if let Some(h) = hovered {
-            *next.entry(h).or_default() |= HOVERED;
+    fn flag(&self, id: Id) -> u32 {
+        let hovered = if self.hovered == Some(id) { HOVERED } else { 0 };
+        self.flags.get(&id).copied().unwrap_or(0) | hovered
+    }
+
+    /// 選択中・指している部材の印を付け替える。選択が前と同じなら、指している部材だけを調べる。
+    pub fn highlight(&mut self, scene: &mut Scene, selected: &Selection, hovered: Option<Id>) {
+        let mut changed = IdSet::default();
+        if self.shown != selected.stamp() {
+            self.shown = selected.stamp();
+            changed.extend(self.flags.keys().filter(|i| !selected.contains(i)));
+            changed.extend(selected.iter().filter(|i| !self.flags.contains_key(i)));
+            for id in &changed {
+                if self.flags.remove(id).is_none() {
+                    self.flags.insert(*id, SELECTED);
+                }
+            }
         }
-        let changed: HashSet<Id> =
-            self.flags.keys().chain(next.keys()).filter(|i| self.flags.get(i) != next.get(i)).copied().collect();
+        if self.hovered != hovered {
+            changed.extend(self.hovered.into_iter().chain(hovered));
+            self.hovered = hovered;
+        }
         if changed.is_empty() {
             return;
         }
         let homes: HashSet<usize> = changed.iter().filter_map(|i| self.home.get(i)).copied().collect();
         for c in homes {
+            // 転送の回数を減らすため、まとまりごとに1つの範囲にする
+            let (mut lo, mut hi) = (usize::MAX, 0);
             for k in scene.chunk_range(c) {
                 if changed.contains(&scene.ids[k]) {
+                    let flag = self.flag(scene.ids[k]);
                     let s = &mut scene.instances[k].style;
-                    *s = *s & !(SELECTED | HOVERED) | next.get(&scene.ids[k]).copied().unwrap_or(0);
-                    scene.dirty.push(k as u32..k as u32 + 1);
+                    *s = *s & !(SELECTED | HOVERED) | flag;
+                    (lo, hi) = (lo.min(k), k + 1);
                 }
             }
+            if lo < hi {
+                scene.dirty.push(lo as u32..hi as u32);
+            }
         }
-        self.flags = next;
     }
 
     /// 構造として不自然な箇所を探す
     pub fn check(&self, data: &Data) -> Vec<(Id, String)> {
-        let joiner = Joiner { data, plan: &self.plan };
+        let joiner = Joiner::prepared(data, &self.plan);
         let mut out: Vec<(Id, String)> = data
             .elements
             .par_iter()
@@ -1064,7 +1270,7 @@ impl Model {
                 if !self.net.contains_key(id) {
                     return Some((*id, format!("{name}：長さや面積が0、または他の部材に隠れて形がない")));
                 }
-                let m = Bar::new(*id, e, data)?;
+                let m = joiner.bar(*id)?;
                 let near = |p: DVec3, m: &Bar| joiner.touching(p, m);
                 if m.role == Role::Column && !near(m.a, &m) {
                     return Some((*id, format!("{name}：柱の下に支える部材がない")));
@@ -1148,7 +1354,7 @@ pub fn shift_level(data: &Data, p: &mut Point, n: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::{Level, Opening, Type};
+    use crate::doc::{Level, Opening};
 
     struct Fixture {
         data: Data,
@@ -1187,7 +1393,7 @@ mod tests {
             for (id, e) in &self.data.elements {
                 plan.insert(*id, e, &self.data);
             }
-            Joiner { data: &self.data, plan: &plan }.solid(id, &self.data.elements[&id]).unwrap()
+            Joiner::new(&self.data, &plan).solid(id, &self.data.elements[&id]).unwrap()
         }
         /// 立体が占める範囲（mm、丸め済み）
         fn range(&self, id: Id) -> ([i32; 3], [i32; 3]) {
@@ -1504,5 +1710,118 @@ mod tests {
         assert!((sum / model.net[&a].volume - 1.0).abs() < 0.01, "{sum} {}", model.net[&a].volume);
         // 1層目は進行方向の右（y が負の側）
         assert!((list[0].1.center.y + (160.5 / 2.0 - 8.0) / 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn type_and_level_changes_equal_full_rebuild() {
+        use crate::build::{Template, create};
+        use crate::doc::Doc;
+        let list = |s: &Scene, m: &Model| {
+            let mut v: Vec<_> = (0..s.chunks.len()).flat_map(|c| s.chunk_range(c)).map(|k| {
+                let i = &s.instances[k];
+                (s.ids[k], i.center.map(f32::to_bits), i.half.map(f32::to_bits), i.rot.map(f32::to_bits), i.style, (!i.is_box()).then(|| m.shape(i.shape).params.clone()).map(|p| p.iter().map(|v| v.to_bits()).collect::<Vec<_>>()))
+            }).collect();
+            v.sort();
+            v
+        };
+        for (n, t) in [Template::House, Template::Home, Template::Concrete, Template::Twisted].into_iter().enumerate() {
+            let mut d = Doc::open(&crate::doc::tests::temp(&format!("derive-types-{n}"))).unwrap();
+            create(&mut d, t);
+            let (mut model, mut scene) = (Model::default(), Scene::default());
+            model.rebuild(&d.data, &mut scene);
+            let types: Vec<Id> = { let used: HashSet<Id> = d.data.elements.values().map(|e| e.ty).collect(); d.data.types.keys().filter(|i| used.contains(i)).copied().collect() };
+            let levels: Vec<Id> = d.data.sorted_levels().iter().map(|l| l.0).collect();
+            for step in 0..types.len() * 3 + levels.len() * 2 {
+                let mut items = vec![];
+                if step < types.len() * 3 {
+                    // 仕上げ、断面の順に変える
+                    let id = types[step / 3];
+                    let mut t = d.data.types[&id].clone();
+                    if step % 3 == 0 {
+                        t.finish = (t.finish + 3) % 12;
+                    } else {
+                        let k = if step % 3 == 1 { 1.5 } else { 0.7 };
+                        match &mut t.section {
+                            Section::Rect { b, h } => (*b, *h) = (*b * k, *h * k),
+                            Section::Plate { t } => *t *= k,
+                            Section::Round { d, .. } => *d *= k,
+                            Section::H { h, b, .. } | Section::Tube { b, h, .. } => (*b, *h) = (*b * k, *h * k),
+                            Section::Block { w, .. } => *w *= k,
+                        }
+                    }
+                    items.push((id, Some(Item::Type(t))));
+                } else {
+                    // ある階から上を上げる。2回に1回は、同時に部材も1つ動かす。
+                    let from = (step - types.len() * 3) % levels.len();
+                    for l in &levels[from..] {
+                        let mut v = d.data.levels[l].clone();
+                        v.z += 150.0;
+                        items.push((*l, Some(Item::Level(v))));
+                    }
+                    if step % 2 == 0 {
+                        let id = *d.data.elements.keys().min().unwrap();
+                        let mut e = d.data.elements[&id].clone();
+                        e.map_xy(|p| p + 300.0);
+                        items.push((id, Some(Item::Element(e))));
+                    }
+                }
+                let changes = d.commit("変更", items);
+                model.update(&d.data, &mut scene, &changes);
+                scene.check();
+                let (mut full, mut expect) = (Model::default(), Scene::default());
+                full.rebuild(&d.data, &mut expect);
+                assert!(list(&scene, &model) == list(&expect, &full), "{t:?} の {step} 回目の変更で違いが出た");
+            }
+            // まとめて元に戻しても一致する
+            while let Ok(c) = d.travel(false) {
+                if c.is_empty() || d.data.elements.is_empty() { break; }
+                model.update(&d.data, &mut scene, &c);
+            }
+        }
+    }
+
+    #[test]
+    fn near_finds_every_snap_point_and_axis() {
+        use crate::build::{Template, create};
+        use crate::doc::Doc;
+        let mut x = 88172645463325252u64;
+        let mut rand = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % 10_000) as f64 / 10_000.0 };
+        for (n, t) in [Template::Home, Template::Twisted].into_iter().enumerate() {
+            let mut d = Doc::open(&crate::doc::tests::temp(&format!("derive-near-{n}"))).unwrap();
+            create(&mut d, t);
+            let (mut model, mut scene) = (Model::default(), Scene::default());
+            model.rebuild(&d.data, &mut scene);
+            let ids: Vec<Id> = { let mut v: Vec<Id> = d.data.elements.keys().copied().collect(); v.sort(); v };
+            for step in 0..300 {
+                if step % 3 == 0 {
+                    // 編集しながらでも、索引がずれないこと
+                    let id = ids[(rand() * ids.len() as f64) as usize];
+                    let after = d.data.elements.get(&id).cloned().filter(|_| rand() > 0.2).map(|mut e| { let v = DVec2::new(rand(), rand()) * 4000.0; e.map_xy(|p| p + v); Item::Element(e) });
+                    let c = d.commit("動かす", vec![(id, after)]);
+                    model.update(&d.data, &mut scene, &c);
+                }
+                let (p, r) = (DVec2::new(rand() * 60_000.0 - 10_000.0, rand() * 60_000.0 - 10_000.0), 50.0 + rand() * 900.0);
+                let found: HashSet<Id> = model.near(p, r).unwrap().into_iter().collect();
+                for (id, e) in &d.data.elements {
+                    let mut points = vec![];
+                    let mut line = f64::MAX;
+                    match &e.body {
+                        Body::Slab { outline, slope: [0.0, 0.0], .. } => points.extend(outline.iter().map(|p| DVec2::from(*p))),
+                        Body::Member { a, b, .. } | Body::Wall { a, b, .. } | Body::Curtain { a, b, .. } => {
+                            let path = e.path().unwrap();
+                            points.extend([a.xy(), b.xy()]);
+                            points.push(if path.theta == 0.0 { (a.xy() + b.xy()) / 2.0 } else { path.point(path.len() / 2.0) });
+                            points.extend(path.center());
+                            line = path.nearest(p).0;
+                        }
+                        Body::Stair { a, b, .. } | Body::Shell { a, b, .. } => points.extend([a.xy(), b.xy(), (a.xy() + b.xy()) / 2.0]),
+                        _ => {}
+                    }
+                    if line <= r || points.iter().any(|q| q.distance(p) <= r) {
+                        assert!(found.contains(id), "{t:?}：{id} が見つからない {e:?}");
+                    }
+                }
+            }
+        }
     }
 }
