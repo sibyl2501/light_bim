@@ -1,5 +1,5 @@
 #!/bin/sh
-# 確認用ウィンドウを、ダブルクリックで開けるMacアプリにまとめる（出力: target/LightBIM.app）
+# 編集画面を、ダブルクリックで開けるMacアプリにまとめる（出力: target/LightBIM.app）
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --release
@@ -14,7 +14,7 @@ cat > "$app/Info.plist" <<'P'
   <key>CFBundleIdentifier</key><string>local.light-bim</string>
   <key>CFBundleName</key><string>LightBIM</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>0.2.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 P

@@ -1,0 +1,199 @@
+//! 画面上の点や範囲から部材を選ぶ。
+
+use crate::derive::Model;
+use crate::doc::Id;
+use crate::engine::Look;
+use crate::geometry;
+use crate::scene::{Instance, Scene};
+use glam::{Vec2, Vec3};
+
+/// 光線が直方体に入る位置と出る位置
+fn slab(o: Vec3, d: Vec3, min: Vec3, max: Vec3) -> Option<(f32, f32)> {
+    let inv = d.recip();
+    let (a, b) = ((min - o) * inv, (max - o) * inv);
+    let (near, far) = (a.min(b).max_element(), a.max(b).min_element());
+    (near <= far && far > 0.0).then_some((near.max(0.0), far))
+}
+
+/// 表示範囲 [t0, t1] の中で、光線が部材に最初に当たる位置
+fn hit(i: &Instance, model: &Model, o: Vec3, d: Vec3, range: (f32, f32)) -> Option<f32> {
+    let inv = i.quat().inverse();
+    let (lo, ld) = (inv * (o - Vec3::from(i.center)), inv * d);
+    let half = Vec3::from(i.half);
+    let (near, far) = slab(lo, ld, -half, half)?;
+    if far < range.0 || near > range.1 {
+        return None;
+    }
+    if i.is_box() {
+        return Some(near.max(range.0));
+    }
+    let s = model.shape(i.shape);
+    let mesh = geometry::build(s.kind, &s.params);
+    let mut ts: Vec<f32> = mesh
+        .idx
+        .chunks_exact(3)
+        .filter_map(|t| {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|k| Vec3::from(mesh.pos[k as usize]));
+            let (e1, e2) = (b - a, c - a);
+            let p = ld.cross(e2);
+            let det = e1.dot(p);
+            if det.abs() < 1e-12 {
+                return None;
+            }
+            let s = lo - a;
+            let u = s.dot(p) / det;
+            let q = s.cross(e1);
+            let v = ld.dot(q) / det;
+            (u >= 0.0 && v >= 0.0 && u + v <= 1.0).then(|| e2.dot(q) / det)
+        })
+        .collect();
+    ts.sort_by(f32::total_cmp);
+    ts.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
+    let i = ts.partition_point(|t| *t < range.0);
+    if (ts.len() - i) % 2 == 1 {
+        return Some(range.0); // 切断面の中にいる
+    }
+    ts.get(i).copied().filter(|t| *t <= range.1)
+}
+
+/// 光線が最初に当たる部材と、当たった位置（m）
+pub fn pick(scene: &Scene, model: &Model, look: &Look, o: Vec3, d: Vec3) -> Option<(Id, Vec3)> {
+    // 高さで切断している場合は、光線のうち見えている範囲だけを調べる
+    let (mut t0, mut t1) = (0.0f32, f32::MAX);
+    if d.z.abs() > 1e-6 {
+        let (a, b) = ((look.clip.x - o.z) / d.z, (look.clip.y - o.z) / d.z);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+    } else if o.z < look.clip.x || o.z > look.clip.y {
+        return None;
+    }
+    let mut best: Option<(f32, u32)> = None;
+    let reach = |min, max, best: &Option<(f32, u32)>| {
+        slab(o, d, min, max).is_some_and(|(n, f)| f >= t0 && n <= best.map_or(t1, |b| b.0))
+    };
+    for c in scene.chunks.iter().filter(|c| !c.groups.is_empty()) {
+        if !reach(c.min, c.max, &best) {
+            continue;
+        }
+        for g in &c.groups {
+            if !reach(g.min, g.max, &best) {
+                continue;
+            }
+            for k in g.first..g.first + g.count {
+                let i = &scene.instances[k as usize];
+                if look.hidden >> i.category() & 1 == 1 {
+                    continue;
+                }
+                if let Some(t) = hit(i, model, o, d, (t0, best.map_or(t1, |b| b.0))) {
+                    if best.is_none_or(|b| t < b.0) {
+                        best = Some((t, k));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(t, k)| (scene.ids[k as usize], o + d * t))
+}
+
+/// 画面上の長方形で選ぶ。crossing なら一部が掛かるもの、そうでなければ完全に入るもの。
+pub fn pick_rect(scene: &Scene, look: &Look, aspect: f32, a: Vec2, b: Vec2, crossing: bool) -> Vec<Id> {
+    let (lo, hi) = (a.min(b), a.max(b));
+    let mut out = vec![];
+    for c in 0..scene.chunks.len() {
+        for k in scene.chunk_range(c) {
+            let i = &scene.instances[k];
+            let (p, h) = (Vec3::from(i.center), Vec3::from(i.half));
+            let wz = i.world_half().z;
+            if look.hidden >> i.category() & 1 == 1 || p.z + wz < look.clip.x || p.z - wz > look.clip.y {
+                continue;
+            }
+            let q = i.quat();
+            let corners: Vec<Option<Vec2>> = (0..8)
+                .map(|n| {
+                    let s = Vec3::new((n & 1) as f32, (n >> 1 & 1) as f32, (n >> 2) as f32) * 2.0 - 1.0;
+                    look.cam.project(p + q * (s * h), aspect).map(|v| v.0)
+                })
+                .collect();
+            let inside = |v: &Vec2| v.cmpge(lo).all() && v.cmple(hi).all();
+            let seen: Vec<Vec2> = corners.iter().flatten().copied().collect();
+            let hit = if crossing {
+                // 12本の辺のどれかが長方形に掛かるか、面の中に長方形が入るか
+                seen.iter().any(inside)
+                    || (0..8usize).any(|n| {
+                        [1, 2, 4].iter().any(|b| match (corners[n], corners[n ^ b]) {
+                            (Some(p), Some(q)) => crosses(p, q, lo, hi),
+                            _ => false,
+                        })
+                    })
+            } else {
+                seen.len() == 8 && seen.iter().all(inside)
+            };
+            if hit {
+                out.push(scene.ids[k]);
+            }
+        }
+    }
+    out
+}
+
+/// 線分が長方形に掛かるか
+fn crosses(p: Vec2, q: Vec2, lo: Vec2, hi: Vec2) -> bool {
+    let d = q - p;
+    let (mut t0, mut t1) = (0f32, 1f32);
+    for k in 0..2 {
+        if d[k].abs() < 1e-9 {
+            if p[k] < lo[k] || p[k] > hi[k] {
+                return false;
+            }
+        } else {
+            let (a, b) = ((lo[k] - p[k]) / d[k], (hi[k] - p[k]) / d[k]);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        }
+    }
+    t0 <= t1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{Template, create, type_ids};
+    use crate::camera::Camera;
+    use crate::doc::Doc;
+
+    #[test]
+    fn picks_through_openings_and_respects_cut_height() {
+        let path = std::env::temp_dir().join(format!("light-bim-pick-{}.lbim", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut d = Doc::open(&path).unwrap();
+        create(&mut d, Template::Concrete);
+        let (mut m, mut s) = (Model::default(), Scene::default());
+        m.rebuild(&d.data, &mut s);
+        let ty = type_ids(&d.data);
+        let name = |id: Id| ty.iter().find(|t| *t.1 == d.data.elements[&id].ty).unwrap().0.clone();
+        let mut look = Look::new(Camera::plan(Vec2::ZERO, 20.0, 10.0));
+        // 真上からは屋上の柱・梁が見え、1階で切ると1階の柱が見える
+        let o = Vec3::new(6.5, 7.5, 100.0);
+        let (id, p) = pick(&s, &m, &look, o, Vec3::NEG_Z).unwrap();
+        assert!(p.z > 17.0, "{}", name(id));
+        look.clip = Vec2::new(-1.0, 1.2);
+        let (id, p) = pick(&s, &m, &look, o, Vec3::NEG_Z).unwrap();
+        assert!(name(id) == "C1" && (p.z - 1.2).abs() < 1e-4, "{} {}", name(id), p.z);
+        // 妻面の壁（x=26, y=0〜7.5）の窓を通る光線は壁に当たらない
+        look.clip = crate::engine::NO_CLIP;
+        let shoot = |z: f32| pick(&s, &m, &look, Vec3::new(30.0, 3.7, z), Vec3::NEG_X).map(|h| name(h.0));
+        assert_eq!(shoot(0.5).as_deref(), Some("EW25"));
+        assert_ne!(shoot(1.5).as_deref(), Some("EW25"));
+        // 範囲選択：全体を囲めば全部材、端だけなら掛かるものだけ
+        let look = Look::new(Camera::plan(Vec2::new(13.0, 6.75), 20.0, 20.0));
+        assert_eq!(pick_rect(&s, &look, 1.0, Vec2::splat(-1.0), Vec2::splat(1.0), false).len(), d.data.elements.len());
+        let small = (Vec2::new(-0.7, -0.4), Vec2::new(-0.6, -0.3));
+        // この範囲（約2m角）には、X1・Y1の柱は完全に入り、梁と基礎は一部だけ掛かる
+        let names = |crossing| pick_rect(&s, &look, 1.0, small.0, small.1, crossing).into_iter().map(name).collect::<Vec<_>>();
+        let (inside, touching) = (names(false), names(true));
+        assert!(inside.len() == 6 && inside.iter().all(|n| n.starts_with('C')), "{inside:?}");
+        assert!(touching.len() > inside.len() && ["G1", "F1 独立基礎"].iter().all(|n| touching.iter().any(|t| t == n)), "{touching:?}");
+        drop(d);
+        let _ = std::fs::remove_file(path);
+    }
+}

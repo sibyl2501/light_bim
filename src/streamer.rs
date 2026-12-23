@@ -1,13 +1,15 @@
 //! 形状の生成を別スレッドで行う。描画側は毎フレーム、必要な形状を優先度順に渡すだけで、
 //! 完成を待たない。視点が変わって不要になった要求は、次のフレームで自然に消える。
 
-use crate::geometry::{Cluster, build, clusters};
-use crate::store;
+use crate::geometry::{Cluster, build, clusters, half_size};
+use crate::model::Shape;
 use anyhow::Result;
 use crossbeam_channel::{Receiver, bounded};
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
+
+/// 形状IDからパラメータを引く関数。スレッドごとに1つ渡す。
+pub type Source = Box<dyn FnMut(u32) -> Result<Shape> + Send>;
 
 #[derive(Default)]
 struct Queue {
@@ -24,13 +26,13 @@ pub struct Streamer {
 }
 
 impl Streamer {
-    pub fn new(path: &Path, workers: usize) -> Result<Self> {
+    pub fn new(sources: Vec<Source>) -> Self {
         let shared = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
         // 完成品が溜まりすぎてメモリを使わないよう、受け渡しの個数にも上限を設ける
         let (tx, rx) = bounded(256);
         let mut threads = vec![];
-        for _ in 0..workers {
-            let (db, shared, tx) = (store::open(path, 8)?, shared.clone(), tx.clone());
+        for mut source in sources {
+            let (shared, tx) = (shared.clone(), tx.clone());
             threads.push(std::thread::spawn(move || {
                 loop {
                     let id = {
@@ -47,10 +49,9 @@ impl Streamer {
                             q = cv.wait(q).unwrap();
                         }
                     };
-                    let made = match store::load_shape(&db, id) {
+                    let made = match source(id) {
                         Ok(s) => {
-                            let half = glam::Vec3::new(s.params[0], s.params[1], s.params[2]) / 2.0;
-                            clusters(&build(s.kind, &s.params), half)
+                            clusters(&build(s.kind, &s.params), half_size(&s.params))
                         }
                         Err(e) => {
                             eprintln!("形状 {id} を読めない: {e}");
@@ -63,7 +64,7 @@ impl Streamer {
                 }
             }));
         }
-        Ok(Streamer { shared, results: Some(rx), threads })
+        Streamer { shared, results: Some(rx), threads }
     }
 
     /// 要求を丸ごと置き換える。wanted は優先度の低い順。

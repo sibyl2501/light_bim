@@ -26,6 +26,12 @@ impl Pool {
         }
     }
 
+    pub fn grow(&mut self, shapes: usize) {
+        if shapes > self.entries.len() {
+            self.entries.resize(shapes, Entry::default());
+        }
+    }
+
     pub fn slots(&self, shape: u32) -> &[u32] {
         &self.entries[shape as usize].slots
     }

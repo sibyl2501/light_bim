@@ -1,24 +1,32 @@
+mod app;
 mod bench;
+mod build;
 mod camera;
+mod derive;
+mod doc;
 mod engine;
 mod geometry;
 mod memory;
 mod model;
 mod occlusion;
+mod pick;
 mod pool;
+mod scenario;
+mod scene;
 mod store;
 mod streamer;
-mod viewer;
 
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 use std::time::Instant;
 
-const USAGE: &str = "使い方: light-bim <コマンド> [設定]
+const USAGE: &str = "使い方: light-bim [コマンド] [設定]
+  （なし）   編集画面を開く          --file <ファイル>（既定は最後に使った建物）
   generate   検証用モデルを作る      --elements 1000000  --unique 5（固有形状の割合 %）
   bench      メモリと描画時間を測る  --geometry-mb 256  --samples 4  --occlusion 1  --target-clusters 40000  --out target/bench
+  ui-test    画面に出さずに操作を試す  --out target/ui
+  ui-bench   高層ビルで編集の速さを測る
   naive      単純な方式と比べる      --sample 50000
-  view       ウィンドウで見る        --geometry-mb 256  --samples 4
 共通: --db <ファイル>（既定 ~/Library/Caches/light-bim/model.db）";
 
 struct Args(Vec<String>);
@@ -44,7 +52,6 @@ fn main() -> Result<()> {
         samples: args.number("--samples", 4)? as u32,
         occlusion: args.number("--occlusion", 1)? != 0,
         target_clusters: args.number("--target-clusters", 40_000)?,
-        ..Default::default()
     };
     match args.0.first().map(String::as_str) {
         Some("generate") => {
@@ -55,11 +62,24 @@ fn main() -> Result<()> {
                 t.elapsed().as_secs_f32(), db.display(), memory::mb(std::fs::metadata(&db)?.len()));
             Ok(())
         }
-        Some("bench") => bench::run(&db, &cfg, &PathBuf::from(args.text("--out").unwrap_or("target/bench"))),
+        Some("bench") => bench::run(&db, cfg, &PathBuf::from(args.text("--out").unwrap_or("target/bench"))),
+        Some("ui-test") => scenario::run(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
+        Some("ui-bench") => scenario::bench(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("naive") => bench::naive(&db, args.number("--sample", 50_000)?),
-        Some("view") => viewer::run(db, cfg),
-        // .app から開いたときは引数が付かない
-        None if std::env::current_exe()?.to_string_lossy().contains(".app/Contents/MacOS") => viewer::run(db, cfg),
+        None | Some("--file") => {
+            let file = args.text("--file").map(PathBuf::from).unwrap_or_else(latest);
+            app::run(file)
+        }
         _ => bail!("{USAGE}"),
     }
+}
+
+/// 最後に更新した建物。なければ新しいファイル。
+fn latest() -> PathBuf {
+    let dir = app::documents();
+    let files = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path());
+    files
+        .filter(|p| p.extension().is_some_and(|e| e == "lbim"))
+        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+        .unwrap_or_else(|| dir.join("建物.lbim"))
 }

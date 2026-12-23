@@ -22,9 +22,11 @@ pub enum Kind {
     Railing = 10,
     Pipe = 11,
     Sprinkler = 12,
+    /// 断面と押し出しで表す汎用の立体。編集する部材はすべてこれか、単純な直方体になる。
+    Solid = 13,
 }
 
-pub const KINDS: [(Kind, &str); 13] = [
+pub const KINDS: [(Kind, &str); 14] = [
     (Kind::Column, "柱"),
     (Kind::Light, "照明"),
     (Kind::Wall, "壁"),
@@ -38,6 +40,7 @@ pub const KINDS: [(Kind, &str); 13] = [
     (Kind::Railing, "手すり"),
     (Kind::Pipe, "配管"),
     (Kind::Sprinkler, "スプリンクラー"),
+    (Kind::Solid, "立体"),
 ];
 
 impl Kind {
@@ -59,9 +62,9 @@ pub struct Mesh {
     pub idx: Vec<u32>,
 }
 
-type P2 = [f32; 2];
+pub type P2 = [f32; 2];
 
-fn area2(p: &[P2]) -> f32 {
+pub fn area2(p: &[P2]) -> f32 {
     (0..p.len())
         .map(|i| {
             let (a, b) = (p[i], p[(i + 1) % p.len()]);
@@ -323,8 +326,58 @@ pub fn build(kind: Kind, p: &[f32]) -> Mesh {
             ];
             m.revolve(&prof, 16, 0.0, 0.0);
         }
+        Kind::Solid => {
+            let (axis, h, s0, s1) = (p[3], p[4], p[5], p[6]);
+            let mut rings: Vec<Vec<P2>> = vec![];
+            let mut at = 8;
+            for _ in 0..p[7] as usize {
+                let n = p[at] as usize;
+                rings.push(p[at + 1..at + 1 + n * 2].chunks_exact(2).map(|c| [c[0], c[1]]).collect());
+                at += 1 + n * 2;
+            }
+            let Some((outer, holes)) = rings.split_first() else { return m };
+            match axis as u8 {
+                0 => m.extrude(outer, holes, -h, h, |u, v, w| {
+                    [w + v * if w < 0.0 { s0 } else { s1 }, u, v]
+                }),
+                1 => {
+                    let lo = outer.iter().fold(f32::MAX, |a, p| a.min(p[0])) + 1e-4;
+                    let hi = outer.iter().fold(f32::MIN, |a, p| a.max(p[0])) - 1e-4;
+                    m.extrude(outer, holes, -h, h, |u, v, w| {
+                        let shear = if u < lo { s0 } else if u > hi { s1 } else { 0.0 };
+                        [u - w * shear, -w, v]
+                    });
+                }
+                _ => m.extrude(outer, holes, -h, h, |u, v, w| [u, v, w + u * s0 + v * s1]),
+            }
+        }
     }
     m
+}
+
+/// Kind::Solid のパラメータを作る。rings は外周と穴で、外接長方形の中心を原点とする。
+/// - axis 0：断面 (y, z) を x 方向へ。s0, s1 は両端の切り口の傾き（z あたりの x）
+/// - axis 1：立面 (x, z) を y 方向へ。s0, s1 は左右の端の傾き（y あたりの x、壁の留め用）
+/// - axis 2：平面 (x, y) を z 方向へ。s0, s1 は x, y 方向の勾配
+pub fn solid(axis: u8, half: f32, s0: f32, s1: f32, rings: &[Vec<P2>]) -> Vec<f32> {
+    let extent = |k: usize| rings.iter().flatten().fold(0f32, |a, p| a.max(p[k].abs()));
+    let (u, v) = (extent(0), extent(1));
+    let s = s0.abs().max(s1.abs());
+    let size = match axis {
+        0 => [half + v * s, u, v],
+        1 => [u + half * s, half, v],
+        _ => [u, v, half + u * s0.abs() + v * s1.abs()],
+    };
+    let mut p = vec![size[0] * 2.0, size[1] * 2.0, size[2] * 2.0, axis as f32, half, s0, s1, rings.len() as f32];
+    for r in rings {
+        p.push(r.len() as f32);
+        p.extend(r.iter().flatten());
+    }
+    p
+}
+
+pub fn half_size(params: &[f32]) -> Vec3 {
+    Vec3::new(params[0], params[1], params[2]) / 2.0
 }
 
 // ---- クラスタ ----
@@ -336,7 +389,8 @@ const INDEX_BYTES: usize = CLUSTER_TRIS * 3;
 const CLUSTER_VERTS: usize = (CLUSTER_BYTES - INDEX_BYTES) / 8;
 
 /// 三角形64個以下のまとまり。大きさが固定なので、GPUメモリの断片化が起きない。
-/// 先頭192バイトが頂点番号（u8）、残りが量子化した頂点。
+/// 先頭192バイトが頂点番号（下位7bit）、残りが量子化した頂点。
+/// 頂点番号の最上位bitは、その頂点から次の頂点への辺を輪郭線として描く印。
 #[derive(Clone, Copy)]
 #[repr(C, align(4))]
 pub struct Cluster(pub [u8; CLUSTER_BYTES]);
@@ -346,7 +400,31 @@ pub fn quantize(p: [f32; 3], half: Vec3) -> [i16; 4] {
     [q(p[0], half.x), q(p[1], half.y), q(p[2], half.z), 0]
 }
 
+/// 輪郭線として描く辺（面の向きが30度以上変わる辺）
+pub fn sharp_edges(mesh: &Mesh) -> std::collections::HashSet<(u32, u32)> {
+    let p = |i: u32| Vec3::from(mesh.pos[i as usize]);
+    let mut first = std::collections::HashMap::<(u32, u32), Vec3>::new();
+    let mut smooth = std::collections::HashSet::new();
+    for t in mesh.idx.chunks_exact(3) {
+        let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).normalize_or_zero();
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let key = (a.min(b), a.max(b));
+            match first.get(&key) {
+                Some(m) if m.dot(n) > 0.866 => {
+                    smooth.insert(key);
+                }
+                Some(_) => {}
+                None => {
+                    first.insert(key, n);
+                }
+            }
+        }
+    }
+    first.into_keys().filter(|k| !smooth.contains(k)).collect()
+}
+
 pub fn clusters(mesh: &Mesh, half: Vec3) -> Vec<Cluster> {
+    let sharp = sharp_edges(mesh);
     let mut out = vec![];
     let mut cur = Cluster([0; CLUSTER_BYTES]);
     let (mut verts, mut tris) = (Vec::<u32>::new(), 0);
@@ -366,7 +444,9 @@ pub fn clusters(mesh: &Mesh, half: Vec3) -> Vec<Cluster> {
                 verts.push(*v);
                 verts.len() - 1
             });
-            cur.0[tris * 3 + k] = slot as u8;
+            let next = t[(k + 1) % 3];
+            let edge = sharp.contains(&(*v.min(&next), *v.max(&next)));
+            cur.0[tris * 3 + k] = slot as u8 | (edge as u8) << 7;
         }
         tris += 1;
     }
@@ -396,6 +476,10 @@ mod tests {
             (Kind::Railing, vec![6.0, 0.05, 1.1]),
             (Kind::Pipe, vec![0.1, 0.1, 3.0]),
             (Kind::Sprinkler, vec![0.06, 0.06, 0.08]),
+            // 両端を斜めに切った垂木、留めにした窓付きの壁、勾配のある多角形の板
+            (Kind::Solid, solid(0, 2.0, 0.4, 0.4, &[rect(-0.03, -0.05, 0.03, 0.05)])),
+            (Kind::Solid, solid(1, 0.09, 1.0, -1.0, &[rect(-3.0, -1.4, 3.0, 1.4), rect(-1.0, -0.5, 1.0, 0.6)])),
+            (Kind::Solid, solid(2, 0.1, 0.4, 0.0, &[vec![[-3.0, -2.0], [3.0, -2.0], [3.0, 2.0], [0.0, 2.0], [0.0, 1.0], [-3.0, 1.0]]])),
         ]
     }
 
@@ -403,11 +487,11 @@ mod tests {
     fn meshes_fit_declared_box_and_face_outward() {
         for (k, p) in samples() {
             let m = build(k, &p);
+            assert!(m.volume() > 0.0, "{k:?} の面が内向き");
             let (lo, hi) = m.bounds();
             let half = Vec3::new(p[0], p[1], p[2]) / 2.0;
             assert!((hi - half).abs().max_element() < 1e-3, "{k:?} 上限 {hi} != {half}");
             assert!((lo + half).abs().max_element() < 1e-3, "{k:?} 下限 {lo} != {half}");
-            assert!(m.volume() > 0.0, "{k:?} の面が内向き");
         }
     }
 
@@ -448,11 +532,12 @@ mod tests {
             let mut restored = vec![];
             for c in clusters(&m, half) {
                 for t in c.0[..INDEX_BYTES].chunks_exact(3) {
+                    let t = [t[0] & 127, t[1] & 127, t[2] & 127];
                     if t[0] == t[1] {
                         continue;
                     }
                     for i in t {
-                        let at = INDEX_BYTES + *i as usize * 8;
+                        let at = INDEX_BYTES + i as usize * 8;
                         let q: [i16; 4] = bytemuck::pod_read_unaligned(&c.0[at..at + 8]);
                         restored.push(Vec3::new(q[0] as f32, q[1] as f32, q[2] as f32) / 32767.0 * half);
                     }

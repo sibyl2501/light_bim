@@ -2,7 +2,7 @@
 //! CPUの処理とGPUの完了を1フレームずつ順に待つので、実際の表示より厳しい条件になる。
 
 use crate::camera::Camera;
-use crate::engine::{Config, Engine};
+use crate::engine::{Config, Engine, Gpu, Look};
 use crate::geometry::{build, clusters};
 use crate::memory::{footprint, mb};
 use crate::model::{BAY, BAYS, DEPTH, LEVEL_HEIGHT, LEVELS, PITCH, building_origin};
@@ -79,31 +79,26 @@ fn percentile(v: &mut [f32], p: f32) -> f32 {
     v[((v.len() - 1) as f32 * p) as usize]
 }
 
-pub fn run(db: &Path, cfg: &Config, out: &Path) -> Result<()> {
+pub fn run(db: &Path, cfg: Config, out: &Path) -> Result<()> {
     std::fs::create_dir_all(out)?;
     let start = Instant::now();
-    let gpu = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let mut e = Engine::new(&gpu, None, FORMAT, db, cfg)?;
-    let target = e.device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        texture_binding_view_dimension: None,
-        view_formats: &[],
-    });
+    let source = store::open(db, 8)?;
+    let (scene, shapes) = (store::load_index(&source)?, store::count_shapes(&source)?);
+    let settings = format!("画面 {W}×{H}  MSAA {}x  形状キャッシュの上限 {}MiB  隠れた部材の除去 {}", cfg.samples, cfg.geometry_mb, cfg.occlusion);
+    let sources = vec![store::shape_source(db)?, store::shape_source(db)?];
+    let mut e = Engine::new(Gpu::headless()?, FORMAT, scene, shapes, sources, cfg);
+    let mut v = e.view();
+    let target = e.gpu.target(W, H, FORMAT);
     let view = target.create_view(&Default::default());
-    println!("部材 {}  形状 {}  階 {}", e.index.instances.len(), e.index.shapes, e.index.chunks.len());
+    println!("部材 {}  形状 {}  階 {}", e.scene.instances.len(), shapes, e.scene.chunks.len());
     println!("起動 {:.0}ms  起動直後のメモリ {:.0}MB  GPUバッファ {:.0}MB",
-        start.elapsed().as_secs_f32() * 1e3, mb(footprint().0), mb(e.gpu_buffer_bytes));
-    println!("画面 {W}×{H}  MSAA {}x  形状キャッシュの上限 {}MiB  隠れた部材の除去 {}\n", cfg.samples, cfg.geometry_mb, cfg.occlusion);
+        start.elapsed().as_secs_f32() * 1e3, mb(footprint().0), mb(e.gpu_buffer_bytes()));
+    println!("{settings}
+");
     println!("| 場面 | 中央値 ms | 95% ms | 最大 ms | うちCPU ms | 視野判定 ms | 直方体（中央値） | クラスタ（中央値） | 読込完了 ms | 破棄 | メモリ MB |");
     println!("|---|---|---|---|---|---|---|---|---|---|---|");
 
-    let buildings = (e.index.chunks.len() as u32).div_ceil(LEVELS);
+    let buildings = (e.scene.chunks.len() as u32).div_ceil(LEVELS);
     for s in scenes(buildings) {
         let (mut total, mut cpu, mut cull) = (vec![], vec![], vec![]);
         let (mut boxes, mut drawn) = (vec![], vec![]);
@@ -119,8 +114,8 @@ pub fn run(db: &Path, cfg: &Config, out: &Path) -> Result<()> {
             }
             last = Some(cam);
             let t = Instant::now();
-            let st = e.render(&cam, &view, W, H);
-            e.wait()?;
+            let st = e.render(&mut v, &Look::new(cam), &view, W, H);
+            e.gpu.wait()?;
             total.push(t.elapsed().as_secs_f32() * 1e3);
             cpu.push(st.cpu_ms);
             cull.push(st.cull_ms);
@@ -148,30 +143,31 @@ pub fn run(db: &Path, cfg: &Config, out: &Path) -> Result<()> {
         let cam = (s.camera)(s.frames - 1);
         let limit = Instant::now() + Duration::from_secs(5);
         while Instant::now() < limit {
-            let st = e.render(&cam, &view, W, H);
-            e.wait()?;
-            let next = e.render(&cam, &view, W, H);
-            e.wait()?;
+            let st = e.render(&mut v, &Look::new(cam), &view, W, H);
+            e.gpu.wait()?;
+            let next = e.render(&mut v, &Look::new(cam), &view, W, H);
+            e.gpu.wait()?;
             if next.missing == 0 && !next.stale && st.detail_px == next.detail_px {
                 break;
             }
         }
-        save(&e, &target, &out.join(format!("{}.png", s.file)))?;
+        save(&e.gpu, &target, &out.join(format!("{}.png", s.file)))?;
     }
     println!("\n最大メモリ {:.0}MB（画像保存を含む）  形状キャッシュ使用 {:.0}MB  破棄した形状 {}",
         mb(footprint().1), e.pool.used() as f64 * 1024.0 / 1e6, e.pool.evicted);
     Ok(())
 }
 
-fn save(e: &Engine, texture: &wgpu::Texture, path: &Path) -> Result<()> {
-    let row = (W * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = e.device.create_buffer(&wgpu::BufferDescriptor {
+pub fn save(gpu: &Gpu, texture: &wgpu::Texture, path: &Path) -> Result<()> {
+    let (width, height) = (texture.width(), texture.height());
+    let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: (row * H) as u64,
+        size: (row * height) as u64,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let mut encoder = e.device.create_command_encoder(&Default::default());
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
@@ -180,15 +176,15 @@ fn save(e: &Engine, texture: &wgpu::Texture, path: &Path) -> Result<()> {
         },
         texture.size(),
     );
-    e.queue.submit([encoder.finish()]);
+    gpu.queue.submit([encoder.finish()]);
     buffer.map_async(wgpu::MapMode::Read, .., |_| {});
-    e.wait()?;
+    gpu.wait()?;
     let data = buffer.get_mapped_range(..).context("画像を読み出せない")?;
-    let mut png = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), W, H);
+    let mut png = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), width, height);
     png.set_color(png::ColorType::Rgba);
     png.set_depth(png::BitDepth::Eight);
     let mut out = png.write_header()?;
-    let pixels: Vec<u8> = data.chunks(row as usize).flat_map(|r| &r[..W as usize * 4]).copied().collect();
+    let pixels: Vec<u8> = data.chunks(row as usize).flat_map(|r| &r[..width as usize * 4]).copied().collect();
     out.write_image_data(&pixels)?;
     Ok(())
 }
@@ -203,7 +199,7 @@ pub fn naive(db: &Path, sample: usize) -> Result<()> {
     let before = footprint().0;
     let (mut held, mut tris, mut packed) = (vec![], 0, 0);
     for i in index.instances.iter().step_by(step) {
-        let s = store::load_shape(&db, i.shape())?;
+        let s = store::load_shape(&db, i.shape)?;
         let m = build(s.kind, &s.params);
         tris += m.triangles();
         packed += clusters(&m, Vec3::from(i.half)).len();

@@ -1,0 +1,960 @@
+//! 上下左右のパネルと補助画面。
+
+use super::viewport::number;
+use super::{Action, App, Layout, Range, Tool};
+use crate::build::{self, Template, parse_spans};
+use crate::doc::*;
+use crate::memory::{footprint, mb};
+use egui::{Button, Color32, ComboBox, DragValue, Key, Modifiers, Panel, RichText, ScrollArea, Ui, vec2};
+use std::collections::BTreeMap;
+
+const MUTED: Color32 = Color32::from_gray(110);
+const ACCENT: Color32 = Color32::from_rgb(20, 105, 230);
+
+/// 数値の入力欄。ドラッグ中や入力中は仮の値を見せ、終わったときだけ Some を返す。
+/// 1回の操作で、Undoの記録が1つだけ残るようにするため。
+fn field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: f64, unit: &str, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
+    let id = ui.scope_id().with(("field", key));
+    let mut v = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(value);
+    let r = ui.add(
+        DragValue::new(&mut v)
+            .speed(5.0)
+            .range(range)
+            .suffix(unit)
+            .max_decimals(1)
+            .custom_parser(super::tools::expression),
+    );
+    if r.changed() {
+        v = v.round();
+        ui.data_mut(|d| d.insert_temp(id, v));
+    }
+    let done = r.drag_stopped() || r.lost_focus();
+    if done || !(r.dragged() || r.has_focus() || r.changed()) {
+        ui.data_mut(|d| d.remove::<f64>(id));
+        // 変更と終了が同じフレームで届くこともあるので、値の違いだけを見る
+        return ((v - value).abs() > 1e-6).then_some(v);
+    }
+    None
+}
+
+fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(vec2(78.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_width(78.0);
+            ui.label(RichText::new(label).color(MUTED));
+        });
+        add(ui)
+    })
+    .inner
+}
+
+fn heading(ui: &mut Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(text).strong());
+}
+
+impl App {
+    pub fn ui(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer) {
+        self.keys(ui);
+        Panel::top("top").show(ui, |ui| self.top(ui));
+        Panel::bottom("bottom").show(ui, |ui| self.bottom(ui));
+        Panel::left("left").resizable(false).exact_size(196.0).show(ui, |ui| {
+            ScrollArea::vertical().show(ui, |ui| self.left(ui));
+        });
+        Panel::right("right").default_size(272.0).show(ui, |ui| {
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.right(ui));
+        });
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+            if !self.opened {
+                // 表示領域の大きさが決まってから、全体が入る視点にする
+                if self.panes.iter().any(|p| p.target.is_some()) {
+                    self.fit();
+                    self.opened = true;
+                }
+                ui.ctx().request_repaint();
+            }
+            self.viewports(ui, renderer);
+        });
+        self.dialogs(ui);
+        let ids = (self.selected.clone(), self.hovered);
+        let before = self.engine.scene.dirty.len();
+        self.model.highlight(&mut self.engine.scene, &ids.0, ids.1);
+        if self.engine.scene.dirty.len() != before {
+            self.marks += 1;
+            ui.ctx().request_repaint();
+        }
+        if let Some(e) = self.doc.error.lock().unwrap().take() {
+            self.message = Some((e, std::time::Instant::now()));
+        }
+    }
+
+    fn keys(&mut self, ui: &mut Ui) {
+        let cmd = Modifiers::COMMAND;
+        let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        let mut run = vec![];
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        ui.input_mut(|i| {
+            for (m, k, a) in [
+                (shift, Key::Z, Action::Redo), (cmd, Key::Z, Action::Undo), (cmd, Key::K, Action::Palette),
+                (cmd, Key::A, Action::SelectAll), (cmd, Key::Num0, Action::Fit), (cmd, Key::N, Action::New),
+                (cmd, Key::O, Action::Open), (shift, Key::S, Action::SaveCopy),
+            ] {
+                // 欄に入力している間は、文字の全選択や取り消しとして扱う
+                let text = typing && matches!(k, Key::A | Key::Z);
+                if !text && i.consume_key(m, k) {
+                    run.push(a);
+                }
+            }
+        });
+        if self.windows.palette.is_none() && !ui.ctx().egui_wants_keyboard_input() {
+            let none = Modifiers::NONE;
+            let (mut cancel, mut enter, mut back, mut text) = (false, false, false, String::new());
+            let taking = !self.points.is_empty();
+            ui.input_mut(|i| {
+                cancel = i.consume_key(none, Key::Escape);
+                enter = i.consume_key(none, Key::Enter);
+                back = i.consume_key(none, Key::Backspace) || i.consume_key(none, Key::Delete);
+                for (k, a) in [
+                    (Key::F1, Action::Layout(Layout::Split)), (Key::F2, Action::Layout(Layout::Plan)),
+                    (Key::F3, Action::Layout(Layout::Space)), (Key::PageUp, Action::LevelUp), (Key::PageDown, Action::LevelDown),
+                ] {
+                    if i.consume_key(none, k) {
+                        run.push(a);
+                    }
+                }
+                for t in &Tool::ALL {
+                    if i.modifiers.is_none() && i.key_pressed(t.2) {
+                        run.push(Action::Tool(t.0));
+                    }
+                }
+                if taking {
+                    for e in &i.events {
+                        if let egui::Event::Text(t) = e {
+                            // 日本語入力のままでも打てるよう、全角の数字と記号も受け付ける
+                            text.extend(t.chars().map(half_width).filter(|c| "0123456789.,+-*/()".contains(*c)));
+                        }
+                    }
+                }
+            });
+            self.typed += &text;
+            if cancel {
+                if self.windows.new && self.doc.data.levels.len() > 0 { self.windows.new = false } else { self.cancel() }
+            }
+            if back {
+                if self.typed.pop().is_none() && !taking {
+                    run.push(Action::Delete);
+                }
+            }
+            if enter {
+                if self.typed.is_empty() {
+                    self.finish();
+                } else if let Some(p) = self.typed_point() {
+                    let plan = self.snap_plan;
+                    self.click(p, plan);
+                }
+            }
+        }
+        for a in run {
+            self.run(a);
+        }
+    }
+
+    fn top(&mut self, ui: &mut Ui) {
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            let mut run = None;
+            ui.menu_button("ファイル", |ui| {
+                for (a, n) in [(Action::New, "新しい建物…　⌘N"), (Action::Open, "開く…　⌘O"), (Action::SaveCopy, "写しを保存…　⇧⌘S")] {
+                    if ui.button(n).clicked() {
+                        run = Some(a);
+                        ui.close();
+                    }
+                }
+                ui.label(RichText::new("変更は自動で保存されます").small().color(MUTED));
+            });
+            ui.menu_button("一括", |ui| {
+                for a in [Action::GridColumns, Action::GridBeams, Action::GridSlabs, Action::CopyUp, Action::Rotate, Action::MirrorX, Action::MirrorY] {
+                    if ui.button(label(a)).clicked() {
+                        run = Some(a);
+                        ui.close();
+                    }
+                }
+            });
+            ui.menu_button("確認", |ui| {
+                for a in [Action::Quantities, Action::Check, Action::Grids] {
+                    if ui.button(label(a)).clicked() {
+                        run = Some(a);
+                        ui.close();
+                    }
+                }
+            });
+            ui.separator();
+            let undo = self.doc.undo_label().unwrap_or("").to_owned();
+            let redo = self.doc.redo_label().unwrap_or("").to_owned();
+            if ui.add_enabled(!undo.is_empty(), Button::new("戻す")).on_hover_text(format!("{undo}　⌘Z")).clicked() {
+                run = Some(Action::Undo);
+            }
+            if ui.add_enabled(!redo.is_empty(), Button::new("やり直す")).on_hover_text(format!("{redo}　⇧⌘Z")).clicked() {
+                run = Some(Action::Redo);
+            }
+            ui.separator();
+            for (l, n) in [(Layout::Split, "並べる"), (Layout::Plan, "平面"), (Layout::Space, "3D")] {
+                if ui.selectable_label(self.layout == l, n).clicked() {
+                    run = Some(Action::Layout(l));
+                }
+            }
+            ui.separator();
+            ui.label(RichText::new("3Dの範囲").color(MUTED));
+            for (r, n) in [(Range::All, "全体"), (Range::Cut, "この階で切断"), (Range::Only, "この階だけ")] {
+                if ui.selectable_label(self.range == r, n).clicked() {
+                    run = Some(Action::Range(r));
+                }
+            }
+            ui.separator();
+            if ui.button("全体表示").on_hover_text("⌘0").clicked() {
+                run = Some(Action::Fit);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("機能を検索　⌘K").clicked() {
+                    run = Some(Action::Palette);
+                }
+            });
+            if let Some(a) = run {
+                self.run(a);
+            }
+        });
+        ui.add_space(3.0);
+    }
+
+    fn left(&mut self, ui: &mut Ui) {
+        heading(ui, "ツール");
+        egui::Grid::new("tools").num_columns(2).spacing(vec2(4.0, 4.0)).show(ui, |ui| {
+            for (n, t) in Tool::ALL.iter().enumerate() {
+                let text = format!("{}　{}", t.1, t.2.name());
+                let b = Button::selectable(self.tool == t.0, text).min_size(vec2(86.0, 26.0));
+                if ui.add(b).on_hover_text(t.4.join(" → ")).clicked() {
+                    self.run(Action::Tool(t.0));
+                }
+                if n % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+        ui.separator();
+        self.levels(ui);
+        ui.separator();
+        heading(ui, "表示");
+        ui.checkbox(&mut self.xray, "平面では床を透かす");
+        egui::Grid::new("show").num_columns(2).spacing(vec2(2.0, 1.0)).show(ui, |ui| {
+            for (n, r) in Role::ALL.iter().enumerate() {
+                let bit = 1 << *r as u32;
+                let mut on = self.hidden & bit == 0;
+                if ui.checkbox(&mut on, RichText::new(r.label()).small()).changed() {
+                    self.hidden ^= bit;
+                }
+                if n % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+    }
+
+    fn levels(&mut self, ui: &mut Ui) {
+        heading(ui, "階");
+        let list: Vec<(Id, Level)> = self.doc.data.sorted_levels().into_iter().map(|(i, l)| (i, l.clone())).collect();
+        let mut edit: Option<(&str, build::Items)> = None;
+        // 作業階が変わったら、一覧の見える位置まで送る
+        let id = ui.scope_id().with("shown level");
+        let moved = ui.data(|d| d.get_temp::<Id>(id)) != Some(self.level);
+        ui.data_mut(|d| d.insert_temp(id, self.level));
+        ScrollArea::vertical().id_salt("levels").max_height(230.0).show(ui, |ui| {
+            for n in (0..list.len()).rev() {
+                let (id, l) = &list[n];
+                ui.horizontal(|ui| {
+                    let b = Button::selectable(self.level == *id, &l.name).min_size(vec2(44.0, 20.0));
+                    let r = ui.add(b).on_hover_text(format!("高さ {} mm", number(l.z)));
+                    if moved && self.level == *id {
+                        r.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if r.clicked() {
+                        self.level = *id;
+                        self.points.clear();
+                    }
+                    if let Some((_, up)) = list.get(n + 1) {
+                        // 階高を変えると、それより上の階がまとめて動く
+                        if let Some(h) = field(ui, ("storey", id), up.z - l.z, "", 200.0..=50_000.0) {
+                            let d = h - (up.z - l.z);
+                            let items = list[n + 1..].iter().map(|(i, l)| (*i, Some(Item::Level(Level { z: l.z + d, ..l.clone() })))).collect();
+                            edit = Some(("階高を変更", items));
+                        }
+                    } else {
+                        ui.label(RichText::new(format!("{} mm", number(l.z))).small().color(MUTED));
+                    }
+                });
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("＋ 階を追加").on_hover_text("最上階の上に、同じ階高で追加します").clicked() {
+                let top = list.last().map_or(0.0, |l| l.1.z);
+                let h = if list.len() > 1 { top - list[list.len() - 2].1.z } else { 3500.0 };
+                let name = format!("{}F", (list.len()..).find(|n| list.iter().all(|l| l.1.name != format!("{n}F"))).unwrap_or(1));
+                edit = Some(("階を追加", vec![(self.doc.new_id(), Some(Item::Level(Level { name, z: top + h })))]));
+            }
+            if ui.button("削除").on_hover_text("作業中の階を削除します（部材が使っている階は削除できません）").clicked() {
+                let used = self.doc.data.elements.values().any(|e| e.points().iter().any(|p| p.level == self.level));
+                if used {
+                    self.say("この階を基準にした部材があるため、削除できません");
+                } else if list.len() > 1 {
+                    edit = Some(("階を削除", vec![(self.level, None)]));
+                }
+            }
+        });
+        if let Some(l) = self.doc.data.levels.get(&self.level).cloned() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("名前").color(MUTED));
+                if let Some(name) = text_field(ui, ("level", self.level), &l.name) {
+                    edit = Some(("階の名前を変更", vec![(self.level, Some(Item::Level(Level { name, ..l })))]));
+                }
+            });
+        }
+        if let Some((label, items)) = edit {
+            self.commit(label, items);
+        }
+    }
+
+    fn right(&mut self, ui: &mut Ui) {
+        if self.selected.is_empty() || !matches!(self.tool, Tool::Select | Tool::Move | Tool::Copy) {
+            self.tool_panel(ui);
+        } else {
+            self.properties(ui);
+        }
+    }
+
+    /// ツールの設定と、置く部材の符号
+    fn tool_panel(&mut self, ui: &mut Ui) {
+        let info = self.tool.info();
+        heading(ui, info.1);
+        for (i, h) in info.4.iter().enumerate() {
+            let now = i == self.points.len().min(info.4.len() - 1);
+            ui.label(RichText::new(format!("{}. {h}", i + 1)).color(if now { ACCENT } else { MUTED }));
+        }
+        ui.add_space(4.0);
+        let o = &mut self.opt;
+        let num = |ui: &mut Ui, l: &str, v: &mut f64, unit: &str, r: std::ops::RangeInclusive<f64>| {
+            row(ui, l, |ui| ui.add(DragValue::new(v).speed(5.0).range(r).suffix(unit).custom_parser(super::tools::expression)));
+        };
+        match self.tool {
+            Tool::Beam => drop(ui.checkbox(&mut o.upper, "上の階の高さに架ける")),
+            Tool::Wall => num(ui, "芯ずれ", &mut o.offset, " mm", -2000.0..=2000.0),
+            Tool::Slab => {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut o.rect, true, "長方形");
+                    ui.selectable_value(&mut o.rect, false, "多角形");
+                });
+            }
+            Tool::Footing => num(ui, "せい", &mut o.depth, " mm", 100.0..=10_000.0),
+            Tool::Stair => num(ui, "幅", &mut o.stair, " mm", 300.0..=10_000.0),
+            Tool::Opening => {
+                ui.horizontal(|ui| {
+                    if ui.button("窓").clicked() { o.opening = (1600.0, 1200.0, 900.0); }
+                    if ui.button("掃き出し窓").clicked() { o.opening = (1650.0, 2100.0, 0.0); }
+                    if ui.button("ドア").clicked() { o.opening = (900.0, 2100.0, 0.0); }
+                });
+                num(ui, "幅", &mut o.opening.0, " mm", 50.0..=50_000.0);
+                num(ui, "高さ", &mut o.opening.1, " mm", 50.0..=20_000.0);
+                num(ui, "下端の高さ", &mut o.opening.2, " mm", 0.0..=20_000.0);
+            }
+            Tool::Spread => {
+                num(ui, "間隔", &mut o.pitch, " mm", 50.0..=20_000.0);
+                ui.checkbox(&mut o.ends, "両端にも置く");
+            }
+            Tool::Roof => {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut o.gable, true, "切妻");
+                    ui.selectable_value(&mut o.gable, false, "片流れ");
+                });
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut o.ridge_x, true, "棟を東西に");
+                    ui.selectable_value(&mut o.ridge_x, false, "棟を南北に");
+                });
+                num(ui, "勾配", &mut o.slope, " 寸", 0.5..=20.0);
+                num(ui, "軒の出", &mut o.eaves, " mm", 0.0..=3000.0);
+                num(ui, "けらばの出", &mut o.verge, " mm", 0.0..=3000.0);
+            }
+            Tool::Copy => drop(row(ui, "回数", |ui| ui.add(DragValue::new(&mut o.copies).range(1..=200)))),
+            _ => {}
+        }
+        if self.tool != Tool::Select && self.tool != Tool::Opening {
+            num(ui, "刻み", &mut o.step, " mm", 1.0..=10_000.0);
+            ui.label(RichText::new("Shift：向きを固定　Alt：スナップなし").small().color(MUTED));
+        }
+        let picks = !matches!(self.tool, Tool::Select | Tool::Opening | Tool::Roof | Tool::Move | Tool::Copy);
+        if picks {
+            heading(ui, "符号");
+            let current = self.current_type(self.tool);
+            let mut list: Vec<(Id, Type)> = self.doc.data.types.iter().filter(|t| self.tool.fits(t.1)).map(|(i, t)| (*i, t.clone())).collect();
+            list.sort_by_key(|t| t.1.material);
+            let mut last = None;
+            for (id, t) in list {
+                if last != Some(t.material) {
+                    ui.label(RichText::new(t.material.label()).small().color(MUTED));
+                    last = Some(t.material);
+                }
+                let text = format!("{}　{}", t.name, t.section.label());
+                if ui.add(Button::selectable(current == Some(id), text).min_size(vec2(230.0, 20.0))).clicked() {
+                    self.set_type(self.tool, id);
+                    self.points.clear();
+                }
+            }
+            if let Some(id) = self.current_type(self.tool) {
+                ui.separator();
+                self.type_editor(ui, id, false);
+            }
+        } else if self.tool == Tool::Select {
+            ui.label(RichText::new("部材を選ぶと、ここで断面や位置を編集できます。ダブルクリックで同じ符号をまとめて選べます。").color(MUTED));
+        }
+    }
+
+    /// 符号の編集。変更すると、同じ符号の部材すべてに反映される。
+    fn type_editor(&mut self, ui: &mut Ui, id: Id, selection: bool) {
+        let Some(t) = self.doc.data.types.get(&id).cloned() else { return };
+        let used = self.doc.data.elements.values().filter(|e| e.ty == id).count();
+        heading(ui, &format!("符号「{}」の断面", t.name));
+        let note = if used > 0 { format!("変更すると {} 個すべてに反映されます", number(used as f64)) } else { "まだ使われていません".into() };
+        ui.label(RichText::new(note).color(if used > 0 { ACCENT } else { MUTED }));
+        let mut next = t.clone();
+        if let Some(name) = row(ui, "名前", |ui| text_field(ui, ("type", id), &t.name)) {
+            next.name = name;
+        }
+        row(ui, "役割", |ui| ui.label(format!("{}・{}", t.role.label(), t.material.label())));
+        let plate = matches!(t.section, Section::Plate { .. });
+        if !plate {
+            let kinds: [(&str, Section); 4] = {
+                let (b, h) = t.section.size();
+                [
+                    ("矩形", Section::Rect { b, h }),
+                    ("H形", Section::H { h, b, tw: (b * 0.04).round().max(3.0), tf: (h * 0.035).round().max(4.0) }),
+                    ("角形鋼管", Section::Tube { b, h, t: (b * 0.045).round().max(2.0) }),
+                    ("円形", Section::Round { d: b, t: 0.0 }),
+                ]
+            };
+            row(ui, "断面形", |ui| {
+                let now = kinds.iter().find(|k| std::mem::discriminant(&k.1) == std::mem::discriminant(&t.section)).map_or("", |k| k.0);
+                ComboBox::from_id_salt(("shape", id)).selected_text(now).show_ui(ui, |ui| {
+                    for (n, s) in kinds {
+                        if ui.selectable_label(now == n, n).clicked() && now != n {
+                            next.section = s;
+                        }
+                    }
+                });
+            });
+        }
+        let num = |ui: &mut Ui, l: &str, v: &mut f64| {
+            if let Some(x) = row(ui, l, |ui| field(ui, (l, id), *v, " mm", 0.0..=20_000.0)) {
+                *v = x;
+            }
+        };
+        match &mut next.section {
+            Section::Rect { b, h } => {
+                num(ui, "幅", b);
+                num(ui, "せい", h);
+            }
+            Section::H { h, b, tw, tf } => {
+                num(ui, "せい", h);
+                num(ui, "幅", b);
+                num(ui, "ウェブ厚", tw);
+                num(ui, "フランジ厚", tf);
+            }
+            Section::Tube { b, h, t } => {
+                num(ui, "幅", b);
+                num(ui, "せい", h);
+                num(ui, "板厚", t);
+            }
+            Section::Round { d, t } => {
+                num(ui, "直径", d);
+                num(ui, "肉厚", t);
+                ui.label(RichText::new("肉厚を0にすると中実になります").small().color(MUTED));
+            }
+            Section::Plate { t } => num(ui, "厚さ", t),
+        }
+        if next != t {
+            if next.section.valid() {
+                self.commit("符号を変更", vec![(id, Some(Item::Type(next)))]);
+            } else {
+                self.say("その寸法では断面が成り立ちません");
+            }
+        }
+        ui.horizontal(|ui| {
+            let text = if selection { "選択した部材だけ別の符号にする" } else { "この符号を複製" };
+            if ui.button(text).clicked() {
+                let name = (2..).map(|n| format!("{}-{n}", t.name)).find(|n| self.doc.data.types.values().all(|t| t.name != *n)).unwrap_or_default();
+                let new = self.doc.new_id();
+                let mut items: build::Items = vec![(new, Some(Item::Type(Type { name, ..t.clone() })))];
+                if selection {
+                    for i in &self.selected {
+                        if let Some(e) = self.doc.data.elements.get(i).filter(|e| e.ty == id) {
+                            items.push((*i, Some(Item::Element(Element { ty: new, body: e.body.clone() }))));
+                        }
+                    }
+                }
+                self.commit("符号を複製", items);
+                if !selection {
+                    self.set_type(self.tool, new);
+                }
+            }
+            if used == 0 && ui.button("削除").clicked() {
+                self.commit("符号を削除", vec![(id, None)]);
+            }
+        });
+    }
+
+    fn properties(&mut self, ui: &mut Ui) {
+        let ids: Vec<Id> = self.selected.iter().copied().collect();
+        let mut counts: BTreeMap<Id, usize> = BTreeMap::new();
+        let mut volume = 0.0;
+        for i in &ids {
+            if let Some(e) = self.doc.data.elements.get(i) {
+                *counts.entry(e.ty).or_default() += 1;
+            }
+            volume += self.model.net.get(i).map_or(0.0, |n| n.1);
+        }
+        heading(ui, &format!("{} 個を選択中", number(ids.len() as f64)));
+        for (t, n) in counts.iter().take(6) {
+            if let Some(t) = self.doc.data.types.get(t) {
+                ui.label(format!("{}　{}　×{n}", t.name, t.section.label()));
+            }
+        }
+        if counts.len() > 6 {
+            ui.label(format!("ほか {} 種類", counts.len() - 6));
+        }
+        ui.label(RichText::new(format!("体積 {volume:.3} m³")).color(MUTED));
+        ui.horizontal_wrapped(|ui| {
+            for a in [Action::Tool(Tool::Move), Action::Tool(Tool::Copy), Action::CopyUp, Action::Rotate, Action::MirrorX, Action::MirrorY, Action::Delete] {
+                let n = match a { Action::Tool(t) => t.info().1, Action::CopyUp => "上の階へ", Action::Rotate => "90°回転", Action::MirrorX => "左右反転", Action::MirrorY => "上下反転", _ => "削除" };
+                if ui.button(n).clicked() {
+                    self.run(a);
+                }
+            }
+        });
+        let Some((&first, _)) = counts.iter().next() else { return };
+        // 同じ種類の部材だけなら、符号をまとめて付け替えられる
+        let class = |t: &Type| [Tool::Slab, Tool::Wall, Tool::Stair].iter().position(|x| x.fits(t) && matches!(t.section, Section::Plate { .. }));
+        let types = self.doc.data.types.clone();
+        let kind = types.get(&first).map(class);
+        if counts.keys().all(|t| types.get(t).map(class) == kind) {
+            ui.separator();
+            let now = if counts.len() == 1 { types.get(&first).map_or(String::new(), |t| t.name.clone()) } else { "（複数）".into() };
+            let mut pick = None;
+            row(ui, "符号", |ui| {
+                ComboBox::from_id_salt("type").selected_text(now).width(160.0).show_ui(ui, |ui| {
+                    for (id, t) in types.iter().filter(|t| Some(class(t.1)) == kind) {
+                        if ui.selectable_label(counts.len() == 1 && *id == first, format!("{}　{}", t.name, t.section.label())).clicked() {
+                            pick = Some(*id);
+                        }
+                    }
+                });
+            });
+            if let Some(ty) = pick {
+                let items = ids.iter().filter_map(|i| Some((*i, Some(Item::Element(Element { ty, body: self.doc.data.elements.get(i)?.body.clone() }))))).collect();
+                self.commit("符号を付け替え", items);
+            }
+        }
+        if let [id] = ids[..] {
+            ui.separator();
+            self.element_editor(ui, id);
+        }
+        if counts.len() == 1 {
+            ui.separator();
+            self.type_editor(ui, first, true);
+        }
+    }
+
+    /// 部材1つの位置と形
+    fn element_editor(&mut self, ui: &mut Ui, id: Id) {
+        let Some(e) = self.doc.data.elements.get(&id).cloned() else { return };
+        let levels: Vec<(Id, String)> = self.doc.data.sorted_levels().iter().map(|(i, l)| (*i, l.name.clone())).collect();
+        let mut next = e.clone();
+        let height = |ui: &mut Ui, key: &str, label: &str, p: &mut Point| {
+            row(ui, label, |ui| {
+                let name = levels.iter().find(|l| l.0 == p.level).map_or("", |l| l.1.as_str());
+                ComboBox::from_id_salt((key, "level", id)).selected_text(name).width(52.0).show_ui(ui, |ui| {
+                    for (i, n) in &levels {
+                        ui.selectable_value(&mut p.level, *i, n);
+                    }
+                });
+                if let Some(v) = field(ui, (key, "dz", id), p.dz, " mm", -100_000.0..=100_000.0) {
+                    p.dz = v;
+                }
+            });
+        };
+        let place = |ui: &mut Ui, key: &str, label: &str, p: &mut Point| {
+            row(ui, label, |ui| {
+                if let Some(v) = field(ui, (key, "x", id), p.x, "", -1e7..=1e7) { p.x = v; }
+                if let Some(v) = field(ui, (key, "y", id), p.y, "", -1e7..=1e7) { p.y = v; }
+            });
+        };
+        heading(ui, "位置（x, y と、階からの高さ）");
+        match &mut next.body {
+            Body::Member { a, b, roll, align } => {
+                let post = a.xy().distance(b.xy()) < 1.0;
+                if post {
+                    let old = *a;
+                    place(ui, "a", "位置", a);
+                    b.set_xy(b.xy() + a.xy() - old.xy());
+                } else {
+                    place(ui, "a", "始点", a);
+                }
+                height(ui, "a", if post { "下端" } else { "始点の高さ" }, a);
+                if !post {
+                    place(ui, "b", "終点", b);
+                }
+                height(ui, "b", if post { "上端" } else { "終点の高さ" }, b);
+                if let Some(v) = row(ui, "軸の回転", |ui| field(ui, ("roll", id), *roll, "°", -360.0..=360.0)) {
+                    *roll = v;
+                }
+                if !post {
+                    row(ui, "基準の位置", |ui| {
+                        for (v, n) in [(Align::Top, "上端"), (Align::Center, "中心"), (Align::Bottom, "下端")] {
+                            ui.selectable_value(align, v, n);
+                        }
+                    });
+                }
+            }
+            Body::Wall { a, b, top, offset, openings } => {
+                place(ui, "a", "始点", a);
+                place(ui, "b", "終点", b);
+                height(ui, "a", "下端", a);
+                height(ui, "top", "上端", top);
+                if let Some(v) = row(ui, "芯ずれ", |ui| field(ui, ("offset", id), *offset, " mm", -5000.0..=5000.0)) {
+                    *offset = v;
+                }
+                heading(ui, &format!("開口　{}か所", openings.len()));
+                let mut remove = None;
+                for (n, o) in openings.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{}", n + 1)).color(MUTED));
+                        for (k, h, v) in [("at", "始点からの距離", &mut o.at), ("sill", "下端の高さ", &mut o.sill), ("w", "幅", &mut o.w), ("h", "高さ", &mut o.h)] {
+                            ui.scope(|ui| {
+                                if let Some(x) = field(ui, (k, n, id), *v, "", 0.0..=100_000.0) { *v = x; }
+                            }).response.on_hover_text(h);
+                        }
+                        if ui.small_button("×").clicked() {
+                            remove = Some(n);
+                        }
+                    });
+                }
+                if !openings.is_empty() {
+                    ui.label(RichText::new("左から：始点からの距離、下端の高さ、幅、高さ").small().color(MUTED));
+                }
+                if let Some(n) = remove {
+                    openings.remove(n);
+                }
+            }
+            Body::Slab { at, slope, outline, .. } => {
+                height(ui, "at", "上面の高さ", at);
+                for (k, l) in ["x方向の勾配", "y方向の勾配"].iter().enumerate() {
+                    if let Some(v) = row(ui, l, |ui| field(ui, ("slope", k, id), slope[k] * 100.0, " %", -300.0..=300.0)) {
+                        slope[k] = v / 100.0;
+                    }
+                }
+                heading(ui, "角の座標");
+                for (n, p) in outline.iter_mut().enumerate().take(40) {
+                    row(ui, &format!("{}", n + 1), |ui| {
+                        for k in 0..2 {
+                            if let Some(v) = field(ui, ("ring", n, k, id), p[k], "", -1e7..=1e7) { p[k] = v; }
+                        }
+                    });
+                }
+            }
+            Body::Stair { a, b, width } => {
+                place(ui, "a", "上り始め", a);
+                height(ui, "a", "下端", a);
+                place(ui, "b", "上り終わり", b);
+                height(ui, "b", "上端", b);
+                if let Some(v) = row(ui, "幅", |ui| field(ui, ("width", id), *width, " mm", 300.0..=20_000.0)) {
+                    *width = v;
+                }
+                let (run, rise) = (a.xy().distance(b.xy()), self.doc.data.z(b) - self.doc.data.z(a));
+                let n = (rise / 200.0).ceil().max(1.0);
+                ui.label(RichText::new(format!("{n}段　蹴上げ {:.0}　踏面 {:.0}", rise / n, run / n)).color(MUTED));
+            }
+        }
+        if let Some((len, vol)) = self.model.net.get(&id) {
+            let len = if *len > 0.0 { format!("正味の長さ {} mm　", number(len * 1000.0)) } else { String::new() };
+            ui.label(RichText::new(format!("{len}体積 {vol:.3} m³")).color(MUTED));
+        }
+        if next != e {
+            self.commit("部材を変更", vec![(id, Some(Item::Element(next)))]);
+        }
+    }
+
+    fn bottom(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let info = self.tool.info();
+            let recent = self.message.as_ref().filter(|m| m.1.elapsed().as_secs_f32() < 6.0).map(|m| m.0.clone());
+            match recent {
+                Some(m) => {
+                    ui.label(RichText::new(m).color(Color32::from_rgb(170, 80, 10)));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                }
+                None => drop(ui.label(format!("{}：{}", info.1, info.4[self.points.len().min(info.4.len() - 1)]))),
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let frame: f32 = self.panes.iter().map(|p| p.stats.cpu_ms).sum();
+                let text = format!(
+                    "{} 部材　メモリ {:.0}MB　描画 {frame:.1}ms　編集 {:.1}ms",
+                    number(self.doc.data.elements.len() as f64), mb(footprint().0), self.edit_ms
+                );
+                ui.label(RichText::new(text).small().color(MUTED));
+                let name = self.doc.path.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
+                ui.label(RichText::new(name).small());
+            });
+        });
+    }
+
+    fn dialogs(&mut self, ui: &mut Ui) {
+        self.palette(ui);
+        let ctx = ui.ctx().clone();
+        let center = |title: &'static str| egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]);
+
+        if self.windows.new {
+            let mut open = true;
+            let mut pick = None;
+            center("新しい建物").open(&mut open).show(&ctx, |ui| {
+                ui.label(RichText::new("書類フォルダの LightBIM に保存し、以後の変更も自動で保存します。").color(MUTED));
+                for (t, name, note) in Template::ALL {
+                    if ui.add(Button::new(RichText::new(name).size(15.0).strong()).min_size(vec2(380.0, 32.0))).clicked() {
+                        pick = Some(t);
+                    }
+                    ui.label(RichText::new(note).small().color(MUTED));
+                    ui.add_space(4.0);
+                }
+                if ui.button("別のファイルを開く…").clicked() {
+                    self.windows.new = false;
+                    self.run(Action::Open);
+                }
+            });
+            self.windows.new &= open;
+            if let Some(t) = pick {
+                self.new_file(t);
+            }
+        }
+
+        if let Some((mut xs, mut ys, mut follow)) = self.windows.grids.take() {
+            let (mut open, mut done) = (true, false);
+            center("通り芯").open(&mut open).show(&ctx, |ui| {
+                ui.label(RichText::new("間隔を左（下）から順に入力します。例：6000*3, 8000").color(MUTED));
+                row(ui, "X方向", |ui| ui.text_edit_singleline(&mut xs));
+                row(ui, "Y方向", |ui| ui.text_edit_singleline(&mut ys));
+                ui.checkbox(&mut follow, "部材も通り芯に合わせて動かす");
+                let spans = (parse_spans(&xs), parse_spans(&ys));
+                match &spans {
+                    (Ok(x), Ok(y)) => {
+                        ui.label(format!("全長　X {} mm　Y {} mm", number(x.iter().sum()), number(y.iter().sum())));
+                        if ui.button("変更する").clicked() {
+                            let items = build::set_grids(&mut self.doc, x, y, follow);
+                            self.commit("通り芯を変更", items);
+                            done = true;
+                        }
+                    }
+                    (Err(e), _) | (_, Err(e)) => drop(ui.label(RichText::new(e).color(Color32::from_rgb(190, 50, 50)))),
+                }
+            });
+            if open && !done {
+                self.windows.grids = Some((xs, ys, follow));
+            }
+        }
+
+        if let Some((mut from, mut to)) = self.windows.copy_up {
+            let (mut open, mut done) = (true, false);
+            center("上の階へ複写").open(&mut open).show(&ctx, |ui| {
+                ui.label(format!("選択した {} 個を複写します", self.selected.len()));
+                row(ui, "範囲", |ui| {
+                    ui.add(DragValue::new(&mut from).range(-100..=to).suffix(" 階上"));
+                    ui.label("から");
+                    ui.add(DragValue::new(&mut to).range(from..=100).suffix(" 階上"));
+                    ui.label("まで");
+                });
+                if ui.button("複写する").clicked() {
+                    let ids: Vec<Id> = self.selected.iter().copied().collect();
+                    let items = build::copy_levels(&mut self.doc, &ids, from, to);
+                    let n = items.len();
+                    self.commit("上の階へ複写", items);
+                    self.say(if n == 0 { "複写先の階がありません。先に階を追加してください".into() } else { format!("{n}個を複写しました") });
+                    done = true;
+                }
+            });
+            self.windows.copy_up = (open && !done).then_some((from, to));
+        }
+
+        if self.windows.quantities {
+            let mut open = true;
+            egui::Window::new("数量表").open(&mut open).default_size([600.0, 420.0]).default_pos([280.0, 120.0]).show(&ctx, |ui| self.quantities(ui));
+            self.windows.quantities = open;
+        }
+
+        if let Some(list) = self.windows.checks.take() {
+            let mut open = true;
+            let mut go = None;
+            egui::Window::new("躯体の点検").open(&mut open).default_size([420.0, 300.0]).default_pos([280.0, 120.0]).show(&ctx, |ui| {
+                ui.label(RichText::new("支えのない柱や梁、重なりなどを探します。構造計算ではありません。").small().color(MUTED));
+                if list.is_empty() {
+                    ui.label("問題は見つかりませんでした。");
+                } else {
+                    ui.label(format!("{}件（クリックで選択して表示）", list.len()));
+                }
+                ScrollArea::vertical().show_rows(ui, 20.0, list.len(), |ui, range| {
+                    for (id, text) in &list[range] {
+                        if ui.selectable_label(self.selected.contains(id), text).clicked() {
+                            go = Some(*id);
+                        }
+                    }
+                });
+            });
+            if open {
+                self.windows.checks = Some(list);
+            }
+            if let Some(id) = go {
+                self.show(id);
+            }
+        }
+    }
+
+    /// 部材を選択し、見える位置へ視点を動かす
+    fn show(&mut self, id: Id) {
+        self.set_tool(Tool::Select);
+        self.selected = [id].into();
+        let s = &self.engine.scene;
+        let Some(k) = (0..s.chunks.len()).flat_map(|c| s.chunk_range(c)).find(|k| s.ids[*k] == id) else { return };
+        let i = s.instances[k];
+        let c = glam::Vec3::from(i.center);
+        if let Some(l) = self.doc.data.sorted_levels().iter().rev().find(|l| l.1.z / 1000.0 <= c.z as f64 + 0.5) {
+            self.level = l.0;
+        }
+        let cam = &mut self.panes[1].cam;
+        let r = (glam::Vec3::from(i.half).length() * 5.0).max(6.0);
+        cam.eye = c - cam.axes().0 * r;
+        let plan = &mut self.panes[0].cam;
+        plan.eye = c.truncate().extend(plan.eye.z);
+    }
+
+    fn quantities(&mut self, ui: &mut Ui) {
+        let mut rows: BTreeMap<(Material, Role, String), (usize, f64, f64, String)> = BTreeMap::new();
+        for (id, e) in &self.doc.data.elements {
+            let (Some(t), Some((len, vol))) = (self.doc.data.types.get(&e.ty), self.model.net.get(id)) else { continue };
+            let r = rows.entry((t.material, t.role, t.name.clone())).or_insert((0, 0.0, 0.0, t.section.label()));
+            r.0 += 1;
+            r.1 += len;
+            r.2 += vol;
+        }
+        ui.horizontal(|ui| {
+            if ui.button("CSVに書き出す…").clicked() {
+                let mut csv = String::from("\u{feff}材料,役割,符号,断面,個数,長さm,体積m3,重量t\n");
+                for ((m, r, n), (c, l, v, s)) in &rows {
+                    let w = if *m == Material::Steel { format!("{:.3}", v * 7.85) } else { String::new() };
+                    csv += &format!("{},{},{},{s},{c},{l:.3},{v:.4},{w}\n", m.label(), r.label(), n.replace(',', " "));
+                }
+                if let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("数量表.csv").save_file() {
+                    let text = match std::fs::write(&p, csv) {
+                        Ok(()) => format!("書き出しました：{}", p.display()),
+                        Err(e) => format!("書き出せません：{e}"),
+                    };
+                    self.say(text);
+                }
+            }
+            ui.label(RichText::new("仕口で切り詰めた後の値です。RCの梁と床の重なりは差し引いていません。").small().color(MUTED));
+        });
+        ScrollArea::both().show(ui, |ui| {
+            egui::Grid::new("quantities").striped(true).num_columns(7).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
+                for h in ["材料", "役割", "符号", "断面", "個数", "長さ m", "体積 m³（鉄骨は t）"] {
+                    ui.label(RichText::new(h).strong());
+                }
+                ui.end_row();
+                for ((m, r, n), (c, l, v, s)) in &rows {
+                    ui.label(m.label());
+                    ui.label(r.label());
+                    ui.label(n);
+                    ui.label(s);
+                    ui.label(number(*c as f64));
+                    ui.label(if *l > 0.0 { format!("{l:.1}") } else { "-".into() });
+                    ui.label(if *m == Material::Steel { format!("{v:.2}（{:.1} t）", v * 7.85) } else { format!("{v:.2}") });
+                    ui.end_row();
+                }
+            });
+        });
+    }
+
+    /// ⌘K の機能検索
+    fn palette(&mut self, ui: &mut Ui) {
+        let Some((mut query, mut at)) = self.windows.palette.take() else { return };
+        let mut list: Vec<(Action, String, &str)> = Tool::ALL.iter().map(|t| (Action::Tool(t.0), format!("{}ツール", t.1), t.2.name())).collect();
+        list.extend(Action::ALL.iter().map(|a| (a.0, a.1.to_owned(), a.3)));
+        let words = |a: Action| match a {
+            Action::Tool(t) => t.info().3,
+            _ => Action::ALL.iter().find(|x| x.0 == a).map_or("", |x| x.2),
+        };
+        let q = query.to_lowercase();
+        list.retain(|(a, n, _)| q.split_whitespace().all(|w| n.to_lowercase().contains(w) || words(*a).to_lowercase().contains(w)));
+        let (mut close, mut run) = (false, None);
+        ui.input_mut(|i| {
+            close = i.consume_key(Modifiers::NONE, Key::Escape);
+            if i.consume_key(Modifiers::NONE, Key::ArrowDown) { at += 1; }
+            if i.consume_key(Modifiers::NONE, Key::ArrowUp) { at = at.saturating_sub(1); }
+        });
+        at = at.min(list.len().saturating_sub(1));
+        egui::Window::new("palette").title_bar(false).resizable(false).anchor(egui::Align2::CENTER_TOP, [0.0, 90.0]).fixed_size([440.0, 380.0]).show(ui.ctx(), |ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut query).hint_text("機能の名前（例：はしら、複写、section）").desired_width(420.0).font(egui::TextStyle::Heading));
+            r.request_focus();
+            if r.changed() { at = 0; }
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                run = list.get(at).map(|l| l.0);
+            }
+            ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for (n, (a, name, key)) in list.iter().enumerate() {
+                    let r = ui.add(Button::selectable(n == at, name.as_str()).shortcut_text(*key).min_size(vec2(420.0, 24.0)));
+                    if n == at { r.scroll_to_me(None); }
+                    if r.clicked() { run = Some(*a); }
+                }
+                if list.is_empty() {
+                    ui.label(RichText::new("見つかりません").color(MUTED));
+                }
+            });
+        });
+        if let Some(a) = run {
+            self.run(a);
+        } else if !close {
+            self.windows.palette = Some((query, at));
+        }
+    }
+}
+
+fn label(a: Action) -> &'static str {
+    Action::ALL.iter().find(|x| x.0 == a).map_or("", |x| x.1)
+}
+
+fn half_width(c: char) -> char {
+    match c {
+        '！'..='～' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+        '、' => ',',
+        '。' => '.',
+        'ー' | '−' => '-',
+        '×' => '*',
+        _ => c,
+    }
+}
+
+/// 文字の入力欄。入力が終わったときだけ、変わった文字列を返す。
+fn text_field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: &str) -> Option<String> {
+    let id = ui.scope_id().with(("text", key));
+    let mut v = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_owned());
+    let r = ui.add(egui::TextEdit::singleline(&mut v).desired_width(110.0));
+    if r.lost_focus() {
+        ui.data_mut(|d| d.remove::<String>(id));
+        let v = v.trim().to_owned();
+        return (!v.is_empty() && v != value).then_some(v);
+    }
+    if r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, v));
+    }
+    None
+}

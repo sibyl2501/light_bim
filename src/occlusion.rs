@@ -3,15 +3,20 @@
 //! 前の画面で判定するので、物陰から現れた部材の表示は1〜2フレーム遅れる。
 
 use crate::camera::{Camera, FOV_Y, NEAR};
+use crate::engine::Look;
 use glam::Vec3;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 const BLOCK: u32 = 8;
 
+/// どの視点・表示条件・モデルの版で描いた深度か
+pub type Key = (Look, u32);
+
 /// 縮小した深度。値は「その範囲で最も遠い面までの奥行き（m）」。
 pub struct DepthMap {
-    pub cam: Camera,
+    pub key: Key,
+    cam: Camera,
     axes: (Vec3, Vec3, Vec3),
     /// 奥行き1mの位置で、1mが何区画に当たるか
     scale: f32,
@@ -21,7 +26,7 @@ pub struct DepthMap {
 }
 
 impl DepthMap {
-    pub fn new(cam: Camera, w: u32, h: u32, depth: Vec<f32>) -> Self {
+    pub fn new(key: Key, w: u32, h: u32, depth: Vec<f32>) -> Self {
         let mut levels = vec![(w.div_ceil(BLOCK) as usize, h.div_ceil(BLOCK) as usize, depth)];
         while let Some((w, h, d)) = levels.last().filter(|l| l.0 > 1 || l.1 > 1) {
             let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
@@ -35,7 +40,9 @@ impl DepthMap {
             levels.push((nw, nh, next));
         }
         let block = BLOCK as f32;
+        let cam = key.0.cam;
         DepthMap {
+            key,
             cam,
             axes: cam.axes(),
             scale: h as f32 / 2.0 / (FOV_Y / 2.0).tan() / block,
@@ -82,7 +89,7 @@ const READY: u8 = 2;
 struct Slot {
     buffer: wgpu::Buffer,
     state: Arc<AtomicU8>,
-    cam: Camera,
+    key: Option<Key>,
     order: u32,
 }
 
@@ -150,7 +157,7 @@ impl Readback {
             .map(|_| Slot {
                 buffer: buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
                 state: Arc::new(AtomicU8::new(IDLE)),
-                cam: Camera { eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0 },
+                key: None,
                 order: 0,
             })
             .collect();
@@ -158,7 +165,7 @@ impl Readback {
     }
 
     /// 縮小と複写の命令を積む。空きがなければ何もしない。
-    pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, cam: &Camera) -> Option<usize> {
+    pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, key: Key) -> Option<usize> {
         let i = self.slots.iter().position(|s| s.state.load(Ordering::Acquire) == IDLE)?;
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -169,7 +176,7 @@ impl Readback {
         }
         self.order += 1;
         let s = &mut self.slots[i];
-        (s.cam, s.order) = (*cam, self.order);
+        (s.key, s.order) = (Some(key), self.order);
         encoder.copy_buffer_to_buffer(&self.reduced, 0, &s.buffer, 0, s.buffer.size());
         Some(i)
     }
@@ -191,9 +198,9 @@ impl Readback {
                 continue;
             }
             if newest.as_ref().is_none_or(|n| n.0 < s.order) {
-                if let Ok(data) = s.buffer.get_mapped_range(..) {
+                if let (Ok(data), Some(key)) = (s.buffer.get_mapped_range(..), s.key) {
                     let depth = bytemuck::cast_slice(&data).to_vec();
-                    newest = Some((s.order, DepthMap::new(s.cam, self.size.0, self.size.1, depth)));
+                    newest = Some((s.order, DepthMap::new(key, self.size.0, self.size.1, depth)));
                 }
             }
             s.buffer.unmap();
@@ -209,10 +216,10 @@ mod tests {
 
     /// 画面の左半分だけ、奥行き10mに壁がある
     fn map() -> DepthMap {
-        let cam = Camera { eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0 };
+        let cam = Camera { eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0, ortho: 0.0 };
         let (w, h) = (100usize, 60usize);
         let depth = (0..w * h).map(|i| if i % w < w / 2 { 10.0 } else { 1e6 }).collect();
-        DepthMap::new(cam, 800, 480, depth)
+        DepthMap::new((Look::new(cam), 0), 800, 480, depth)
     }
 
     #[test]

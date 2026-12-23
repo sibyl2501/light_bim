@@ -1,19 +1,29 @@
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Camera {
     pub eye: Vec3,
     pub yaw: f32,
     pub pitch: f32,
+    /// 0 なら透視投影。正なら平行投影で、画面の縦半分に当たる長さ（m）。
+    pub ortho: f32,
 }
 
 pub const FOV_Y: f32 = 1.0;
 pub const NEAR: f32 = 0.05;
+/// 平行投影で見える奥行き（m）
+const ORTHO_DEPTH: f32 = 1000.0;
 
 impl Camera {
     pub fn look(eye: Vec3, target: Vec3) -> Self {
         let d = (target - eye).normalize();
-        Camera { eye, yaw: d.y.atan2(d.x), pitch: d.z.asin() }
+        Camera { eye, yaw: d.y.atan2(d.x), pitch: d.z.asin(), ortho: 0.0 }
+    }
+
+    /// 真上から見た平面。北（+y）が画面の上になる。
+    pub fn plan(center: Vec2, z: f32, half_height: f32) -> Self {
+        use std::f32::consts::FRAC_PI_2;
+        Camera { eye: center.extend(z + 100.0), yaw: FRAC_PI_2, pitch: -FRAC_PI_2, ortho: half_height }
     }
 
     /// 視線、右、上の3方向
@@ -26,37 +36,69 @@ impl Camera {
     }
 
     /// 視点を原点とする座標から画面への変換。遠くでも深度の精度が落ちないよう、
-    /// 手前を1、無限遠を0とする逆向きの深度を使う。
+    /// 手前を1、遠方を0とする逆向きの深度を使う。
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         let (d, r, u) = self.axes();
-        let f = 1.0 / (FOV_Y / 2.0).tan();
         let view = Mat4::from_cols(
             Vec4::new(r.x, u.x, -d.x, 0.0),
             Vec4::new(r.y, u.y, -d.y, 0.0),
             Vec4::new(r.z, u.z, -d.z, 0.0),
             Vec4::W,
         );
-        let proj = Mat4::from_cols(
-            Vec4::new(f / aspect, 0.0, 0.0, 0.0),
-            Vec4::new(0.0, f, 0.0, 0.0),
-            Vec4::new(0.0, 0.0, 0.0, -1.0),
-            Vec4::new(0.0, 0.0, NEAR, 0.0),
-        );
+        let proj = if self.ortho > 0.0 {
+            let s = 1.0 / self.ortho;
+            Mat4::from_cols(
+                Vec4::new(s / aspect, 0.0, 0.0, 0.0),
+                Vec4::new(0.0, s, 0.0, 0.0),
+                Vec4::new(0.0, 0.0, 1.0 / ORTHO_DEPTH, 0.0),
+                Vec4::new(0.0, 0.0, 1.0, 1.0),
+            )
+        } else {
+            let f = 1.0 / (FOV_Y / 2.0).tan();
+            Mat4::from_cols(
+                Vec4::new(f / aspect, 0.0, 0.0, 0.0),
+                Vec4::new(0.0, f, 0.0, 0.0),
+                Vec4::new(0.0, 0.0, 0.0, -1.0),
+                Vec4::new(0.0, 0.0, NEAR, 0.0),
+            )
+        };
         proj * view
     }
 
-    /// 視点を原点とする視野の5平面の内向き法線（遠方の面はない）
-    pub fn frustum(&self, aspect: f32) -> [Vec3; 5] {
+    /// 視野を囲む平面。視点を原点として n・p + d >= 0 が内側。
+    pub fn frustum(&self, aspect: f32) -> [(Vec3, f32); 5] {
         let (d, r, u) = self.axes();
+        if self.ortho > 0.0 {
+            let (h, w) = (self.ortho, self.ortho * aspect);
+            return [(d, 0.0), (-r, w), (r, w), (-u, h), (u, h)];
+        }
         let v = FOV_Y / 2.0;
         let h = (v.tan() * aspect).atan();
         [
-            d,
-            d * h.sin() - r * h.cos(),
-            d * h.sin() + r * h.cos(),
-            d * v.sin() - u * v.cos(),
-            d * v.sin() + u * v.cos(),
+            (d, 0.0),
+            (d * h.sin() - r * h.cos(), 0.0),
+            (d * h.sin() + r * h.cos(), 0.0),
+            (d * v.sin() - u * v.cos(), 0.0),
+            (d * v.sin() + u * v.cos(), 0.0),
         ]
+    }
+
+    /// 画面上の点（左下が -1,-1、右上が 1,1）を通る光線
+    pub fn ray(&self, ndc: Vec2, aspect: f32) -> (Vec3, Vec3) {
+        let (d, r, u) = self.axes();
+        if self.ortho > 0.0 {
+            let o = self.eye + r * (ndc.x * self.ortho * aspect) + u * (ndc.y * self.ortho);
+            return (o, d);
+        }
+        let t = (FOV_Y / 2.0).tan();
+        (self.eye, (d + r * (ndc.x * t * aspect) + u * (ndc.y * t)).normalize())
+    }
+
+    /// 画面上の位置と奥行き。視点より後ろなら None。
+    pub fn project(&self, p: Vec3, aspect: f32) -> Option<(Vec2, f32)> {
+        let c = self.view_proj(aspect) * (p - self.eye).extend(1.0);
+        let depth = (p - self.eye).dot(self.axes().0);
+        (depth > NEAR).then(|| (Vec2::new(c.x, c.y) / c.w, depth))
     }
 }
 
@@ -65,19 +107,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frustum_agrees_with_projection() {
-        let cam = Camera { eye: Vec3::ZERO, yaw: 0.7, pitch: -0.4 };
-        let (vp, planes) = (cam.view_proj(1.6), cam.frustum(1.6));
-        let mut inside = 0;
-        for i in 0..8000 {
-            let g = |k: i32| (i / k % 20) as f32 - 9.7;
-            let p = Vec3::new(g(1), g(20), g(400));
-            let c = vp * p.extend(1.0);
-            let on_screen = c.w > NEAR && c.x.abs() < c.w && c.y.abs() < c.w;
-            let visible = planes.iter().all(|n| n.dot(p) > 0.0);
-            assert_eq!(on_screen, visible, "{p}");
-            inside += visible as u32;
+    fn frustum_ray_and_projection_agree() {
+        for ortho in [0.0, 6.0] {
+            let cam = Camera { eye: Vec3::new(3.0, 1.0, 2.0), yaw: 0.7, pitch: -0.4, ortho };
+            let planes = cam.frustum(1.6);
+            let mut inside = 0;
+            for i in 0..8000 {
+                let g = |k: i32| (i / k % 20) as f32 - 9.7;
+                let p = Vec3::new(g(1), g(20), g(400));
+                let screen = cam.project(cam.eye + p, 1.6);
+                let on_screen = screen.is_some_and(|s| s.0.abs().max_element() < 1.0);
+                let visible = p.dot(cam.axes().0) > NEAR && planes.iter().all(|(n, d)| n.dot(p) + d > 0.0);
+                assert_eq!(on_screen, visible, "{p}");
+                if let Some((s, _)) = screen.filter(|_| on_screen) {
+                    let (o, d) = cam.ray(s, 1.6);
+                    let off = (cam.eye + p - o).cross(d).length();
+                    assert!(off < 1e-3, "光線が元の点を通らない: {off}");
+                    inside += 1;
+                }
+            }
+            assert!(inside > 100);
         }
-        assert!(inside > 100);
     }
 }

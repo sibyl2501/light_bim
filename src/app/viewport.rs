@@ -1,0 +1,448 @@
+//! 平面と3Dの表示、視点の操作、クリックとドラッグの処理。
+
+use super::tools::Screen;
+use super::{App, Layout, Range, Tool};
+use crate::derive::Solid;
+use crate::doc::*;
+use crate::geometry::{self, Kind};
+use crate::pick;
+use egui::{Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use glam::{DVec3, Vec3};
+
+pub enum Drag {
+    Orbit(Vec3),
+    Pan,
+    Box(Pos2),
+}
+
+const ACCENT: Color32 = Color32::from_rgb(20, 105, 230);
+const GUIDE: Color32 = Color32::from_rgb(230, 110, 30);
+
+impl App {
+    /// 表示領域の位置と視点（操作の自動確認用）
+    pub fn screen(&self, pane: usize) -> Screen {
+        Screen { rect: self.panes[pane].rect, cam: self.panes[pane].cam }
+    }
+
+    /// 表示領域1つ分。pane は 0 が平面、1 が3D。
+    pub fn viewport(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer, pane: usize, rect: Rect) {
+        if rect.width() < 8.0 || rect.height() < 8.0 {
+            return;
+        }
+        let r = ui.interact(rect, ui.scope_id().with(("pane", pane)), Sense::click_and_drag());
+        self.panes[pane].rect = rect;
+        self.navigate(ui, &r, pane);
+        let screen = Screen { rect, cam: self.panes[pane].cam };
+        let cursor = r.hover_pos();
+        let (mods, wants) = (ui.input(|i| i.modifiers), ui.ctx().egui_wants_keyboard_input());
+
+        // カーソルの下の点と部材
+        if let Some(c) = cursor.filter(|_| self.panes[pane].drag.is_none()) {
+            if matches!(self.tool, Tool::Select | Tool::Opening) {
+                self.snap = None;
+                let (o, d) = screen.ray(c);
+                let look = self.look(pane);
+                let hit = pick::pick(&self.engine.scene, &self.model, &look, o, d);
+                self.hovered = hit.map(|h| h.0);
+                if r.clicked() {
+                    match (self.tool, hit) {
+                        (Tool::Opening, Some((id, p))) => self.open_wall(id, p.as_dvec3() * 1000.0),
+                        (Tool::Opening, None) => self.say("開口は壁の上でクリックしてください"),
+                        (_, hit) => self.select(hit.map(|h| h.0).into_iter().collect(), mods.shift || mods.command),
+                    }
+                }
+                if r.double_clicked() && self.tool == Tool::Select {
+                    self.run(super::Action::SelectSame);
+                }
+            } else {
+                self.hovered = None;
+                self.snap = self.snap(pane, &screen, c, mods.alt, mods.shift);
+                self.snap_plan = pane == 0;
+                if r.clicked() {
+                    if let Some(s) = self.snap.clone() {
+                        self.click(s.p, pane == 0);
+                    }
+                }
+            }
+            if r.secondary_clicked() {
+                self.cancel();
+            }
+        }
+
+        // 範囲選択の確定
+        if let Some(Drag::Box(from)) = self.panes[pane].drag {
+            if r.drag_stopped() {
+                self.panes[pane].drag = None;
+                let to = ui.input(|i| i.pointer.latest_pos()).unwrap_or(from);
+                let ids = pick::pick_rect(&self.engine.scene, &self.look(pane), screen.aspect(), screen.ndc(from), screen.ndc(to), to.x < from.x);
+                self.select(ids, mods.shift || mods.command);
+            }
+        } else if r.drag_stopped() {
+            self.panes[pane].drag = None;
+        }
+
+        self.paint(ui, renderer, pane, rect);
+        let screen = Screen { rect, cam: self.panes[pane].cam };
+        let p = ui.painter_at(rect);
+        self.overlay_grid(&p, &screen, pane);
+        if pane == 0 {
+            let line = Stroke::new(1.0, Color32::from_rgb(150, 130, 95));
+            for ring in self.floor_outlines().iter().filter(|_| self.xray) {
+                for i in 0..ring.len() {
+                    if let Some(s) = screen.line(ring[i], ring[(i + 1) % ring.len()]) {
+                        p.extend(egui::Shape::dashed_line(&s, line, 6.0, 3.0));
+                    }
+                }
+            }
+        }
+        self.overlay_draft(&p, &screen, pane, cursor);
+        if let (Some(Drag::Box(from)), Some(to)) = (&self.panes[pane].drag, ui.input(|i| i.pointer.latest_pos())) {
+            let c = if to.x < from.x { Color32::from_rgb(40, 150, 80) } else { ACCENT };
+            p.rect(Rect::from_two_pos(*from, to), 0.0, c.gamma_multiply(0.12), Stroke::new(1.0, c), StrokeKind::Inside);
+        }
+        self.caption(&p, rect, pane);
+        let busy = self.panes[pane].pending;
+        if busy || (!wants && pane == 1 && r.hovered() && self.walking(ui)) {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn select(&mut self, ids: Vec<Id>, add: bool) {
+        if !add {
+            self.selected = ids.into_iter().collect();
+        } else if ids.len() == 1 && self.selected.contains(&ids[0]) {
+            self.selected.remove(&ids[0]);
+        } else {
+            self.selected.extend(ids);
+        }
+    }
+
+    /// Esc や右クリック：入力中の点 → ツール → 選択 の順に取り消す
+    pub fn cancel(&mut self) {
+        self.typed.clear();
+        if self.tool == Tool::Slab && !self.opt.rect && !self.points.is_empty() {
+            self.points.pop();
+        } else if !self.points.is_empty() {
+            self.points.clear();
+        } else if self.tool != Tool::Select {
+            self.tool = Tool::Select;
+        } else {
+            self.selected.clear();
+        }
+    }
+
+    fn walking(&self, ui: &Ui) -> bool {
+        use egui::Key::*;
+        ui.input(|i| !i.modifiers.command && [W, A, S, D, Q, E].iter().any(|k| i.key_down(*k)))
+    }
+
+    fn navigate(&mut self, ui: &Ui, r: &egui::Response, pane: usize) {
+        let rect = r.rect;
+        let screen = Screen { rect, cam: self.panes[pane].cam };
+        let z = self.work_z();
+        let cursor = ui.input(|i| i.pointer.latest_pos()).unwrap_or(rect.center());
+        // カーソルの下にある点（m）。視点の回転と拡大の中心にする。
+        let focus = |app: &App| {
+            let (o, d) = screen.ray(cursor);
+            pick::pick(&app.engine.scene, &app.model, &app.look(pane), o, d)
+                .map(|h| h.1)
+                .or_else(|| screen.on_plane(cursor, z).map(|p| (p / 1000.0).as_vec3()).filter(|p| p.distance(o) < 400.0))
+                .unwrap_or(o + d * 20.0)
+        };
+        if r.drag_started() {
+            let primary = ui.input(|i| i.pointer.button_down(PointerButton::Primary));
+            let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(cursor);
+            let shift = ui.input(|i| i.modifiers.shift);
+            self.panes[pane].drag = Some(match (primary, pane, self.tool) {
+                (true, 0, Tool::Select) => Drag::Box(from),
+                (true, 1, Tool::Select) if shift => Drag::Box(from),
+                (true, 1, _) => Drag::Orbit(focus(self)),
+                _ => Drag::Pan,
+            });
+        }
+        let delta = r.drag_delta();
+        let mut cam = self.panes[pane].cam;
+        let (dir, right, up) = cam.axes();
+        if delta != egui::Vec2::ZERO {
+            match self.panes[pane].drag {
+                Some(Drag::Orbit(pivot)) => {
+                    let v = cam.eye - pivot;
+                    let local = Vec3::new(v.dot(dir), v.dot(right), v.dot(up));
+                    cam.yaw -= delta.x * 0.006;
+                    cam.pitch = (cam.pitch - delta.y * 0.006).clamp(-1.55, 1.55);
+                    let (d, r, u) = cam.axes();
+                    cam.eye = pivot + d * local.x + r * local.y + u * local.z;
+                }
+                Some(Drag::Pan) if pane == 0 => {
+                    let k = 2.0 * cam.ortho / rect.height();
+                    cam.eye += (up * delta.y - right * delta.x) * k;
+                }
+                Some(Drag::Pan) => {
+                    let depth = screen.on_plane(rect.center(), z).map_or(20.0, |p| ((p / 1000.0).as_vec3() - cam.eye).length()).clamp(3.0, 300.0);
+                    cam.eye += (up * delta.y - right * delta.x) * depth / rect.height();
+                }
+                _ => {}
+            }
+        }
+        if r.contains_pointer() {
+            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
+            let k = (scroll.y * 0.0045).exp() * zoom;
+            if pane == 0 {
+                if (k - 1.0).abs() > 1e-4 {
+                    if let Some(at) = screen.on_plane(cursor, z) {
+                        let at = (at / 1000.0).as_vec3().truncate();
+                        let next = (cam.ortho / k).clamp(0.3, 800.0);
+                        let c = at + (cam.eye.truncate() - at) * (next / cam.ortho);
+                        cam.ortho = next;
+                        cam.eye = c.extend(cam.eye.z);
+                    }
+                }
+                cam.eye -= right * scroll.x * 2.0 * cam.ortho / rect.height();
+            } else if (k - 1.0).abs() > 1e-4 {
+                let to = focus(self) - cam.eye;
+                let step = (to.length() * (1.0 - 1.0 / k)).clamp(-200.0, to.length() - 0.3);
+                cam.eye += to.normalize_or_zero() * step;
+            }
+            if pane == 1 && self.typed.is_empty() && !ui.ctx().egui_wants_keyboard_input() && self.walking(ui) {
+                use egui::Key::*;
+                let (dt, fast, on) = ui.input(|i| {
+                    let on = |k| i.key_down(k) as i32 as f32;
+                    (i.stable_dt.min(0.05), i.modifiers.shift, [on(W) - on(S), on(D) - on(A), on(E) - on(Q)])
+                });
+                let v = dir * on[0] + right * on[1] + Vec3::Z * on[2];
+                cam.eye += v * dt * if fast { 40.0 } else { 8.0 };
+            }
+        }
+        if pane == 0 {
+            // 作業中の階が変わっても、切断面より上から見下ろす
+            cam.eye.z = (z / 1000.0) as f32 + 100.0;
+        }
+        self.panes[pane].cam = cam;
+    }
+
+    /// 条件が変わったときだけ描き直し、画像として貼る
+    fn paint(&mut self, ui: &Ui, renderer: &mut egui_wgpu::Renderer, pane: usize, rect: Rect) {
+        let ppp = ui.ctx().pixels_per_point();
+        let size = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
+        let look = self.look(pane);
+        let device = self.engine.gpu.device.clone();
+        if self.panes[pane].target.as_ref().is_none_or(|t| t.2 != size) {
+            let view = self.engine.gpu.target(size[0], size[1], super::FORMAT).create_view(&Default::default());
+            let filter = wgpu::FilterMode::Linear;
+            let id = match self.panes[pane].target.take() {
+                Some((_, id, _)) => {
+                    renderer.update_egui_texture_from_wgpu_texture(&device, &view, filter, id);
+                    id
+                }
+                None => renderer.register_native_texture(&device, &view, filter),
+            };
+            self.panes[pane].target = Some((view, id, size));
+            self.panes[pane].drawn = None;
+        }
+        let key = (look, self.engine.scene.version, self.marks);
+        let p = &mut self.panes[pane];
+        let Some((view, id, _)) = &p.target else { return };
+        if p.pending || p.drawn != Some(key) {
+            p.stats = self.engine.render(&mut p.view, &look, view, size[0], size[1]);
+            p.pending = p.stats.missing > 0 || p.stats.stale;
+            p.drawn = Some(key);
+        }
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        ui.painter().image(*id, rect, uv, Color32::WHITE);
+    }
+
+    fn overlay_grid(&self, p: &egui::Painter, s: &Screen, pane: usize) {
+        let z = self.work_z();
+        let data = &self.doc.data;
+        let range = |along: bool| {
+            let v: Vec<f64> = data.grids.values().filter(|g| g.along_y == along).map(|g| g.pos).collect();
+            (v.iter().copied().fold(f64::MAX, f64::min), v.iter().copied().fold(f64::MIN, f64::max))
+        };
+        let (x, y) = (range(true), range(false));
+        let out = if pane == 0 { (s.cam.ortho as f64 * 140.0).clamp(800.0, 6000.0) } else { 2500.0 };
+        let color = if pane == 0 { Color32::from_rgb(205, 75, 70) } else { Color32::from_rgba_unmultiplied(190, 60, 60, 110) };
+        for along in [true, false] {
+            let mut list: Vec<_> = data.grids.values().filter(|g| g.along_y == along).collect();
+            list.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+            let other = if along { y } else { x };
+            if other.0 > other.1 {
+                continue;
+            }
+            let at = |v: f64, t: f64| if along { DVec3::new(v, t, z) } else { DVec3::new(t, v, z) };
+            for (i, g) in list.iter().enumerate() {
+                let (a, b) = (at(g.pos, other.0 - out), at(g.pos, other.1 + out * 0.5));
+                if let Some(l) = s.line(a, b) {
+                    if pane == 0 {
+                        p.extend(egui::Shape::dotted_line(&l, color.gamma_multiply(0.55), 5.0, 0.8));
+                    } else {
+                        p.line_segment(l, Stroke::new(1.0, color));
+                    }
+                }
+                if let Some((c, depth)) = s.at(a).filter(|a| pane == 0 || a.1 < 250.0) {
+                    let r = if pane == 0 { 12.0 } else { (200.0 / depth).clamp(6.0, 11.0) };
+                    p.circle(c, r, Color32::from_white_alpha(235), Stroke::new(1.0, color));
+                    p.text(c, Align2::CENTER_CENTER, &g.name, FontId::proportional(r * 0.85), Color32::from_gray(50));
+                }
+                // 平面では通り芯の間隔を寸法として示す
+                if let (0, Some(n)) = (pane, list.get(i + 1)) {
+                    let m = s.at(at((g.pos + n.pos) / 2.0, other.0 - out * 0.72));
+                    let wide = s.at(at(g.pos, 0.0)).zip(s.at(at(n.pos, 0.0))).is_some_and(|(a, b)| a.0.distance(b.0) > 44.0);
+                    if let (Some((m, _)), true) = (m, wide) {
+                        p.text(m, Align2::CENTER_CENTER, number(n.pos - g.pos), FontId::proportional(11.0), Color32::from_gray(90));
+                    }
+                }
+            }
+        }
+    }
+
+    fn overlay_draft(&mut self, p: &egui::Painter, s: &Screen, pane: usize, cursor: Option<Pos2>) {
+        let dot = |q: DVec3, c: Color32| {
+            if let Some((o, _)) = s.at(q) {
+                p.rect(Rect::from_center_size(o, vec2(8.0, 8.0)), 0.0, Color32::WHITE, Stroke::new(1.8, c), StrokeKind::Middle);
+            }
+        };
+        let typed = self.typed_point();
+        let next = typed.or(self.snap.as_ref().map(|s| s.p));
+        if let Some(q) = next.filter(|_| self.tool != Tool::Select) {
+            let mut elements: Vec<Element> = vec![];
+            let plan = self.snap_plan;
+            Doc::dry(self, |a| &mut a.doc, |a| {
+                if let Some((_, items)) = a.draft(q, plan) {
+                    elements = items.into_iter().filter_map(|(_, i)| match i { Some(Item::Element(e)) => Some(e), _ => None }).collect();
+                }
+            });
+            let fine = elements.len() <= 60;
+            for e in elements.iter().take(400) {
+                if let Some(solid) = self.model.preview(&self.doc.data, e) {
+                    draw_solid(p, s, &solid, fine);
+                }
+            }
+            // 入力した点を結ぶ線と長さ
+            let chain: Vec<DVec3> = self.points.iter().copied().chain([q]).collect();
+            for (i, w) in chain.windows(2).enumerate() {
+                if let Some(l) = s.line(w[0], w[1]) {
+                    p.line_segment(l, Stroke::new(1.4, ACCENT));
+                    if i + 2 == chain.len() {
+                        let (len, d) = (w[0].distance(w[1]), w[1] - w[0]);
+                        let angle = d.truncate().to_angle().to_degrees().rem_euclid(360.0);
+                        let mut text = number(len);
+                        if d.truncate().length() > 1.0 { text += &format!("  {}°", (angle * 10.0).round() / 10.0); }
+                        if d.z.abs() > 1.0 { text += &format!("  高低差 {}", number(d.z)); }
+                        tag(p, l[0] + (l[1] - l[0]) / 2.0 + vec2(0.0, -14.0), &text, ACCENT);
+                    }
+                }
+            }
+        }
+        for q in &self.points {
+            dot(*q, ACCENT);
+        }
+        let Some(snap) = &self.snap else { return };
+        for (a, b) in &snap.guides {
+            if let Some(l) = s.line(*a, *b) {
+                p.extend(egui::Shape::dashed_line(&l, Stroke::new(1.0, GUIDE), 5.0, 4.0));
+            }
+        }
+        dot(typed.unwrap_or(snap.p), GUIDE);
+        if let Some(c) = cursor {
+            tag(p, c + vec2(0.0, 26.0), &snap.label, GUIDE);
+            if !self.typed.is_empty() {
+                let ok = typed.is_some();
+                let text = format!("{}▏{}", self.typed, if ok { "  Enter で確定" } else { "" });
+                tag(p, c + vec2(0.0, 48.0), &text, if ok { ACCENT } else { Color32::from_rgb(190, 50, 50) });
+            }
+        }
+        let _ = pane;
+    }
+
+    /// 表示中の内容と、隠れているものを左上に示す
+    fn caption(&self, p: &egui::Painter, rect: Rect, pane: usize) {
+        let level = self.doc.data.levels.get(&self.level).map_or("", |l| l.name.as_str());
+        let mut text = if pane == 0 {
+            format!("平面　{level}{}", if self.tool == Tool::Beam && self.opt.upper { "（上の階の梁）" } else { "" })
+        } else {
+            match self.range {
+                Range::All => "3D　全体".into(),
+                Range::Cut => format!("3D　{level} の床上1.5mで切断中"),
+                Range::Only => format!("3D　{level} だけを表示中"),
+            }
+        };
+        let hidden: Vec<_> = Role::ALL.iter().filter(|r| self.hidden >> **r as u32 & 1 == 1).map(|r| r.label()).collect();
+        if !hidden.is_empty() {
+            text += &format!("　｜　非表示：{}", hidden.join("、"));
+        }
+        let g = p.layout_no_wrap(text, FontId::proportional(12.0), Color32::from_gray(60));
+        let r = Rect::from_min_size(rect.min + vec2(10.0, 10.0), g.size() + vec2(16.0, 8.0));
+        p.rect_filled(r, 5.0, Color32::from_white_alpha(225));
+        p.galley(r.min + vec2(8.0, 4.0), g, Color32::BLACK);
+    }
+
+    /// 2つの表示領域を並べる
+    pub fn viewports(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer) {
+        let rect = ui.available_rect_before_wrap();
+        match self.layout {
+            Layout::Plan => self.viewport(ui, renderer, 0, rect),
+            Layout::Space => self.viewport(ui, renderer, 1, rect),
+            Layout::Split => {
+                let id = ui.scope_id().with("split");
+                let mut k: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.46);
+                let x = rect.left() + rect.width() * k;
+                let bar = Rect::from_min_max(pos2(x - 3.0, rect.top()), pos2(x + 3.0, rect.bottom()));
+                self.viewport(ui, renderer, 0, Rect::from_min_max(rect.min, pos2(x - 1.0, rect.bottom())));
+                self.viewport(ui, renderer, 1, Rect::from_min_max(pos2(x + 1.0, rect.top()), rect.max));
+                let r = ui.interact(bar, id, Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                if r.dragged() {
+                    k = (k + r.drag_delta().x / rect.width()).clamp(0.15, 0.85);
+                    ui.data_mut(|d| d.insert_temp(id, k));
+                }
+                let c = if r.hovered() || r.dragged() { ACCENT } else { Color32::from_gray(190) };
+                ui.painter().vline(x, rect.y_range(), Stroke::new(2.0, c));
+            }
+        }
+    }
+}
+
+/// 3桁ごとに区切った mm
+pub fn number(v: f64) -> String {
+    let s = format!("{:.0}", v.abs().round());
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if v.round() < 0.0 { format!("-{out}") } else { out }
+}
+
+fn tag(p: &egui::Painter, at: Pos2, text: &str, color: Color32) {
+    let g = p.layout_no_wrap(text.into(), FontId::proportional(12.0), Color32::WHITE);
+    let r = Rect::from_center_size(at, g.size() + vec2(10.0, 4.0));
+    p.rect_filled(r, 4.0, color.gamma_multiply(0.92));
+    p.galley(r.min + vec2(5.0, 2.0), g, Color32::WHITE);
+}
+
+fn draw_solid(p: &egui::Painter, s: &Screen, solid: &Solid, fine: bool) {
+    let stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.85));
+    let at = |v: Vec3| (solid.center + solid.rot * v.as_dvec3()) * 1000.0;
+    let line = |a: Vec3, b: Vec3| {
+        if let Some(l) = s.line(at(a), at(b)) {
+            p.line_segment(l, stroke);
+        }
+    };
+    if let (Some(params), true) = (&solid.params, fine) {
+        let m = geometry::build(Kind::Solid, params);
+        for (a, b) in geometry::sharp_edges(&m) {
+            line(m.pos[a as usize].into(), m.pos[b as usize].into());
+        }
+        return;
+    }
+    for n in 0..8 {
+        for bit in [1, 2, 4] {
+            if n & bit == 0 {
+                let c = |n: i32| Vec3::new((n & 1) as f32, (n >> 1 & 1) as f32, (n >> 2) as f32) * 2.0 - 1.0;
+                line(c(n) * solid.half, c(n | bit) * solid.half);
+            }
+        }
+    }
+}
+

@@ -1,35 +1,9 @@
 //! 検証用の建物群を自動生成する。1棟は最大40階、1階あたり約520部材。
 
 use crate::geometry::Kind;
-use glam::Vec3;
+use crate::scene::{BOX, Instance};
+use glam::{Quat, Vec3};
 use std::collections::HashMap;
-
-/// 常にメモリへ置く部材の索引。1部材32バイトで、GPUにも同じ並びで送る。
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-#[repr(C)]
-pub struct Instance {
-    pub center: [f32; 3],
-    pub yaw: f32,
-    pub half: [f32; 3],
-    /// 上位4bitが部材の種類、下位28bitが形状ID
-    pub tag: u32,
-}
-
-impl Instance {
-    pub fn kind(&self) -> Kind {
-        Kind::from_u8((self.tag >> 28) as u8).unwrap_or(Kind::Column)
-    }
-    pub fn shape(&self) -> u32 {
-        self.tag & 0x0fff_ffff
-    }
-    /// 視野判定で同じ組にまとめる条件。大きさ（半径1m未満か）と、一辺6mの区画で分ける。
-    /// 大きい部材と小さい部材を混ぜると、組の範囲が広がって隠れにくくなる。
-    pub fn group_key(&self) -> (bool, i32, i32, i32) {
-        let cell = |v: f32| (v / 6.0).floor() as i32;
-        let [x, y, z] = self.center;
-        (Vec3::from(self.half).length() < 1.0, cell(z), cell(y), cell(x))
-    }
-}
 
 pub struct Shape {
     pub kind: Kind,
@@ -87,7 +61,7 @@ impl Generator {
             f.new_shapes.push(Shape { kind, params });
             next
         });
-        f.elements.push(Instance { center: at.into(), yaw, half, tag: (kind as u32) << 28 | id });
+        f.elements.push(Instance { center: at.into(), half, shape: id, style: kind as u32 | if kind.is_box() { BOX } else { 0 }, rot: Quat::from_rotation_z(yaw).to_array() });
     }
 }
 
@@ -155,7 +129,7 @@ impl Iterator for Generator {
             }
         }
         f.elements.truncate(self.left);
-        f.elements.sort_by_key(Instance::group_key);
+        f.elements.sort_by_key(crate::scene::group_key);
         self.left -= f.elements.len();
         Some(f)
     }

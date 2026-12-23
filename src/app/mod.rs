@@ -1,0 +1,627 @@
+//! 編集画面。状態と操作をここにまとめ、画面の部品は panels.rs と viewport.rs に置く。
+
+mod panels;
+mod shell;
+mod tools;
+mod viewport;
+
+pub use shell::{Headless, run};
+
+use crate::build::{self, Builder, Items, Template};
+use crate::camera::Camera;
+use crate::derive::Model;
+use crate::doc::*;
+use crate::engine::{Config, Engine, Gpu, Look, NO_CLIP, View};
+use crate::scene::Scene;
+use anyhow::Result;
+use glam::{DVec2, DVec3, Vec2, Vec3};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use tools::{FLOORS, Snap};
+
+pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Tool {
+    Select,
+    Column,
+    Beam,
+    Slant,
+    Wall,
+    Slab,
+    Footing,
+    Stair,
+    Opening,
+    Spread,
+    Roof,
+    Move,
+    Copy,
+}
+
+impl Tool {
+    /// (ツール, 名前, キー, 別名, 点ごとの案内)
+    const ALL: [(Tool, &str, egui::Key, &str, &[&str]); 13] = {
+        use egui::Key::*;
+        [
+            (Tool::Select, "選択", V, "select せんたく", &["クリックで選択、ドラッグで範囲選択（左から右：完全に入るもの／右から左：掛かるもの）"]),
+            (Tool::Column, "柱", C, "column post はしら 間柱", &["柱の位置をクリック（上の階まで立ちます）"]),
+            (Tool::Beam, "梁", B, "beam girder はり 大梁 小梁 土台 桁 母屋 基礎梁", &["始点をクリック", "終点をクリック、または長さを入力して Enter"]),
+            (Tool::Slant, "斜材", X, "brace slant しゃざい 筋かい すじかい ブレース 垂木 斜め柱", &["下の端をクリック", "上の端をクリック（平面では上の階の高さになります）"]),
+            (Tool::Wall, "壁", K, "wall かべ 耐震壁 基礎立上り", &["始点をクリック", "終点をクリック、または長さを入力して Enter"]),
+            (Tool::Slab, "床", F, "slab floor ゆか スラブ べた基礎 屋根面", &["最初の角をクリック", "次の角をクリック（多角形は Enter で閉じます）"]),
+            (Tool::Footing, "独立基礎", J, "footing きそ フーチング", &["基礎の位置をクリック"]),
+            (Tool::Stair, "階段", T, "stair かいだん", &["上り始めをクリック", "上り終わりをクリック"]),
+            (Tool::Opening, "開口", O, "opening window door かいこう 窓 ドア", &["壁の上をクリック"]),
+            (Tool::Spread, "割付", R, "array spread わりつけ 根太 垂木 間柱 小梁", &["1本目の線の始点", "1本目の線の終点", "2本目の線の始点（1本目の始点と結ばれる側）", "2本目の線の終点"]),
+            (Tool::Roof, "小屋組", Y, "roof やね 屋根 切妻 片流れ", &["軸組の外周の角をクリック", "反対側の角をクリック"]),
+            (Tool::Move, "移動", G, "move いどう", &["基準点をクリック", "移動先をクリック、または距離を入力して Enter"]),
+            (Tool::Copy, "複写", P, "copy ふくしゃ コピー", &["基準点をクリック", "複写先をクリック、または距離を入力して Enter"]),
+        ]
+    };
+
+    fn info(self) -> &'static (Tool, &'static str, egui::Key, &'static str, &'static [&'static str]) {
+        &Self::ALL[self as usize]
+    }
+
+    /// このツールで置ける符号か
+    fn fits(self, t: &Type) -> bool {
+        use Role::*;
+        let plate = matches!(t.section, Section::Plate { .. });
+        match self {
+            Tool::Column => matches!(t.role, Column | Stud) && !plate,
+            Tool::Beam => matches!(t.role, Girder | Beam | Sill | Purlin | Footing) && !plate,
+            Tool::Slant => matches!(t.role, Brace | Rafter | Column | Girder | Beam | Purlin) && !plate,
+            Tool::Spread => t.role != Footing && !plate,
+            Tool::Wall => matches!(t.role, Wall | Footing) && plate,
+            Tool::Slab => matches!(t.role, Floor | Roof | Footing) && plate,
+            Tool::Footing => t.role == Footing && matches!(t.section, Section::Rect { .. } | Section::Round { .. }),
+            Tool::Stair => t.role == Stair && plate,
+            _ => true,
+        }
+    }
+
+    /// ツールを最初に使うときの符号
+    fn default_type(self) -> &'static str {
+        match self {
+            Tool::Column => "C1",
+            Tool::Beam => "G1",
+            Tool::Slant => "筋かい",
+            Tool::Wall => "W18",
+            Tool::Slab => "S18",
+            Tool::Footing => "F1 独立基礎",
+            Tool::Stair => "ST15",
+            Tool::Spread => "B1",
+            _ => "",
+        }
+    }
+}
+
+/// 作図の設定
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// スナップの刻み（mm）
+    pub step: f64,
+    /// 梁を上の階の高さに架ける
+    pub upper: bool,
+    /// 床を長方形で描く
+    pub rect: bool,
+    /// 独立基礎のせい
+    pub depth: f64,
+    /// 壁の芯からのずれ
+    pub offset: f64,
+    pub stair: f64,
+    /// 開口の幅、高さ、下端の高さ
+    pub opening: (f64, f64, f64),
+    pub pitch: f64,
+    pub ends: bool,
+    pub copies: usize,
+    pub gable: bool,
+    pub ridge_x: bool,
+    pub slope: f64,
+    pub eaves: f64,
+    pub verge: f64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            step: 10.0, upper: false, rect: true, depth: 800.0, offset: 0.0, stair: 1200.0,
+            opening: (1600.0, 1200.0, 900.0), pitch: 455.0, ends: true, copies: 1,
+            gable: true, ridge_x: true, slope: 4.0, eaves: 600.0, verge: 455.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Layout {
+    Split,
+    Plan,
+    Space,
+}
+
+/// 3Dで表示する高さの範囲
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Range {
+    All,
+    /// 作業中の階の床上で水平に切る
+    Cut,
+    /// 作業中の階だけ
+    Only,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Action {
+    Tool(Tool),
+    Undo,
+    Redo,
+    Delete,
+    SelectAll,
+    SelectSame,
+    Invert,
+    Rotate,
+    MirrorX,
+    MirrorY,
+    CopyUp,
+    GridColumns,
+    GridBeams,
+    GridSlabs,
+    Layout(Layout),
+    Range(Range),
+    ShowAll,
+    Fit,
+    LevelUp,
+    LevelDown,
+    Grids,
+    Quantities,
+    Check,
+    New,
+    Open,
+    SaveCopy,
+    Palette,
+}
+
+impl Action {
+    /// (操作, 名前, 別名, キーの表示)
+    const ALL: [(Action, &str, &str, &str); 28] = [
+        (Action::Undo, "元に戻す", "undo もどす", "⌘Z"),
+        (Action::Redo, "やり直す", "redo やりなおす", "⇧⌘Z"),
+        (Action::Delete, "削除", "delete さくじょ けす", "⌫"),
+        (Action::SelectAll, "表示中の部材をすべて選択", "select all ぜんぶ", "⌘A"),
+        (Action::SelectSame, "同じ符号の部材を選択", "same type おなじ", ""),
+        (Action::Invert, "選択を反転", "invert はんてん", ""),
+        (Action::Rotate, "選択を90度回転", "rotate かいてん", ""),
+        (Action::MirrorX, "選択を左右反転", "mirror はんてん 鏡", ""),
+        (Action::MirrorY, "選択を上下反転", "mirror はんてん 鏡", ""),
+        (Action::CopyUp, "選択を上の階へ複写…", "copy level かい ふくしゃ", ""),
+        (Action::GridColumns, "通り芯の交点すべてに柱を配置", "grid column はしら いっかつ", ""),
+        (Action::GridBeams, "通り芯すべてに梁を配置", "grid beam はり いっかつ", ""),
+        (Action::GridSlabs, "通り芯の区画すべてに床を配置", "grid slab ゆか いっかつ", ""),
+        (Action::Layout(Layout::Split), "平面と3Dを並べる", "split ならべる", "F1"),
+        (Action::Layout(Layout::Plan), "平面だけを表示", "plan へいめん", "F2"),
+        (Action::Layout(Layout::Space), "3Dだけを表示", "3d りったい", "F3"),
+        (Action::Range(Range::All), "3D：全体を表示", "all ぜんたい", ""),
+        (Action::Range(Range::Cut), "3D：作業中の階で切断", "section cut せつだん", ""),
+        (Action::Range(Range::Only), "3D：作業中の階だけを表示", "isolate かい", ""),
+        (Action::ShowAll, "隠した部材をすべて表示", "show ひょうじ", ""),
+        (Action::Fit, "全体が入るように表示", "fit zoom ぜんたい", "⌘0"),
+        (Action::LevelUp, "1つ上の階へ", "level up うえ", "PgUp"),
+        (Action::LevelDown, "1つ下の階へ", "level down した", "PgDn"),
+        (Action::Grids, "通り芯を編集…", "grid とおりしん", ""),
+        (Action::Quantities, "数量表…", "quantity すうりょう 体積", ""),
+        (Action::Check, "躯体を点検…", "check てんけん 警告", ""),
+        (Action::New, "新しい建物…", "new しんき", "⌘N"),
+        (Action::SaveCopy, "写しを保存…", "save copy ほぞん", "⇧⌘S"),
+    ];
+}
+
+/// 開いている補助画面
+#[derive(Default)]
+struct Windows {
+    palette: Option<(String, usize)>,
+    grids: Option<(String, String, bool)>,
+    copy_up: Option<(i32, i32)>,
+    quantities: bool,
+    checks: Option<Vec<(Id, String)>>,
+    new: bool,
+}
+
+pub struct Pane {
+    view: View,
+    pub cam: Camera,
+    target: Option<(wgpu::TextureView, egui::TextureId, [u32; 2])>,
+    /// 最後に描いた条件。同じなら描き直さない。
+    drawn: Option<(Look, u32, u64)>,
+    pending: bool,
+    pub stats: crate::engine::Stats,
+    drag: Option<viewport::Drag>,
+    /// 画面上の位置
+    rect: egui::Rect,
+}
+
+pub struct App {
+    pub doc: Doc,
+    pub model: Model,
+    pub engine: Engine,
+    pub panes: [Pane; 2],
+    pub layout: Layout,
+    pub level: Id,
+    pub tool: Tool,
+    types: HashMap<Tool, Id>,
+    pub opt: Options,
+    pub points: Vec<DVec3>,
+    pub snap: Option<Snap>,
+    snap_plan: bool,
+    pub typed: String,
+    pub selected: HashSet<Id>,
+    hovered: Option<Id>,
+    range: Range,
+    /// 隠している分類（ビットごと）
+    pub hidden: u32,
+    xray: bool,
+    windows: Windows,
+    message: Option<(String, Instant)>,
+    /// 選択表示が変わるたびに増える番号
+    marks: u64,
+    /// 直近の編集にかかった時間（ms）
+    pub edit_ms: f32,
+    opened: bool,
+}
+
+impl App {
+    pub fn new(gpu: Gpu, path: &Path) -> Result<App> {
+        let doc = Doc::open(path)?;
+        let fresh = doc.data.levels.is_empty();
+        let (mut model, mut scene) = (Model::default(), Scene::default());
+        model.rebuild(&doc.data, &mut scene);
+        let sources = (0..2).map(|_| model.source()).collect();
+        let cfg = Config { geometry_mb: 64, ..Default::default() };
+        let mut engine = Engine::new(gpu, FORMAT, scene, model.shape_count() as u32, sources, cfg);
+        let cams = [Camera::plan(Vec2::ZERO, 0.0, 10.0), Camera::look(Vec3::new(-20.0, -30.0, 20.0), Vec3::ZERO)];
+        let panes = cams.map(|cam| Pane {
+            view: engine.view(),
+            cam,
+            target: None,
+            drawn: None,
+            pending: false,
+            stats: Default::default(),
+            drag: None,
+            rect: egui::Rect::NOTHING,
+        });
+        let mut app = App {
+            doc, model, engine, panes, layout: Layout::Split, level: 0, tool: Tool::Select, types: HashMap::new(),
+            opt: Options::default(), points: vec![], snap: None, snap_plan: true, typed: String::new(),
+            selected: HashSet::new(), hovered: None, range: Range::All, hidden: 0, xray: true,
+            windows: Windows { new: fresh, ..Default::default() }, message: None, marks: 0, edit_ms: 0.0, opened: false,
+        };
+        if fresh {
+            app.create(Template::Empty);
+        }
+        app.enter();
+        Ok(app)
+    }
+
+    /// 建物を開いた直後の状態にそろえる
+    fn enter(&mut self) {
+        self.level = self.doc.data.sorted_levels().iter().find(|l| l.1.name == "1F").or(self.doc.data.sorted_levels().first()).map_or(0, |l| l.0);
+        self.tool = Tool::Select;
+        self.types.clear();
+        self.selected.clear();
+        self.points.clear();
+        self.hovered = None;
+        self.hidden = 0;
+        self.range = Range::All;
+        self.message = None;
+        self.fit();
+    }
+
+    pub fn create(&mut self, t: Template) {
+        build::create(&mut self.doc, t);
+        self.reload();
+    }
+
+    fn reload(&mut self) {
+        self.model.rebuild(&self.doc.data, &mut self.engine.scene);
+        self.engine.pool.grow(self.model.shape_count());
+    }
+
+    /// 別のファイルに切り替える
+    pub fn open(&mut self, path: &Path, template: Option<Template>) -> Result<()> {
+        let mut doc = Doc::open(path)?;
+        if doc.data.levels.is_empty() {
+            build::create(&mut doc, template.unwrap_or(Template::Empty));
+        }
+        self.doc = doc;
+        self.reload();
+        self.enter();
+        Ok(())
+    }
+
+    fn say(&mut self, text: impl Into<String>) {
+        self.message = Some((text.into(), Instant::now()));
+    }
+
+    /// 変更を適用し、影響する部材だけを描き直す
+    pub fn commit(&mut self, label: &str, items: Items) {
+        let t = Instant::now();
+        let changes = self.doc.commit(label, items);
+        self.applied(&changes);
+        self.edit_ms = t.elapsed().as_secs_f32() * 1e3;
+    }
+
+    fn applied(&mut self, changes: &[Change]) {
+        if changes.is_empty() {
+            return;
+        }
+        self.model.update(&self.doc.data, &mut self.engine.scene, changes);
+        self.engine.pool.grow(self.model.shape_count());
+        self.selected.retain(|i| self.doc.data.elements.contains_key(i));
+        if !self.doc.data.levels.contains_key(&self.level) {
+            self.level = self.doc.data.sorted_levels().first().map_or(0, |l| l.0);
+        }
+        self.types.retain(|_, t| self.doc.data.types.contains_key(t));
+    }
+
+    fn travel(&mut self, forward: bool) {
+        let label = if forward { self.doc.redo_label() } else { self.doc.undo_label() }.map(str::to_owned);
+        // 建物を作った直後の状態より前には戻さない
+        if !forward && matches!(label.as_deref(), None | Some("建物を作成" | "通り芯を作成" | "見本の部材を配置")) {
+            return self.say("これ以上は元に戻せません");
+        }
+        match self.doc.travel(forward) {
+            Ok(changes) => {
+                self.applied(&changes);
+                if let Some(l) = label {
+                    self.say(format!("{}：{l}", if forward { "やり直しました" } else { "元に戻しました" }));
+                }
+            }
+            Err(e) => self.say(format!("{e:#}")),
+        }
+        self.points.clear();
+    }
+
+    /// ツールで使う符号
+    pub fn current_type(&mut self, tool: Tool) -> Option<Id> {
+        if let Some(t) = self.types.get(&tool) {
+            return Some(*t);
+        }
+        let types = &self.doc.data.types;
+        // 木造の建物では木の符号を選んでおく
+        let timber = {
+            let n = self.doc.data.elements.values().take(200).filter(|e| types.get(&e.ty).is_some_and(|t| t.material == Material::Timber)).count();
+            n > 40
+        };
+        let fit = |f: &dyn Fn(&Type) -> bool| types.iter().find(|(_, t)| tool.fits(t) && f(t)).map(|t| *t.0);
+        let id = timber
+            .then(|| fit(&|t| matches!(t.material, Material::Timber | Material::Panel) && t.name != "通し柱"))
+            .flatten()
+            .or_else(|| fit(&|t| t.name == tool.default_type()))
+            .or_else(|| fit(&|_| true))?;
+        self.types.insert(tool, id);
+        Some(id)
+    }
+
+    pub fn set_type(&mut self, tool: Tool, id: Id) {
+        self.types.insert(tool, id);
+    }
+
+    fn set_tool(&mut self, tool: Tool) {
+        if matches!(tool, Tool::Move | Tool::Copy) && self.selected.is_empty() {
+            return self.say("先に部材を選択してください");
+        }
+        self.tool = tool;
+        self.points.clear();
+        self.typed.clear();
+        self.hovered = None;
+        if !matches!(tool, Tool::Move | Tool::Copy | Tool::Select) {
+            self.selected.clear();
+        }
+    }
+
+    /// 画面ごとの表示条件
+    pub fn look(&self, pane: usize) -> Look {
+        let mut l = Look::new(self.panes[pane].cam);
+        l.edges = true;
+        l.hidden = self.hidden;
+        let z = self.doc.data.levels.get(&self.level).map_or(0.0, |l| l.z);
+        let (m, top) = ((z / 1000.0) as f32, (self.next_z(z) / 1000.0) as f32);
+        if pane == 0 {
+            l.background = [0.955, 0.96, 0.965];
+            l.clip = Vec2::new(m - 1.3, m + 1.2);
+            if self.tool == Tool::Beam && self.opt.upper {
+                l.clip += top - m;
+            }
+            if self.xray {
+                l.hidden |= FLOORS;
+            }
+        } else {
+            l.background = [0.80, 0.85, 0.90];
+            l.clip = match self.range {
+                Range::All => NO_CLIP,
+                Range::Cut => Vec2::new(f32::MIN, m + 1.5),
+                Range::Only => Vec2::new(m - 1.3, top + 0.05),
+            };
+        }
+        l
+    }
+
+    /// 建物全体の範囲（m）
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let mut lo = Vec3::MAX;
+        let mut hi = Vec3::MIN;
+        for c in self.engine.scene.chunks.iter().filter(|c| !c.groups.is_empty()) {
+            lo = lo.min(c.min);
+            hi = hi.max(c.max);
+        }
+        for g in self.doc.data.grids.values() {
+            let p = (g.pos / 1000.0) as f32;
+            let k = if g.along_y { 0 } else { 1 };
+            lo[k] = lo[k].min(p);
+            hi[k] = hi[k].max(p);
+        }
+        for l in self.doc.data.levels.values() {
+            lo.z = lo.z.min((l.z / 1000.0) as f32);
+            hi.z = hi.z.max((l.z / 1000.0) as f32);
+        }
+        if lo.x > hi.x || lo.y > hi.y { (Vec3::splat(-5.0), Vec3::splat(5.0)) } else { (lo, hi) }
+    }
+
+    fn fit(&mut self) {
+        let (lo, hi) = self.bounds();
+        let (mid, size) = ((lo + hi) / 2.0, hi - lo);
+        let aspect = |p: &Pane| p.target.as_ref().map_or(0.9, |t| t.2[0] as f32 / t.2[1] as f32);
+        // 通り芯の記号と寸法が入る余白をとる
+        let half = (size.y / 2.0 / 0.76).max(size.x / 2.0 / (aspect(&self.panes[0]) - 0.26).max(0.3)) + 0.6;
+        self.panes[0].cam = Camera::plan(mid.truncate(), 0.0, half);
+        let r = size.length() / 2.0 / (crate::camera::FOV_Y / 2.0).sin() / aspect(&self.panes[1]).min(1.0) * 0.82;
+        let dir = Vec3::new(-0.55, -0.75, 0.38).normalize();
+        self.panes[1].cam = Camera::look(mid + dir * r.max(5.0), mid);
+    }
+
+    fn transform(&mut self, label: &str, f: impl Fn(DVec2) -> DVec2) {
+        let pts: Vec<DVec2> = self.selected.iter().filter_map(|i| self.doc.data.elements.get(i)).flat_map(|e| {
+            let mut v: Vec<DVec2> = e.points().iter().map(|p| p.xy()).collect();
+            if let Body::Slab { outline, .. } = &e.body { v.extend(outline.iter().map(|p| DVec2::from(*p))); }
+            v
+        }).collect();
+        if pts.is_empty() {
+            return self.say("先に部材を選択してください");
+        }
+        let (lo, hi) = pts.iter().fold((DVec2::MAX, DVec2::MIN), |(l, h), p| (l.min(*p), h.max(*p)));
+        let c = (lo + hi) / 2.0;
+        let round = |p: DVec2| (p * 100.0).round() / 100.0;
+        let items = self.selected.iter().filter_map(|i| {
+            let mut e = self.doc.data.elements.get(i)?.clone();
+            e.map_xy(|p| round(c + f(p - c)));
+            Some((*i, Some(Item::Element(e))))
+        }).collect();
+        self.commit(label, items);
+    }
+
+    pub fn run(&mut self, a: Action) {
+        let z = self.work_z();
+        let top = self.next_z(z);
+        match a {
+            Action::Tool(t) => self.set_tool(t),
+            Action::Undo => self.travel(false),
+            Action::Redo => self.travel(true),
+            Action::Delete => {
+                let items = self.selected.iter().map(|i| (*i, None)).collect();
+                self.commit("削除", items);
+                self.selected.clear();
+            }
+            Action::SelectAll => {
+                let look = self.look(if self.layout == Layout::Plan { 0 } else { 1 });
+                let s = &self.engine.scene;
+                self.selected = (0..s.chunks.len()).flat_map(|c| s.chunk_range(c)).filter(|k| {
+                    let i = &s.instances[*k];
+                    look.hidden >> i.category() & 1 == 0 && i.center[2] >= look.clip.x && i.center[2] <= look.clip.y
+                }).map(|k| s.ids[k]).collect();
+            }
+            Action::SelectSame => {
+                let e = &self.doc.data.elements;
+                let types: HashSet<Id> = self.selected.iter().filter_map(|i| Some(e.get(i)?.ty)).collect();
+                self.selected = e.iter().filter(|(_, e)| types.contains(&e.ty)).map(|e| *e.0).collect();
+            }
+            Action::Invert => {
+                self.selected = self.doc.data.elements.keys().filter(|i| !self.selected.contains(i)).copied().collect();
+            }
+            Action::Rotate => self.transform("90度回転", |p| DVec2::new(-p.y, p.x)),
+            Action::MirrorX => self.transform("左右反転", |p| DVec2::new(-p.x, p.y)),
+            Action::MirrorY => self.transform("上下反転", |p| DVec2::new(p.x, -p.y)),
+            Action::CopyUp if self.selected.is_empty() => self.say("先に部材を選択してください"),
+            Action::CopyUp => self.windows.copy_up = Some((1, 1)),
+            Action::GridColumns | Action::GridBeams | Action::GridSlabs => {
+                let tool = match a { Action::GridColumns => Tool::Column, Action::GridBeams => Tool::Beam, _ => Tool::Slab };
+                let Some(ty) = self.current_type(tool) else { return };
+                // すでに同じ位置にある部材とは重ねない
+                let exists: Vec<Body> = self.doc_bodies(tool);
+                let mut items = on_grid(&mut self.doc, ty, z, top, tool);
+                let all = items.len();
+                items.retain(|(_, i)| !matches!(i, Some(Item::Element(e)) if exists.iter().any(|b| same_place(b, &e.body))));
+                let (n, skipped) = (items.len(), all - items.len());
+                self.commit(["通り芯に柱を配置", "通り芯に梁を配置", "通り芯に床を配置"][(tool != Tool::Column) as usize + (tool == Tool::Slab) as usize], items);
+                self.say(if skipped > 0 { format!("{n}個を配置しました（{skipped}か所はすでに部材があります）") } else { format!("{n}個を配置しました") });
+            }
+            Action::Layout(l) => self.layout = l,
+            Action::Range(r) => self.range = r,
+            Action::ShowAll => (self.hidden, self.range) = (0, Range::All),
+            Action::Fit => self.fit(),
+            Action::LevelUp | Action::LevelDown => {
+                if let Some(l) = self.doc.data.level_above(self.level, if a == Action::LevelUp { 1 } else { -1 }) {
+                    self.level = l;
+                    self.points.clear();
+                }
+            }
+            Action::Grids => {
+                let spans = |along| {
+                    let p = build::grid_positions(&self.doc.data, along);
+                    build::format_spans(&p.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>())
+                };
+                self.windows.grids = Some((spans(true), spans(false), true));
+            }
+            Action::Quantities => self.windows.quantities = true,
+            Action::Check => self.windows.checks = Some(self.model.check(&self.doc.data)),
+            Action::New => self.windows.new = true,
+            Action::Open => {
+                if let Some(p) = rfd::FileDialog::new().add_filter("light-bim", &["lbim"]).pick_file() {
+                    if let Err(e) = self.open(&p, None) {
+                        self.say(format!("{e:#}"));
+                    }
+                }
+            }
+            Action::SaveCopy => {
+                if let Some(p) = rfd::FileDialog::new().add_filter("light-bim", &["lbim"]).set_file_name("写し.lbim").save_file() {
+                    // 開いているファイル自身を上書きすると、保存処理と衝突する
+                    let same = p.canonicalize().ok().is_some_and(|a| self.doc.path.canonicalize().ok() == Some(a));
+                    let result = if same { Err(anyhow::anyhow!("開いているファイルとは別の名前にしてください")) } else { self.doc.copy_to(&p) };
+                    self.say(match result {
+                        Ok(()) => format!("写しを保存しました：{}", p.display()),
+                        Err(e) => format!("{e:#}"),
+                    });
+                }
+            }
+            Action::Palette => self.windows.palette = Some(Default::default()),
+        }
+    }
+
+    fn doc_bodies(&self, tool: Tool) -> Vec<Body> {
+        let types = &self.doc.data.types;
+        self.doc.data.elements.values().filter(|e| types.get(&e.ty).is_some_and(|t| tool.fits(t))).map(|e| e.body.clone()).collect()
+    }
+
+    /// 建物を新しいファイルに作る
+    fn new_file(&mut self, t: Template) {
+        let dir = documents();
+        let name = Template::ALL.iter().find(|x| x.0 == t).map_or("建物", |x| x.1).replace(' ', "_");
+        let path = (1..).map(|i| dir.join(if i == 1 { format!("{name}.lbim") } else { format!("{name} {i}.lbim") })).find(|p| !p.exists());
+        if let Some(Err(e)) = path.map(|p| self.open(&p, Some(t))) {
+            self.say(format!("{e:#}"));
+        }
+        self.windows.new = false;
+    }
+}
+
+fn on_grid(doc: &mut Doc, ty: Id, z: f64, top: f64, tool: Tool) -> Items {
+    let mut b = Builder::new(doc);
+    match tool {
+        Tool::Column => b.columns_on_grid(ty, z, top),
+        Tool::Beam => b.beams_on_grid(ty, z),
+        _ => b.slabs_on_grid(ty, z),
+    }
+    b.items
+}
+
+fn same_place(a: &Body, b: &Body) -> bool {
+    match (a, b) {
+        (Body::Member { a, b, .. }, Body::Member { a: c, b: d, .. }) => a == c && b == d || a == d && b == c,
+        (Body::Slab { at, outline, .. }, Body::Slab { at: p, outline: o, .. }) => at.level == p.level && at.dz == p.dz && outline == o,
+        _ => false,
+    }
+}
+
+/// 建物のファイルを置く場所
+pub fn documents() -> PathBuf {
+    let home = std::env::var_os("HOME").or(std::env::var_os("USERPROFILE")).unwrap_or_default();
+    PathBuf::from(home).join("Documents/LightBIM")
+}

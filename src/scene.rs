@@ -1,0 +1,238 @@
+//! 描画と選択に使う部材の索引。階や区画ごとの「まとまり（Chunk）」に分け、
+//! 編集したときは、関係するまとまりだけを作り直す。
+
+use glam::{Mat3, Quat, Vec3};
+use std::ops::Range;
+
+/// 常にメモリへ置く部材の索引。1つ48バイトで、GPUにも同じ並びで送る。
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub struct Instance {
+    pub center: [f32; 3],
+    pub shape: u32,
+    pub half: [f32; 3],
+    /// 下位8bitが色の番号。それより上は下の定数の印。
+    pub style: u32,
+    pub rot: [f32; 4],
+}
+
+pub const SELECTED: u32 = 1 << 8;
+pub const HOVERED: u32 = 1 << 9;
+/// 外接直方体がそのまま正確な形状になる部材
+pub const BOX: u32 = 1 << 10;
+/// 16bit目から5bitは、表示を切り替えるための分類
+pub const CATEGORY_SHIFT: u32 = 16;
+
+impl Instance {
+    pub fn is_box(&self) -> bool {
+        self.style & BOX != 0
+    }
+    pub fn category(&self) -> u32 {
+        self.style >> CATEGORY_SHIFT & 31
+    }
+    pub fn quat(&self) -> Quat {
+        Quat::from_array(self.rot)
+    }
+    /// 軸に平行な直方体で囲んだときの、寸法の半分
+    pub fn world_half(&self) -> Vec3 {
+        let h = Vec3::from(self.half);
+        if self.rot == [0.0, 0.0, 0.0, 1.0] {
+            return h;
+        }
+        let m = Mat3::from_quat(self.quat());
+        m.x_axis.abs() * h.x + m.y_axis.abs() * h.y + m.z_axis.abs() * h.z
+    }
+}
+
+/// 視野判定で同じ組にまとめる条件。大きさ（半径1m未満か）と、一辺6mの区画で分ける。
+/// 大きい部材と小さい部材を混ぜると、組の範囲が広がって隠れにくくなる。
+pub fn group_key(i: &Instance) -> (bool, i32, i32, i32) {
+    let cell = |v: f32| (v / 6.0).floor() as i32;
+    let [x, y, z] = i.center;
+    (Vec3::from(i.half).length() < 1.0, cell(z), cell(y), cell(x))
+}
+
+/// 近くにある、同じくらいの大きさの部材を最大32個まとめたもの。視野判定をまとめて行う。
+#[derive(Clone, Copy, Debug)]
+pub struct Group {
+    pub min: Vec3,
+    pub max: Vec3,
+    /// 含まれる部材の半径の最大値
+    pub radius: f32,
+    pub first: u32,
+    pub count: u32,
+}
+
+const GROUP_MAX: usize = 32;
+
+#[derive(Clone, Debug)]
+pub struct Chunk {
+    pub min: Vec3,
+    pub max: Vec3,
+    pub groups: Vec<Group>,
+    first: u32,
+    count: u32,
+    capacity: u32,
+}
+
+#[derive(Default)]
+pub struct Scene {
+    pub instances: Vec<Instance>,
+    /// instances と同じ並びの部材ID。検証用モデルでは空。
+    pub ids: Vec<u32>,
+    pub chunks: Vec<Chunk>,
+    /// GPUへまだ送っていない範囲
+    pub dirty: Vec<Range<u32>>,
+    /// 内容が変わるたびに増える番号
+    pub version: u32,
+}
+
+impl Scene {
+    pub fn with_capacity(n: usize) -> Self {
+        Scene { instances: Vec::with_capacity(n), ..Default::default() }
+    }
+
+    /// 並び順を保ったまま末尾に加える（読み込み専用のモデル用）
+    pub fn push_chunk(&mut self, items: impl Iterator<Item = Instance>) {
+        let first = self.instances.len();
+        self.instances.extend(items);
+        let count = (self.instances.len() - first) as u32;
+        let (min, max, groups) = group(&self.instances[first..], first as u32);
+        self.chunks.push(Chunk { min, max, groups, first: first as u32, count, capacity: count });
+    }
+
+    /// まとまり c の中身を入れ替える。c が末尾の次なら新しく作る。
+    pub fn set_chunk(&mut self, c: usize, mut items: Vec<(Instance, u32)>) {
+        items.sort_by_key(|i| group_key(&i.0));
+        let count = items.len() as u32;
+        if c == self.chunks.len() {
+            self.chunks.push(Chunk { min: Vec3::MAX, max: Vec3::MIN, groups: vec![], first: 0, count: 0, capacity: 0 });
+        }
+        if self.chunks[c].capacity < count {
+            // 末尾に余裕を持たせて移す。元の場所は空きになる。
+            let capacity = (count * 3 / 2).max(16);
+            self.chunks[c].first = self.instances.len() as u32;
+            self.chunks[c].capacity = capacity;
+            self.instances.resize(self.instances.len() + capacity as usize, bytemuck::Zeroable::zeroed());
+            self.ids.resize(self.instances.len(), u32::MAX);
+        }
+        let first = self.chunks[c].first as usize;
+        for (k, (i, id)) in items.into_iter().enumerate() {
+            self.instances[first + k] = i;
+            self.ids[first + k] = id;
+        }
+        let range = first..first + count as usize;
+        let (min, max, groups) = group(&self.instances[range.clone()], first as u32);
+        let chunk = &mut self.chunks[c];
+        (chunk.min, chunk.max, chunk.groups, chunk.count) = (min, max, groups, count);
+        self.dirty.push(range.start as u32..range.end as u32);
+        self.version += 1;
+        let used: usize = self.chunks.iter().map(|c| c.capacity as usize).sum();
+        if self.instances.len() > 4096 && used * 2 < self.instances.len() {
+            self.compact();
+        }
+    }
+
+    /// 空きが半分を超えたら詰め直す
+    fn compact(&mut self) {
+        let (instances, ids) = (std::mem::take(&mut self.instances), std::mem::take(&mut self.ids));
+        for c in &mut self.chunks {
+            let old = c.first as usize;
+            let shift = self.instances.len() as i64 - old as i64;
+            c.first = self.instances.len() as u32;
+            for g in &mut c.groups {
+                g.first = (g.first as i64 + shift) as u32;
+            }
+            let range = old..old + c.capacity as usize;
+            self.instances.extend_from_slice(&instances[range.clone()]);
+            self.ids.extend_from_slice(&ids[range]);
+        }
+        self.dirty = vec![0..self.instances.len() as u32];
+    }
+
+    pub fn chunk_range(&self, c: usize) -> Range<usize> {
+        let c = &self.chunks[c];
+        c.first as usize..(c.first + c.count) as usize
+    }
+
+    /// 索引の整合性を確かめる
+    #[cfg(test)]
+    pub fn check(&self) {
+        for (n, c) in self.chunks.iter().enumerate() {
+            let mut next = c.first;
+            for g in &c.groups {
+                assert_eq!(g.first, next);
+                assert!((1..=GROUP_MAX as u32).contains(&g.count));
+                next += g.count;
+                for i in &self.instances[g.first as usize..next as usize] {
+                    let (p, h) = (Vec3::from(i.center), i.world_half());
+                    assert!(g.min.cmple(p - h).all() && g.max.cmpge(p + h).all());
+                    assert!(c.min.cmple(g.min).all() && c.max.cmpge(g.max).all());
+                }
+            }
+            assert_eq!(next, c.first + c.count, "まとまり {n} に、どの組にも入らない部材がある");
+        }
+    }
+}
+
+fn group(items: &[Instance], first: u32) -> (Vec3, Vec3, Vec<Group>) {
+    let (mut min, mut max, mut at) = (Vec3::MAX, Vec3::MIN, first);
+    let mut groups = vec![];
+    for same in items.chunk_by(|a, b| group_key(a) == group_key(b)) {
+        for part in same.chunks(GROUP_MAX) {
+            let mut g = Group { min: Vec3::MAX, max: Vec3::MIN, radius: 0.0, first: at, count: part.len() as u32 };
+            for i in part {
+                let (c, h) = (Vec3::from(i.center), i.world_half());
+                g.min = g.min.min(c - h);
+                g.max = g.max.max(c + h);
+                g.radius = g.radius.max(h.length());
+            }
+            min = min.min(g.min);
+            max = max.max(g.max);
+            at += part.len() as u32;
+            groups.push(g);
+        }
+    }
+    groups.shrink_to_fit();
+    (min, max, groups)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(n: u32) -> (Instance, u32) {
+        let f = n as f32;
+        let i = Instance {
+            center: [f * 1.7 % 40.0, f * 3.1 % 30.0, f % 9.0],
+            shape: n,
+            half: [0.2 + f % 3.0, 0.2, 0.3],
+            style: BOX,
+            rot: Quat::from_rotation_z(f).to_array(),
+        };
+        (i, n)
+    }
+
+    #[test]
+    fn chunks_survive_repeated_edits_and_compaction() {
+        let mut s = Scene::default();
+        let mut expect: Vec<Vec<u32>> = vec![vec![]; 12];
+        for step in 0..600u32 {
+            let c = (step * 7 % 12) as usize;
+            let n = step * 13 % 400;
+            expect[c.min(s.chunks.len())] = (0..n).map(|k| step * 1000 + k).collect();
+            let c = c.min(s.chunks.len());
+            s.set_chunk(c, expect[c].iter().map(|n| item(*n)).collect());
+        }
+        s.check();
+        for c in 0..s.chunks.len() {
+            let mut got = s.ids[s.chunk_range(c)].to_vec();
+            got.sort();
+            assert_eq!(got, expect[c]);
+            for k in s.chunk_range(c) {
+                assert_eq!(s.instances[k].shape, s.ids[k], "部材とIDの対応がずれた");
+            }
+        }
+        assert!(s.instances.len() < 20_000, "空きが増え続けている: {}", s.instances.len());
+    }
+}
