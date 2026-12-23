@@ -15,8 +15,15 @@
 ## 起動
 
 ```bash
-scripts/bundle.sh && open target/LightBIM.app
+scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 ```
+
+デスクトップに2つを置く。
+
+- `LightBIM.app`：起動だけを受け持つ小さなアプリ（`scripts/launcher.c`）。同じ場所かデスクトップにある `LightBIM_内部` を読み込む
+- `LightBIM_内部`：プログラム本体。更新するときは、アプリを終了して、このフォルダだけを差し替える
+
+もう一度 `scripts/bundle.sh desktop` を実行すると、`LightBIM_内部` だけが新しくなる。前の版は `target/dist/前の版` に1つ残るので、戻したいときはその中身を使う。
 
 建物は `~/Documents/LightBIM/` に `.lbim`（SQLite）として保存する。変更は操作のたびに自動で保存され、開き直した後も元に戻せる。
 
@@ -103,6 +110,7 @@ scripts/bundle.sh && open target/LightBIM.app
 
 | ファイル | 内容 |
 |---|---|
+| `lib.rs`、`main.rs` | コマンドの入り口。`lib.rs` は、起動用のアプリが読み込む本体にもなる |
 | `doc.rs` | 編集データ（符号、階、通り芯、部材）、自動保存、Undo |
 | `derive.rs` | 部材の取り合いの計算、変更箇所だけの更新、躯体の点検 |
 | `build.rs` | 一括配置、割付、小屋組、見本の建物 |

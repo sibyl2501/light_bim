@@ -1,0 +1,142 @@
+mod app;
+mod asset;
+mod bench;
+mod build;
+mod camera;
+mod cover;
+mod derive;
+mod doc;
+mod drawing;
+mod dxf;
+mod edit;
+mod engine;
+mod export;
+mod follow;
+mod geometry;
+mod ifc;
+mod ifc_geom;
+mod ifc_read;
+mod layers;
+mod memory;
+mod model;
+mod occlusion;
+mod palette;
+mod parts;
+mod path;
+mod pdf;
+mod pick;
+mod pool;
+mod region;
+mod render;
+mod roof;
+mod scenario;
+mod scene;
+mod sheet;
+mod step;
+mod store;
+mod symbols;
+mod streamer;
+mod tables;
+mod underlay;
+
+use anyhow::{Context, Result, bail};
+use std::path::PathBuf;
+use std::time::Instant;
+
+const USAGE: &str = "使い方: light-bim [コマンド] [設定]
+  （なし）   編集画面を開く          --file <ファイル>（既定は最後に使った建物）
+  generate   検証用モデルを作る      --elements 1000000  --unique 5（固有形状の割合 %）
+  bench      メモリと描画時間を測る  --geometry-mb 256  --samples 4  --occlusion 1  --target-clusters 40000  --out target/bench
+  ui-test    画面に出さずに操作を試す  --out target/ui
+  export     図面のPDFとIFCを書き出す   --file <ファイル>  --out target/export
+  import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>
+  shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
+  render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角  --samples 128
+  ui-bench   高層ビルで編集の速さを測る
+  naive      単純な方式と比べる      --sample 50000
+共通: --db <ファイル>（既定 ~/Library/Caches/light-bim/model.db）";
+
+struct Args(Vec<String>);
+
+impl Args {
+    fn text(&self, name: &str) -> Option<&str> {
+        let i = self.0.iter().position(|a| a == name)?;
+        self.0.get(i + 1).map(String::as_str)
+    }
+    fn number(&self, name: &str, default: usize) -> Result<usize> {
+        self.text(name).map_or(Ok(default), |v| v.parse().with_context(|| format!("{name} には整数を指定する")))
+    }
+}
+
+/// コマンドの入り口。引数がなければ編集画面を開く。
+pub fn main() -> Result<()> {
+    let args = Args(std::env::args().skip(1).collect());
+    let db = match args.text("--db") {
+        Some(p) => PathBuf::from(p),
+        None => PathBuf::from(std::env::var("HOME")?).join("Library/Caches/light-bim/model.db"),
+    };
+    let cfg = engine::Config {
+        geometry_mb: args.number("--geometry-mb", 256)? as u32,
+        samples: args.number("--samples", 4)? as u32,
+        occlusion: args.number("--occlusion", 1)? != 0,
+        target_clusters: args.number("--target-clusters", 40_000)?,
+    };
+    match args.0.first().map(String::as_str) {
+        Some("generate") => {
+            let (n, unique) = (args.number("--elements", 1_000_000)?, args.number("--unique", 5)?);
+            let t = Instant::now();
+            store::create(&db, n, unique as u32)?;
+            println!("{n} 部材を {:.1}秒で作成  {}  {:.0}MB",
+                t.elapsed().as_secs_f32(), db.display(), memory::mb(std::fs::metadata(&db)?.len()));
+            Ok(())
+        }
+        Some("bench") => bench::run(&db, cfg, &PathBuf::from(args.text("--out").unwrap_or("target/bench"))),
+        Some("ui-test") => scenario::run(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
+        Some("export") => {
+            let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
+            export::command(&file, &PathBuf::from(args.text("--out").unwrap_or("target/export")))
+        }
+        Some("import") => {
+            let file = args.text("--file").map(PathBuf::from).context("--file で IFC を指定する")?;
+            let out = args.text("--out").map_or_else(|| file.with_extension("lbim"), PathBuf::from);
+            scenario::import(&file, &out)
+        }
+        Some("shot") => {
+            let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
+            scenario::shot(&file, &PathBuf::from(args.text("--out").unwrap_or("target/shot.png")))
+        }
+        Some("render") => {
+            let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
+            scenario::render(&file, &args.text("--out").map_or(PathBuf::from("target/render.png"), PathBuf::from), &args.0)
+        }
+        Some("ui-bench") => scenario::bench(&PathBuf::from(args.text("--out").unwrap_or("target/ui")), args.number("--limit", 3)?),
+        Some("naive") => bench::naive(&db, args.number("--sample", 50_000)?),
+        None | Some("--file") => {
+            let file = args.text("--file").map(PathBuf::from).unwrap_or_else(latest);
+            app::run(file)
+        }
+        _ => bail!("{USAGE}"),
+    }
+}
+
+/// 最後に更新した建物。なければ新しいファイル。
+fn latest() -> PathBuf {
+    let dir = app::documents();
+    let files = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path());
+    files
+        .filter(|p| p.extension().is_some_and(|e| e == "lbim"))
+        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+        .unwrap_or_else(|| dir.join("建物.lbim"))
+}
+
+/// 起動用のアプリ（scripts/launcher.c）から呼ばれる。起動用アプリを作り直さずに済むよう、名前と形は変えない。
+#[unsafe(no_mangle)]
+pub extern "C" fn light_bim_start() -> i32 {
+    match main() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e:#}");
+            1
+        }
+    }
+}

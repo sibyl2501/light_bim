@@ -3,6 +3,10 @@ name = "light-bim"
 version = "0.1.0"
 edition = "2024"
 
+# cdylib は、起動用のアプリが読み込む本体（liblight_bim.dylib）
+[lib]
+crate-type = ["rlib", "cdylib"]
+
 [dependencies]
 anyhow = "1.0.105"
 base64 = "0.23.1"
