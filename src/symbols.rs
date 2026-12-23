@@ -25,6 +25,29 @@ pub fn openings(data: &Data, level: Id) -> Vec<Vec<DVec2>> {
     out
 }
 
+/// 建具の記号を書く位置：(壁の面の点, 壁から離れる向き, 記号)。ドアの開く側とは反対に置く。
+pub fn marks(data: &Data, level: Id) -> Vec<(DVec2, DVec2, String)> {
+    let z = data.levels.get(&level).map_or(0.0, |l| l.z) + 1200.0;
+    let (_, marks) = crate::tables::fittings(data);
+    marks
+        .into_iter()
+        .filter_map(|((id, n), text)| {
+            let e = data.elements.get(&id)?;
+            let (Body::Wall { a, openings, offset, .. }, path) = (&e.body, e.path()?) else { return None };
+            let (o, base) = (openings.get(n)?, data.z(a));
+            if base + o.sill > z || base + o.sill + o.h < z - 700.0 {
+                return None;
+            }
+            let s = o.at + o.w / 2.0;
+            let left = path.tangent(s).perp();
+            // 窓は進行方向の右（反時計回りに描いた外壁では外）に書く
+            let out = if !o.fill.is_window() && o.flip & 2 == 2 { left } else { -left };
+            let half = data.types.get(&e.ty)?.section.size().0 / 2.0;
+            Some((path.point(s) + left * *offset + out * half, out, text))
+        })
+        .collect()
+}
+
 fn symbol(o: &Opening, a: DVec2, b: DVec2, out: &mut Vec<Vec<DVec2>>) {
     let (hinge_end, right) = (o.flip & 1 == 1, o.flip & 2 == 2);
     let along = (b - a).normalize_or_zero();

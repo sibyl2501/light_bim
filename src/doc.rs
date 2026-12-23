@@ -4,6 +4,9 @@
 //! そのため、符号や階高を変えると、参照している部材すべてに反映される。
 //! 変更は Edit（変更前と変更後の組）として記録し、保存とUndoの両方に使う。
 
+use crate::asset::Asset;
+use crate::build::Roof;
+use crate::layers::Layer;
 use crate::parts::Part;
 use crate::path::Path as Curve;
 use anyhow::{Context, Result, anyhow};
@@ -153,6 +156,9 @@ pub struct Type {
     /// 家具や設備などの部品なら、その種類
     #[serde(default)]
     pub part: Option<Part>,
+    /// 壁・床・屋根の層。空なら1つの材料でできている。断面の厚さは、いつも層の合計に合わせる。
+    #[serde(default)]
+    pub layers: Vec<Layer>,
 }
 
 /// 仕上げの色の名前。shader.wgsl の COLORS（24番以降）と同じ順にする。
@@ -276,6 +282,9 @@ pub enum Body {
         openings: Vec<Opening>,
         #[serde(default)]
         bulge: f64,
+        /// 上端を屋根の下面に合わせる。屋根のない所は top の高さになる。
+        #[serde(default)]
+        attach: bool,
     },
     /// カーテンウォール。u は方立の間隔、v は無目の間隔。ほかは壁と同じ。
     Curtain { a: Point, b: Point, top: Point, offset: f64, bulge: f64, u: f64, v: f64 },
@@ -291,6 +300,8 @@ pub enum Body {
     Slab { at: Point, outline: Vec<[f64; 2]>, holes: Vec<Vec<[f64; 2]>>, slope: [f64; 2] },
     /// a（下）から b（上）へ上る直線の階段
     Stair { a: Point, b: Point, width: f64 },
+    /// 取り込んだ立体。shape は素材の番号、at は立体の中心、angle は度。
+    Mesh { at: Point, angle: f64, flip: bool, shape: Id },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -305,7 +316,7 @@ impl Element {
         match &self.body {
             Body::Member { a, b, .. } | Body::Stair { a, b, .. } | Body::Shell { a, b, .. } | Body::Railing { a, b, .. } => vec![a, b],
             Body::Wall { a, b, top, .. } | Body::Curtain { a, b, top, .. } => vec![a, b, top],
-            Body::Slab { at, .. } | Body::Object { at, .. } => vec![at],
+            Body::Slab { at, .. } | Body::Object { at, .. } | Body::Mesh { at, .. } => vec![at],
             Body::Spiral { at, top, .. } => vec![at, top],
         }
     }
@@ -313,7 +324,7 @@ impl Element {
         match &mut self.body {
             Body::Member { a, b, .. } | Body::Stair { a, b, .. } | Body::Shell { a, b, .. } | Body::Railing { a, b, .. } => vec![a, b],
             Body::Wall { a, b, top, .. } | Body::Curtain { a, b, top, .. } => vec![a, b, top],
-            Body::Slab { at, .. } | Body::Object { at, .. } => vec![at],
+            Body::Slab { at, .. } | Body::Object { at, .. } | Body::Mesh { at, .. } => vec![at],
             Body::Spiral { at, top, .. } => vec![at, top],
         }
     }
@@ -322,7 +333,7 @@ impl Element {
         let (a, b, bulge) = match &self.body {
             Body::Member { a, b, bulge, .. } | Body::Wall { a, b, bulge, .. } | Body::Curtain { a, b, bulge, .. } | Body::Railing { a, b, bulge, .. } => (a, b, *bulge),
             Body::Stair { a, b, .. } | Body::Shell { a, b, .. } => (a, b, 0.0),
-            Body::Slab { .. } | Body::Object { .. } | Body::Spiral { .. } => return None,
+            Body::Slab { .. } | Body::Object { .. } | Body::Spiral { .. } | Body::Mesh { .. } => return None,
         };
         Some(Curve::new(a.xy(), b.xy(), bulge))
     }
@@ -345,7 +356,7 @@ impl Element {
                 *roll = (*roll * 1e6).round() / 1e6 % 360.0;
             }
             Body::Wall { offset, .. } | Body::Curtain { offset, .. } if i.perp_dot(j) < 0.0 => *offset = -*offset,
-            Body::Object { angle, flip, .. } => {
+            Body::Object { angle, flip, .. } | Body::Mesh { angle, flip, .. } => {
                 // 変換後の「背面の向き」から、新しい角度を求める
                 let back = DVec2::from_angle((*angle + 90.0).to_radians());
                 *angle = tidy((i * back.x + j * back.y).to_angle().to_degrees() - 90.0);
@@ -378,18 +389,74 @@ fn tidy(a: f64) -> f64 {
 }
 
 /// 部屋
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Room {
     pub level: Id,
     pub name: String,
+    /// 壁の芯で測った輪郭
     pub outline: Vec<[f64; 2]>,
+    /// 壁に囲まれた範囲から輪郭を求める部屋では、その内側の1点。壁を動かすと輪郭も変わる。
+    #[serde(default)]
+    pub seed: Option<[f64; 2]>,
+    /// 仕上表に書く内容：床、幅木、壁、天井
+    #[serde(default)]
+    pub finish: [String; 4],
+    /// 天井の高さ（mm）。0 なら書かない。
+    #[serde(default)]
+    pub ceiling: f64,
+    /// 輪郭の内側の、部屋に含まない部分
+    #[serde(default)]
+    pub holes: Vec<Vec<[f64; 2]>>,
+    /// 輪郭を求めたときの状態（follow.rs）
+    #[serde(default)]
+    pub note: u8,
+}
+
+/// まとめて作り直せる小屋組
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Assembly {
+    pub roof: Roof,
+    /// 軸組の外周。長方形に架ける屋根では4点で、最初の辺が屋根の横方向になる。
+    pub ring: Vec<[f64; 2]>,
+    /// 桁の上端の高さ（x, y は使わない）
+    pub at: Point,
+    pub members: Vec<Id>,
+}
+
+/// 平面に敷く図面や画像
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Underlay {
+    pub level: Id,
+    /// 素材の番号
+    pub asset: Id,
+    /// 素材の原点（画像では左下）を置く位置
+    pub at: [f64; 2],
+    /// 度
+    pub angle: f64,
+    /// 素材の長さ1（画像では1画素、線では1mm）あたりの mm
+    pub scale: f64,
+    /// 濃さ 0〜1
+    pub alpha: f64,
+    pub shown: bool,
+    /// 隠すレイヤーの番号
+    #[serde(default)]
+    pub off: Vec<u16>,
+}
+
+impl Underlay {
+    /// 素材の座標を平面の位置に直す
+    pub fn place(&self, p: DVec2) -> DVec2 {
+        DVec2::from(self.at) + DVec2::from_angle(self.angle.to_radians()).rotate(p * self.scale)
+    }
+    pub fn local(&self, p: DVec2) -> DVec2 {
+        DVec2::from_angle(-self.angle.to_radians()).rotate(p - DVec2::from(self.at)) / self.scale
+    }
 }
 
 impl Room {
     /// 面積（m²）
     pub fn area(&self) -> f64 {
-        let r: Vec<DVec2> = self.outline.iter().map(|p| DVec2::from(*p)).collect();
-        crate::roof::area(&r).abs() / 1e6
+        (crate::region::size(&self.outline) - self.holes.iter().map(|h| crate::region::size(h)).sum::<f64>()) / 1e6
     }
     /// 名前を書く位置。へこんだ形でも部屋の内側になるよう、最も広い横幅の中央を採る。
     pub fn center(&self) -> DVec2 {
@@ -418,6 +485,9 @@ pub enum Item {
     Element(Element),
     Dim(Dim),
     Room(Room),
+    Roof(Assembly),
+    Asset(Asset),
+    Underlay(Underlay),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -435,6 +505,9 @@ pub struct Data {
     pub elements: HashMap<Id, Element>,
     pub dims: BTreeMap<Id, Dim>,
     pub rooms: BTreeMap<Id, Room>,
+    pub roofs: BTreeMap<Id, Assembly>,
+    pub assets: BTreeMap<Id, Asset>,
+    pub underlays: BTreeMap<Id, Underlay>,
 }
 
 impl Data {
@@ -445,6 +518,9 @@ impl Data {
             .or_else(|| self.elements.get(&id).cloned().map(Item::Element))
             .or_else(|| self.dims.get(&id).copied().map(Item::Dim))
             .or_else(|| self.rooms.get(&id).cloned().map(Item::Room))
+            .or_else(|| self.roofs.get(&id).cloned().map(Item::Roof))
+            .or_else(|| self.assets.get(&id).cloned().map(Item::Asset))
+            .or_else(|| self.underlays.get(&id).cloned().map(Item::Underlay))
     }
 
     fn set(&mut self, id: Id, item: Option<Item>) {
@@ -455,6 +531,12 @@ impl Data {
             Some(Item::Element(v)) => drop(self.elements.insert(id, v)),
             Some(Item::Dim(v)) => drop(self.dims.insert(id, v)),
             Some(Item::Room(v)) => drop(self.rooms.insert(id, v)),
+            Some(Item::Roof(v)) => drop(self.roofs.insert(id, v)),
+            Some(Item::Asset(v)) => {
+                v.register();
+                self.assets.insert(id, v);
+            }
+            Some(Item::Underlay(v)) => drop(self.underlays.insert(id, v)),
             None => {
                 self.levels.remove(&id);
                 self.grids.remove(&id);
@@ -462,6 +544,9 @@ impl Data {
                 self.elements.remove(&id);
                 self.dims.remove(&id);
                 self.rooms.remove(&id);
+                self.roofs.remove(&id);
+                self.assets.remove(&id);
+                self.underlays.remove(&id);
             }
         }
     }
@@ -595,15 +680,12 @@ impl Doc {
     }
 
     /// 変更を適用して記録する。実際に変わった分だけを返す。
+    /// 変更に伴って決まる内容（部屋の輪郭など）も求め、1回の操作として一緒に記録する。
     pub fn commit(&mut self, label: &str, items: Vec<(Id, Option<Item>)>) -> Vec<Change> {
-        let mut changes = vec![];
-        for (id, after) in items {
-            let before = self.data.get(id);
-            if before != after {
-                self.data.set(id, after.clone());
-                changes.push(Change { id, before, after });
-            }
-        }
+        let mut changes: Vec<Change> = vec![];
+        self.apply(items, &mut changes);
+        let more = crate::follow::follow(&self.data, &changes);
+        self.apply(more, &mut changes);
         if changes.is_empty() {
             return changes;
         }
@@ -617,6 +699,17 @@ impl Doc {
             next: self.next,
         });
         changes
+    }
+
+    fn apply(&mut self, items: Vec<(Id, Option<Item>)>, changes: &mut Vec<Change>) {
+        for (id, after) in items {
+            let before = self.data.get(id);
+            if before == after {
+                continue;
+            }
+            self.data.set(id, after.clone());
+            changes.push(Change { id, before, after });
+        }
     }
 
     pub fn undo_label(&self) -> Option<&str> {
@@ -725,7 +818,7 @@ fn write(db: &mut Connection, changes: &[Change], record: Option<String>, cursor
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     pub fn temp(name: &str) -> PathBuf {
@@ -785,7 +878,7 @@ mod tests {
         assert_eq!(outline[1], [0.0, 2.0]);
         let mut wall = Element {
             ty: 0,
-            body: Body::Wall { a: p(0.0, 0.0), b: p(5.0, 0.0), top: p(0.0, 0.0), offset: 50.0, openings: vec![], bulge: 0.5 },
+            body: Body::Wall { a: p(0.0, 0.0), b: p(5.0, 0.0), top: p(0.0, 0.0), offset: 50.0, openings: vec![], bulge: 0.5, attach: false },
         };
         wall.map_xy(|p| DVec2::new(-p.x, p.y)); // 左右反転
         let Body::Wall { offset, bulge, .. } = wall.body else { unreachable!() };

@@ -1,0 +1,691 @@
+//! IFC の形状を読む。長さは mm に直す。
+
+use crate::doc::Section;
+use crate::step::{File, Ref, Row, Val};
+use glam::{DAffine2, DAffine3, DMat2, DMat3, DVec2, DVec3};
+use std::collections::HashMap;
+
+/// 押し出しの断面
+#[derive(Clone)]
+pub struct Profile {
+    /// 寸法で表せる断面なら、その種類
+    pub section: Option<Section>,
+    /// 外周と穴。section があるときは、中心を原点とする。
+    pub rings: Vec<Vec<DVec2>>,
+    pub place: DAffine2,
+}
+
+#[derive(Clone)]
+pub enum Geo {
+    /// 断面 profile を at の xy 平面に置き、dir（長さを含む、at を掛けた後の向き）へ押し出す
+    Extrude { at: DAffine3, profile: Profile, dir: DVec3 },
+    Mesh(Tris),
+}
+
+/// 三角形の集まり
+#[derive(Clone, Default)]
+pub struct Tris {
+    pub pos: Vec<DVec3>,
+    pub idx: Vec<u32>,
+}
+
+#[derive(Clone)]
+pub struct Piece {
+    pub geo: Geo,
+    /// 色（sRGB）と透明度
+    pub color: Option<([f64; 3], f64)>,
+    /// 屋根などで切り取られた形か
+    pub clipped: bool,
+}
+
+pub struct Reader<'a> {
+    pub file: &'a File,
+    /// ファイルの長さ1あたりの mm
+    pub unit: f64,
+    /// 角度1あたりのラジアン
+    pub angle: f64,
+    colors: HashMap<Ref, ([f64; 3], f64)>,
+}
+
+fn affine(o: DVec3, z: DVec3, x: DVec3) -> DAffine3 {
+    let z = z.try_normalize().unwrap_or(DVec3::Z);
+    let x = (x - z * x.dot(z)).try_normalize().unwrap_or_else(|| z.any_orthonormal_vector());
+    DAffine3::from_mat3_translation(DMat3::from_cols(x, z.cross(x), z), o)
+}
+
+pub fn newell(p: &[DVec3]) -> DVec3 {
+    (0..p.len()).map(|i| p[i].cross(p[(i + 1) % p.len()])).sum()
+}
+
+impl Tris {
+    /// 平らな多角形（外周と穴）を加える
+    fn face(&mut self, rings: &[Vec<DVec3>]) {
+        let Some(outer) = rings.first().filter(|r| r.len() >= 3) else { return };
+        let n = newell(outer).normalize_or_zero();
+        if n == DVec3::ZERO {
+            return;
+        }
+        let u = n.any_orthonormal_vector();
+        let v = n.cross(u);
+        let base = self.pos.len() as u32;
+        let flat: Vec<f64> = rings.iter().flatten().flat_map(|p| [p.dot(u), p.dot(v)]).collect();
+        let mut starts = vec![];
+        let mut k = outer.len();
+        for r in &rings[1..] {
+            starts.push(k);
+            k += r.len();
+        }
+        let tris = if rings.len() == 1 && outer.len() == 3 { vec![0, 1, 2] } else { earcutr::earcut(&flat, &starts, 2).unwrap_or_default() };
+        self.pos.extend(rings.iter().flatten());
+        for t in tris.chunks_exact(3) {
+            let p = |i: usize| DVec2::new(flat[i * 2], flat[i * 2 + 1]);
+            let ccw = (p(t[1]) - p(t[0])).perp_dot(p(t[2]) - p(t[0])) >= 0.0;
+            let (b, c) = if ccw { (t[1], t[2]) } else { (t[2], t[1]) };
+            self.idx.extend([t[0], b, c].map(|i| base + i as u32));
+        }
+    }
+
+    pub fn volume(&self) -> f64 {
+        let p = |i: u32| self.pos[i as usize];
+        self.idx.chunks_exact(3).map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2])))).sum::<f64>() / 6.0
+    }
+
+    /// 平面 (点 o、向き n) の n 側を切り落とし、切り口をふさぐ
+    fn clip(&self, o: DVec3, n: DVec3) -> Tris {
+        let mut out = Tris::default();
+        let side = |p: DVec3| (p - o).dot(n);
+        let mut cut: Vec<(DVec3, DVec3)> = vec![];
+        for t in self.idx.chunks_exact(3) {
+            let p = [t[0], t[1], t[2]].map(|i| self.pos[i as usize]);
+            let d = p.map(side);
+            let mut ring = vec![];
+            let mut edge = vec![];
+            for i in 0..3 {
+                let j = (i + 1) % 3;
+                let keep = |v: f64| v <= 1e-6;
+                if keep(d[i]) {
+                    ring.push(p[i]);
+                }
+                if keep(d[i]) != keep(d[j]) {
+                    let q = p[i].lerp(p[j], d[i] / (d[i] - d[j]));
+                    ring.push(q);
+                    edge.push((q, keep(d[i])));
+                }
+            }
+            if ring.len() >= 3 {
+                let base = out.pos.len() as u32;
+                out.pos.extend(&ring);
+                (1..ring.len() as u32 - 1).for_each(|i| out.idx.extend([base, base + i, base + i + 1]));
+            }
+            if let [a, b] = edge[..] {
+                // 切り口の輪郭は、残した三角形の辺と逆向きにたどる
+                cut.push(if a.1 { (b.0, a.0) } else { (a.0, b.0) });
+            }
+        }
+        let key = |p: DVec3| (p * 100.0).round().as_i64vec3();
+        let mut next: HashMap<glam::I64Vec3, Vec<DVec3>> = HashMap::new();
+        for (a, b) in cut.iter().filter(|(a, b)| key(*a) != key(*b)) {
+            next.entry(key(*a)).or_default().push(*b);
+        }
+        let mut rings: Vec<Vec<DVec3>> = vec![];
+        let mut starts: Vec<_> = next.keys().copied().collect();
+        starts.sort_by_key(|k| k.to_array());
+        for s in starts {
+            while let Some(mut p) = next.get_mut(&s).and_then(Vec::pop) {
+                let mut ring = vec![p];
+                while key(p) != s {
+                    let Some(q) = next.get_mut(&key(p)).and_then(Vec::pop) else { break };
+                    ring.push(q);
+                    p = q;
+                }
+                if ring.len() >= 3 {
+                    rings.push(ring);
+                }
+            }
+        }
+        // 外周（切り口の向きと同じ回り方）ごとに、その内側の穴を合わせる
+        let (outer, inner): (Vec<_>, Vec<_>) = rings.into_iter().partition(|r| newell(r).dot(n) > 0.0);
+        let u = n.any_orthonormal_vector();
+        let flat = |p: DVec3| -> [f64; 2] { [p.dot(u), p.dot(n.cross(u))] };
+        for o in outer {
+            let ring: Vec<[f64; 2]> = o.iter().map(|p| flat(*p)).collect();
+            let mut all = vec![o];
+            all.extend(inner.iter().filter(|h| crate::derive::inside(flat(h[0]).into(), &ring)).cloned());
+            out.face(&all);
+        }
+        out
+    }
+
+    fn moved(&self, m: &DAffine3) -> Tris {
+        let mut idx = self.idx.clone();
+        if m.matrix3.determinant() < 0.0 {
+            idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+        }
+        Tris { pos: self.pos.iter().map(|p| m.transform_point3(*p)).collect(), idx }
+    }
+}
+
+impl Geo {
+    pub fn moved(&self, m: &DAffine3) -> Geo {
+        match self {
+            Geo::Extrude { at, profile, dir } => Geo::Extrude { at: *m * *at, profile: profile.clone(), dir: m.transform_vector3(*dir) },
+            Geo::Mesh(t) => Geo::Mesh(t.moved(m)),
+        }
+    }
+
+    pub fn tris(&self) -> Tris {
+        let Geo::Extrude { at, profile, dir } = self else {
+            let Geo::Mesh(t) = self else { unreachable!() };
+            return t.clone();
+        };
+        let mut out = Tris::default();
+        let base: Vec<Vec<DVec3>> = profile
+            .rings
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let mut r: Vec<DVec2> = r.iter().map(|p| profile.place.transform_point2(*p)).collect();
+                if (crate::roof::area(&r) > 0.0) != (i == 0) {
+                    r.reverse();
+                }
+                r.iter().map(|p| at.transform_point3(p.extend(0.0))).collect()
+            })
+            .collect();
+        let top: Vec<Vec<DVec3>> = base.iter().map(|r| r.iter().map(|p| *p + *dir).collect()).collect();
+        let under: Vec<Vec<DVec3>> = base.iter().map(|r| r.iter().rev().copied().collect()).collect();
+        out.face(&under);
+        out.face(&top);
+        for (a, b) in base.iter().zip(&top) {
+            for i in 0..a.len() {
+                let j = (i + 1) % a.len();
+                out.face(&[vec![a[i], a[j], b[j], b[i]]]);
+            }
+        }
+        // 断面の向きと押し出しの向きが逆なら、裏返っている
+        if out.volume() < 0.0 {
+            out.idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+        }
+        out
+    }
+}
+
+fn rect(w: f64, h: f64) -> Vec<DVec2> {
+    let (w, h) = (w / 2.0, h / 2.0);
+    vec![DVec2::new(-w, -h), DVec2::new(w, -h), DVec2::new(w, h), DVec2::new(-w, h)]
+}
+
+fn circle(r: f64) -> Vec<DVec2> {
+    (0..32).map(|i| DVec2::from_angle(i as f64 / 32.0 * std::f64::consts::TAU) * r).collect()
+}
+
+fn poly(v: &[[f64; 2]]) -> Vec<DVec2> {
+    v.iter().map(|p| DVec2::from(*p)).collect()
+}
+
+/// 入れ子の深さの上限。参照が循環した壊れたファイルで止まらなくなるのを防ぐ。
+const DEEP: usize = 24;
+
+impl<'a> Reader<'a> {
+    pub fn new(file: &'a File) -> Self {
+        let mut r = Reader { file, unit: 1.0, angle: 1.0, colors: HashMap::new() };
+        for id in file.of("IFCPROJECT") {
+            let units = file.row(*id).and_then(|p| file.row(p.link(8)?)).map(|u| u.at(0).links()).unwrap_or_default();
+            for u in units.into_iter().filter_map(|u| file.row(u)) {
+                let (kind, k) = (u.text(1).unwrap_or("").to_owned(), r.unit_size(&u, 0));
+                match kind.as_str() {
+                    "LENGTHUNIT" => r.unit = k * 1000.0,
+                    "PLANEANGLEUNIT" => r.angle = k,
+                    _ => {}
+                }
+            }
+        }
+        for id in file.of("IFCSTYLEDITEM") {
+            if let Some((item, c)) = file.row(*id).and_then(|s| Some((s.link(0)?, r.style(&s.at(1).links(), 0)?))) {
+                r.colors.insert(item, c);
+            }
+        }
+        r
+    }
+
+    /// 単位の大きさ（m またはラジアン）
+    fn unit_size(&self, u: &Row, depth: usize) -> f64 {
+        if u.name == "IFCSIUNIT" {
+            let k = ["MICRO", "MILLI", "CENTI", "DECI", "KILO"].iter().position(|p| u.text(2) == Some(p));
+            return k.map_or(1.0, |k| [1e-6, 1e-3, 1e-2, 0.1, 1e3][k]);
+        }
+        // 換算で決まる単位（フィートや度など）
+        let m = u.link(3).and_then(|m| self.file.row(m));
+        let base = m.as_ref().and_then(|m| self.file.row(m.link(1)?)).filter(|_| depth < 4).map_or(1.0, |b| self.unit_size(&b, depth + 1));
+        m.and_then(|m| m.num(0)).unwrap_or(1.0) * base
+    }
+
+    fn style(&self, list: &[Ref], depth: usize) -> Option<([f64; 3], f64)> {
+        list.iter().filter_map(|i| self.file.row(*i)).find_map(|s| match s.name.as_str() {
+            "IFCPRESENTATIONSTYLEASSIGNMENT" if depth < 4 => self.style(&s.at(0).links(), depth + 1),
+            "IFCSURFACESTYLE" if depth < 4 => self.style(&s.at(2).links(), depth + 1),
+            "IFCSURFACESTYLERENDERING" | "IFCSURFACESTYLESHADING" => {
+                let c = self.file.row(s.link(0)?)?;
+                Some(([c.num(1)?, c.num(2)?, c.num(3)?], s.num(1).unwrap_or(0.0)))
+            }
+            _ => None,
+        })
+    }
+
+    fn point(&self, id: Ref) -> Option<DVec3> {
+        let v = self.file.row(id)?.at(0).nums();
+        Some(DVec3::new(*v.first()?, *v.get(1)?, v.get(2).copied().unwrap_or(0.0)) * self.unit)
+    }
+
+    fn direction(&self, id: Option<Ref>) -> Option<DVec3> {
+        let v = self.file.row(id?)?.at(0).nums();
+        Some(DVec3::new(*v.first()?, *v.get(1)?, v.get(2).copied().unwrap_or(0.0)))
+    }
+
+    pub fn axes(&self, id: Option<Ref>) -> DAffine3 {
+        let Some(r) = id.and_then(|i| self.file.row(i)) else { return DAffine3::IDENTITY };
+        let o = r.link(0).and_then(|p| self.point(p)).unwrap_or(DVec3::ZERO);
+        if r.name == "IFCAXIS2PLACEMENT2D" {
+            let x = self.direction(r.link(1)).unwrap_or(DVec3::X);
+            return affine(o, DVec3::Z, x);
+        }
+        affine(o, self.direction(r.link(1)).unwrap_or(DVec3::Z), self.direction(r.link(2)).unwrap_or(DVec3::X))
+    }
+
+    fn axes2(&self, id: Option<Ref>) -> DAffine2 {
+        let m = self.axes(id);
+        DAffine2::from_cols(m.x_axis.truncate(), m.y_axis.truncate(), m.translation.truncate())
+    }
+
+    /// 部材の配置（建物全体の座標）
+    pub fn placement(&self, id: Option<Ref>) -> DAffine3 {
+        let mut m = DAffine3::IDENTITY;
+        let mut next = id;
+        for _ in 0..DEEP {
+            let Some(r) = next.and_then(|i| self.file.row(i)) else { break };
+            if r.name != "IFCLOCALPLACEMENT" {
+                break;
+            }
+            m = self.axes(r.link(1)) * m;
+            next = r.link(0);
+        }
+        m
+    }
+
+    /// 拡大や鏡映を含む変換
+    fn operator(&self, r: &Row) -> DAffine3 {
+        let o = r.link(2).and_then(|p| self.point(p)).unwrap_or(DVec3::ZERO);
+        let k = r.num(3).unwrap_or(1.0);
+        let x = self.direction(r.link(0)).unwrap_or(DVec3::X).normalize_or(DVec3::X);
+        if r.name.contains("2D") {
+            let y = self.direction(r.link(1)).unwrap_or(DVec3::new(-x.y, x.x, 0.0)).normalize_or(DVec3::Y);
+            let k2 = r.num(4).unwrap_or(k);
+            return DAffine3::from_mat3_translation(DMat3::from_cols(x * k, y * k2, DVec3::Z), o);
+        }
+        let z = self.direction(r.link(4)).unwrap_or(DVec3::Z).normalize_or(DVec3::Z);
+        let x = (x - z * x.dot(z)).normalize_or(z.any_orthonormal_vector());
+        let mut y = z.cross(x);
+        if self.direction(r.link(1)).is_some_and(|d| d.dot(y) < 0.0) {
+            y = -y;
+        }
+        let (k2, k3) = (r.num(5).unwrap_or(k), r.num(6).unwrap_or(k));
+        DAffine3::from_mat3_translation(DMat3::from_cols(x * k, y * k2, z * k3), o)
+    }
+
+    /// 曲線を折れ線にする
+    pub fn curve(&self, id: Ref, depth: usize) -> Vec<DVec3> {
+        let Some(r) = self.file.row(id).filter(|_| depth < DEEP) else { return vec![] };
+        match r.name.as_str() {
+            "IFCPOLYLINE" => r.at(0).links().into_iter().filter_map(|p| self.point(p)).collect(),
+            "IFCINDEXEDPOLYCURVE" => {
+                let p = r.link(0).map_or(vec![], |l| self.points(l));
+                let at = |i: f64| p.get(i as usize - 1).copied();
+                if r.at(1).list().is_empty() {
+                    return p;
+                }
+                let mut out: Vec<DVec3> = vec![];
+                for s in r.at(1).list() {
+                    let Val::Typed(kind, v) = s else { continue };
+                    let i = v.first().map(Val::nums).unwrap_or_default();
+                    let q: Vec<DVec3> = i.iter().filter(|i| **i >= 1.0).filter_map(|i| at(*i)).collect();
+                    let q = match (kind.as_str(), &q[..]) {
+                        ("IFCARCINDEX", [a, m, b]) => arc3(*a, *m, *b),
+                        _ => q,
+                    };
+                    out.extend(q.into_iter().skip(if out.is_empty() { 0 } else { 1 }));
+                }
+                out
+            }
+            "IFCCOMPOSITECURVE" | "IFC2DCOMPOSITECURVE" => {
+                let mut out: Vec<DVec3> = vec![];
+                for s in r.at(0).links().into_iter().filter_map(|s| self.file.row(s)) {
+                    let Some(c) = s.link(2) else { continue };
+                    let mut p = self.curve(c, depth + 1);
+                    if s.text(1) == Some("F") {
+                        p.reverse();
+                    }
+                    let skip = out.last().zip(p.first()).is_some_and(|(a, b)| a.distance(*b) < 1.0) as usize;
+                    out.extend(p.into_iter().skip(skip));
+                }
+                out
+            }
+            "IFCCIRCLE" => self.round(&r, 0.0, std::f64::consts::TAU),
+            "IFCELLIPSE" => self.round(&r, 0.0, std::f64::consts::TAU),
+            "IFCTRIMMEDCURVE" => {
+                let Some(b) = r.link(0).and_then(|b| self.file.row(b)) else { return vec![] };
+                let sense = r.text(3) != Some("F");
+                let point = |v: &Val| v.list().iter().find_map(|t| self.point(t.link()?));
+                let param = |v: &Val| v.list().iter().find_map(|t| if let Val::Ref(_) = t { None } else { t.num() });
+                if b.name == "IFCLINE" {
+                    let o = b.link(0).and_then(|p| self.point(p)).unwrap_or_default();
+                    let v = b.link(1).and_then(|v| self.file.row(v));
+                    let d = v.as_ref().and_then(|v| self.direction(v.link(0))).unwrap_or(DVec3::X).normalize_or(DVec3::X);
+                    let k = v.and_then(|v| v.num(1)).unwrap_or(1.0) * self.unit;
+                    let end = |v: &Val| point(v).unwrap_or_else(|| o + d * k * param(v).unwrap_or(0.0));
+                    return vec![end(r.at(1)), end(r.at(2))];
+                }
+                let m = self.axes(b.link(0));
+                let (ra, rb) = self.radii(&b);
+                let turn = |v: &Val| {
+                    param(v).map(|p| p * self.angle).or_else(|| {
+                        let q = m.inverse().transform_point3(point(v)?);
+                        Some((q.y / rb).atan2(q.x / ra))
+                    })
+                };
+                let (Some(a), Some(mut b1)) = (turn(r.at(1)), turn(r.at(2))) else { return vec![] };
+                let full = std::f64::consts::TAU;
+                if sense {
+                    while b1 <= a + 1e-9 { b1 += full; }
+                } else {
+                    while b1 >= a - 1e-9 { b1 -= full; }
+                }
+                self.round(&b, a, b1)
+            }
+            _ => vec![],
+        }
+    }
+
+    fn radii(&self, c: &Row) -> (f64, f64) {
+        let a = c.num(1).unwrap_or(1.0) * self.unit;
+        (a, if c.name == "IFCELLIPSE" { c.num(2).unwrap_or(1.0) * self.unit } else { a })
+    }
+
+    fn round(&self, c: &Row, a: f64, b: f64) -> Vec<DVec3> {
+        let (m, (ra, rb)) = (self.axes(c.link(0)), self.radii(c));
+        let n = ((b - a).abs() / 7.5f64.to_radians()).ceil().clamp(2.0, 96.0) as usize;
+        (0..=n).map(|i| {
+            let (s, k) = (a + (b - a) * i as f64 / n as f64).sin_cos();
+            m.transform_point3(DVec3::new(ra * k, rb * s, 0.0))
+        }).collect()
+    }
+
+    fn points(&self, id: Ref) -> Vec<DVec3> {
+        let Some(r) = self.file.row(id) else { return vec![] };
+        r.at(0).list().iter().map(|p| {
+            let v = p.nums();
+            let k = |i: usize| v.get(i).copied().unwrap_or(0.0);
+            DVec3::new(k(0), k(1), k(2)) * self.unit
+        }).collect()
+    }
+
+    fn ring(&self, id: Ref) -> Vec<DVec2> {
+        let mut p: Vec<DVec2> = self.curve(id, 0).iter().map(|p| p.truncate()).collect();
+        p.dedup_by(|a, b| a.distance(*b) < 0.01);
+        while p.len() > 1 && p[0].distance(p[p.len() - 1]) < 0.01 {
+            p.pop();
+        }
+        p
+    }
+
+    fn profiles(&self, id: Ref, depth: usize) -> Vec<Profile> {
+        let Some(r) = self.file.row(id).filter(|_| depth < 6) else { return vec![] };
+        let n = |i: usize| r.num(i).unwrap_or(0.0) * self.unit;
+        let place = || self.axes2(r.link(2));
+        let (section, rings, place) = match r.name.as_str() {
+            "IFCRECTANGLEPROFILEDEF" | "IFCROUNDEDRECTANGLEPROFILEDEF" => (Some(Section::Rect { b: n(3), h: n(4) }), vec![rect(n(3), n(4))], place()),
+            "IFCRECTANGLEHOLLOWPROFILEDEF" => {
+                let (b, h, t) = (n(3), n(4), n(5));
+                (Some(Section::Tube { b, h, t }), vec![rect(b, h), rect(b - 2.0 * t, h - 2.0 * t)], place())
+            }
+            "IFCCIRCLEPROFILEDEF" => (Some(Section::Round { d: n(3) * 2.0, t: 0.0 }), vec![circle(n(3))], place()),
+            "IFCCIRCLEHOLLOWPROFILEDEF" => (Some(Section::Round { d: n(3) * 2.0, t: n(4) }), vec![circle(n(3)), circle(n(3) - n(4))], place()),
+            "IFCISHAPEPROFILEDEF" => {
+                let (b, h, tw, tf) = (n(3), n(4), n(5), n(6));
+                let (w, k, t, f) = (b / 2.0, h / 2.0, tw / 2.0, h / 2.0 - tf);
+                let ring = poly(&[[-w, -k], [w, -k], [w, -f], [t, -f], [t, f], [w, f], [w, k], [-w, k], [-w, f], [-t, f], [-t, -f], [-w, -f]]);
+                (Some(Section::H { h, b, tw, tf }), vec![ring], place())
+            }
+            "IFCASYMMETRICISHAPEPROFILEDEF" => {
+                let (b1, h, tw, tf, b2) = (n(3) / 2.0, n(4) / 2.0, n(5) / 2.0, n(6), n(8) / 2.0);
+                let tf2 = r.num(9).map_or(tf, |v| v * self.unit);
+                let ring = poly(&[[-b1, -h], [b1, -h], [b1, tf - h], [tw, tf - h], [tw, h - tf2], [b2, h - tf2], [b2, h], [-b2, h], [-b2, h - tf2], [-tw, h - tf2], [-tw, tf - h], [-b1, tf - h]]);
+                (None, vec![ring], place())
+            }
+            "IFCLSHAPEPROFILEDEF" => {
+                let h = n(3) / 2.0;
+                let (b, t) = (if r.num(4).is_some() { n(4) / 2.0 } else { h }, n(5));
+                (None, vec![poly(&[[-b, -h], [b, -h], [b, t - h], [t - b, t - h], [t - b, h], [-b, h]])], place())
+            }
+            "IFCUSHAPEPROFILEDEF" => {
+                let (h, b, tw, tf) = (n(3) / 2.0, n(4) / 2.0, n(5), n(6));
+                (None, vec![poly(&[[-b, -h], [b, -h], [b, tf - h], [tw - b, tf - h], [tw - b, h - tf], [b, h - tf], [b, h], [-b, h]])], place())
+            }
+            "IFCCSHAPEPROFILEDEF" => {
+                let (h, b, t, g) = (n(3) / 2.0, n(4) / 2.0, n(5), n(6));
+                (None, vec![poly(&[[-b, -h], [b, -h], [b, g - h], [b - t, g - h], [b - t, t - h], [t - b, t - h], [t - b, h - t], [b - t, h - t], [b - t, h - g], [b, h - g], [b, h], [-b, h]])], place())
+            }
+            "IFCTSHAPEPROFILEDEF" => {
+                let (h, b, tw, tf) = (n(3) / 2.0, n(4) / 2.0, n(5) / 2.0, n(6));
+                (None, vec![poly(&[[-tw, -h], [tw, -h], [tw, h - tf], [b, h - tf], [b, h], [-b, h], [-b, h - tf], [-tw, h - tf]])], place())
+            }
+            "IFCZSHAPEPROFILEDEF" => {
+                let (h, b, tw, tf) = (n(3) / 2.0, n(4), n(5) / 2.0, n(6));
+                (None, vec![poly(&[[-tw, -h], [b - tw, -h], [b - tw, tf - h], [tw, tf - h], [tw, h], [tw - b, h], [tw - b, h - tf], [-tw, h - tf]])], place())
+            }
+            "IFCARBITRARYCLOSEDPROFILEDEF" | "IFCARBITRARYPROFILEDEFWITHVOIDS" => {
+                let mut rings: Vec<Vec<DVec2>> = r.link(2).map(|c| self.ring(c)).into_iter().collect();
+                rings.extend(r.at(3).links().into_iter().map(|c| self.ring(c)).filter(|r| r.len() >= 3));
+                (None, rings, DAffine2::IDENTITY)
+            }
+            "IFCDERIVEDPROFILEDEF" | "IFCMIRROREDPROFILEDEF" => {
+                let m = r.link(3).and_then(|o| self.file.row(o)).map_or(DAffine2::from_mat2(DMat2::from_diagonal(DVec2::new(-1.0, 1.0))), |o| {
+                    let m = self.operator(&o);
+                    DAffine2::from_cols(m.x_axis.truncate(), m.y_axis.truncate(), m.translation.truncate())
+                });
+                let mut list = r.link(2).map_or(vec![], |p| self.profiles(p, depth + 1));
+                for p in &mut list {
+                    p.place = m * p.place;
+                    if (m.matrix2.x_axis.length() - 1.0).abs() > 1e-6 {
+                        p.section = None;
+                    }
+                }
+                return list;
+            }
+            "IFCCOMPOSITEPROFILEDEF" => return r.at(2).links().into_iter().flat_map(|p| self.profiles(p, depth + 1)).collect(),
+            _ => return vec![],
+        };
+        if rings.first().is_none_or(|r| r.len() < 3 || crate::roof::area(r).abs() < 0.01) {
+            return vec![];
+        }
+        vec![Profile { section: section.filter(Section::valid), rings, place }]
+    }
+
+    /// 部材の形。body を表す部分だけを、部材の配置を掛ける前の座標で返す。
+    pub fn body(&self, shape: Ref, miss: &mut Vec<String>) -> Vec<Piece> {
+        let Some(s) = self.file.row(shape) else { return vec![] };
+        let reps: Vec<Row> = s.at(2).links().into_iter().filter_map(|r| self.file.row(r)).collect();
+        let named = |n: &[&str]| reps.iter().find(|r| r.text(1).is_some_and(|t| n.contains(&t)));
+        let rep = named(&["Body", "Body-Fallback", "Facetation"]).or_else(|| {
+            reps.iter().find(|r| !r.text(1).is_some_and(|t| ["Axis", "Box", "FootPrint", "Annotation", "Plan", "Clearance", "Profile", "CoG"].contains(&t)))
+        });
+        rep.map_or(vec![], |r| r.at(3).links().into_iter().flat_map(|i| self.item(i, 0, miss)).collect())
+    }
+
+    fn item(&self, id: Ref, depth: usize, miss: &mut Vec<String>) -> Vec<Piece> {
+        let Some(r) = self.file.row(id).filter(|_| depth < DEEP) else { return vec![] };
+        let color = self.colors.get(&id).copied();
+        let mesh = |t: Tris| vec![Piece { geo: Geo::Mesh(t), color, clipped: false }];
+        let mut out = match r.name.as_str() {
+            "IFCEXTRUDEDAREASOLID" | "IFCEXTRUDEDAREASOLIDTAPERED" => {
+                let at = self.axes(r.link(1));
+                let dir = at.transform_vector3(self.direction(r.link(2)).unwrap_or(DVec3::Z).normalize_or(DVec3::Z)) * r.num(3).unwrap_or(0.0) * self.unit;
+                let list = r.link(0).map_or(vec![], |p| self.profiles(p, 0));
+                if list.is_empty() || dir.length() < 0.01 {
+                    miss.push(r.link(0).and_then(|p| self.file.row(p)).map_or(r.name.clone(), |p| p.name));
+                    return vec![];
+                }
+                list.into_iter().map(|profile| Piece { geo: Geo::Extrude { at, profile, dir }, color, clipped: false }).collect()
+            }
+            "IFCREVOLVEDAREASOLID" => {
+                let at = self.axes(r.link(1));
+                let axis = r.link(2).and_then(|a| self.file.row(a));
+                let o = axis.as_ref().and_then(|a| self.point(a.link(0)?)).unwrap_or_default();
+                let d = axis.and_then(|a| self.direction(a.link(1))).unwrap_or(DVec3::Z).normalize_or(DVec3::Z);
+                let turn = r.num(3).unwrap_or(0.0) * self.angle;
+                r.link(0).map_or(vec![], |p| self.profiles(p, 0)).iter().flat_map(|p| mesh(revolve(p, o, d, turn).moved(&at))).collect()
+            }
+            "IFCFACETEDBREP" | "IFCFACETEDBREPWITHVOIDS" => r.link(0).map_or(vec![], |s| mesh(self.shell(&[s]))),
+            "IFCSHELLBASEDSURFACEMODEL" | "IFCFACEBASEDSURFACEMODEL" => mesh(self.shell(&r.at(0).links())),
+            "IFCCLOSEDSHELL" | "IFCOPENSHELL" | "IFCCONNECTEDFACESET" => mesh(self.shell(&[id])),
+            "IFCTRIANGULATEDFACESET" | "IFCTRIANGULATEDIRREGULARNETWORK" => {
+                let pos = r.link(0).map_or(vec![], |p| self.points(p));
+                let map = r.at(4).nums();
+                let fix = |v: f64| if map.is_empty() { v } else { map.get(v as usize - 1).copied().unwrap_or(1.0) };
+                let n = pos.len() as f64;
+                let tri = r.at(3).list().iter().map(Val::nums).filter(|t| t.len() == 3 && t.iter().all(|v| *v >= 1.0));
+                let idx = tri.filter(|t| t.iter().all(|v| fix(*v) >= 1.0 && fix(*v) <= n)).flat_map(|t| t.into_iter().map(|v| fix(v) as u32 - 1).collect::<Vec<_>>()).collect();
+                mesh(Tris { pos, idx })
+            }
+            "IFCPOLYGONALFACESET" => {
+                let pos = r.link(0).map_or(vec![], |p| self.points(p));
+                let mut t = Tris::default();
+                for f in r.at(2).links().into_iter().filter_map(|f| self.file.row(f)) {
+                    let ring = |v: &Val| -> Vec<DVec3> { v.nums().iter().filter(|i| **i >= 1.0).filter_map(|i| pos.get(*i as usize - 1).copied()).collect() };
+                    let mut rings = vec![ring(f.at(0))];
+                    rings.extend(f.at(1).list().iter().map(ring));
+                    t.face(&rings);
+                }
+                mesh(t)
+            }
+            "IFCMAPPEDITEM" => {
+                let Some(map) = r.link(0).and_then(|m| self.file.row(m)) else { return vec![] };
+                let to = r.link(1).and_then(|t| self.file.row(t)).map_or(DAffine3::IDENTITY, |t| self.operator(&t));
+                let m = to * self.axes(map.link(0));
+                let items = map.link(1).and_then(|r| self.file.row(r)).map_or(vec![], |r| r.at(3).links());
+                items.into_iter().flat_map(|i| self.item(i, depth + 1, miss)).map(|p| Piece { geo: p.geo.moved(&m), ..p }).collect()
+            }
+            "IFCBOOLEANCLIPPINGRESULT" | "IFCBOOLEANRESULT" => {
+                let mut list = r.link(1).map_or(vec![], |a| self.item(a, depth + 1, miss));
+                match (r.text(0), r.link(2).and_then(|b| self.file.row(b))) {
+                    (Some("DIFFERENCE"), Some(h)) if h.name.contains("HALFSPACE") => {
+                        let plane = h.link(0).and_then(|s| self.file.row(s)).map(|s| self.axes(s.link(0)));
+                        if let Some(p) = plane {
+                            // AgreementFlag が真なら、面の法線の反対側が取り除かれる
+                            let n = p.matrix3.z_axis * if h.text(1) == Some("F") { 1.0 } else { -1.0 };
+                            for x in &mut list {
+                                x.geo = Geo::Mesh(x.geo.tris().clip(p.translation.into(), n.into()));
+                                x.clipped = true;
+                            }
+                        }
+                    }
+                    (Some("UNION"), Some(_)) => list.extend(self.item(r.link(2).unwrap_or(0), depth + 1, miss)),
+                    // 立体どうしの引き算は計算しない
+                    _ => miss.push("立体どうしの引き算".into()),
+                }
+                list
+            }
+            "IFCSWEPTDISKSOLID" => {
+                let p = r.link(0).map_or(vec![], |c| self.curve(c, 0));
+                let radius = r.num(1).unwrap_or(0.01) * self.unit;
+                let mut t = Tris::default();
+                for w in p.windows(2).filter(|w| w[0].distance(w[1]) > 0.1) {
+                    let base = t.pos.len() as u32;
+                    let mut m = crate::geometry::Mesh::default();
+                    let o = w[0];
+                    m.bar([0.0; 3], ((w[1] - o) / 1000.0).as_vec3().into(), (radius / 1000.0) as f32);
+                    t.pos.extend(m.pos.iter().map(|q| o + glam::Vec3::from(*q).as_dvec3() * 1000.0));
+                    t.idx.extend(m.idx.iter().map(|i| i + base));
+                }
+                mesh(t)
+            }
+            "IFCBOUNDINGBOX" | "IFCGEOMETRICCURVESET" | "IFCGEOMETRICSET" | "IFCPOLYLINE" => vec![],
+            other => {
+                miss.push(other.into());
+                vec![]
+            }
+        };
+        if color.is_some() {
+            out.iter_mut().for_each(|p| p.color = p.color.or(color));
+        }
+        out.retain(|p| !matches!(&p.geo, Geo::Mesh(t) if t.idx.is_empty()));
+        out
+    }
+
+    fn shell(&self, ids: &[Ref]) -> Tris {
+        let mut t = Tris::default();
+        for s in ids.iter().filter_map(|s| self.file.row(*s)) {
+            for f in s.at(0).links().into_iter().filter_map(|f| self.file.row(f)) {
+                let mut rings: Vec<(bool, Vec<DVec3>)> = f.at(0).links().into_iter().filter_map(|b| self.file.row(b)).filter_map(|b| {
+                    let l = self.file.row(b.link(0)?).filter(|l| l.name == "IFCPOLYLOOP")?;
+                    let mut p: Vec<DVec3> = l.at(0).links().into_iter().filter_map(|p| self.point(p)).collect();
+                    if b.text(1) == Some("F") {
+                        p.reverse();
+                    }
+                    Some((b.name == "IFCFACEOUTERBOUND", p))
+                }).collect();
+                rings.sort_by_key(|r| !r.0);
+                // 外周の印がないファイルでは、最も大きい輪郭を外周とみなす
+                if rings.len() > 1 && !rings[0].0 {
+                    rings.sort_by(|a, b| newell(&b.1).length().total_cmp(&newell(&a.1).length()));
+                }
+                t.face(&rings.into_iter().map(|r| r.1).collect::<Vec<_>>());
+            }
+        }
+        t
+    }
+}
+
+/// 3点を通る円弧
+fn arc3(a: DVec3, m: DVec3, b: DVec3) -> Vec<DVec3> {
+    let n = (m - a).cross(b - a);
+    if n.length() < 1e-6 {
+        return vec![a, m, b];
+    }
+    let x = (b - a).normalize();
+    let y = n.normalize().cross(x);
+    let flat = |p: DVec3| DVec2::new((p - a).dot(x), (p - a).dot(y));
+    let path = crate::path::Path::new(DVec2::ZERO, flat(b), crate::path::bulge_through(DVec2::ZERO, flat(b), flat(m)));
+    let k = (path.theta.abs() / 7.5f64.to_radians()).ceil().max(2.0) as usize;
+    let mut out: Vec<DVec3> = (0..=k).map(|i| path.point(path.len() * i as f64 / k as f64)).map(|p| a + x * p.x + y * p.y).collect();
+    out[k] = b;
+    out
+}
+
+fn revolve(p: &Profile, o: DVec3, d: DVec3, turn: f64) -> Tris {
+    let mut t = Tris::default();
+    let n = (turn.abs() / 7.5f64.to_radians()).ceil().max(2.0) as usize;
+    let whole = (turn.abs() - std::f64::consts::TAU).abs() < 1e-6;
+    let at = |k: usize| -> Vec<Vec<DVec3>> {
+        let q = glam::DQuat::from_axis_angle(d, turn * k as f64 / n as f64);
+        p.rings.iter().map(|r| r.iter().map(|v| o + q * (p.place.transform_point2(*v).extend(0.0) - o)).collect()).collect()
+    };
+    let list: Vec<_> = (0..=n).map(at).collect();
+    if !whole {
+        t.face(&list[0].iter().map(|r| r.iter().rev().copied().collect()).collect::<Vec<_>>());
+        t.face(&list[n]);
+    }
+    for w in list.windows(2) {
+        for (a, b) in w[0].iter().zip(&w[1]) {
+            for i in 0..a.len() {
+                let j = (i + 1) % a.len();
+                // 軸の上の点では三角形になる
+                let mut q = vec![a[i], a[j], b[j], b[i]];
+                q.dedup_by(|x, y| x.distance(*y) < 1e-6);
+                t.face(&[q]);
+            }
+        }
+    }
+    if t.volume() < 0.0 {
+        t.idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+    }
+    t
+}

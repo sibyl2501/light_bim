@@ -10,6 +10,7 @@
 - 検証3（曲面のあるビルの編集）：[docs/verification-3.md](docs/verification-3.md)
 - 検証4（図面とIFCの書き出し）：[docs/verification-4.md](docs/verification-4.md)
 - 検証5（部品とレンダリング）：[docs/verification-5.md](docs/verification-5.md)
+- 検証6（住宅を描く機能、設計の情報、DXFとIFCの受け渡し）：[docs/verification-6.md](docs/verification-6.md)
 
 ## 起動
 
@@ -37,13 +38,27 @@ scripts/bundle.sh && open target/LightBIM.app
 
 ツールのキーは画面の左に表示される。
 
+## 編集
+
+- **延長切断（I）**：境界にする部材か通り芯を選び、延ばすか切る部材の、残す側をクリックする。「2本を角にそろえる」も選べる
+- **平行（1）**：間隔を決め、部材の写したい側を指してクリックする
+- **分割（2）**：部材を2つに分ける
+- **床の穴（U）**：吹き抜けや設備の穴。階段の上には自動であく
+- **妻壁**：小屋組を作ると、妻側の壁が屋根まで延びる。壁を選んで「上端を屋根に合わせる」でも切り替えられる
+- **小屋組の作り直し**：小屋組の部材を1つ選ぶと、右の欄で全体の勾配や軒の出を変えられる
+- **下図（3）**：PDF、画像、DXF を平面に敷いてなぞる
+
+![DXF を下図にした平面](docs/images/editor-underlay.jpg)
+
 ## 部品と部屋
 
 - **部品（N）**：家具、水まわり、設備、照明、植栽、車、人物の30種類。壁の近くでは背面が壁に付き、スペースキーで90度回る。寸法は符号で変えられる
 - **開口（O）**：引違い窓、開き窓、片開き・両開きのドア、引き戸、シャッターなど。ドアはクリックした側へ開き、平面に開き方が描かれる
 - **階段（T）**：直進、L字、折り返し、らせん
 - **手すり（H）**：縦格子、ガラス、横桟。円弧にもなる
-- **部屋（Z）**：名前と面積。平面、図面、数量表、IFC に出る
+- **部屋（Z）**：壁に囲まれた範囲をクリックすると、部屋になる。壁を動かすと範囲と面積も変わる。仕上げも入力できる
+- **層構成**：壁・床・屋根・天井の符号で、材料と厚さを層ごとに決める
+- **表**：面積表、建具表、仕上表、層構成表。CSV と図面に書き出せる
 
 ## レンダリング（⌘R）
 
@@ -66,11 +81,11 @@ scripts/bundle.sh && open target/LightBIM.app
 
 ![曲線の壁とL字の寄棟](docs/images/editor-curves.jpg)
 
-## 書き出し
+## 書き出しと読み込み
 
-- **図面（⌘P）**：平面図、伏図（梁と柱の符号入り）、断面図、立面図をPDFにする。通り芯と階高の寸法は自動で入る
+- **図面（⌘P）**：平面図、伏図（梁と柱の符号入り）、断面図、立面図、表を、PDF か DXF にする。通り芯と階高の寸法は自動で入る
 - **寸法ツール（M）**：2点と寸法線の位置をクリックすると、平面に寸法を書き込める。図面にも載る
-- **IFC**：「ファイル」から IFC4 で書き出す
+- **IFC**：「ファイル」から IFC4 で書き出す。読み込みは IFC2X3 と IFC4 に対応し、新しい建物のファイルを作る
 
 ![図面の下見](docs/images/editor-sheets.jpg)
 
@@ -100,6 +115,10 @@ scripts/bundle.sh && open target/LightBIM.app
 | `engine.rs`、`occlusion.rs`、`pool.rs`、`streamer.rs`、`shader.wgsl` | 描画、隠れた部材の判定、上限付きの形状キャッシュ |
 | `drawing.rs`、`sheet.rs`、`pdf.rs` | 切り口と隠線処理、図面の割り付け、PDFの書き出し |
 | `ifc.rs`、`export.rs` | IFC4 の書き出し、書き出しの共通処理 |
+| `step.rs`、`ifc_geom.rs`、`ifc_read.rs` | IFC の読み込み：ファイルの解析、形状の計算、部材への変換 |
+| `dxf.rs`、`underlay.rs`、`asset.rs` | DXF の読み書き、下図の読み込み、取り込んだ画像や立体の保存 |
+| `edit.rs`、`region.rs`、`cover.rs`、`follow.rs` | 線の編集、多角形の足し引きと部屋の認識、屋根の下面の高さ、変更に連動する内容 |
+| `layers.rs`、`tables.rs` | 層の材料、面積表などの表 |
 | `scenario.rs` | 画面に出さずに、クリックとキー入力で操作を試す自動確認と計測 |
 | `bench.rs`、`model.rs`、`store.rs` | 100万部材の検証 |
 
@@ -117,4 +136,8 @@ cargo run --release -- ui-test    # 操作の自動確認（画像は target/ui�
 cargo run --release -- export --file 建物.lbim    # 画面を開かずに図面とIFCを書き出す
 ```
 
-IFC の検査には `tools/check_ifc.py`（IfcOpenShell を使う）がある。
+```bash
+cargo run --release -- import --file 建物.ifc --out 建物.lbim    # IFC を建物のファイルに直す
+```
+
+`tools/` には、IFC を調べる `check_ifc.py`、読み込みの試験用に IFC を作る `make_ifc.py`、2つの IFC を比べる `compare_ifc.py`（どれも IfcOpenShell を使う）と、DXF を調べる `check_dxf.py`（ezdxf を使う）がある。

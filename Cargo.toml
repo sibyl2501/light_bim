@@ -5,14 +5,19 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
+base64 = "0.23.1"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 crossbeam-channel = "0.5.17"
 earcutr = "0.5.0"
 egui = "0.38.1"
 egui-wgpu = "0.38.1"
 egui-winit = "0.38.1"
+encoding_rs = "0.8.44"
 flate2 = "1.1.11"
 glam = { version = "0.34.4", features = ["bytemuck"] }
+hayro = "0.10.0"
+i_overlay = "9.4.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "webp"] }
 libc = "0.2.192"
 png = "0.18.1"
 pollster = "1.0.3"

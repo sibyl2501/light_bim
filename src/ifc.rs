@@ -211,6 +211,18 @@ fn class(t: &Type, body: &Body) -> (&'static str, &'static str, &'static str) {
             _ if t.role == Role::Object => ("IFCFURNITURE", ".NOTDEFINED.", ""),
             _ => ("IFCBUILDINGELEMENTPROXY", ".NOTDEFINED.", ""),
         },
+        (Body::Mesh { .. }, role) => match role {
+            Role::Wall => ("IFCWALL", ".NOTDEFINED.", ""),
+            Role::Floor => ("IFCSLAB", ".FLOOR.", ""),
+            Role::Roof => ("IFCSLAB", ".ROOF.", ""),
+            Role::Column => ("IFCCOLUMN", ".NOTDEFINED.", ""),
+            Role::Girder | Role::Beam => ("IFCBEAM", ".NOTDEFINED.", ""),
+            Role::Footing => ("IFCFOOTING", ".NOTDEFINED.", ""),
+            Role::Ceiling => ("IFCCOVERING", ".NOTDEFINED.", ""),
+            Role::Railing => ("IFCRAILING", ".NOTDEFINED.", ""),
+            Role::Curtain => ("IFCPLATE", ".NOTDEFINED.", ""),
+            _ => ("IFCBUILDINGELEMENTPROXY", ".NOTDEFINED.", ""),
+        },
         (Body::Railing { .. }, _) => ("IFCRAILING", ".GUARDRAIL.", "Qto_RailingBaseQuantities"),
         (Body::Spiral { .. }, _) => ("IFCSTAIRFLIGHT", ".SPIRAL.", "Qto_StairFlightBaseQuantities"),
         (Body::Slab { .. }, Role::Ceiling) => ("IFCCOVERING", ".CEILING.", "Qto_CoveringBaseQuantities"),
@@ -218,6 +230,7 @@ fn class(t: &Type, body: &Body) -> (&'static str, &'static str, &'static str) {
         (Body::Slab { .. }, Role::Stair) => ("IFCSLAB", ".LANDING.", "Qto_SlabBaseQuantities"),
         (Body::Stair { .. }, _) => ("IFCSTAIRFLIGHT", ".STRAIGHT.", "Qto_StairFlightBaseQuantities"),
         (Body::Curtain { .. }, _) => ("IFCCURTAINWALL", ".NOTDEFINED.", "Qto_CurtainWallQuantities"),
+        (Body::Wall { .. }, Role::Footing) => ("IFCFOOTING", ".STRIP_FOOTING.", "Qto_FootingBaseQuantities"),
         (Body::Wall { .. }, _) => ("IFCWALL", ".STANDARD.", "Qto_WallBaseQuantities"),
         (Body::Shell { .. }, _) | (Body::Slab { .. }, Role::Roof) => ("IFCSLAB", ".ROOF.", "Qto_SlabBaseQuantities"),
         (Body::Slab { .. }, Role::Footing) => ("IFCSLAB", ".BASESLAB.", "Qto_SlabBaseQuantities"),
@@ -380,10 +393,20 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> S
         w.relate("IFCRELDEFINESBYTYPE", &format!("type{key}"), *id as u64, format!("{},#{r}", list(members)));
         let finish = (t.finish as usize).checked_sub(1).and_then(|i| FINISHES.get(i));
         let material = finish.map_or(t.material.label().to_owned(), |f| format!("{}（{f}）", t.material.label()));
-        materials.entry(material).or_default().push(r);
+        if t.layers.is_empty() {
+            materials.entry(material).or_default().push(r);
+            continue;
+        }
+        let parts: Vec<Ref> = t.layers.iter().map(|l| {
+            let m = w.share(format!("IFCMATERIAL({},$,$)", text(l.stuff.info().name)));
+            let air = if l.stuff == crate::layers::Stuff::Air { ".T." } else { ".F." };
+            w.add(format!("IFCMATERIALLAYER(#{m},{},{air},{},$,$,$)", real(l.t), text(l.stuff.info().name)))
+        }).collect();
+        let set = w.add(format!("IFCMATERIALLAYERSET({},{},$)", list(&parts), text(&t.name)));
+        w.relate("IFCRELASSOCIATESMATERIAL", &format!("layers{key}"), *id as u64, format!("(#{r}),#{set}"));
     }
     for (i, (name, types)) in materials.iter().enumerate() {
-        let m = w.add(format!("IFCMATERIAL({},$,$)", text(name)));
+        let m = w.share(format!("IFCMATERIAL({},$,$)", text(name)));
         w.relate("IFCRELASSOCIATESMATERIAL", "material", i as u64, format!("{},#{m}", list(types)));
     }
     finish(w, name, time)
@@ -445,6 +468,15 @@ fn section_profile(w: &mut Writer, s: &Section) -> Ref {
     w.share(body)
 }
 
+/// 両端を鉛直に切った、勾配のある矩形断面の部材なら、長さ（mm）と、傾きの余弦
+fn oblique(s: &Solid, t: &Type) -> Option<(f64, f64)> {
+    let (Some((Kind::Solid, p)), Section::Rect { .. }) = (&s.params, t.section) else { return None };
+    let d = s.rot * DVec3::X;
+    let (cos, side) = (d.truncate().length(), s.rot * DVec3::Y);
+    // 軸まわりに回した部材は、幅の向きが水平にならない
+    (p[3] == 0.0 && p[5] == p[6] && p[5] != 0.0 && side.z.abs() < 1e-6 && cos > 0.05).then_some((p[4] as f64 * 2000.0, cos))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, storey: Ref, z: f64) -> Made {
     let class = class(t, &e.body);
@@ -467,6 +499,17 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, 
             let p = section_profile(w, &t.section);
             items.push(w.extrude(p, DVec3::ZERO, half.x * 2.0));
         }
+        (Body::Member { .. }, _) if oblique(s, t).is_some() => {
+            // 勾配のある部材は、鉛直な面に置いた断面を、勾配に沿って押し出す
+            let (len, cos) = oblique(s, t).unwrap_or((1.0, 1.0));
+            let level = DVec3::new(x.x, x.y, 0.0) / cos;
+            place = Some(w.placement(Some(storey), center - x * len / 2.0, level, y));
+            let (b, h) = t.section.size();
+            let p = section_profile(w, &Section::Rect { b, h: h / cos });
+            let a = w.axes(DVec3::ZERO, DVec3::Z, DVec3::X);
+            let d = w.direction(DVec3::new(0.0, x.z, cos));
+            items.push(w.add(format!("IFCEXTRUDEDAREASOLID(#{p},#{a},#{d},{})", real(len))));
+        }
         (_, Some(wall)) => {
             let (l0, l1) = (wall.line[0].2, wall.line[wall.line.len() - 1].2);
             let p = w.profile(&[wall.outline(l0, l1, wall.thick / 2.0)]);
@@ -482,6 +525,25 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, 
             }).collect();
             let p = w.profile(&rings);
             items.push(w.extrude(p, DVec3::Z * -half.z, half.z * 2.0));
+        }
+        (Body::Slab { outline, holes, slope, .. }, _) => {
+            // 傾いた板は、傾いた面に描いた輪郭を鉛直に押し出す
+            let g = DVec2::from(*slope);
+            let n = DVec3::new(-g.x, -g.y, 1.0).normalize();
+            let x = DVec3::new(1.0, 0.0, g.x).normalize();
+            let y = n.cross(x);
+            let mid = (s.center * 1000.0).truncate();
+            let rings: Vec<Vec<DVec2>> = std::iter::once(outline).chain(holes).map(|r| {
+                let mut r: Vec<DVec2> = r.iter().map(|p| DVec2::from(*p) - mid).map(|p| p.extend(g.dot(p))).map(|p| DVec2::new(p.dot(x), p.dot(y))).collect();
+                if crate::roof::area(&r) < 0.0 { r.reverse(); }
+                r
+            }).collect();
+            // 半分の厚さは、外接する箱から勾配による高低差を除いた値
+            let thick = t.section.size().0 * (1.0 + g.length_squared()).sqrt();
+            let p = w.profile(&rings);
+            let a = w.axes(DVec3::Z * -thick / 2.0, n, x);
+            let d = w.direction(DVec3::new(x.z, y.z, n.z));
+            items.push(w.add(format!("IFCEXTRUDEDAREASOLID(#{p},#{a},#{d},{})", real(thick))));
         }
         _ => {}
     }

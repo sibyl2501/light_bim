@@ -4,7 +4,9 @@ mod drawings;
 mod panels;
 mod render;
 mod shell;
+mod tables;
 mod tools;
+mod underlay;
 mod viewport;
 
 pub use shell::{Headless, japanese_font, run};
@@ -14,7 +16,10 @@ use crate::build::{self, Builder, Items, RoofKind, StairShape, Template, Twist};
 use crate::camera::Camera;
 use crate::derive::Model;
 use crate::doc::*;
+use crate::edit;
 use crate::engine::{Config, Engine, Gpu, Look, NO_CLIP, View};
+use crate::path::Path as Curve;
+use crate::region::Region;
 use crate::scene::Scene;
 use anyhow::Result;
 use glam::{DVec2, DVec3, Vec2, Vec3};
@@ -45,11 +50,16 @@ pub enum Tool {
     Object,
     Railing,
     Room,
+    Void,
+    Trim,
+    Parallel,
+    Split,
+    Underlay,
 }
 
 impl Tool {
     /// (ツール, 名前, キー, 別名, 点ごとの案内)
-    const ALL: [(Tool, &str, egui::Key, &str, &[&str]); 18] = {
+    const ALL: [(Tool, &str, egui::Key, &str, &[&str]); 23] = {
         use egui::Key::*;
         [
             (Tool::Select, "選択", V, "select せんたく", &["クリックで選択、ドラッグで範囲選択（左から右：完全に入るもの／右から左：掛かるもの）"]),
@@ -70,6 +80,11 @@ impl Tool {
             (Tool::Object, "部品", N, "object furniture かぐ 家具 設備 照明 植栽 車 人物 キッチン トイレ", &["置く位置をクリック（スペースキーで90度回転、壁の近くでは壁に沿います）"]),
             (Tool::Railing, "手すり", H, "railing てすり 柵", &["始点をクリック", "終点をクリック、または長さを入力して Enter"]),
             (Tool::Room, "部屋", Z, "room へや 面積 部屋名", &["部屋の角をクリック（壁の芯で測ります）", "反対側の角をクリック（多角形では順にクリックし、Enter で閉じます）"]),
+            (Tool::Void, "床の穴", U, "void hole ふきぬけ 吹き抜け 床の開口 ゆかのあな", &["穴の角をクリック（この階の床と天井にあきます）", "反対側の角をクリック（多角形では順にクリックし、Enter で閉じます）"]),
+            (Tool::Trim, "延長切断", I, "trim extend えんちょう せつだん トリム 角", &["境界にする部材か通り芯をクリック", "延ばすか切る部材の、残す側をクリック"]),
+            (Tool::Parallel, "平行", Num1, "offset parallel へいこう オフセット 平行複写", &["部材の、写したい側をクリック"]),
+            (Tool::Split, "分割", Num2, "split ぶんかつ 分ける", &["部材を分ける位置をクリック"]),
+            (Tool::Underlay, "下図", Num3, "underlay したず 画像 PDF DXF なぞる 縮尺", &["下図の上で、長さの分かる線の端をクリック", "反対側の端をクリックし、実際の長さを入力して Enter"]),
         ]
     };
 
@@ -167,6 +182,20 @@ pub struct Options {
     pub slope: f64,
     pub eaves: f64,
     pub verge: f64,
+    /// 妻壁の上端を屋根に合わせる
+    pub gable: bool,
+    /// 片流れの高い側を反対にする
+    pub shed_flip: bool,
+    /// 描く壁の上端を屋根に合わせる
+    pub attach: bool,
+    /// 階段の上の床に穴をあける
+    pub stair_void: bool,
+    /// 延長切断で、2本を角にそろえる
+    pub corner: bool,
+    /// 平行複写の間隔
+    pub distance: f64,
+    /// 壁に囲まれた範囲から部屋を作る
+    pub room_auto: bool,
 }
 
 impl Default for Options {
@@ -176,6 +205,7 @@ impl Default for Options {
             rail_style: 0, angle: 0.0, mirror: false, lift: 0.0, hug: true, slab_dz: 0.0,
             opening: (1600.0, 1200.0, 900.0), fill: Fill::Sliding, flip: 0, pitch: 455.0, ends: true, copies: 1,
             roof: RoofKind::Gable, roof_polygon: false, vault_rise: 2000.0, rib_pitch: 1820.0, ridge_x: true, slope: 4.0, eaves: 600.0, verge: 455.0,
+            gable: true, shed_flip: false, attach: false, stair_void: true, corner: false, distance: 910.0, room_auto: true,
         }
     }
 }
@@ -218,6 +248,9 @@ pub enum Action {
     MirrorX,
     MirrorY,
     CopyUp,
+    Attach,
+    Reverse,
+    AutoRooms,
     GridColumns,
     GridBeams,
     GridSlabs,
@@ -229,9 +262,12 @@ pub enum Action {
     LevelDown,
     Grids,
     Quantities,
+    Tables,
     Drawings,
     Render,
     Ifc,
+    OpenIfc,
+    LoadUnderlay,
     Check,
     New,
     Open,
@@ -241,7 +277,7 @@ pub enum Action {
 
 impl Action {
     /// (操作, 名前, 別名, キーの表示)
-    const ALL: [(Action, &str, &str, &str); 31] = [
+    const ALL: [(Action, &str, &str, &str); 37] = [
         (Action::Undo, "元に戻す", "undo もどす", "⌘Z"),
         (Action::Redo, "やり直す", "redo やりなおす", "⇧⌘Z"),
         (Action::Delete, "削除", "delete さくじょ けす", "⌫"),
@@ -252,6 +288,9 @@ impl Action {
         (Action::MirrorX, "選択を左右反転", "mirror はんてん 鏡", ""),
         (Action::MirrorY, "選択を上下反転", "mirror はんてん 鏡", ""),
         (Action::CopyUp, "選択を上の階へ複写…", "copy level かい ふくしゃ", ""),
+        (Action::Attach, "選択した壁の上端を屋根に合わせる／戻す", "attach roof つまかべ 妻壁 やね", ""),
+        (Action::Reverse, "選択した壁の内と外を入れ替える", "reverse flip うちそと 反転 層", ""),
+        (Action::AutoRooms, "この階の部屋をまとめて作る", "room へや 自動", ""),
         (Action::GridColumns, "通り芯の交点すべてに柱を配置", "grid column はしら いっかつ", ""),
         (Action::GridBeams, "通り芯すべてに梁を配置", "grid beam はり いっかつ", ""),
         (Action::GridSlabs, "通り芯の区画すべてに床を配置", "grid slab ゆか いっかつ", ""),
@@ -267,9 +306,12 @@ impl Action {
         (Action::LevelDown, "1つ下の階へ", "level down した", "PgDn"),
         (Action::Grids, "通り芯を編集…", "grid とおりしん", ""),
         (Action::Quantities, "数量表…", "quantity すうりょう 体積", ""),
-        (Action::Drawings, "図面をPDFに書き出す…", "drawing pdf ずめん 平面図 断面図 立面図 伏図 印刷", "⌘P"),
+        (Action::Drawings, "図面を書き出す（PDF・DXF）…", "drawing pdf dxf cad ずめん 平面図 断面図 立面図 伏図 印刷", "⌘P"),
         (Action::Render, "レンダリング…", "render パース がぞう 写真 日影 太陽", "⌘R"),
         (Action::Ifc, "IFCを書き出す…", "ifc export かきだし", ""),
+        (Action::OpenIfc, "IFCを読み込む…", "ifc import よみこみ revit archicad", ""),
+        (Action::LoadUnderlay, "下図を読み込む（PDF・画像・DXF）…", "underlay pdf dxf png したず よみこみ cad", ""),
+        (Action::Tables, "面積表・建具表・仕上表・層構成表…", "table めんせき たてぐ しあげ ひょう 断熱", ""),
         (Action::Check, "躯体を点検…", "check てんけん 警告", ""),
         (Action::New, "新しい建物…", "new しんき", "⌘N"),
         (Action::SaveCopy, "写しを保存…", "save copy ほぞん", "⇧⌘S"),
@@ -287,6 +329,9 @@ pub struct Windows {
     new: bool,
     drawings: Option<drawings::Drawings>,
     pub studio: Option<render::Studio>,
+    pub tables: Option<crate::tables::Kind>,
+    /// IFC を読み込んだ結果の説明
+    pub report: Option<Vec<String>>,
 }
 
 pub struct Pane {
@@ -316,6 +361,16 @@ pub struct App {
     /// 多角形の辺を円弧で描くときの、入力済みの終点
     pub arc_end: Option<DVec3>,
     pub snap: Option<Snap>,
+    /// カーソルの下の、部材の表面の点
+    pointed: Option<DVec3>,
+    /// 延長切断で最初に選んだ部材（通り芯なら番号なし）と、クリックした位置、その線
+    picked: Option<(Option<Id>, DVec2, Curve)>,
+    /// 壁に囲まれた範囲。編集の回数と階が変わったら求め直す。
+    regions: Option<(u64, Id, Vec<Region>)>,
+    edits: u64,
+    pub under: underlay::Underlays,
+    /// 表示中の表と、それを求めたときの編集の回数
+    table: Option<(u64, crate::tables::Kind, crate::tables::Table)>,
     snap_plan: bool,
     pub typed: String,
     /// コピーした部材と、その元の階
@@ -362,7 +417,7 @@ impl App {
         });
         let mut app = App {
             doc, model, engine, panes, layout: Layout::Split, level: 0, tool: Tool::Select, types: HashMap::new(),
-            opt: Options::default(), points: vec![], arc_end: None, snap: None, snap_plan: true, typed: String::new(), clipboard: None, filter: String::new(),
+            opt: Options::default(), points: vec![], arc_end: None, snap: None, picked: None, pointed: None, regions: None, edits: 0, under: Default::default(), table: None, snap_plan: true, typed: String::new(), clipboard: None, filter: String::new(),
             selected: HashSet::new(), hovered: None, range: Range::All, hidden: 0, xray: true,
             windows: Windows { new: fresh, ..Default::default() }, message: None, marks: 0, edit_ms: 0.0, opened: false,
         };
@@ -385,6 +440,9 @@ impl App {
         self.range = Range::All;
         self.message = None;
         (self.windows.drawings, self.windows.checks, self.windows.studio) = (None, None, None);
+        // 素材の番号はファイルごとに違うので、前の建物の画像は捨てる
+        self.under = Default::default();
+        self.picked = None;
         self.fit();
     }
 
@@ -394,6 +452,7 @@ impl App {
     }
 
     fn reload(&mut self) {
+        self.edits += 1;
         self.model.rebuild(&self.doc.data, &mut self.engine.scene);
         self.engine.pool.grow(self.model.shape_count());
     }
@@ -428,6 +487,7 @@ impl App {
         if changes.is_empty() {
             return;
         }
+        self.edits += 1;
         self.model.update(&self.doc.data, &mut self.engine.scene, changes);
         self.engine.pool.grow(self.model.shape_count());
         self.selected.retain(|i| self.doc.data.elements.contains_key(i));
@@ -488,7 +548,7 @@ impl App {
             return self.say("先に部材を選択してください");
         }
         self.tool = tool;
-        self.arc_end = None;
+        (self.arc_end, self.picked) = (None, None);
         self.points.clear();
         self.typed.clear();
         self.hovered = None;
@@ -621,11 +681,13 @@ impl App {
         let (lo, hi) = pts.iter().fold((DVec2::MAX, DVec2::MIN), |(l, h), p| (l.min(*p), h.max(*p)));
         let c = (lo + hi) / 2.0;
         let round = |p: DVec2| (p * 100.0).round() / 100.0;
-        let items = self.selected.iter().filter_map(|i| {
+        let f = |p| round(c + f(p - c));
+        let mut items: Items = self.selected.iter().filter_map(|i| {
             let mut e = self.doc.data.elements.get(i)?.clone();
-            e.map_xy(|p| round(c + f(p - c)));
+            e.map_xy(f);
             Some((*i, Some(Item::Element(e))))
         }).collect();
+        items.extend(edit::carry(&self.doc.data, &self.selected, f, 0.0));
         self.commit(label, items);
     }
 
@@ -669,6 +731,32 @@ impl App {
                 };
                 self.windows.copy_up = Some((1, 1, Twist { center: DVec2::new(c(true), c(false)), ..Twist::NONE }));
             }
+            Action::Attach | Action::Reverse => {
+                let walls: Vec<(Id, Element)> = self.selected.iter().filter_map(|i| Some((*i, self.doc.data.elements.get(i)?.clone()))).filter(|e| matches!(e.1.body, Body::Wall { .. })).collect();
+                if walls.is_empty() {
+                    return self.say("先に壁を選択してください");
+                }
+                if a == Action::Reverse {
+                    let items = walls.iter().map(|(i, e)| (*i, Some(Item::Element(edit::reverse(e))))).collect();
+                    return self.commit("壁の内と外を入れ替え", items);
+                }
+                let on = walls.iter().any(|(_, e)| matches!(e.body, Body::Wall { attach: false, .. }));
+                let items = walls.into_iter().map(|(i, mut e)| {
+                    if let Body::Wall { attach, .. } = &mut e.body {
+                        *attach = on;
+                    }
+                    (i, Some(Item::Element(e)))
+                }).collect();
+                self.commit(if on { "壁の上端を屋根に合わせる" } else { "壁の上端を階の高さに戻す" }, items);
+                self.say(if on { "壁の上端を屋根に合わせました" } else { "壁の上端を階の高さに戻しました" });
+            }
+            Action::AutoRooms => {
+                let made = crate::follow::missing_rooms(&self.doc.data, self.level);
+                let n = made.len();
+                let items = made.into_iter().map(|r| (self.doc.new_id(), Some(Item::Room(r)))).collect();
+                self.commit("部屋をまとめて作成", items);
+                self.say(if n == 0 { "壁に囲まれていて、まだ部屋のない範囲はありません".into() } else { format!("{n}室を作りました") });
+            }
             Action::GridColumns | Action::GridBeams | Action::GridSlabs => {
                 let tool = match a { Action::GridColumns => Tool::Column, Action::GridBeams => Tool::Beam, _ => Tool::Slab };
                 let Some(ty) = self.current_type(tool) else { return };
@@ -699,7 +787,10 @@ impl App {
                 self.windows.grids = Some((spans(true), spans(false), true));
             }
             Action::Quantities => self.windows.quantities = true,
-            Action::Drawings => self.windows.drawings = Some(drawings::Drawings::new(&self.doc.data)),
+            Action::Tables => self.windows.tables = Some(self.windows.tables.unwrap_or(crate::tables::Kind::Area)),
+            Action::OpenIfc => self.pick_ifc(),
+            Action::LoadUnderlay => self.pick_underlay(),
+            Action::Drawings => self.windows.drawings = Some(drawings::Drawings::new(&self.doc.data, &self.model)),
             Action::Render => {
                 if self.windows.studio.is_none() {
                     self.windows.studio = Some(render::Studio::new());

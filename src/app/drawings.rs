@@ -33,13 +33,13 @@ pub struct Drawings {
 }
 
 impl Drawings {
-    pub fn new(data: &Data) -> Self {
+    pub fn new(data: &Data, model: &Model) -> Self {
         let mid = |along| {
             let g = crate::build::grid_positions(data, along);
             g.first().zip(g.last()).map_or(0.0, |(a, b)| ((a + b) / 2.0).round())
         };
         Drawings {
-            list: export::standard(data).into_iter().map(|s| (s, true)).collect(),
+            list: export::standard(data).into_iter().chain(export::tables(data, model)).map(|s| (s, true)).collect(),
             paper: PAPERS[0],
             scale: 0.0,
             cut: (true, mid(true), 6000.0),
@@ -67,7 +67,14 @@ fn start(data: Data, sheets: Vec<Sheet>, set: Settings, path: PathBuf, ctx: egui
             ctx.request_repaint();
             !stop.load(Ordering::Relaxed)
         });
-        let r = if stop.load(Ordering::Relaxed) { Err(anyhow::anyhow!("図面の書き出しを中止しました")) } else { export::write_pdf(&path, &pages).map(|()| path) };
+        let r = if stop.load(Ordering::Relaxed) {
+            Err(anyhow::anyhow!("図面の書き出しを中止しました"))
+        } else if path.extension().is_some_and(|e| e == "pdf") {
+            export::write_pdf(&path, &pages).map(|()| path)
+        } else {
+            // PDF でなければ、フォルダーに図面ごとの DXF を書く
+            export::write_dxf(&path, &set.building, &pages).map(|()| path)
+        };
         let _ = tx.send(r);
         ctx.request_repaint();
     });
@@ -79,7 +86,7 @@ impl App {
         Settings { building: export::name(&self.doc.path), date: export::today(), paper, scale }
     }
 
-    /// PDFの書き出しを始める
+    /// 図面の書き出しを始める。path が .pdf なら1つのPDF、フォルダーなら図面ごとのDXF。
     pub fn export_drawings(&mut self, path: PathBuf, ctx: &egui::Context) {
         let Some(mut d) = self.windows.drawings.take() else { return };
         let sheets: Vec<Sheet> = d.list.iter().filter(|s| s.1).map(|s| s.0).collect();
@@ -102,9 +109,9 @@ impl App {
         d.list.retain(|(s, _)| !matches!(s, Sheet::Plan(l) | Sheet::Framing(l) if !self.doc.data.levels.contains_key(l)));
         d.shown = d.shown.min(d.list.len().saturating_sub(1));
         let mut open = true;
-        let mut save = false;
+        let mut save = None;
         let ctx = ui.ctx().clone();
-        egui::Window::new("図面をPDFに書き出す").open(&mut open).default_size([1040.0, 640.0]).default_pos([140.0, 70.0]).show(&ctx, |ui| {
+        egui::Window::new("図面の書き出し").open(&mut open).default_size([1040.0, 640.0]).default_pos([140.0, 70.0]).show(&ctx, |ui| {
             egui::Panel::left("sheets").resizable(false).exact_size(250.0).show(ui, |ui| save = self.sheet_list(ui, &mut d));
             egui::CentralPanel::default().show(ui, |ui| self.preview(ui, &mut d));
         });
@@ -124,7 +131,11 @@ impl App {
             return;
         }
         self.windows.drawings = Some(d);
-        if save {
+        if save == Some(true) {
+            if let Some(p) = rfd::FileDialog::new().set_title("DXFを保存するフォルダーを選ぶ").pick_folder() {
+                self.export_drawings(p, &ctx);
+            }
+        } else if save == Some(false) {
             let name = format!("{}_図面.pdf", export::name(&self.doc.path));
             if let Some(p) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(name).save_file() {
                 self.export_drawings(p, &ctx);
@@ -132,8 +143,8 @@ impl App {
         }
     }
 
-    /// 左側：図面の一覧と設定。書き出しボタンが押されたら true。
-    fn sheet_list(&mut self, ui: &mut Ui, d: &mut Drawings) -> bool {
+    /// 左側：図面の一覧と設定。書き出すボタンが押されたら、DXF かどうかを返す。
+    fn sheet_list(&mut self, ui: &mut Ui, d: &mut Drawings) -> Option<bool> {
         ui.horizontal(|ui| {
             ui.label("用紙");
             ComboBox::from_id_salt("paper").width(60.0).selected_text(d.paper.name).show_ui(ui, |ui| {
@@ -156,7 +167,7 @@ impl App {
                 }
             }
         });
-        let height = (ui.available_height() - 150.0).max(80.0);
+        let height = (ui.available_height() - 175.0).max(80.0);
         ScrollArea::vertical().max_height(height).auto_shrink(false).show(ui, |ui| {
             for (i, (s, on)) in d.list.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
@@ -191,16 +202,20 @@ impl App {
                 if ui.button("中止").clicked() {
                     j.stop.store(true, Ordering::Relaxed);
                 }
-                false
+                None
             }
-            None => ui.add_enabled(n > 0, egui::Button::new(format!("{n} 枚をPDFに書き出す…"))).clicked(),
+            None => {
+                let pdf = ui.add_enabled(n > 0, egui::Button::new(format!("{n} 枚をPDFに書き出す…"))).clicked();
+                let dxf = ui.add_enabled(n > 0, egui::Button::new(format!("{n} 枚をDXFに書き出す…"))).on_hover_text("図面ごとに1つのファイルを、選んだフォルダーに作ります。長さは実寸です").clicked();
+                (pdf || dxf).then_some(dxf)
+            }
         }
     }
 
     /// 右側：選んだ図面の下見
     fn preview(&mut self, ui: &mut Ui, d: &mut Drawings) {
         let Some((sheet, _)) = d.list.get(d.shown).copied() else { return };
-        let version = self.engine.scene.version.wrapping_add(self.doc.data.dims.len() as u32);
+        let version = self.edits as u32;
         let same = d.page.as_ref().is_some_and(|p| (p.0, p.1, p.2, p.3) == (sheet, d.paper, d.scale, version));
         if !same {
             let page = compose(&self.doc.data, &self.model, sheet, &self.sheet_settings(d.paper, d.scale), (d.shown + 1, d.list.len()));

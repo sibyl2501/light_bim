@@ -7,9 +7,12 @@
 //!
 //! 結果は保存しない。部材を変更したら、近くの部材だけを求め直す。
 
-use crate::doc::{Align, Body, Change, Data, Element, Fill, Id, Item, Material, Point, Role, Section};
+use crate::cover::Cover;
+use crate::asset::{Content, split_key};
+use crate::doc::{Align, Body, Change, Data, Element, Fill, Id, Item, Material, Opening, Point, Role, Section};
 use crate::geometry::{self, Hole, Kind, P2, PanelBody, Station, solid};
 use crate::model::Shape;
+use crate::layers::Layer;
 use crate::path::Path;
 use crate::scene::{BOX, CATEGORY_SHIFT, HOVERED, Instance, SELECTED, Scene};
 use crate::streamer::Source;
@@ -45,6 +48,8 @@ pub struct Net {
 #[derive(Default)]
 struct Plan {
     cells: HashMap<(i32, i32), Vec<Id>>,
+    /// 屋根の面と、その平面での範囲
+    roofs: HashMap<Id, (DVec2, DVec2)>,
 }
 
 fn cell(p: DVec2) -> (i32, i32) {
@@ -77,6 +82,19 @@ impl Plan {
         for c in cells(e, data) {
             self.cells.entry(c).or_default().push(id);
         }
+        if let Some(c) = Cover::new(e, data) {
+            self.roofs.insert(id, c.bounds());
+        }
+    }
+    /// 線 path の幅 r の範囲に掛かる屋根
+    fn covers(&self, path: &Path, r: f64, data: &Data) -> Vec<Cover> {
+        let (mut lo, mut hi) = (DVec2::MAX, DVec2::MIN);
+        for p in path.points() {
+            (lo, hi) = (lo.min(p - r), hi.max(p + r));
+        }
+        let mut ids: Vec<&Id> = self.roofs.iter().filter(|(_, b)| b.0.cmple(hi).all() && b.1.cmpge(lo).all()).map(|r| r.0).collect();
+        ids.sort_unstable();
+        ids.into_iter().filter_map(|i| Cover::new(data.elements.get(i)?, data)).collect()
     }
     fn near(&self, p: DVec2) -> &[Id] {
         self.cells.get(&cell(p)).map_or(&[], Vec::as_slice)
@@ -306,13 +324,13 @@ impl Joiner<'_> {
     }
 
     /// 壁の両端と上端を、柱・梁・ほかの壁に合わせる
-    fn wall_line(&self, id: Id, path: Path, (z0, mut z1): (f64, f64)) -> Option<WallLine> {
+    fn wall_line(&self, id: Id, path: Path, (z0, mut z1): (f64, f64), under_beams: bool) -> Option<WallLine> {
         let len = path.len();
         if len < EPS || z1 - z0 < EPS {
             return None;
         }
         let mid = path.point(len / 2.0);
-        for o in self.bars(mid, id).filter(|o| o.level() && o.role != Role::Footing) {
+        for o in self.bars(mid, id).filter(|o| under_beams && o.level() && o.role != Role::Footing) {
             let (bottom, up) = (o.a.z + o.low, o.a.z + o.high);
             if o.dir_at(mid).perp_dot(path.tangent(len / 2.0)).abs() < 0.01
                 && o.passes(mid, o.w / 2.0 + EPS).is_some()
@@ -328,17 +346,31 @@ impl Joiner<'_> {
     }
 
     fn solid(&self, id: Id, e: &Element) -> Option<Solid> {
+        self.slice(id, e, None)
+    }
+
+    /// slice があれば、厚さのうち (手前までの厚さ, 層の厚さ) の部分だけの立体。
+    /// 壁では右の面から、床と屋根では上の面から数える。
+    fn slice(&self, id: Id, e: &Element, slice: Option<(f64, f64)>) -> Option<Solid> {
         let ty = self.data.types.get(&e.ty)?;
         match &e.body {
             Body::Member { .. } => self.member(&Bar::new(id, e, self.data)?, &ty.section),
-            Body::Wall { a, top, offset, openings, .. } => {
-                let t = ty.section.size().0;
-                let w = self.wall_line(id, e.path()?, (self.data.z(a), self.data.z(top)))?;
+            Body::Wall { a, top, offset, openings, attach, .. } => {
+                let full = ty.section.size().0;
+                let (offset, t) = slice.map_or((*offset, full), |(from, t)| (offset - full / 2.0 + from + t / 2.0, t));
+                let offset = &offset;
+                let path = e.path()?;
+                let covers = if *attach { self.plan.covers(&path, full + offset.abs(), self.data) } else { vec![] };
+                let z = (self.data.z(a), self.data.z(top));
+                let w = self.wall_line(id, path, z, covers.is_empty())?;
+                if !covers.is_empty() {
+                    return w.under(&covers, *offset, t, openings, slice.is_some());
+                }
                 let (l, h) = (w.l1 - w.l0, w.z1 - w.z0);
                 // 開口は壁の中に収まる分だけを切り抜く。重なる開口は後のものを無視する。
                 let mut holes: Vec<(f64, f64, f64, f64, Fill, u8)> = openings
                     .iter()
-                    .map(|o| (o.at.max(w.l0 + 1.0), o.sill.max(0.0), (o.at + o.w).min(w.l1 - 1.0), (o.sill + o.h).min(h - 1.0), o.fill, o.flip))
+                    .map(|o| (o.at.max(w.l0 + 1.0), o.sill.max(0.0), (o.at + o.w).min(w.l1 - 1.0), (o.sill + o.h).min(h - 1.0), if slice.is_some() { Fill::Open } else { o.fill }, o.flip))
                     .filter(|o| o.2 - o.0 > EPS && o.3 - o.1 > EPS)
                     .collect();
                 holes.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -362,7 +394,7 @@ impl Joiner<'_> {
             }
             Body::Curtain { a, top, offset, u, v, .. } => {
                 let (face, depth) = ty.section.size();
-                let w = self.wall_line(id, e.path()?, (self.data.z(a), self.data.z(top)))?;
+                let w = self.wall_line(id, e.path()?, (self.data.z(a), self.data.z(top)), true)?;
                 let (l, h) = ((w.l1 - w.l0) / 1000.0, (w.z1 - w.z0) / 1000.0);
                 let m = |v: f64| (v / 1000.0) as f32;
                 let body = PanelBody::Curtain { u: m(u.max(100.0)), v: m(v.max(100.0)), face: m(face), depth: m(depth) };
@@ -388,6 +420,20 @@ impl Joiner<'_> {
                     rot: DQuat::from_rotation_z(angle.to_radians()),
                     half,
                     params: Some((Kind::Part, vec![half.x * 2.0, half.y * 2.0, half.z * 2.0, part as u8 as f32, *flip as u8 as f32])),
+                    net: Net::default(),
+                })
+            }
+            Body::Mesh { at, angle, flip, shape } => {
+                let Content::Shape(m) = &self.data.assets.get(shape)?.content else { return None };
+                let half = m.half();
+                let mut p = (half * 2.0).to_array().to_vec();
+                p.extend(split_key(m.key()));
+                p.push(*flip as u8 as f32);
+                Some(Solid {
+                    center: self.data.at(at) / 1000.0,
+                    rot: DQuat::from_rotation_z(angle.to_radians()),
+                    half,
+                    params: Some((Kind::Mesh, p)),
                     net: Net::default(),
                 })
             }
@@ -422,7 +468,7 @@ impl Joiner<'_> {
                 Some(Solid { net: Net { volume: area * t / 1000.0, area, ..s.net }, ..s })
             }
             Body::Slab { at, outline, holes, slope } => {
-                let t = ty.section.size().0;
+                let (from, t) = slice.unwrap_or((0.0, ty.section.size().0));
                 let area = |r: &[[f64; 2]]| {
                     (0..r.len()).map(|i| DVec2::from(r[i]).perp_dot(r[(i + 1) % r.len()].into())).sum::<f64>().abs() / 2.0
                 };
@@ -433,8 +479,9 @@ impl Joiner<'_> {
                 let mid = (lo + hi) / 2.0;
                 let slope = DVec2::from(*slope);
                 // 厚さは面に直角に測る
-                let tv = t * (1.0 + slope.length_squared()).sqrt();
-                let z = self.data.z(at) + slope.dot(mid - at.xy()) - tv / 2.0;
+                let steep = (1.0 + slope.length_squared()).sqrt();
+                let tv = t * steep;
+                let z = self.data.z(at) + slope.dot(mid - at.xy()) - from * steep - tv / 2.0;
                 let net = area(outline) - holes.iter().map(|h| area(h)).sum::<f64>();
                 let mut s = Solid {
                     center: mid.extend(z) / 1000.0,
@@ -660,21 +707,101 @@ struct WallLine {
 }
 
 impl WallLine {
-    fn solid(&self, offset: f64, thick: f64, body: &PanelBody, net: Net) -> Solid {
+    /// 区切りの位置と、そこでの留めの傾き
+    fn stops(&self, offset: f64, thick: f64) -> Vec<(f64, f64)> {
         let n = self.path.segments();
-        let frame = DVec2::from_angle(-(self.path.b - self.path.a).to_angle());
         // 留めの傾きは端の近くだけにし、その内側の開口が斜めに切れないようにする
         let mut stops: Vec<(f64, f64)> = (0..=n).map(|i| (self.l0 + (self.l1 - self.l0) * i as f64 / n as f64, 0.0)).collect();
         let last = stops.len() - 1;
         (stops[0].1, stops[last].1) = (self.shear[0], self.shear[1]);
         for (end, sign) in [(stops[0], 1.0), (stops[last], -1.0)] {
-            let near = end.0 + sign * (end.1.abs() * thick / 2.0 + 5.0);
+            let near = end.0 + sign * (end.1.abs() * (thick / 2.0 + offset.abs()) + 5.0);
             if end.1 != 0.0 && near > self.l0 && near < self.l1 {
                 stops.push((near, 0.0));
             }
         }
         stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let line: Vec<_> = stops
+        stops
+    }
+
+    /// 上端を屋根の下面に合わせた壁。layer なら建具を付けない。
+    fn under(&self, covers: &[Cover], offset: f64, t: f64, openings: &[Opening], layer: bool) -> Option<Solid> {
+        let stops = self.stops(offset, t);
+        let shear = |s: f64| {
+            let k = stops.partition_point(|v| v.0 <= s).clamp(1, stops.len() - 1);
+            let (a, b) = (stops[k - 1], stops[k]);
+            a.1 + (b.1 - a.1) * ((s - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)
+        };
+        let face = |s: f64, side: f64| {
+            let d = self.path.tangent(s);
+            self.path.point(s) + (d.perp() + d * shear(s)) * (offset + side * t / 2.0)
+        };
+        let mut at: Vec<f64> = stops.iter().map(|s| s.0).collect();
+        if self.path.theta == 0.0 {
+            let d = self.path.tangent(0.0);
+            for side in [-1.0, 0.0, 1.0] {
+                let p = self.path.a + d.perp() * (offset + side * t / 2.0);
+                covers.iter().for_each(|c| c.breaks(p, d, &mut at));
+            }
+        } else {
+            let n = ((self.l1 - self.l0) / 150.0).ceil().clamp(2.0, 400.0) as usize;
+            at.extend((0..n).map(|i| self.l0 + (self.l1 - self.l0) * i as f64 / n as f64));
+        }
+        at.retain(|s| *s >= self.l0 && *s <= self.l1);
+        at.sort_by(f64::total_cmp);
+        at.dedup_by(|a, b| *a - *b < 1.0);
+        // 端の位置は、間引きで動かないようにする
+        *at.first_mut()? = self.l0;
+        *at.last_mut()? = self.l1;
+        let mut tops: Vec<[f64; 3]> = vec![];
+        for w in at.windows(2) {
+            let mid = (w[0] + w[1]) / 2.0;
+            let of = |side: f64| {
+                let p = face(mid, side);
+                let c = covers.iter().filter(|c| c.over(p) && c.z(p) > self.z0 + 50.0).min_by(|a, b| a.z(p).total_cmp(&b.z(p)));
+                [w[0], w[1]].map(|s| c.map_or(self.z1, |c| c.z(face(s, side))).max(self.z0 + 1.0) - self.z0)
+            };
+            let (r, l) = (of(-1.0), of(1.0));
+            // 屋根の段差では、わずかに離した2点で鉛直に近い面を作る
+            let step = tops.last().is_some_and(|p| (p[1] - r[0]).abs() > 0.5 || (p[2] - l[0]).abs() > 0.5);
+            if step || tops.is_empty() {
+                tops.push([w[0] + if step { 0.5 } else { 0.0 }, r[0], l[0]]);
+            }
+            tops.push([w[1], r[1], l[1]]);
+        }
+        let low = |s0: f64, s1: f64| {
+            let height = |s: f64| {
+                let k = tops.partition_point(|v| v[0] <= s).clamp(1, tops.len() - 1);
+                let (a, b) = (tops[k - 1], tops[k]);
+                let u = ((s - a[0]) / (b[0] - a[0])).clamp(0.0, 1.0);
+                (a[1] + (b[1] - a[1]) * u).min(a[2] + (b[2] - a[2]) * u)
+            };
+            tops.iter().filter(|v| v[0] > s0 && v[0] < s1).map(|v| v[1].min(v[2])).fold(height(s0).min(height(s1)), f64::min)
+        };
+        let mut holes: Vec<(f64, f64, f64, f64, Fill, u8)> = openings
+            .iter()
+            .map(|o| {
+                let (s0, s1) = (o.at.max(self.l0 + 1.0), (o.at + o.w).min(self.l1 - 1.0));
+                (s0, o.sill.max(0.0), s1, (o.sill + o.h).min(low(s0, s1) - 1.0), if layer { Fill::Open } else { o.fill }, o.flip)
+            })
+            .filter(|o| o.2 - o.0 > EPS && o.3 - o.1 > EPS)
+            .collect();
+        holes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        holes.dedup_by(|b, a| b.0 < a.2 + 1.0 && b.1 < a.3 + 1.0 && a.1 < b.3 + 1.0);
+        let side: f64 = tops.windows(2).map(|w| (w[1][0] - w[0][0]) * (w[0][1] + w[0][2] + w[1][1] + w[1][2]) / 4.0).sum();
+        let area = (side - holes.iter().map(|o| (o.2 - o.0) * (o.3 - o.1)).sum::<f64>()) / 1e6;
+        let m = |v: f64| (v / 1000.0) as f32;
+        let list = holes.iter().map(|o| Hole { s0: m(o.0), z0: m(o.1), s1: m(o.2), z1: m(o.3), fill: o.4 as u8, flip: o.5 & 3 }).collect();
+        let high = tops.iter().map(|v| v[1].max(v[2])).fold(0.0, f64::max);
+        let body = PanelBody::Sloped(list, tops.iter().map(|v| v.map(m)).collect());
+        let net = Net { length: (self.l1 - self.l0) / 1000.0, volume: area * t / 1000.0, area };
+        Some(WallLine { z1: self.z0 + high, ..*self }.solid(offset, t, &body, net))
+    }
+
+    fn solid(&self, offset: f64, thick: f64, body: &PanelBody, net: Net) -> Solid {
+        let frame = DVec2::from_angle(-(self.path.b - self.path.a).to_angle());
+        let line: Vec<_> = self
+            .stops(offset, thick)
             .into_iter()
             .map(|(s, shear)| {
                 let d = self.path.tangent(s);
@@ -743,6 +870,24 @@ impl Model {
         Joiner { data, plan: &self.plan }.solid(id, data.elements.get(&id)?)
     }
 
+    /// 層ごとの立体。層のない部材や、分けられない形では空。
+    pub fn layers(&self, data: &Data, id: Id) -> Vec<(Layer, Solid)> {
+        let Some((e, t)) = data.elements.get(&id).and_then(|e| Some((e, data.types.get(&e.ty)?))) else { return vec![] };
+        if t.layers.len() < 2 || !matches!(e.body, Body::Wall { .. } | Body::Slab { .. }) {
+            return vec![];
+        }
+        let joiner = Joiner { data, plan: &self.plan };
+        let mut from = 0.0;
+        t.layers
+            .iter()
+            .filter_map(|l| {
+                let s = joiner.slice(id, e, Some((from, l.t)));
+                from += l.t;
+                Some((*l, s?))
+            })
+            .collect()
+    }
+
     /// まだ置いていない部材の立体
     pub fn preview(&self, data: &Data, e: &Element) -> Option<Solid> {
         Joiner { data, plan: &self.plan }.solid(Id::MAX, e)
@@ -790,6 +935,25 @@ impl Model {
                 cells_hit.extend(cells(e, data));
                 touched.insert(c.id);
             }
+        }
+        // 屋根が変わったら、上端を屋根に合わせている壁も求め直す
+        let mut roofs = vec![];
+        for c in changes {
+            roofs.extend(self.plan.roofs.get(&c.id).copied());
+            if !matches!(&c.after, Some(Item::Element(e)) if Cover::new(e, data).is_some()) {
+                self.plan.roofs.remove(&c.id);
+            }
+            if let Some(Item::Element(e)) = &c.before {
+                roofs.extend(Cover::new(e, data).map(|c| c.bounds()));
+            }
+        }
+        if !roofs.is_empty() {
+            touched.extend(data.elements.iter().filter_map(|(id, e)| {
+                let Body::Wall { a, b, attach: true, .. } = &e.body else { return None };
+                let r = 1000.0 + a.xy().distance(b.xy()) / 2.0;
+                let mid = (a.xy() + b.xy()) / 2.0;
+                roofs.iter().any(|(lo, hi)| (mid - r).cmple(*hi).all() && (mid + r).cmpge(*lo).all()).then_some(*id)
+            }));
         }
         for k in cells_hit {
             touched.extend(self.plan.cells.get(&k).into_iter().flatten());
@@ -1001,7 +1165,7 @@ mod tests {
         }
         fn ty(&mut self, role: Role, material: Material, section: Section) -> Id {
             self.next += 1;
-            self.data.types.insert(self.next, Type { name: "T".into(), role, material, section, finish: 0, part: None });
+            self.data.types.insert(self.next, Type { name: "T".into(), role, material, section, finish: 0, part: None, layers: vec![] });
             self.next
         }
         fn bar(&mut self, ty: Id, a: [f64; 3], b: [f64; 3]) -> Id {
@@ -1014,7 +1178,7 @@ mod tests {
         fn wall(&mut self, ty: Id, a: [f64; 2], b: [f64; 2], openings: Vec<Opening>) -> Id {
             self.next += 1;
             let p = |v: [f64; 2], level| Point { x: v[0], y: v[1], level, dz: 0.0 };
-            let body = Body::Wall { a: p(a, 1), b: p(b, 1), top: p(a, 2), offset: 0.0, openings, bulge: 0.0 };
+            let body = Body::Wall { a: p(a, 1), b: p(b, 1), top: p(a, 2), offset: 0.0, openings, bulge: 0.0, attach: false };
             self.data.elements.insert(self.next, Element { ty, body });
             self.next
         }
@@ -1231,5 +1395,114 @@ mod tests {
         };
         assert_eq!(list(&scene), list(&expect));
         assert_eq!(list(&scene).len(), f.data.elements.len());
+    }
+
+    /// 6m×4m の切妻屋根（棟は y = 2000、勾配 0.5、桁の高さ 3000）
+    fn gable(f: &mut Fixture) -> [Id; 2] {
+        let board = f.ty(Role::Roof, Material::Panel, Section::Plate { t: 12.0 });
+        let v = 12.0 * 1.25f64.sqrt();
+        [(-500.0, 2000.0, 0.5), (4500.0, 2000.0, -0.5)].map(|(eave, ridge, g)| {
+            f.next += 1;
+            // 下面が、桁の芯でちょうど 3000 になる高さ
+            let at = Point { x: 0.0, y: if g > 0.0 { 0.0 } else { 4000.0 }, level: 2, dz: v };
+            let outline = vec![[-500.0, eave], [6500.0, eave], [6500.0, ridge], [-500.0, ridge]];
+            f.data.elements.insert(f.next, Element { ty: board, body: Body::Slab { at, outline, holes: vec![], slope: [0.0, g] } });
+            f.next
+        })
+    }
+
+    fn attach_all(f: &mut Fixture) {
+        for e in f.data.elements.values_mut() {
+            if let Body::Wall { attach, .. } = &mut e.body {
+                *attach = true;
+            }
+        }
+    }
+
+    #[test]
+    fn walls_follow_the_underside_of_the_roof() {
+        let mut f = Fixture::new();
+        let w = f.ty(Role::Wall, RC, Section::Plate { t: 200.0 });
+        gable(&mut f);
+        let door = Opening { at: 1000.0, sill: 0.0, w: 900.0, h: 2000.0, fill: Fill::Open, flip: 0 };
+        let end = f.wall(w, [0.0, 0.0], [0.0, 4000.0], vec![door]);
+        let side = f.wall(w, [0.0, 0.0], [6000.0, 0.0], vec![]);
+        let mid = f.wall(w, [3000.0, 0.0], [3000.0, 4000.0], vec![]);
+        // 屋根の外まで続く壁は、屋根のない部分だけ階の高さのまま
+        let long = f.wall(w, [4000.0, 1000.0], [8000.0, 1000.0], vec![]);
+        let flat = f.solid(long).net.area;
+        attach_all(&mut f);
+        // 妻壁：高さ3m＋棟までの三角形（底辺4m、高さ1m）－ドア
+        let s = f.solid(end);
+        assert!((s.net.area - (12.0 + 2.0 - 1.8)).abs() < 1e-6, "{}", s.net.area);
+        let (kind, p) = s.params.as_ref().unwrap();
+        let m = geometry::build(*kind, p);
+        assert!((m.volume() as f64 / s.net.volume - 1.0).abs() < 2e-3, "{} {}", m.volume(), s.net.volume);
+        let (_, hi) = m.bounds();
+        assert!((hi.z * 2.0 - 4.0).abs() < 1e-3, "頂点は棟の下面");
+        // 閉じた立体になっていること
+        let mut edges = HashMap::<(u32, u32), i32>::new();
+        for t in m.idx.chunks_exact(3) {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                *edges.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
+            }
+        }
+        assert!(edges.values().all(|v| *v == 0));
+        // 桁側の壁は、外の面が内の面より 200mm×0.5 だけ低い
+        let (_, hi) = f.range(side);
+        assert_eq!(hi[2], 3050);
+        assert!((f.solid(mid).net.area - 13.8 * 14.0 / 14.0).abs() < 0.5);
+        let grown = f.solid(long).net.area - flat;
+        assert!((grown - 2.5 * 0.5).abs() < 0.01, "{grown}");
+    }
+
+    #[test]
+    fn walls_are_updated_when_the_roof_changes() {
+        let mut f = Fixture::new();
+        let w = f.ty(Role::Wall, RC, Section::Plate { t: 200.0 });
+        let roof = gable(&mut f);
+        let end = f.wall(w, [0.0, 0.0], [0.0, 4000.0], vec![]);
+        attach_all(&mut f);
+        let (mut model, mut scene) = (Model::default(), Scene::default());
+        model.rebuild(&f.data, &mut scene);
+        let area = |m: &Model| (m.net[&end].area * 1000.0).round() / 1000.0;
+        assert_eq!(area(&model), 14.0);
+        let mut edit = |after: Option<Element>, model: &mut Model| {
+            let before = f.data.elements.remove(&roof[1]);
+            if let Some(e) = &after {
+                f.data.elements.insert(roof[1], e.clone());
+            }
+            let c = Change { id: roof[1], before: before.clone().map(Item::Element), after: after.map(Item::Element) };
+            model.update(&f.data, &mut scene, &[c]);
+            before
+        };
+        // 片方の屋根を消すと、その側は階の高さに戻り、元に戻すと再び合う
+        let old = edit(None, &mut model);
+        assert_eq!(area(&model), 13.0);
+        edit(old.clone(), &mut model);
+        assert_eq!(area(&model), 14.0);
+        let mut up = old.unwrap();
+        up.points_mut()[0].dz += 200.0;
+        edit(Some(up), &mut model);
+        assert_eq!(area(&model), 14.4);
+    }
+
+    #[test]
+    fn layers_fill_the_whole_thickness() {
+        let mut f = Fixture::new();
+        let w = f.ty(Role::Wall, Material::Panel, Section::Plate { t: 160.5 });
+        f.data.types.get_mut(&w).unwrap().layers = crate::layers::set(0);
+        let window = Opening { at: 1000.0, sill: 900.0, w: 1600.0, h: 1200.0, fill: Fill::Window, flip: 0 };
+        let a = f.wall(w, [0.0, 0.0], [5000.0, 0.0], vec![window]);
+        f.wall(w, [5000.0, 0.0], [5000.0, 4000.0], vec![]);
+        let (mut model, mut scene) = (Model::default(), Scene::default());
+        model.rebuild(&f.data, &mut scene);
+        let list = model.layers(&f.data, a);
+        assert_eq!(list.len(), 5);
+        let volume = |s: &Solid| s.params.as_ref().map_or(8.0 * s.half.element_product() as f64, |(k, p)| geometry::build(*k, p).volume() as f64);
+        let sum: f64 = list.iter().map(|l| volume(&l.1)).sum();
+        assert!((sum / model.net[&a].volume - 1.0).abs() < 0.01, "{sum} {}", model.net[&a].volume);
+        // 1層目は進行方向の右（y が負の側）
+        assert!((list[0].1.center.y + (160.5 / 2.0 - 8.0) / 1000.0).abs() < 1e-6);
     }
 }

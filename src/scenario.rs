@@ -2,7 +2,7 @@
 
 use crate::app::{Action, Headless, Layout};
 use crate::build::{RoofKind, Template, Twist};
-use crate::doc::{Body, Role};
+use crate::doc::{Body, Id, Role};
 use anyhow::{Result, ensure};
 use egui::{Key, Modifiers, PointerButton};
 use glam::DVec3;
@@ -395,6 +395,7 @@ pub fn run(out: &Path) -> Result<()> {
     let rooms = ui.app().doc.data.rooms.len();
     ui.key(Key::Z)?;
     ui.app().opt.shape = crate::app::Shape::Rect;
+    ui.app().opt.room_auto = false;
     for (x, y) in [(0.0, 0.0), (3640.0, 3640.0)] {
         let p = plan(&mut ui, x, y);
         click(&mut ui, p)?;
@@ -427,6 +428,8 @@ pub fn run(out: &Path) -> Result<()> {
     ensure!(ui.app().windows.studio.as_ref().is_some_and(|s| s.finished()), "レンダリングが終わらない");
     ui.save(&out.join("18-render.png"))?;
 
+    editing(&mut ui, &dir, out)?;
+    exchange(&mut ui, &dir, out)?;
     println!("操作の確認はすべて成功  画像: {}", out.display());
     Ok(())
 }
@@ -525,6 +528,252 @@ pub fn bench(out: &Path, limit: usize) -> Result<()> {
 }
 
 /// ファイルを開いた直後の画面を画像にする
+fn clicks(ui: &mut Headless, list: &[(f64, f64)]) -> Result<()> {
+    for (x, y) in list {
+        let p = plan(ui, *x, *y);
+        click(ui, p)?;
+    }
+    Ok(())
+}
+
+/// 壁の両端の位置（mm）。向きによらないよう、小さい方を先にする。
+fn walls(ui: &mut Headless) -> Vec<[i64; 4]> {
+    let mut v: Vec<_> = ui.app().doc.data.elements.values().filter_map(|e| if let Body::Wall { a, b, .. } = &e.body {
+        let (p, q) = ((a.x.round() as i64, a.y.round() as i64), (b.x.round() as i64, b.y.round() as i64));
+        let (p, q) = (p.min(q), p.max(q));
+        Some([p.0, p.1, q.0, q.1])
+    } else { None }).collect();
+    v.sort();
+    v
+}
+
+/// 線の編集、部屋の自動認識、床の穴、屋根に合わせた壁、層
+fn editing(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
+    ui.app().open(&dir.join("editing.lbim"), Some(Template::Empty))?;
+    ui.app().run(Action::Layout(Layout::Plan));
+    ui.settle()?;
+    // 交差する4枚の壁を、角にそろえて長方形にする
+    ui.app().opt.arc = false;
+    ui.key(Key::K)?;
+    for (a, b) in [((-1000.0, 0.0), (11000.0, 0.0)), ((12000.0, 1000.0), (12000.0, 7000.0)), ((11000.0, 6000.0), (0.0, 6000.0)), ((0.0, 5000.0), (0.0, 1000.0))] {
+        clicks(ui, &[a, b])?;
+        ui.key(Key::Escape)?;
+    }
+    ensure!(walls(ui).len() == 4, "壁: {:?}", walls(ui));
+    ui.key(Key::I)?;
+    ui.app().opt.corner = true;
+    for (a, b) in [((6000.0, 0.0), (12000.0, 3000.0)), ((12000.0, 3000.0), (6000.0, 6000.0)), ((6000.0, 6000.0), (0.0, 3000.0)), ((0.0, 3000.0), (6000.0, 0.0))] {
+        clicks(ui, &[a, b])?;
+    }
+    ensure!(walls(ui) == [[0, 0, 0, 6000], [0, 0, 12000, 0], [0, 6000, 12000, 6000], [12000, 0, 12000, 6000]], "角にそろわない: {:?}", walls(ui));
+    // 平行に写し、境界まで切る
+    ui.key(Key::Num1)?;
+    ui.app().opt.distance = 4000.0;
+    clicks(ui, &[(60.0, 3000.0)])?;
+    ensure!(walls(ui).contains(&[4000, 0, 4000, 6000]), "平行に写せない: {:?}", walls(ui));
+    ui.app().opt.distance = 2500.0;
+    clicks(ui, &[(8000.0, 60.0)])?;
+    ui.key(Key::I)?;
+    ui.app().opt.corner = false;
+    let p = plan(ui, 4000.0, 5000.0);
+    click(ui, p)?;
+    let p = plan(ui, 8000.0, 2500.0);
+    ui.hover(p[0], p[1])?;
+    ui.save(&out.join("20-trim.png"))?;
+    click(ui, p)?;
+    ensure!(walls(ui).contains(&[4000, 2500, 12000, 2500]), "境界で切れない: {:?}", walls(ui));
+    ui.key(Key::Escape)?;
+    // 分割して、1回で元に戻す
+    ui.key(Key::Num2)?;
+    clicks(ui, &[(8000.0, 2500.0)])?;
+    ensure!(walls(ui).len() == 7, "分割できない");
+    ui.app().run(Action::Undo);
+    ensure!(walls(ui).len() == 6, "分割を戻せない");
+    // 部屋：壁の内側をクリックし、残りはまとめて作る
+    ui.key(Key::Z)?;
+    ui.app().opt.room_auto = true;
+    clicks(ui, &[(2000.0, 3000.0)])?;
+    ui.app().run(Action::AutoRooms);
+    let areas = |ui: &mut Headless| {
+        let mut v: Vec<i64> = ui.app().doc.data.rooms.values().map(|r| (r.area() * 100.0).round() as i64).collect();
+        v.sort();
+        v
+    };
+    ensure!(areas(ui) == [2000, 2400, 2800], "部屋の面積: {:?}", areas(ui));
+    ui.save(&out.join("21-rooms.png"))?;
+    // 壁を動かすと部屋も変わり、元に戻すと一緒に戻る
+    ui.key(Key::Escape)?;
+    ui.key(Key::V)?;
+    let id = *ui.app().doc.data.elements.iter().find(|e| matches!(&e.1.body, Body::Wall { a, b, .. } if a.x.round() == 4000.0 && b.x.round() == 4000.0)).unwrap().0;
+    ui.app().selected = [id].into();
+    ui.key(Key::G)?;
+    clicks(ui, &[(4000.0, 0.0), (5000.0, 0.0)])?;
+    ensure!(areas(ui)[0] != 2000 || areas(ui)[1] != 2400, "壁を動かしても部屋が変わらない: {:?}", areas(ui));
+    ui.app().run(Action::Undo);
+    ensure!(areas(ui) == [2000, 2400, 2800], "部屋が一緒に戻らない: {:?}", areas(ui));
+
+    // 床に穴をあけ、階段の上にもあける
+    ui.key(Key::F)?;
+    ui.app().opt.shape = crate::app::Shape::Rect;
+    clicks(ui, &[(0.0, 0.0), (12000.0, 6000.0)])?;
+    ui.app().run(Action::LevelUp);
+    ui.settle()?;
+    clicks(ui, &[(0.0, 0.0), (12000.0, 6000.0)])?;
+    ui.key(Key::U)?;
+    clicks(ui, &[(5000.0, 3500.0), (8000.0, 4800.0)])?;
+    let holes = |ui: &mut Headless| ui.app().doc.data.elements.values().map(|e| if let Body::Slab { holes, .. } = &e.body { holes.len() } else { 0 }).sum::<usize>();
+    let n = holes(ui);
+    ensure!(n == 1, "床の穴: {n}");
+    ui.app().run(Action::LevelDown);
+    ui.settle()?;
+    ui.key(Key::T)?;
+    ui.app().opt.stair_shape = crate::build::StairShape::Straight;
+    clicks(ui, &[(5000.0, 1200.0), (9500.0, 1200.0)])?;
+    ensure!(holes(ui) == 2, "階段の上に穴があかない: {}", holes(ui));
+
+    // 2階の壁に切妻屋根を架けると、妻壁が三角になる
+    ui.app().run(Action::LevelUp);
+    ui.settle()?;
+    ui.key(Key::Escape)?;
+    ui.key(Key::K)?;
+    clicks(ui, &[(0.0, 0.0), (12000.0, 0.0), (12000.0, 6000.0), (0.0, 6000.0), (0.0, 0.0)])?;
+    ui.key(Key::Escape)?;
+    ui.app().run(Action::LevelUp);
+    ui.settle()?;
+    ui.key(Key::Y)?;
+    (ui.app().opt.roof, ui.app().opt.slope, ui.app().opt.ridge_x) = (RoofKind::Gable, 5.0, true);
+    clicks(ui, &[(0.0, 0.0), (12000.0, 6000.0)])?;
+    let gables: Vec<Id> = ui.app().doc.data.elements.iter().filter(|e| matches!(e.1.body, Body::Wall { attach: true, .. })).map(|e| *e.0).collect();
+    ensure!(gables.len() == 2, "妻壁: {}", gables.len());
+    let area = |ui: &mut Headless| ui.app().model.net[&gables[0]].area;
+    let low = area(ui);
+    ensure!(low > 3.5 * 6.0 + 3.0, "妻壁が屋根まで届かない: {low}");
+    // 小屋組の勾配を変えると、部材と妻壁が作り直される
+    let (id, mut a) = ui.app().doc.data.roofs.iter().next().map(|r| (*r.0, r.1.clone())).unwrap();
+    a.roof.pitch = 10.0;
+    let items = crate::build::rebuild_roof(&mut ui.app().doc, id, a).map_err(anyhow::Error::msg)?;
+    ui.app().commit("小屋組を作り直し", items);
+    ensure!(area(ui) > low + 3.0, "妻壁が新しい勾配に合わない: {low} → {}", area(ui));
+    // 外壁に層を付ける
+    let wall = ui.app().doc.data.elements[&gables[0]].ty;
+    let mut t = ui.app().doc.data.types[&wall].clone();
+    t.layers = crate::layers::set(0);
+    t.section = crate::doc::Section::Plate { t: crate::layers::thickness(&t.layers) };
+    ui.app().commit("層", vec![(wall, Some(crate::doc::Item::Type(t)))]);
+    ui.key(Key::Escape)?;
+    ui.key(Key::V)?;
+    ui.app().selected = [gables[0]].into();
+    ui.app().run(Action::Layout(Layout::Split));
+    ui.settle()?;
+    ui.app().run(Action::Fit);
+    ui.save(&out.join("22-gable.png"))?;
+    ui.app().selected.clear();
+    // 表
+    ui.app().run(Action::Tables);
+    ui.save(&out.join("23-tables.png"))?;
+    ui.app().windows.tables = None;
+    let app = ui.app();
+    let warnings = app.model.check(&app.doc.data);
+    println!("編集の試験: {} 部材  点検 {}件", ui.app().doc.data.elements.len(), warnings.len());
+    Ok(())
+}
+
+/// 裏の読み込みが終わるまで画面を進める
+fn wait(ui: &mut Headless) -> Result<()> {
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while ui.app().under.busy().is_some() && std::time::Instant::now() < limit {
+        ui.step(vec![])?;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    ensure!(ui.app().under.busy().is_none(), "読み込みが終わらない");
+    ui.step(vec![])
+}
+
+/// 下図、DXF、IFC の受け渡し
+fn exchange(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
+    // 見本の住宅の平面図を、PDF と DXF にする
+    let doc = crate::doc::Doc::open(&dir.join("home.lbim"))?;
+    let mut model = crate::derive::Model::default();
+    model.rebuild(&doc.data, &mut Default::default());
+    let level = doc.data.sorted_levels()[1].0;
+    let set = crate::sheet::Settings { building: "見本".into(), date: "2026-01-01".into(), paper: crate::sheet::PAPERS[0], scale: 50.0 };
+    let pages = crate::export::pages(&doc.data, &model, &[crate::sheet::Sheet::Plan(level)], &set, |_| true);
+    crate::export::write_pdf(&dir.join("plan.pdf"), &pages)?;
+    crate::export::write_dxf(dir, "plan", &pages)?;
+    crate::export::write_ifc(&dir.join("home.ifc"), &doc.data, &model, "home", doc.uid)?;
+    let dxf = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "dxf")).unwrap();
+
+    ui.app().open(&dir.join("trace.lbim"), Some(Template::Empty))?;
+    ui.app().run(Action::Layout(Layout::Plan));
+    ui.settle()?;
+    // DXF：書き出した図面の座標は建物と同じなので、そのまま重なる
+    ui.app().load_underlay(dxf, 0, 1.0);
+    wait(ui)?;
+    ensure!(ui.app().doc.data.underlays.len() == 1, "DXFを読み込めない");
+    ui.key(Key::Escape)?;
+    ui.key(Key::K)?;
+    ui.step(vec![])?;
+    // 線の端の近くでは、下図の端点に合う。間仕切り（x = 6370、厚さ100）と南の外壁の内側の面の角。
+    let p = plan(ui, 6420.0, 75.0);
+    ui.hover(p[0] + 3.0, p[1] - 3.0)?;
+    let s = ui.app().snap.clone().ok_or_else(|| anyhow::anyhow!("スナップしない"))?;
+    ensure!(s.label.contains("下図") && s.p.distance(DVec3::new(6420.0, 75.0, 0.0)) < 1.0, "下図の線に合わない: {} {}", s.label, s.p);
+    ui.save(&out.join("24-dxf.png"))?;
+    ui.key(Key::Escape)?;
+    let id = *ui.app().doc.data.underlays.keys().next().unwrap();
+    ui.app().commit("下図を削除", vec![(id, None)]);
+
+    // PDF：縮尺 1/50 として読み込み、わざと狂わせてから2点の長さで合わせる
+    ui.app().load_underlay(dir.join("plan.pdf"), 0, 100.0);
+    wait(ui)?;
+    let (id, u) = ui.app().doc.data.underlays.iter().next().map(|u| (*u.0, u.1.clone())).ok_or_else(|| anyhow::anyhow!("PDFを読み込めない"))?;
+    ui.app().run(Action::Fit);
+    ui.settle()?;
+    ui.app().under.moving = false;
+    clicks(ui, &[(0.0, 0.0), (6000.0, 0.0)])?;
+    ui.text("3000")?;
+    ui.key(Key::Enter)?;
+    let v = ui.app().doc.data.underlays[&id].clone();
+    ensure!((v.scale / u.scale - 0.5).abs() < 0.01, "縮尺を合わせられない: {} → {}", u.scale, v.scale);
+    // 位置：下図の点を、通り芯の交点へ動かす
+    ui.app().under.moving = true;
+    clicks(ui, &[(0.0, 0.0), (6000.0, 6000.0)])?;
+    let w = ui.app().doc.data.underlays[&id].clone();
+    ensure!((w.at[0] - v.at[0] - 6000.0).abs() < 1.0 && (w.at[1] - v.at[1] - 6000.0).abs() < 1.0, "位置を合わせられない");
+    ui.save(&out.join("25-pdf.png"))?;
+    // 開き直しても残っている
+    let size = ui.app().doc.data.assets.len();
+    drop(crate::doc::Doc::open(&dir.join("trace.lbim")));
+
+    // IFC：書き出した住宅を読み込む
+    let i = crate::ifc_read::load(&dir.join("home.ifc"))?;
+    ui.app().open_ifc(&dir.join("from-ifc.lbim"), i)?;
+    ui.app().run(Action::Layout(Layout::Split));
+    ui.settle()?;
+    ui.app().run(Action::Fit);
+    ui.save(&out.join("26-ifc.png"))?;
+    let (d, n) = (&ui.app().doc.data, doc.data.elements.len());
+    ensure!(d.elements.len() == n && d.rooms.len() == doc.data.rooms.len(), "IFCの部材数: {} / {n}", d.elements.len());
+    println!("受け渡しの試験: 素材 {size}  IFCから {n} 部材");
+    ui.app().windows.report = None;
+    Ok(())
+}
+
+/// IFC を読み込んで、新しい建物のファイルにする
+pub fn import(file: &Path, out: &Path) -> Result<()> {
+    ensure!(!out.exists(), "{} がすでにある", out.display());
+    let t = std::time::Instant::now();
+    let i = crate::ifc_read::load(file)?;
+    let read = t.elapsed().as_secs_f32();
+    i.report.iter().for_each(|l| println!("{l}"));
+    let mut doc = crate::doc::Doc::open(out)?;
+    crate::build::create(&mut doc, Template::Blank);
+    let items = i.items(&mut doc);
+    doc.commit("IFCを読み込み", items);
+    println!("{} 部材  読み込み {read:.2}秒  最大メモリ {:.0}MB", doc.data.elements.len(), crate::memory::mb(crate::memory::footprint().1));
+    Ok(())
+}
+
 pub fn shot(file: &Path, out: &Path) -> Result<()> {
     let mut ui = Headless::new(file, 1320.0, 820.0, 2.0)?;
     ui.save(out)?;

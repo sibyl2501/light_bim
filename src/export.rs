@@ -76,6 +76,25 @@ pub fn pages(data: &Data, model: &Model, sheets: &[Sheet], set: &Settings, mut d
     out
 }
 
+/// 中身のある表。行が多ければ複数のページに分ける。
+pub fn tables(data: &Data, model: &Model) -> Vec<Sheet> {
+    crate::tables::KINDS
+        .iter()
+        .flat_map(|(k, _)| (0..k.table(data, model).rows.len().div_ceil(crate::sheet::ROWS)).map(|n| Sheet::Table(*k, n)))
+        .collect()
+}
+
+/// 図面を1枚ずつ DXF に書き出す
+pub fn write_dxf(dir: &Path, name: &str, pages: &[Page]) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (i, p) in pages.iter().enumerate() {
+        let title: String = p.title.chars().map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
+        let path = dir.join(format!("{name}_{:02}_{title}.dxf", i + 1));
+        std::fs::write(&path, crate::dxf::write(p)).with_context(|| format!("{} に書き込めない", path.display()))?;
+    }
+    Ok(())
+}
+
 pub fn write_pdf(path: &Path, pages: &[Page]) -> Result<()> {
     let font = crate::app::japanese_font().context("日本語フォントが見つからない")?;
     std::fs::write(path, pdf::write(pages, &font)?).with_context(|| format!("{} に書き込めない", path.display()))
@@ -91,13 +110,16 @@ pub fn command(file: &Path, out: &Path) -> Result<()> {
     let name = name(file);
     let t = std::time::Instant::now();
     let set = Settings { building: name.clone(), date: today(), paper: crate::sheet::PAPERS[0], scale: 0.0 };
-    let pages = pages(&doc.data, &model, &standard(&doc.data), &set, |n| {
+    let mut list = standard(&doc.data);
+    list.extend(tables(&doc.data, &model));
+    let pages = pages(&doc.data, &model, &list, &set, |n| {
         if std::env::var_os("LIGHTBIM_TIMES").is_some() {
             println!("{n} {:.2}", t.elapsed().as_secs_f32());
         }
         true
     });
     write_pdf(&out.join(format!("{name}.pdf")), &pages)?;
+    write_dxf(&out.join("dxf"), &name, &pages)?;
     println!("図面 {}枚  {:.2}秒  最大メモリ {:.0}MB", pages.len(), t.elapsed().as_secs_f32(), crate::memory::mb(crate::memory::footprint().1));
     let t = std::time::Instant::now();
     let ifc = out.join(format!("{name}.ifc"));

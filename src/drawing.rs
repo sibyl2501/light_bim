@@ -3,8 +3,9 @@
 //! 隠れた線は、奥行きの画像（各画素で最も手前の面までの距離）と比べて取り除く。
 //! 結果は線分なので、拡大しても粗くならない。
 
-use crate::derive::Model;
+use crate::derive::{Model, Solid};
 use crate::doc::{Data, Id, Material, Role};
+use crate::layers::Stuff;
 use crate::geometry::{self, Kind, Mesh};
 use glam::{DVec2, DVec3, Vec2, Vec3};
 use rayon::prelude::*;
@@ -44,6 +45,8 @@ impl Eye {
 pub struct Cut {
     pub rings: Vec<Vec<DVec2>>,
     pub material: Material,
+    /// 層ごとの切り口
+    pub layers: Vec<(Stuff, Vec<Vec<DVec2>>)>,
 }
 
 #[derive(Default)]
@@ -59,6 +62,7 @@ pub struct Drawing {
 struct Piece {
     mesh: Mesh,
     material: Material,
+    layers: Vec<(Stuff, Mesh)>,
     /// 外構や植栽。図の大きさを決めるときは数えない。
     site: bool,
 }
@@ -84,15 +88,21 @@ fn pieces(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Vec<Pi
             if d + reach < 0.0 || d - reach > eye.depth {
                 return None;
             }
-            let mut mesh = match &s.params {
-                Some((k, p)) => geometry::build(*k, p),
-                None => geometry::build(Kind::Column, &(s.half * 2.0).to_array()),
+            let place = |s: &Solid| {
+                let center = s.center + DVec3::Z * lift;
+                let mut mesh = match &s.params {
+                    Some((k, p)) => geometry::build(*k, p),
+                    None => geometry::build(Kind::Column, &(s.half * 2.0).to_array()),
+                };
+                for p in &mut mesh.pos {
+                    let (q, d) = eye.see(center + s.rot * Vec3::from(*p).as_dvec3());
+                    *p = [q.x as f32, q.y as f32, d as f32];
+                }
+                mesh
             };
-            for p in &mut mesh.pos {
-                let (q, d) = eye.see(center + s.rot * Vec3::from(*p).as_dvec3());
-                *p = [q.x as f32, q.y as f32, d as f32];
-            }
-            Some(Piece { mesh, material: t.material, site: t.role == Role::Site })
+            // 層は、切断面に掛かる部材でだけ求める
+            let layers = if d.abs() < reach { model.layers(data, *id).iter().map(|(l, s)| (l.stuff, place(s))).collect() } else { vec![] };
+            Some(Piece { mesh: place(&s), material: t.material, layers, site: t.role == Role::Site })
         })
         .collect()
 }
@@ -329,7 +339,8 @@ pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>, crop: O
             }
             let rings = section(&p.mesh);
             buffer.fill(&rings);
-            (!rings.is_empty()).then_some(Cut { rings, material: p.material })
+            let layers = p.layers.iter().map(|(l, m)| (*l, section(m))).filter(|l| !l.1.is_empty()).collect();
+            (!rings.is_empty()).then_some(Cut { rings, material: p.material, layers })
         })
         .collect();
     let lines: Vec<[DVec2; 2]> = list

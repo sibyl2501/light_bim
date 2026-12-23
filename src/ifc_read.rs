@@ -1,0 +1,836 @@
+//! IFC を読み込み、編集できる部材に直す。
+//!
+//! まっすぐな壁・柱・梁と、平らな床・屋根は、断面や厚さを読み取って普通の部材にする。
+//! 読み取れない形は、三角形の立体のまま取り込む（移動と回転だけができる）。
+
+use crate::asset::{Asset, Content, Shape3};
+use crate::build::Items;
+use crate::doc::*;
+use crate::geometry;
+use crate::ifc_geom::{Geo, Piece, Profile, Reader, Tris};
+use crate::path::bulge_through;
+use crate::region::Ring;
+use crate::roof::{area, simplify};
+use crate::step::{File, Ref, Row};
+use anyhow::{Context, Result};
+use glam::{DAffine3, DVec2, DVec3, Vec3};
+use rayon::prelude::*;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+
+/// 読み込んだ建物。番号は、この中だけの通し番号。
+pub struct Imported {
+    levels: Vec<Level>,
+    grids: Vec<Grid>,
+    types: Vec<Type>,
+    shapes: Vec<Shape3>,
+    /// (符号, 形)。階と符号と素材の番号は、それぞれの一覧での順番。
+    elements: Vec<(usize, Body)>,
+    rooms: Vec<Room>,
+    pub report: Vec<String>,
+}
+
+impl Imported {
+    /// 建物に加える内容にする。同じ内容の符号がすでにあれば、それを使う。
+    pub fn items(self, doc: &mut Doc) -> Items {
+        let mut items: Items = vec![];
+        let mut add = |doc: &mut Doc, i: Item| {
+            let id = doc.new_id();
+            items.push((id, Some(i)));
+            id
+        };
+        let levels: Vec<Id> = self.levels.into_iter().map(|l| add(doc, Item::Level(l))).collect();
+        for g in self.grids {
+            add(doc, Item::Grid(g));
+        }
+        let mut names: HashSet<String> = doc.data.types.values().map(|t| t.name.clone()).collect();
+        let types: Vec<Id> = self
+            .types
+            .into_iter()
+            .map(|mut t| {
+                let same = doc.data.types.iter().find(|(_, o)| (o.role, o.material, o.section, &o.layers) == (t.role, t.material, t.section, &t.layers) && o.name == t.name);
+                if let Some((id, _)) = same {
+                    return *id;
+                }
+                let base = t.name.clone();
+                let mut n = 2;
+                while names.contains(&t.name) {
+                    t.name = format!("{base} {n}");
+                    n += 1;
+                }
+                names.insert(t.name.clone());
+                add(doc, Item::Type(t))
+            })
+            .collect();
+        let name = crate::export::name(&doc.path);
+        let shapes: Vec<Id> = self.shapes.into_iter().map(|s| add(doc, Item::Asset(Asset { name: name.clone(), content: Content::Shape(s.into()) }))).collect();
+        for (ty, mut body) in self.elements {
+            if let Body::Mesh { shape, .. } = &mut body {
+                *shape = shapes[*shape as usize];
+            }
+            let mut e = Element { ty: types[ty], body };
+            e.points_mut().into_iter().for_each(|p| p.level = levels[p.level as usize]);
+            add(doc, Item::Element(e));
+        }
+        for mut r in self.rooms {
+            r.level = levels[r.level as usize];
+            add(doc, Item::Room(r));
+        }
+        items
+    }
+}
+
+/// 部材の種類と、読み込んだときの役割
+const CLASSES: [(&str, Role, &str); 44] = [
+    ("IFCWALL", Role::Wall, "壁"), ("IFCWALLSTANDARDCASE", Role::Wall, "壁"), ("IFCWALLELEMENTEDCASE", Role::Wall, "壁"),
+    ("IFCCOLUMN", Role::Column, "柱"), ("IFCCOLUMNSTANDARDCASE", Role::Column, "柱"),
+    ("IFCBEAM", Role::Girder, "梁"), ("IFCBEAMSTANDARDCASE", Role::Girder, "梁"),
+    ("IFCMEMBER", Role::Beam, "部材"), ("IFCMEMBERSTANDARDCASE", Role::Beam, "部材"),
+    ("IFCSLAB", Role::Floor, "床"), ("IFCSLABSTANDARDCASE", Role::Floor, "床"), ("IFCSLABELEMENTEDCASE", Role::Floor, "床"),
+    ("IFCROOF", Role::Roof, "屋根"), ("IFCCOVERING", Role::Ceiling, "仕上げ材"), ("IFCPLATE", Role::Curtain, "パネル"),
+    ("IFCFOOTING", Role::Footing, "基礎"), ("IFCPILE", Role::Footing, "杭"), ("IFCCAISSONFOUNDATION", Role::Footing, "基礎"),
+    ("IFCSTAIR", Role::Stair, "階段"), ("IFCSTAIRFLIGHT", Role::Stair, "階段"), ("IFCRAMP", Role::Stair, "スロープ"), ("IFCRAMPFLIGHT", Role::Stair, "スロープ"),
+    ("IFCRAILING", Role::Railing, "手すり"), ("IFCCURTAINWALL", Role::Curtain, "カーテンウォール"),
+    ("IFCDOOR", Role::Wall, "ドア"), ("IFCDOORSTANDARDCASE", Role::Wall, "ドア"), ("IFCWINDOW", Role::Wall, "窓"), ("IFCWINDOWSTANDARDCASE", Role::Wall, "窓"),
+    ("IFCFURNITURE", Role::Object, "家具"), ("IFCFURNISHINGELEMENT", Role::Object, "家具"), ("IFCSYSTEMFURNITUREELEMENT", Role::Object, "家具"),
+    ("IFCSANITARYTERMINAL", Role::Object, "衛生器具"), ("IFCLIGHTFIXTURE", Role::Object, "照明"), ("IFCFLOWTERMINAL", Role::Object, "設備"),
+    ("IFCFLOWSEGMENT", Role::Object, "配管・ダクト"), ("IFCFLOWFITTING", Role::Object, "配管・ダクト"), ("IFCPIPESEGMENT", Role::Object, "配管"), ("IFCDUCTSEGMENT", Role::Object, "ダクト"),
+    ("IFCBUILDINGELEMENTPROXY", Role::Object, "その他"), ("IFCBUILDINGELEMENTPART", Role::Object, "部分"), ("IFCGEOGRAPHICELEMENT", Role::Site, "外構"),
+    ("IFCTRANSPORTELEMENT", Role::Object, "昇降機"), ("IFCELECTRICAPPLIANCE", Role::Object, "電気器具"), ("IFCSHADINGDEVICE", Role::Curtain, "日よけ"),
+];
+
+/// 部材1つを読んだ結果
+struct Made {
+    bodies: Vec<Raw>,
+    /// 開口に入れて、単独では置かない建具
+    hosted: Vec<Ref>,
+    miss: Vec<String>,
+    /// 開口があるのに、反映できなかった数
+    solid_openings: usize,
+}
+
+/// 座標は建物全体での mm
+enum Raw {
+    Member { a: DVec3, b: DVec3, roll: f64, section: Section },
+    Wall { a: DVec2, b: DVec2, bulge: f64, z: (f64, f64), t: f64, openings: Vec<Opening>, attach: bool, spare: Option<Tris> },
+    /// at は上面の点
+    Slab { at: DVec3, outline: Ring, holes: Vec<Ring>, slope: DVec2, t: f64 },
+    Mesh { at: DVec3, shape: Shape3 },
+}
+
+pub fn load(path: &Path) -> Result<Imported> {
+    let bytes = std::fs::read(path).with_context(|| format!("{} を読めない", path.display()))?;
+    read(File::parse(bytes)?)
+}
+
+pub fn read(file: File) -> Result<Imported> {
+    let g = Reader::new(&file);
+    // 関係：部材 → 階、開口、建具、材料、型
+    let mut parent: HashMap<Ref, Ref> = HashMap::new();
+    for kind in ["IFCRELAGGREGATES", "IFCRELNESTS"] {
+        for r in file.of(kind).iter().filter_map(|r| file.row(*r)) {
+            if let Some(p) = r.link(4) {
+                parent.extend(r.at(5).links().into_iter().map(|c| (c, p)));
+            }
+        }
+    }
+    for r in file.of("IFCRELCONTAINEDINSPATIALSTRUCTURE").iter().filter_map(|r| file.row(*r)) {
+        if let Some(s) = r.link(5) {
+            parent.extend(r.at(4).links().into_iter().map(|c| (c, s)));
+        }
+    }
+    let mut openings: HashMap<Ref, Vec<Ref>> = HashMap::new();
+    for r in file.of("IFCRELVOIDSELEMENT").iter().filter_map(|r| file.row(*r)) {
+        if let (Some(e), Some(o)) = (r.link(4), r.link(5)) {
+            openings.entry(e).or_default().push(o);
+        }
+    }
+    let fills: HashMap<Ref, Ref> = file.of("IFCRELFILLSELEMENT").iter().filter_map(|r| file.row(*r)).filter_map(|r| Some((r.link(4)?, r.link(5)?))).collect();
+    let mut kinds: HashMap<Ref, Ref> = HashMap::new();
+    for r in file.of("IFCRELDEFINESBYTYPE").iter().filter_map(|r| file.row(*r)) {
+        if let Some(t) = r.link(5) {
+            kinds.extend(r.at(4).links().into_iter().map(|e| (e, t)));
+        }
+    }
+    let mut materials: HashMap<Ref, String> = HashMap::new();
+    for r in file.of("IFCRELASSOCIATESMATERIAL").iter().filter_map(|r| file.row(*r)) {
+        if let Some(m) = r.link(5) {
+            let name = material_name(&file, m, 0);
+            materials.extend(r.at(4).links().into_iter().map(|e| (e, name.clone())));
+        }
+    }
+
+    // 階
+    let mut storeys: Vec<(Ref, String, f64)> = file
+        .of("IFCBUILDINGSTOREY")
+        .iter()
+        .filter_map(|i| {
+            let r = file.row(*i)?;
+            let z = g.placement(r.link(5)).translation.z;
+            let z = if z == 0.0 { r.num(9).unwrap_or(0.0) * g.unit } else { z };
+            Some((*i, r.text(2).or(r.text(7)).unwrap_or("階").to_owned(), (z * 1000.0).round() / 1000.0))
+        })
+        .collect();
+    storeys.sort_by(|a, b| a.2.total_cmp(&b.2));
+    let storey_of = |mut id: Ref| -> Option<usize> {
+        for _ in 0..12 {
+            id = *parent.get(&id)?;
+            if let Some(i) = storeys.iter().position(|s| s.0 == id) {
+                return Some(i);
+            }
+        }
+        None
+    };
+
+    let mut products: Vec<(Ref, usize)> = CLASSES.iter().enumerate().flat_map(|(k, c)| file.of(c.0).iter().map(move |i| (*i, k))).collect();
+    products.sort_unstable();
+    let ops = Tools { file: &file, g: &g, openings: &openings, fills: &fills };
+    let roofed = file.of("IFCSLAB").iter().chain(file.of("IFCROOF")).any(|i| file.row(*i).is_some_and(|r| r.name == "IFCROOF" || r.text(8) == Some("ROOF")));
+    let made: Vec<(Ref, usize, Row, Made)> = products
+        .par_iter()
+        .filter_map(|(id, k)| {
+            let row = file.row(*id)?;
+            let m = ops.convert(*id, CLASSES[*k].1, &row);
+            Some((*id, *k, row, m))
+        })
+        .collect();
+
+    // 測量座標のように遠く離れた建物は、原点の近くへ寄せる
+    let mut lo = DVec3::MAX;
+    for b in made.iter().flat_map(|m| &m.3.bodies) {
+        lo = lo.min(match b {
+            Raw::Member { a, b, .. } => a.min(*b),
+            Raw::Wall { a, b, z, .. } => a.min(*b).extend(z.0),
+            Raw::Slab { at, outline, .. } => outline.iter().fold(DVec2::MAX, |l, p| l.min((*p).into())).extend(at.z),
+            Raw::Mesh { at, shape } => *at - shape.half().as_dvec3() * 1000.0,
+        });
+    }
+    let far = lo.x.abs().max(lo.y.abs()) > 1e6 && lo.x < f64::MAX;
+    let shift = if far { (lo.truncate() / 1000.0).floor() * 1000.0 } else { DVec2::ZERO };
+
+    let mut out = Imported { levels: vec![], grids: vec![], types: vec![], shapes: vec![], elements: vec![], rooms: vec![], report: vec![] };
+    out.levels = storeys.iter().map(|s| Level { name: s.1.clone(), z: s.2 }).collect();
+    if out.levels.is_empty() {
+        out.levels.push(Level { name: "1F".into(), z: 0.0 });
+    }
+    let zs: Vec<f64> = out.levels.iter().map(|l| l.z).collect();
+    let mut keys: HashMap<String, usize> = HashMap::new();
+    let mut keep: HashMap<u64, usize> = HashMap::new();
+    let mut count: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut miss: BTreeMap<String, usize> = BTreeMap::new();
+    let hosted: HashSet<Ref> = made.iter().flat_map(|m| m.3.hosted.iter().copied()).collect();
+    let mut blocked = 0;
+    for (id, k, row, m) in made {
+        let (class, role, label) = CLASSES[k];
+        blocked += m.solid_openings;
+        m.miss.into_iter().for_each(|w| *miss.entry(w).or_default() += 1);
+        if hosted.contains(&id) || m.bodies.is_empty() {
+            continue;
+        }
+        let kind = kinds.get(&id).and_then(|t| file.row(*t));
+        let material = materials.get(&id).or_else(|| kinds.get(&id).and_then(|t| materials.get(t)));
+        let name = kind.as_ref().and_then(|t| t.text(2)).or(row.text(2)).unwrap_or(label).to_owned();
+        let role = refine(role, class, &row, kind.as_ref());
+        let near = |z: f64| zs.iter().rposition(|l| *l <= z + 1.0).unwrap_or(0);
+        let home = storey_of(id);
+        // 高さは属する階からの差で表す。ちょうど別の階の高さなら、その階を基準にする。
+        let point = |p: DVec3, home: Option<usize>| {
+            let l = zs.iter().position(|l| (l - p.z).abs() < 0.5).or(home).unwrap_or_else(|| near(p.z));
+            let round = |v: f64| (v * 1000.0).round() / 1000.0;
+            Point { x: round(p.x - shift.x), y: round(p.y - shift.y), level: l as Id, dz: round(p.z - zs[l]) }
+        };
+        let base = |p: DVec3| {
+            let mut q = point(p, home);
+            if let Some(h) = home {
+                q.dz = ((p.z - zs[h]) * 1000.0).round() / 1000.0;
+                q.level = h as Id;
+            }
+            q
+        };
+        let move_ring = |r: Ring| -> Ring { r.into_iter().map(|p| [0, 1].map(|k| ((p[k] - shift[k]) * 100.0).round() / 100.0)).collect() };
+        for raw in m.bodies {
+            let mut role = role;
+            let raw = match raw {
+                Raw::Wall { spare: Some(t), attach: true, .. } if !roofed => mesh(vec![(t, None)]),
+                r => Some(r),
+            };
+            let Some(raw) = raw else { continue };
+            let c = count.entry(label).or_default();
+            if matches!(raw, Raw::Mesh { .. }) { c.1 += 1 } else { c.0 += 1 }
+            let (section, body) = match raw {
+                Raw::Member { a, b, roll, section } => {
+                    let up = a.truncate().distance(b.truncate()) < 1.0;
+                    if !up && role == Role::Column {
+                        role = if (b - a).truncate().length() > (b.z - a.z).abs() { Role::Girder } else { role };
+                    }
+                    (section, Body::Member { a: base(a), b: if up { point(b, home) } else { base(b) }, roll, align: Align::Center, bulge: 0.0, arch: 0.0 })
+                }
+                Raw::Wall { a, b, bulge, z, t, openings, attach, .. } => {
+                    let top = point(a.extend(z.1), home);
+                    (Section::Plate { t }, Body::Wall { a: base(a.extend(z.0)), b: base(b.extend(z.0)), top, offset: 0.0, openings, bulge, attach })
+                }
+                Raw::Slab { at, outline, holes, slope, t } => {
+                    if role == Role::Object {
+                        role = Role::Site;
+                    }
+                    let holes = holes.into_iter().map(move_ring).collect();
+                    (Section::Plate { t }, Body::Slab { at: base(at), outline: move_ring(outline), holes, slope: slope.into() })
+                }
+                Raw::Mesh { at, shape } => {
+                    let n = out.shapes.len();
+                    let i = *keep.entry(shape.key()).or_insert(n);
+                    if i == n {
+                        out.shapes.push(shape);
+                    }
+                    (Section::Block { w: 1000.0, d: 1000.0, h: 1000.0 }, Body::Mesh { at: base(at), angle: 0.0, flip: false, shape: i as Id })
+                }
+            };
+            let lump = matches!(body, Body::Mesh { .. });
+            let material = material.and_then(|m| guess(m)).unwrap_or(match (section, role) {
+                _ if lump => Material::Panel,
+                (Section::H { .. } | Section::Tube { .. }, _) => Material::Steel,
+                (_, Role::Beam | Role::Purlin | Role::Rafter | Role::Stud | Role::Brace) => Material::Timber,
+                (_, Role::Ceiling | Role::Curtain) => Material::Panel,
+                _ => Material::Concrete,
+            });
+            // 立体のままの部材は、種類ごとに1つの符号にまとめる
+            let name = if lump { format!("取込 {label}") } else { name.clone() };
+            let role = if role == Role::Curtain && !lump { Role::Wall } else { role };
+            let key = format!("{name}|{role:?}|{material:?}|{}", section.label());
+            let ty = *keys.entry(key).or_insert_with(|| {
+                let names: HashSet<&str> = out.types.iter().map(|t| t.name.as_str()).collect();
+                // 同じ型でも寸法が違えば、別の符号にする
+                let name = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name} {n}"))).find(|n| !names.contains(n.as_str())).unwrap_or_default();
+                out.types.push(Type { name, role, material, section, finish: 0, part: None, layers: vec![] });
+                out.types.len() - 1
+            });
+            out.elements.push((ty, body));
+        }
+    }
+
+    // 通り芯
+    for i in file.of("IFCGRID").iter().filter_map(|i| file.row(*i)) {
+        let m = g.placement(i.link(5));
+        for a in [7, 8, 9].into_iter().flat_map(|k| i.at(k).links()).filter_map(|a| file.row(a)) {
+            let p = a.link(1).map_or(vec![], |c| g.curve(c, 0));
+            let (Some(p0), Some(p1)) = (p.first(), p.last()) else { continue };
+            let (p0, p1) = (m.transform_point3(*p0).truncate() - shift, m.transform_point3(*p1).truncate() - shift);
+            let along_y = (p0.x - p1.x).abs() < 1.0;
+            if p0.distance(p1) > 1.0 && (along_y || (p0.y - p1.y).abs() < 1.0) {
+                let pos = if along_y { p0.x } else { p0.y };
+                let grid = Grid { name: a.text(0).unwrap_or("-").into(), along_y, pos: (pos * 1000.0).round() / 1000.0 };
+                if !out.grids.iter().any(|o| o.along_y == along_y && (o.pos - grid.pos).abs() < 1.0) {
+                    out.grids.push(grid);
+                }
+            }
+        }
+    }
+
+    // 部屋
+    for i in file.of("IFCSPACE") {
+        let Some(r) = file.row(*i) else { continue };
+        let m = g.placement(r.link(5));
+        let mut w = vec![];
+        let Some(shape) = r.link(6) else { continue };
+        let Some((at, outline, _)) = g.body(shape, &mut w).iter().filter_map(|p| plate(&p.geo.moved(&m))).map(|s| match s {
+            Raw::Slab { at, outline, holes, .. } => (at, outline, holes),
+            _ => unreachable!(),
+        }).next() else { continue };
+        let level = storey_of(*i).unwrap_or_else(|| zs.iter().rposition(|l| *l <= at.z).unwrap_or(0));
+        // 番号と名前が分かれているファイルでは、名前を使う
+        let name = r.text(7).or(r.text(2)).unwrap_or("部屋").to_owned();
+        let outline = outline.into_iter().map(|p| [0, 1].map(|k| ((p[k] - shift[k]) * 100.0).round() / 100.0)).collect();
+        out.rooms.push(Room { level: level as Id, name, outline, ..Room::default() });
+    }
+
+    let native: usize = count.values().map(|c| c.0).sum();
+    let lumps: usize = count.values().map(|c| c.1).sum();
+    let list = |k: fn(&(usize, usize)) -> usize| count.iter().filter(|c| k(c.1) > 0).map(|c| format!("{} {}", c.0, k(c.1))).collect::<Vec<_>>().join("、");
+    out.report.push(format!("階 {}、通り芯 {}、部屋 {}", out.levels.len(), out.grids.len(), out.rooms.len()));
+    out.report.push(format!("編集できる部材 {native}個（{}）", list(|c| c.0)));
+    if lumps > 0 {
+        out.report.push(format!("立体のまま取り込んだ部材 {lumps}個（{}）", list(|c| c.1)));
+    }
+    if blocked > 0 {
+        out.report.push(format!("開口をあけられなかった壁や床 {blocked}個"));
+    }
+    if !miss.is_empty() {
+        out.report.push(format!("読めなかった形：{}", miss.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join("、")));
+    }
+    if far {
+        out.report.push(format!("原点から遠い座標だったので、x を {:.0}m、y を {:.0}m ずらしました", -shift.x / 1000.0, -shift.y / 1000.0));
+    }
+    anyhow::ensure!(native + lumps + out.rooms.len() + out.grids.len() > 0, "IFCの中に、読める部材がない");
+    Ok(out)
+}
+
+fn material_name(f: &File, id: Ref, depth: usize) -> String {
+    let Some(r) = f.row(id).filter(|_| depth < 6) else { return String::new() };
+    match r.name.as_str() {
+        "IFCMATERIAL" => r.text(0).unwrap_or("").to_owned(),
+        // 層や部分の集まりでは、すべての材料の名前をつなげて判断する
+        _ => (0..5).flat_map(|k| r.link(k).into_iter().chain(r.at(k).links())).map(|m| material_name(f, m, depth + 1)).collect::<Vec<_>>().join(" "),
+    }
+}
+
+fn guess(name: &str) -> Option<Material> {
+    let n = name.to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|w| n.contains(w));
+    if has(&["concrete", "コンクリート", "rc", "beton", "mortar"]) {
+        Some(Material::Concrete)
+    } else if has(&["steel", "鉄", "鋼", "metal", "s235", "s355", "ss400", "sn4"]) {
+        Some(Material::Steel)
+    } else if has(&["wood", "timber", "木", "spruce", "holz", "杉", "桧"]) {
+        Some(Material::Timber)
+    } else if has(&["glass", "ガラス"]) {
+        Some(Material::Glass)
+    } else if has(&["面材", "gypsum", "石こう", "石膏", "board", "合板", "plywood"]) {
+        Some(Material::Panel)
+    } else {
+        None
+    }
+}
+
+/// PredefinedType から役割を細かく決める
+fn refine(role: Role, class: &str, row: &Row, kind: Option<&Row>) -> Role {
+    let own = row.text(8).filter(|t| *t != "NOTDEFINED");
+    let p = own.or_else(|| kind.and_then(|t| t.text(9))).unwrap_or("");
+    match (class, p) {
+        (c, "JOIST") if c.starts_with("IFCBEAM") => Role::Beam,
+        (c, "PURLIN") if c.starts_with("IFCMEMBER") => Role::Purlin,
+        (c, "RAFTER") if c.starts_with("IFCMEMBER") => Role::Rafter,
+        (c, "STUD" | "POST") if c.starts_with("IFCMEMBER") => Role::Stud,
+        (c, "BRACE") if c.starts_with("IFCMEMBER") => Role::Brace,
+        (c, "ROOF") if c.starts_with("IFCSLAB") => Role::Roof,
+        (c, "BASESLAB") if c.starts_with("IFCSLAB") => Role::Footing,
+        (c, "LANDING") if c.starts_with("IFCSLAB") => Role::Stair,
+        ("IFCCOVERING", "FLOORING") => Role::Floor,
+        ("IFCCOVERING", "ROOFING") => Role::Roof,
+        ("IFCCOVERING", "CLADDING") => Role::Wall,
+        _ => role,
+    }
+}
+
+struct Tools<'a> {
+    file: &'a File,
+    g: &'a Reader<'a>,
+    openings: &'a HashMap<Ref, Vec<Ref>>,
+    fills: &'a HashMap<Ref, Ref>,
+}
+
+impl Tools<'_> {
+    fn convert(&self, id: Ref, role: Role, row: &Row) -> Made {
+        let mut m = Made { bodies: vec![], hosted: vec![], miss: vec![], solid_openings: 0 };
+        let Some(shape) = row.link(6) else { return m };
+        let place = self.g.placement(row.link(5));
+        let list = self.g.body(shape, &mut m.miss);
+        let holes = self.openings.get(&id).map_or(&[][..], Vec::as_slice);
+        let world: Vec<Piece> = list.into_iter().map(|p| Piece { geo: p.geo.moved(&place), ..p }).collect();
+        if world.is_empty() {
+            return m;
+        }
+        let fitting = row.name.starts_with("IFCDOOR") || row.name.starts_with("IFCWINDOW");
+        let mut done = vec![];
+        let lump = matches!(role, Role::Object | Role::Site | Role::Railing | Role::Stair) && row.text(8) != Some("LANDING");
+        // 種類のない部材でも、水平に広がる薄い板なら、舗装や地盤として読む
+        let ground = |p: &Piece| {
+            let named = row.name == "IFCBUILDINGELEMENTPROXY" || row.name == "IFCGEOGRAPHICELEMENT";
+            plate(&p.geo).filter(|r| named && matches!(r, Raw::Slab { outline, t, slope, .. } if *slope == DVec2::ZERO && *t < 500.0 && crate::region::size(outline) > 0.1e6))
+        };
+        for p in world.iter().filter(|_| !fitting) {
+            let raw = match role {
+                _ if lump => ground(p),
+                Role::Wall => wall(p).or_else(|| panel(p, &place)),
+                Role::Footing if row.text(8) == Some("STRIP_FOOTING") => wall(p).or_else(|| panel(p, &place)),
+                Role::Column | Role::Girder | Role::Beam | Role::Footing => member(p).or_else(|| plate(&p.geo)),
+                Role::Curtain => None,
+                _ => plate(&p.geo),
+            };
+            match raw {
+                Some(r) => done.push(r),
+                None => break,
+            }
+        }
+        // 一部でも読み取れない形があれば、全体を立体のまま取り込む
+        if done.len() == world.len() {
+            for o in holes {
+                if !self.open(*o, &mut done, &mut m.hosted) {
+                    m.solid_openings += 1;
+                }
+            }
+            m.bodies = done;
+            return m;
+        }
+        m.solid_openings += holes.len().min(1);
+        m.bodies.extend(mesh(world.iter().map(|p| (p.geo.tris(), p.color)).collect()));
+        m
+    }
+
+    /// 開口を、壁なら建具、床なら穴として入れる
+    fn open(&self, id: Ref, list: &mut [Raw], hosted: &mut Vec<Ref>) -> bool {
+        let Some(row) = self.file.row(id) else { return false };
+        let place = self.g.placement(row.link(5));
+        let mut miss = vec![];
+        let cut: Vec<Geo> = row.link(6).map_or(vec![], |s| self.g.body(s, &mut miss)).iter().map(|p| p.geo.moved(&place)).collect();
+        let points: Vec<DVec3> = cut.iter().flat_map(|g| g.tris().pos).collect();
+        if points.is_empty() {
+            return false;
+        }
+        for raw in list {
+            match raw {
+                Raw::Wall { a, b, bulge, z, openings, t, .. } => {
+                    let path = crate::path::Path::new(*a, *b, *bulge);
+                    let (mut s, mut h) = ((f64::MAX, f64::MIN), (f64::MAX, f64::MIN));
+                    let mut off = (f64::MAX, f64::MIN);
+                    for p in &points {
+                        let at = path.nearest(p.truncate()).1;
+                        let n = (p.truncate() - path.point(at)).dot(path.tangent(at).perp());
+                        s = (s.0.min(at), s.1.max(at));
+                        h = (h.0.min(p.z), h.1.max(p.z));
+                        off = (off.0.min(n), off.1.max(n));
+                    }
+                    // 壁の厚さを貫いていない掘り込みは、開口にしない
+                    if off.0 > -*t * 0.4 || off.1 < *t * 0.4 || s.1 - s.0 < 10.0 || h.1 < z.0 || h.0 > z.1 {
+                        continue;
+                    }
+                    let fill = self.fills.get(&id).and_then(|f| Some((*f, self.file.row(*f)?)));
+                    let (kind, flip) = fill.as_ref().map_or((Fill::Open, 0), |f| self.fitting(&f.1, s.1 - s.0, &path, (s.0 + s.1) / 2.0));
+                    let sill = (h.0 - z.0).max(0.0);
+                    let r = |v: f64| (v * 100.0).round() / 100.0;
+                    openings.push(Opening { at: r(s.0), sill: r(sill), w: r(s.1 - s.0), h: r(h.1.min(z.1) - z.0 - sill), fill: kind, flip });
+                    hosted.extend(fill.map(|f| f.0));
+                    return true;
+                }
+                Raw::Slab { outline, holes, .. } => {
+                    let Some(ring) = cut.iter().find_map(|g| if let Some(Raw::Slab { outline, .. }) = plate(g) { Some(outline) } else { None }) else { continue };
+                    if crate::region::overlap(&ring, outline) < 100.0 {
+                        continue;
+                    }
+                    let left = crate::region::subtract(outline, holes, &[ring]);
+                    if let [r] = &left[..] {
+                        (*outline, *holes) = (r.outline.clone(), r.holes.clone());
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn fitting(&self, row: &Row, width: f64, path: &crate::path::Path, s: f64) -> (Fill, u8) {
+        let name = row.text(2).unwrap_or("");
+        let how = row.text(11).or(row.text(10)).unwrap_or("").to_owned();
+        let fill = Fill::ALL.iter().map(|f| f.0).find(|f| *f != Fill::Open && f.label() == name).unwrap_or_else(|| {
+            if row.name.starts_with("IFCWINDOW") {
+                return if width > 1000.0 { Fill::Sliding } else { Fill::Casement };
+            }
+            match how.as_str() {
+                h if h.contains("ROLLING") => Fill::Shutter,
+                h if h.contains("SLIDING") || h.contains("FOLDING") => Fill::SlideDoor,
+                h if h.starts_with("DOUBLE") => Fill::DoubleDoor,
+                _ if width > 1300.0 => Fill::DoubleDoor,
+                _ => Fill::Door,
+            }
+        });
+        // ドアの配置の y 軸の側へ開き、LEFT なら x 軸の原点側が吊元になる
+        let m = self.g.placement(row.link(5));
+        let d = path.tangent(s);
+        let (x, y) = (m.matrix3.x_axis.truncate(), m.matrix3.y_axis.truncate());
+        let right = y.dot(d.perp()) < 0.0;
+        let far = (x.dot(d) < 0.0) != how.contains("RIGHT");
+        (fill, (right as u8) << 1 | far as u8)
+    }
+}
+
+/// 高さが一定の、鉛直な板の輪郭から、壁の芯と厚さを求める
+fn core(ring: &[DVec2]) -> Option<(DVec2, DVec2, f64, f64)> {
+    let r = if ring.len() > 6 { ring.to_vec() } else { simplify(ring) };
+    let n = r.len();
+    if n < 4 || n % 2 == 1 {
+        return None;
+    }
+    // 両側の面の点が向かい合うように組にする
+    let mut best: Option<(f64, Vec<DVec2>, f64)> = None;
+    for k in 0..n / 2 {
+        let pair: Vec<(DVec2, DVec2)> = (0..n / 2).map(|i| (r[(k + i) % n], r[(k + n - 1 - i) % n])).collect();
+        let t = pair[0].0.distance(pair[0].1);
+        if t < 1.0 || pair.iter().any(|p| (p.0.distance(p.1) - t).abs() > 0.5) {
+            continue;
+        }
+        let mid: Vec<DVec2> = pair.iter().map(|p| (p.0 + p.1) / 2.0).collect();
+        let len: f64 = mid.windows(2).map(|w| w[0].distance(w[1])).sum();
+        // 端が直角に切られているものだけを壁とみなす
+        let square = mid.len() < 2 || (pair[0].0 - pair[0].1).normalize().dot((mid[1] - mid[0]).normalize_or_zero()).abs() < 0.15;
+        if square && best.as_ref().is_none_or(|b| len > b.0) {
+            best = Some((len, mid, t));
+        }
+    }
+    let (len, mid, t) = best.filter(|b| b.0 >= b.2 * 0.999)?;
+    let (a, b) = (mid[0], mid[mid.len() - 1]);
+    if mid.len() == 2 {
+        return Some((a, b, 0.0, t));
+    }
+    let bulge = bulge_through(a, b, mid[mid.len() / 2]);
+    let path = crate::path::Path::new(a, b, bulge);
+    // 途中の点がすべて1つの円弧に乗るか
+    (mid.iter().all(|p| path.nearest(*p).0 < 5.0) && (path.len() / len - 1.0).abs() < 0.02).then_some((a, b, bulge, t))
+}
+
+/// 断面の輪郭を、建物全体の座標での点にする
+fn lift(at: &DAffine3, p: &Profile, ring: &[DVec2]) -> Vec<DVec3> {
+    ring.iter().map(|q| at.transform_point3(p.place.transform_point2(*q).extend(0.0))).collect()
+}
+
+fn wall(p: &Piece) -> Option<Raw> {
+    let Geo::Extrude { at, profile, dir } = &p.geo else { return None };
+    let ring = lift(at, profile, &profile.rings[0]);
+    let z = ring[0].z;
+    let upright = dir.truncate().length() < 1e-3 * dir.length() && ring.iter().all(|q| (q.z - z).abs() < 0.5);
+    if !upright || profile.rings.len() > 1 {
+        return None;
+    }
+    let flat: Vec<DVec2> = ring.iter().map(|q| q.truncate()).collect();
+    let (mut a, mut b, mut bulge, t) = core(&flat)?;
+    // 線の向きは、断面の座標の x 軸にそろえる
+    let x = at.transform_vector3(DVec3::X).truncate();
+    if (b - a).dot(x) < -1e-6 {
+        (a, b, bulge) = (b, a, -bulge);
+    }
+    let z = (z.min(z + dir.z), z.max(z + dir.z));
+    (t <= 1500.0).then(|| Raw::Wall { a, b, bulge, z, t: (t * 100.0).round() / 100.0, openings: vec![], attach: false, spare: None })
+}
+
+/// 両面が平らで、上端の形だけが違う壁（妻壁など）。上端は屋根に合わせる。
+fn panel(p: &Piece, place: &DAffine3) -> Option<Raw> {
+    let t = p.geo.tris();
+    let x = place.matrix3.x_axis.truncate().try_normalize()?;
+    if place.matrix3.z_axis.z < 0.999 || t.pos.is_empty() {
+        return None;
+    }
+    let o = place.translation.truncate();
+    let local: Vec<DVec3> = t.pos.iter().map(|q| {
+        let d = q.truncate() - o;
+        DVec3::new(d.dot(x), d.dot(x.perp()), q.z)
+    }).collect();
+    let (lo, hi) = local.iter().fold((DVec3::MAX, DVec3::MIN), |(l, h), q| (l.min(*q), h.max(*q)));
+    let size = hi - lo;
+    let faces = local.iter().all(|q| q.y - lo.y < 1.0 || hi.y - q.y < 1.0);
+    if !faces || size.y > 1000.0 || size.x < size.y || size.z < 100.0 {
+        return None;
+    }
+    let mid = (lo.y + hi.y) / 2.0;
+    let at = |s: f64| o + x * s + x.perp() * mid;
+    // 上端が水平か。角の留めで、両端が厚さの分だけ斜めになっていてもよい。
+    let span = |f: &dyn Fn(&&DVec3) -> bool| local.iter().filter(f).fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q.x), a.1.max(q.x)));
+    let top = span(&|q| hi.z - q.z < 1.0);
+    let whole = local.iter().all(|q| q.z - lo.z < 1.0 || hi.z - q.z < 1.0) && top.0 - lo.x < size.y + 1.0 && hi.x - top.1 < size.y + 1.0;
+    // 下の角がそろっていなければ、上端以外の形も違う
+    let feet = local.iter().filter(|q| q.z - lo.z < 1.0).fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q.x), a.1.max(q.x)));
+    if feet.0 - lo.x > 1.0 || hi.x - feet.1 > 1.0 {
+        return None;
+    }
+    // 留めの角では、両側の面の端の中央が芯の端になる
+    let (right, left) = (span(&|q| q.y - lo.y < 1.0), span(&|q| hi.y - q.y < 1.0));
+    let (s0, s1) = ((right.0 + left.0) / 2.0, (right.1 + left.1) / 2.0);
+    let t0 = (size.y * 100.0).round() / 100.0;
+    Some(Raw::Wall { a: at(s0), b: at(s1), bulge: 0.0, z: (lo.z, hi.z), t: t0, openings: vec![], attach: !whole, spare: (!whole).then_some(t) })
+}
+
+fn member(p: &Piece) -> Option<Raw> {
+    let Geo::Extrude { at, profile, dir } = &p.geo else { return None };
+    let mut turn = profile.place;
+    let section = match profile.section {
+        Some(s) => s,
+        // 長方形に描かれた輪郭は、矩形の断面として読む
+        None if profile.rings.len() == 1 => {
+            let r = simplify(&profile.rings[0]);
+            let [a, b, c, d] = r[..] else { return None };
+            if (a + c).distance(b + d) > 0.1 || (b - a).normalize().dot((c - b).normalize()).abs() > 1e-4 {
+                return None;
+            }
+            let mid = profile.place.transform_point2((a + c) / 2.0);
+            let x = profile.place.transform_vector2(b - a).normalize();
+            // 輪郭を描き始めた辺によらず、x 軸に近い方を幅とする
+            let (x, w, h) = if x.x.abs() >= x.y.abs() { (x, a.distance(b), b.distance(c)) } else { (x.perp(), b.distance(c), a.distance(b)) };
+            turn = glam::DAffine2::from_cols(x, x.perp(), mid);
+            Section::Rect { b: (w * 100.0).round() / 100.0, h: (h * 100.0).round() / 100.0 }
+        }
+        None => return None,
+    };
+    let d = dir.try_normalize()?;
+    let (wide, tall) = (at.transform_vector3(turn.matrix2.x_axis.extend(0.0)), at.transform_vector3(turn.matrix2.y_axis.extend(0.0)));
+    if wide.dot(d).abs() > 1e-3 || (wide.length() - 1.0).abs() > 1e-3 {
+        return None;
+    }
+    // 端を鉛直に切った勾配のある部材では、軸に直角に測ったせいに直す
+    let skew = tall.dot(d);
+    let section = match section {
+        s if skew.abs() <= 1e-3 => s,
+        Section::Rect { b, h } if skew.abs() < 0.97 => Section::Rect { b, h: (h * (1.0 - skew * skew).sqrt() * 100.0).round() / 100.0 },
+        _ => return None,
+    };
+    let tall = (tall - d * skew).normalize();
+    let mut a = at.transform_point3(turn.translation.extend(0.0));
+    let mut b = a + *dir;
+    let roll = if a.truncate().distance(b.truncate()) < 1.0 {
+        if b.z < a.z {
+            std::mem::swap(&mut a, &mut b);
+        }
+        wide.truncate().to_angle()
+    } else {
+        let side = DVec3::Z.cross(d).normalize();
+        let up = d.cross(side);
+        d.dot(up.cross(tall)).atan2(up.dot(tall))
+    };
+    // 断面は180度回しても同じ
+    let half = std::f64::consts::PI;
+    let roll = (roll + half / 2.0).rem_euclid(half) - half / 2.0;
+    let roll = (roll.to_degrees() * 1e4).round() / 1e4;
+    Some(Raw::Member { a, b, roll, section })
+}
+
+/// 平らな板。傾いた板では、上面の輪郭を平面に投影する。
+fn plate(g: &Geo) -> Option<Raw> {
+    let Geo::Extrude { at, profile, dir } = g else { return None };
+    let mut n = at.matrix3.z_axis.try_normalize()?;
+    if n.z < 0.0 {
+        n = -n;
+    }
+    let t = dir.dot(n).abs();
+    if n.z < 0.2 || t < 0.1 {
+        return None;
+    }
+    // 上の面は、押し出しの始まりと終わりのうち高い方
+    let up = if dir.dot(n) > 0.0 { *dir } else { DVec3::ZERO };
+    let ring = |r: &Vec<DVec2>, ccw: bool| -> Ring {
+        let mut v: Vec<DVec2> = lift(at, profile, r).iter().map(|q| (*q + up).truncate()).collect();
+        if (area(&v) > 0.0) != ccw {
+            v.reverse();
+        }
+        simplify(&v).into_iter().map(Into::into).collect()
+    };
+    let outline = ring(&profile.rings[0], true);
+    let p = lift(at, profile, &profile.rings[0])[0] + up;
+    let slope = DVec2::new(-n.x / n.z, -n.y / n.z);
+    let slope = if slope.length() < 1e-6 { DVec2::ZERO } else { slope };
+    let holes = profile.rings[1..].iter().map(|r| ring(r, false)).collect();
+    (outline.len() >= 3).then(|| Raw::Slab { at: p, outline, holes, slope, t: (t * 100.0).round() / 100.0 })
+}
+
+/// 素材の番号のうち、読み込んだ色に使うもの
+const TINTS: [u8; 13] = [
+    geometry::FRAME, geometry::DOOR, geometry::CERAMIC, geometry::CLOTH, geometry::DARK, geometry::CHROME, geometry::BARK,
+    geometry::WOOD, geometry::RUBBER, geometry::WHITE, geometry::LINEN, geometry::STONE, geometry::LEAF,
+];
+
+fn mesh(list: Vec<(Tris, Option<([f64; 3], f64)>)>) -> Option<Raw> {
+    let mut s = Shape3::default();
+    let (lo, hi) = list.iter().flat_map(|l| &l.0.pos).fold((DVec3::MAX, DVec3::MIN), |(l, h), p| (l.min(*p), h.max(*p)));
+    if lo.x > hi.x {
+        return None;
+    }
+    let mid = (lo + hi) / 2.0;
+    // 中心を1mm単位にそろえると、同じ形どうしで値が一致しやすい
+    let mid = mid.round();
+    for (t, color) in &list {
+        let mat = match color {
+            Some((_, clear)) if *clear > 0.3 => geometry::GLASS,
+            Some((rgb, _)) => {
+                let far = |m: &u8| crate::palette::LOOKS[crate::palette::of_material(*m) as usize].rgb.iter().zip(rgb).map(|(a, b)| (*a as f64 - b).powi(2)).sum::<f64>();
+                TINTS.into_iter().min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(geometry::BASE)
+            }
+            None => geometry::BASE,
+        };
+        // 同じ位置の頂点をまとめ、つぶれた三角形を除く
+        let mut at: HashMap<[u32; 3], u32> = HashMap::new();
+        let map: Vec<u32> = t.pos.iter().map(|p| {
+            let q = (((*p - mid) * 100.0).round() / 1e5).as_vec3() + Vec3::ZERO;
+            *at.entry(q.to_array().map(f32::to_bits)).or_insert_with(|| {
+                s.pos.push(q.into());
+                s.mat.push(mat);
+                s.pos.len() as u32 - 1
+            })
+        }).collect();
+        let tris = t.idx.chunks_exact(3).map(|i| [map[i[0] as usize], map[i[1] as usize], map[i[2] as usize]]);
+        s.idx.extend(tris.filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]).flatten());
+    }
+    (!s.idx.is_empty()).then_some(Raw::Mesh { at: mid, shape: s })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{Template, create};
+    use crate::derive::Model;
+    use crate::scene::Scene;
+
+    /// 種類ごとの、立体の体積の合計（m³）
+    fn volumes(d: &Doc) -> BTreeMap<Role, f64> {
+        let mut m = Model::default();
+        m.rebuild(&d.data, &mut Scene::default());
+        let mut out = BTreeMap::new();
+        for (id, e) in &d.data.elements {
+            let Some(s) = m.solid(&d.data, *id) else { continue };
+            let v = s.params.as_ref().map_or(8.0 * s.half.as_dvec3().element_product(), |(k, p)| geometry::build(*k, p).volume() as f64);
+            *out.entry(d.data.types[&e.ty].role).or_default() += v;
+        }
+        out
+    }
+
+    fn round_trip(t: Template, name: &str) -> (Doc, Doc, Vec<String>) {
+        let mut d = Doc::open(&crate::doc::tests::temp(&format!("ifc-{name}"))).unwrap();
+        create(&mut d, t);
+        let mut m = Model::default();
+        m.rebuild(&d.data, &mut Scene::default());
+        let text = crate::ifc::write(&d.data, &m, name, 1, "2026-01-01T00:00:00");
+        let i = read(File::parse(text.into()).unwrap()).unwrap();
+        let report = i.report.clone();
+        let mut e = Doc::open(&crate::doc::tests::temp(&format!("ifc-{name}-back"))).unwrap();
+        create(&mut e, Template::Blank);
+        let items = i.items(&mut e);
+        e.commit("読み込み", items);
+        (d, e, report)
+    }
+
+    #[test]
+    fn own_files_come_back_as_editable_members() {
+        for (t, name) in [(Template::Concrete, "concrete"), (Template::House, "house"), (Template::Home, "home")] {
+            let (d, e, report) = round_trip(t, name);
+            assert_eq!(d.data.levels.len(), e.data.levels.len(), "{name}: {report:?}");
+            assert_eq!(d.data.grids.len(), e.data.grids.len());
+            assert_eq!(d.data.rooms.len(), e.data.rooms.len());
+            let kind = |d: &Doc, f: fn(&Body) -> bool| d.data.elements.values().filter(|e| f(&e.body)).count();
+            for (label, f) in [
+                ("壁", (|b| matches!(b, Body::Wall { .. })) as fn(&Body) -> bool),
+                ("床", |b| matches!(b, Body::Slab { .. })),
+            ] {
+                assert_eq!(kind(&d, f), kind(&e, f), "{name} の{label}: {report:?}");
+            }
+            let holes = |d: &Doc| {
+                let mut v: Vec<_> = d.data.elements.values().filter_map(|e| if let Body::Wall { openings, .. } = &e.body { Some(openings) } else { None })
+                    .flatten().map(|o| (o.fill as u8, o.w.round() as i32, o.h.round() as i32, o.sill.round() as i32)).collect();
+                v.sort();
+                v
+            };
+            assert_eq!(holes(&d), holes(&e), "{name} の開口");
+            let (a, b) = (volumes(&d), volumes(&e));
+            let sum = |v: &BTreeMap<Role, f64>| v.iter().filter(|v| !matches!(v.0, Role::Object | Role::Site)).map(|v| v.1).sum::<f64>();
+            assert!((sum(&a) / sum(&b) - 1.0).abs() < 0.01, "{name} の体積: {a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn walls_are_read_from_rectangles_and_arcs() {
+        let p = |v: &[[f64; 2]]| v.iter().map(|p| DVec2::from(*p)).collect::<Vec<_>>();
+        let (a, b, bulge, t) = core(&p(&[[0.0, -100.0], [5000.0, -100.0], [5000.0, 100.0], [0.0, 100.0]])).unwrap();
+        assert_eq!((a.distance(b), bulge, t), (5000.0, 0.0, 200.0));
+        // L字や、壁にならない形は受け付けない
+        assert!(core(&p(&[[0.0, 0.0], [3000.0, 0.0], [3000.0, 200.0], [200.0, 200.0], [200.0, 3000.0], [0.0, 3000.0]])).is_none());
+        let arc = |r: f64| (0..=12).map(move |i| DVec2::from_angle(i as f64 / 12.0 * 1.5) * r);
+        let ring: Vec<DVec2> = arc(5100.0).chain(arc(4900.0).collect::<Vec<_>>().into_iter().rev()).collect();
+        let (a, b, bulge, t) = core(&ring).unwrap();
+        let path = crate::path::Path::new(a, b, bulge);
+        assert!((path.len() - 7500.0).abs() < 1.0 && (t - 200.0).abs() < 1e-6, "{} {t}", path.len());
+    }
+}

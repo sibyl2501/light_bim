@@ -32,9 +32,11 @@ pub enum Kind {
     Part = 16,
     /// らせん階段
     Spiral = 17,
+    /// 取り込んだ立体（asset.rs）
+    Mesh = 18,
 }
 
-pub const KINDS: [(Kind, &str); 18] = [
+pub const KINDS: [(Kind, &str); 19] = [
     (Kind::Column, "柱"),
     (Kind::Light, "照明"),
     (Kind::Wall, "壁"),
@@ -53,6 +55,7 @@ pub const KINDS: [(Kind, &str); 18] = [
     (Kind::Panel, "壁面"),
     (Kind::Part, "部品"),
     (Kind::Spiral, "らせん階段"),
+    (Kind::Mesh, "取り込んだ立体"),
 ];
 
 impl Kind {
@@ -456,9 +459,24 @@ impl Mesh {
         }
         let holes: Vec<&[f32]> = rest[2..].chunks_exact(5).take(rest[1] as usize).collect();
         let empty = |s: f32, z: f32| holes.iter().any(|h| s > h[0] && s < h[2] && z > h[1] && z < h[3]);
-        let ss = breaks(stops.iter().copied().chain(holes.iter().flat_map(|h| [h[0], h[2]])));
+        // 屋根に合わせた上端：(始点からの長さ, 右の面の高さ, 左の面の高さ)
+        let tops: Vec<&[f32]> = if rest[0] == 3.0 { rest[3 + holes.len() * 5..].chunks_exact(3).collect() } else { vec![] };
+        let ss = breaks(stops.iter().copied().chain(holes.iter().flat_map(|h| [h[0], h[2]])).chain(tops.iter().map(|t| t[0])));
         let zs = breaks([0.0, height].into_iter().chain(holes.iter().flat_map(|h| [h[1], h[3]])));
-        self.cells(&at, &ss, &zs, thick / 2.0, |s, z| !empty(s, z));
+        if tops.is_empty() {
+            self.cells(&at, &ss, &zs, thick / 2.0, |s, z| !empty(s, z));
+        } else {
+            let top = |s: f32, y: f32| {
+                let k = tops.partition_point(|t| t[0] <= s).clamp(1, tops.len() - 1);
+                let (a, b) = (tops[k - 1], tops[k]);
+                let t = ((s - a[0]) / (b[0] - a[0])).clamp(0.0, 1.0);
+                let i = if y < 0.0 { 1 } else { 2 };
+                a[i] + (b[i] - a[i]) * t
+            };
+            // 上端より上の点を上端まで下げる。開口は上端より下にしかないので、その形は変わらない。
+            self.cells(&|s, y, z| at(s, y, z.min(top(s, y))), &ss, &zs, thick / 2.0, |s, z| !empty(s, z));
+            self.weld();
+        }
         self.mat.resize(self.pos.len(), BASE);
         for h in holes {
             let (s0, z0, s1, z1) = (h[0], h[1], h[2], h[3]);
@@ -614,6 +632,34 @@ impl Mesh {
                 if !on(i, k - 1) { quad([v(i, k, 1), v(j, k, 1), v(j, k, 0), v(i, k, 0)]); }
                 if !on(i, l) { quad([v(i, l, 0), v(j, l, 0), v(j, l, 1), v(i, l, 1)]); }
             }
+        }
+    }
+
+    /// 同じ位置の頂点を1つにまとめ、つぶれた三角形を除く
+    fn weld(&mut self) {
+        let mut first: std::collections::HashMap<[u32; 3], u32> = Default::default();
+        let mut pos = vec![];
+        let to: Vec<u32> = self.pos.iter().map(|p| {
+            *first.entry(p.map(|v| (v + 0.0).to_bits())).or_insert_with(|| {
+                pos.push(*p);
+                pos.len() as u32 - 1
+            })
+        }).collect();
+        let idx = self.idx.chunks_exact(3).map(|t| [to[t[0] as usize], to[t[1] as usize], to[t[2] as usize]]);
+        self.idx = idx.filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]).flatten().collect();
+        self.pos = pos;
+        self.mat.clear();
+    }
+
+    /// 取り込んだ立体。p[3..7] は素材の番号、p[7] は左右反転。
+    fn imported(&mut self, p: &[f32]) {
+        let Some(m) = crate::asset::find(&p[3..7]) else { return };
+        let flip = p[7] == 1.0;
+        self.pos = m.pos.iter().map(|q| [if flip { -q[0] } else { q[0] }, q[1], q[2]]).collect();
+        self.idx = m.idx.clone();
+        self.mat = m.mat.clone();
+        if flip {
+            self.idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
         }
     }
 
@@ -791,6 +837,7 @@ pub fn build(kind: Kind, p: &[f32]) -> Mesh {
         }
         Kind::Sweep => m.sweep(p),
         Kind::Panel => m.panels(p),
+        Kind::Mesh => m.imported(p),
         Kind::Part => {
             let Some(part) = crate::parts::Part::from_u8(p[3] as u8) else { return m };
             m = crate::parts::build(part, sx, sy, sz);
@@ -866,6 +913,8 @@ pub struct Hole {
 
 pub enum PanelBody {
     Wall(Vec<Hole>),
+    /// 上端の高さが変わる壁：(始点からの長さ, 右の面の高さ, 左の面の高さ)
+    Sloped(Vec<Hole>, Vec<[f32; 3]>),
     /// 方立と無目の間隔、見付け、見込み
     Curtain { u: f32, v: f32, face: f32, depth: f32 },
     /// 手すり。grade は進む長さあたりの上がり。
@@ -892,6 +941,12 @@ pub fn panel(line: &[([f32; 2], [f32; 2], f32)], height: f32, thick: f32, body: 
             PanelBody::Wall(holes) => {
                 p.extend([0.0, holes.len() as f32]);
                 p.extend(holes.iter().flat_map(|h| [h.s0, h.z0, h.s1, h.z1, (h.fill + h.flip * 16) as f32]));
+            }
+            PanelBody::Sloped(holes, tops) => {
+                p.extend([3.0, holes.len() as f32]);
+                p.extend(holes.iter().flat_map(|h| [h.s0, h.z0, h.s1, h.z1, (h.fill + h.flip * 16) as f32]));
+                p.push(tops.len() as f32);
+                p.extend(tops.iter().flatten());
             }
             PanelBody::Curtain { u, v, face, depth } => p.extend([1.0, *u, *v, *face, *depth]),
             PanelBody::Rail { style, grade } => p.extend([2.0, *style as f32, *grade]),

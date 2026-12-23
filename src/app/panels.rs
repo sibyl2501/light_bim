@@ -14,19 +14,28 @@ const ACCENT: Color32 = Color32::from_rgb(20, 105, 230);
 
 /// 数値の入力欄。ドラッグ中や入力中は仮の値を見せ、終わったときだけ Some を返す。
 /// 1回の操作で、Undoの記録が1つだけ残るようにするため。
-fn field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: f64, unit: &str, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
+pub(super) fn field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: f64, unit: &str, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
+    number_field(ui, key, value, unit, range, 1.0)
+}
+
+/// 0.1 刻みの入力欄
+pub(super) fn fine(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: f64, unit: &str, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
+    number_field(ui, key, value, unit, range, 10.0)
+}
+
+fn number_field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: f64, unit: &str, range: std::ops::RangeInclusive<f64>, parts: f64) -> Option<f64> {
     let id = ui.scope_id().with(("field", key));
     let mut v = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(value);
     let r = ui.add(
         DragValue::new(&mut v)
-            .speed(5.0)
+            .speed(if parts > 1.0 { 0.5 } else { 5.0 })
             .range(range)
             .suffix(unit)
             .max_decimals(1)
             .custom_parser(super::tools::expression),
     );
     if r.changed() {
-        v = v.round();
+        v = (v * parts).round() / parts;
         ui.data_mut(|d| d.insert_temp(id, v));
     }
     let done = r.drag_stopped() || r.lost_focus();
@@ -38,7 +47,7 @@ fn field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: f64, u
     None
 }
 
-fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(vec2(78.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.set_min_width(78.0);
@@ -49,7 +58,7 @@ fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-fn heading(ui: &mut Ui, text: &str) {
+pub(super) fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
     ui.label(RichText::new(text).strong());
 }
@@ -77,6 +86,10 @@ impl App {
             self.viewports(ui, renderer);
         });
         self.dialogs(ui);
+        let ctx = ui.ctx().clone();
+        self.tables(&ctx);
+        self.underlay_dialogs(&ctx);
+        self.receive(&ctx);
         self.studio(ui, renderer);
         let ids = (self.selected.clone(), self.hovered);
         let before = self.engine.scene.dirty.len();
@@ -143,7 +156,9 @@ impl App {
                     self.opt.angle = (self.opt.angle + 90.0).rem_euclid(360.0);
                 }
                 for t in &Tool::ALL {
-                    if i.modifiers.is_none() && i.key_pressed(t.2) {
+                    // 長さを打ち込んでいる間は、数字のキーでツールを切り替えない
+                    let digit = matches!(t.2, Key::Num1 | Key::Num2 | Key::Num3);
+                    if i.modifiers.is_none() && i.key_pressed(t.2) && !(digit && taking) {
                         run.push(Action::Tool(t.0));
                     }
                 }
@@ -166,7 +181,11 @@ impl App {
                 }
             }
             if enter {
-                if self.typed.is_empty() {
+                if self.tool == Tool::Underlay && self.points.len() == 2 {
+                    if let Some(v) = super::tools::expression(&self.typed) {
+                        self.scale_underlay(v);
+                    }
+                } else if self.typed.is_empty() {
                     self.finish();
                 } else if let Some(p) = self.typed_point() {
                     let plan = self.snap_plan;
@@ -191,7 +210,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                for (a, n) in [(Action::Drawings, "図面をPDFに書き出す…　⌘P"), (Action::Ifc, "IFCを書き出す…")] {
+                for (a, n) in [(Action::Drawings, "図面を書き出す（PDF・DXF）…　⌘P"), (Action::Ifc, "IFCを書き出す…"), (Action::OpenIfc, "IFCを読み込む…"), (Action::LoadUnderlay, "下図を読み込む（PDF・画像・DXF）…")] {
                     if ui.button(n).clicked() {
                         run = Some(a);
                         ui.close();
@@ -200,7 +219,7 @@ impl App {
                 ui.label(RichText::new("変更は自動で保存されます").small().color(MUTED));
             });
             ui.menu_button("一括", |ui| {
-                for a in [Action::GridColumns, Action::GridBeams, Action::GridSlabs, Action::CopyUp, Action::Rotate, Action::MirrorX, Action::MirrorY] {
+                for a in [Action::GridColumns, Action::GridBeams, Action::GridSlabs, Action::AutoRooms, Action::CopyUp, Action::Rotate, Action::MirrorX, Action::MirrorY, Action::Attach, Action::Reverse] {
                     if ui.button(label(a)).clicked() {
                         run = Some(a);
                         ui.close();
@@ -208,7 +227,7 @@ impl App {
                 }
             });
             ui.menu_button("確認", |ui| {
-                for a in [Action::Quantities, Action::Check, Action::Grids] {
+                for a in [Action::Tables, Action::Quantities, Action::Check, Action::Grids] {
                     if ui.button(label(a)).clicked() {
                         run = Some(a);
                         ui.close();
@@ -360,13 +379,24 @@ impl App {
         }
     }
 
+    /// 今の設定での、点ごとの案内
+    fn hints(&self) -> &'static [&'static str] {
+        match self.tool {
+            Tool::Room if self.opt.room_auto => &["部屋にする範囲の内側をクリック（壁の芯で測ります）"],
+            Tool::Trim if self.opt.corner => &["1本目の、残す側をクリック", "2本目の、残す側をクリック"],
+            Tool::Underlay if self.under.moving => &["下図の上の点をクリック", "その点を動かす先をクリック"],
+            t => t.info().4,
+        }
+    }
+
     /// ツールの設定と、置く部材の符号
     fn tool_panel(&mut self, ui: &mut Ui) {
         let info = self.tool.info();
         heading(ui, info.1);
         let arc = self.arc_ends().is_some();
-        for (i, h) in info.4.iter().enumerate() {
-            let now = !arc && i == self.points.len().min(info.4.len() - 1);
+        let hints = self.hints();
+        for (i, h) in hints.iter().enumerate() {
+            let now = !arc && i == (self.points.len() + self.picked.is_some() as usize).min(hints.len() - 1);
             ui.label(RichText::new(format!("{}. {h}", i + 1)).color(if now { ACCENT } else { MUTED }));
         }
         if self.opt.arc && matches!(self.tool, Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Slab | Tool::Railing) {
@@ -386,21 +416,35 @@ impl App {
             Tool::Slant => num(ui, "上への反り", &mut o.rise, " mm", -20_000.0..=20_000.0),
             Tool::Wall | Tool::Curtain => {
                 ui.checkbox(&mut o.arc, "円弧にする");
+                if self.tool == Tool::Wall {
+                    ui.checkbox(&mut o.attach, "上端を屋根に合わせる");
+                }
                 num(ui, "芯ずれ", &mut o.offset, " mm", -2000.0..=2000.0);
                 if self.tool == Tool::Curtain {
                     num(ui, "方立の間隔", &mut o.curtain.0, " mm", 100.0..=20_000.0);
                     num(ui, "無目の間隔", &mut o.curtain.1, " mm", 100.0..=20_000.0);
                 }
             }
-            Tool::Slab | Tool::Room => {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut o.shape, Shape::Rect, "長方形");
-                    ui.selectable_value(&mut o.shape, Shape::Polygon, "多角形");
-                    ui.selectable_value(&mut o.shape, Shape::Circle, "円（中心→半径）");
-                });
-                if o.shape == Shape::Polygon {
-                    ui.checkbox(&mut o.arc, "次の辺を円弧にする");
+            Tool::Room => {
+                ui.radio_value(&mut o.room_auto, true, "壁に囲まれた範囲をクリック");
+                ui.radio_value(&mut o.room_auto, false, "輪郭を描く");
+                if o.room_auto {
+                    ui.label(RichText::new("壁を動かすと、部屋の範囲と面積も変わります").small().color(MUTED));
+                } else {
+                    outline(ui, &mut o.shape, &mut o.arc);
                 }
+            }
+            Tool::Trim => {
+                ui.radio_value(&mut o.corner, false, "境界の線まで延ばす・切る");
+                ui.radio_value(&mut o.corner, true, "2本を角にそろえる");
+                ui.label(RichText::new("どちらも、残したい側をクリックします。境界は Esc で選び直せます。").small().color(MUTED));
+            }
+            Tool::Parallel => {
+                num(ui, "間隔", &mut o.distance, " mm", 1.0..=100_000.0);
+                ui.label(RichText::new("芯どうしの間隔です。部材の左右どちらを指すかで、写す側が決まります。").small().color(MUTED));
+            }
+            Tool::Slab | Tool::Void => {
+                outline(ui, &mut o.shape, &mut o.arc);
                 if self.tool == Tool::Slab {
                     num(ui, "高さのずれ", &mut o.slab_dz, " mm", -20_000.0..=20_000.0);
                 }
@@ -420,6 +464,7 @@ impl App {
                     num(ui, "幅", &mut o.stair, " mm", 300.0..=10_000.0);
                     ui.checkbox(&mut o.stair_rail, "手すりを付ける");
                 }
+                ui.checkbox(&mut o.stair_void, "上の階の床に穴をあける");
                 if o.stair_shape != StairShape::Straight {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut o.stair_left, true, if spiral { "左回り" } else { "左へ曲がる" });
@@ -463,7 +508,7 @@ impl App {
             }
             Tool::Roof => {
                 ui.horizontal(|ui| {
-                    for (k, n) in [(RoofKind::Gable, "切妻"), (RoofKind::Shed, "片流れ"), (RoofKind::Hip, "寄棟"), (RoofKind::Vault, "ヴォールト")] {
+                    for (k, n) in ROOFS {
                         ui.selectable_value(&mut o.roof, k, n);
                     }
                 });
@@ -474,6 +519,9 @@ impl App {
                     ui.selectable_value(&mut o.ridge_x, true, "棟を東西に");
                     ui.selectable_value(&mut o.ridge_x, false, "棟を南北に");
                 }); }
+                if o.roof == RoofKind::Shed {
+                    ui.checkbox(&mut o.shed_flip, "高い側を反対にする");
+                }
                 if o.roof == RoofKind::Vault {
                     num(ui, "矢高", &mut o.vault_rise, " mm", 100.0..=50_000.0);
                     num(ui, "梁の間隔", &mut o.rib_pitch, " mm", 300.0..=20_000.0);
@@ -483,16 +531,17 @@ impl App {
                 }
                 if o.roof != RoofKind::Hip {
                     num(ui, "けらばの出", &mut o.verge, " mm", 0.0..=3000.0);
+                    ui.checkbox(&mut o.gable, "妻側の壁の上端を屋根に合わせる");
                 }
             }
             Tool::Copy => drop(row(ui, "回数", |ui| ui.add(DragValue::new(&mut o.copies).range(1..=200)))),
             _ => {}
         }
-        if self.tool != Tool::Select && self.tool != Tool::Opening {
+        if !matches!(self.tool, Tool::Select | Tool::Opening | Tool::Trim | Tool::Parallel) {
             num(ui, "刻み", &mut o.step, " mm", 1.0..=10_000.0);
             ui.label(RichText::new("Shift：向きを固定　Alt：スナップなし").small().color(MUTED));
         }
-        let picks = !matches!(self.tool, Tool::Select | Tool::Opening | Tool::Roof | Tool::Move | Tool::Copy | Tool::Dim | Tool::Room);
+        let picks = !matches!(self.tool, Tool::Select | Tool::Opening | Tool::Roof | Tool::Move | Tool::Copy | Tool::Dim | Tool::Room | Tool::Void | Tool::Trim | Tool::Parallel | Tool::Split | Tool::Underlay);
         if picks {
             heading(ui, "符号");
             let current = self.current_type(self.tool);
@@ -518,6 +567,8 @@ impl App {
                 ui.separator();
                 self.type_editor(ui, id, false);
             }
+        } else if self.tool == Tool::Underlay {
+            self.underlay_panel(ui);
         } else if self.tool == Tool::Room {
             self.room_list(ui);
         } else if self.tool == Tool::Dim {
@@ -556,14 +607,32 @@ impl App {
         let list: Vec<(Id, Room)> = self.doc.data.rooms.iter().filter(|r| r.1.level == self.level).map(|(i, r)| (*i, r.clone())).collect();
         let total: f64 = list.iter().map(|r| r.1.area()).sum();
         heading(ui, &format!("この階の部屋　{}室　{total:.2} m²", list.len()));
+        ui.horizontal(|ui| {
+            if ui.button("まとめて作る").on_hover_text("壁に囲まれていて、まだ部屋のない範囲すべてに作ります").clicked() {
+                self.run(Action::AutoRooms);
+            }
+            if ui.button("面積表・仕上表…").clicked() {
+                self.run(Action::Tables);
+            }
+        });
         for (id, r) in list {
             ui.horizontal(|ui| {
                 if let Some(name) = text_field(ui, ("room", id), &r.name) {
                     self.commit("部屋の名前を変更", vec![(id, Some(Item::Room(Room { name, ..r.clone() })))]);
                 }
                 ui.label(format!("{:.2} m²", r.area()));
+                if r.note != crate::follow::CLOSED {
+                    let (t, h) = if r.note == crate::follow::OPEN { ("壁が開いています", "壁に囲まれていないため、前の輪郭のままです") } else { ("隣とつながっています", "仕切りの壁がなくなり、ほかの部屋と同じ範囲になっています") };
+                    ui.label(RichText::new(t).small().color(Color32::from_rgb(190, 80, 20))).on_hover_text(h);
+                }
                 if ui.small_button("削除").clicked() {
                     self.commit("部屋を削除", vec![(id, None)]);
+                }
+            });
+            egui::CollapsingHeader::new(RichText::new("仕上げ").small()).id_salt(("finishes", id)).show(ui, |ui| {
+                self.room_editor(ui, id, &r);
+                if r.seed.is_none() && ui.small_button("壁に合わせて輪郭を決める").on_hover_text("以後、壁を動かすと部屋の範囲も変わります").clicked() {
+                    self.commit("部屋を壁に合わせる", vec![(id, Some(Item::Room(Room { seed: Some(r.center().into()), ..r.clone() })))]);
                 }
             });
         }
@@ -658,11 +727,20 @@ impl App {
                 num(ui, "肉厚", t);
                 ui.label(RichText::new("肉厚を0にすると中実になります").small().color(MUTED));
             }
-            Section::Plate { t } => num(ui, "厚さ", t),
+            Section::Plate { t: thick } if t.layers.is_empty() => num(ui, "厚さ", thick),
+            Section::Plate { t: thick } => drop(row(ui, "厚さ", |ui| ui.label(format!("{thick} mm（層の合計）")))),
             Section::Block { w, d, h } => {
                 num(ui, "幅", w);
                 num(ui, "奥行き", d);
                 num(ui, "高さ", h);
+            }
+        }
+        if plate && matches!(t.role, Role::Wall | Role::Floor | Role::Roof | Role::Ceiling) {
+            if let Some(list) = self.layer_editor(ui, id, &t) {
+                if !list.is_empty() {
+                    next.section = Section::Plate { t: (crate::layers::thickness(&list) * 1000.0).round() / 1000.0 };
+                }
+                next.layers = list;
             }
         }
         if next != t {
@@ -755,6 +833,11 @@ impl App {
                 self.commit("符号を付け替え", items);
             }
         }
+        let roof = self.doc.data.roofs.iter().find(|(_, r)| r.members.contains(&ids[0])).map(|r| *r.0);
+        if let Some(r) = roof {
+            ui.separator();
+            self.roof_editor(ui, r);
+        }
         if let [id] = ids[..] {
             ui.separator();
             self.element_editor(ui, id);
@@ -765,11 +848,67 @@ impl App {
         }
     }
 
+    /// 小屋組全体の設定。変えると、部材をすべて作り直す。
+    fn roof_editor(&mut self, ui: &mut Ui, id: Id) {
+        let Some(a) = self.doc.data.roofs.get(&id).cloned() else { return };
+        heading(ui, "小屋組全体");
+        let mut next = a.clone();
+        let r = &mut next.roof;
+        let rect = a.ring.len() == 4;
+        ui.horizontal(|ui| {
+            for (k, n) in ROOFS {
+                if ui.add_enabled(rect || k == RoofKind::Hip, Button::selectable(r.kind == k, n)).clicked() {
+                    r.kind = k;
+                }
+            }
+        });
+        if r.kind != RoofKind::Hip {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut r.ridge_x, true, "棟を横に");
+                ui.selectable_value(&mut r.ridge_x, false, "棟を縦に");
+            });
+        }
+        if r.kind == RoofKind::Shed {
+            ui.checkbox(&mut r.flip, "高い側を反対にする");
+        }
+        let num = |ui: &mut Ui, l: &str, v: &mut f64, unit: &str, range: std::ops::RangeInclusive<f64>, k: f64| {
+            if let Some(x) = row(ui, l, |ui| field(ui, ("roof", l, id), *v * k, unit, range)) {
+                *v = x / k;
+            }
+        };
+        if r.kind == RoofKind::Vault {
+            num(ui, "矢高", &mut r.rise, " mm", 100.0..=50_000.0, 1.0);
+            num(ui, "梁の間隔", &mut r.rib_pitch, " mm", 300.0..=20_000.0, 1.0);
+        } else {
+            // 入力欄は整数に丸めるので、勾配は10倍（パーセント）で扱う
+            num(ui, "勾配", &mut r.pitch, " %", 5.0..=200.0, 10.0);
+            ui.label(RichText::new(format!("{} 寸勾配", r.pitch)).small().color(MUTED));
+            num(ui, "軒の出", &mut r.eaves, " mm", 0.0..=3000.0, 1.0);
+            num(ui, "垂木の間隔", &mut r.rafter_pitch, " mm", 100.0..=5000.0, 1.0);
+            num(ui, "母屋の間隔", &mut r.purlin_pitch, " mm", 300.0..=5000.0, 1.0);
+        }
+        if r.kind != RoofKind::Hip {
+            num(ui, "けらばの出", &mut r.verge, " mm", 0.0..=3000.0, 1.0);
+        }
+        num(ui, "桁の高さ", &mut next.at.dz, " mm", -100_000.0..=100_000.0, 1.0);
+        ui.label(RichText::new("変えると小屋組の部材をすべて作り直すので、1本ずつ直した内容は元に戻ります。").small().color(MUTED));
+        if ui.button("小屋組全体を選択").clicked() {
+            self.selected = a.members.iter().copied().filter(|m| self.doc.data.elements.contains_key(m)).collect();
+        }
+        if next != a {
+            match build::rebuild_roof(&mut self.doc, id, next) {
+                Ok(items) => self.commit("小屋組を作り直し", items),
+                Err(e) => self.say(e),
+            }
+        }
+    }
+
     /// 部材1つの位置と形
     fn element_editor(&mut self, ui: &mut Ui, id: Id) {
         let Some(e) = self.doc.data.elements.get(&id).cloned() else { return };
         let levels: Vec<(Id, String)> = self.doc.data.sorted_levels().iter().map(|(i, l)| (*i, l.name.clone())).collect();
         let mut next = e.clone();
+        let mut turn = false;
         let height = |ui: &mut Ui, key: &str, label: &str, p: &mut Point| {
             row(ui, label, |ui| {
                 let name = levels.iter().find(|l| l.0 == p.level).map_or("", |l| l.1.as_str());
@@ -818,7 +957,7 @@ impl App {
                     });
                 }
             }
-            Body::Wall { a, b, top, offset, openings, bulge } => {
+            Body::Wall { a, b, top, offset, openings, bulge, attach } => {
                 place(ui, "a", "始点", a);
                 place(ui, "b", "終点", b);
                 height(ui, "a", "下端", a);
@@ -827,6 +966,10 @@ impl App {
                     *offset = v;
                 }
                 curve(ui, "円弧の矢高", bulge, a.xy().distance(b.xy()), id);
+                ui.checkbox(attach, "上端を屋根に合わせる").on_hover_text("屋根の下面まで壁を延ばすか切ります。屋根のない所は、上端の高さのままです");
+                if ui.button("内と外を入れ替える").clicked() {
+                    turn = true;
+                }
                 heading(ui, &format!("開口　{}か所", openings.len()));
                 let mut remove = None;
                 for (n, o) in openings.iter_mut().enumerate() {
@@ -859,12 +1002,23 @@ impl App {
                     openings.remove(n);
                 }
             }
-            Body::Slab { at, slope, outline, .. } => {
+            Body::Slab { at, slope, outline, holes } => {
                 height(ui, "at", "上面の高さ", at);
                 for (k, l) in ["x方向の勾配", "y方向の勾配"].iter().enumerate() {
                     if let Some(v) = row(ui, l, |ui| field(ui, ("slope", k, id), slope[k] * 100.0, " %", -300.0..=300.0)) {
                         slope[k] = v / 100.0;
                     }
+                }
+                if !holes.is_empty() {
+                    heading(ui, &format!("穴　{}か所", holes.len()));
+                    let mut fill = None;
+                    for (n, h) in holes.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{}　{:.2} m²", n + 1, crate::region::size(h) / 1e6));
+                            if ui.small_button("ふさぐ").clicked() { fill = Some(n); }
+                        });
+                    }
+                    if let Some(n) = fill { holes.remove(n); }
                 }
                 heading(ui, "角の座標");
                 for (n, p) in outline.iter_mut().enumerate().take(40) {
@@ -899,7 +1053,7 @@ impl App {
                     }
                 });
             }
-            Body::Object { at, angle, flip } => {
+            Body::Object { at, angle, flip } | Body::Mesh { at, angle, flip, .. } => {
                 place(ui, "at", "位置", at);
                 height(ui, "at", "高さ", at);
                 if let Some(v) = row(ui, "向き", |ui| field(ui, ("angle", id), *angle, "°", -360.0..=360.0)) {
@@ -950,6 +1104,9 @@ impl App {
             let area = if net.area > 0.0 { format!("面積 {:.2} m²　", net.area) } else { String::new() };
             ui.label(RichText::new(format!("{len}{area}体積 {vol:.3} m³")).color(MUTED));
         }
+        if turn {
+            next = crate::edit::reverse(&next);
+        }
         if next != e {
             self.commit("部材を変更", vec![(id, Some(Item::Element(next)))]);
         }
@@ -964,8 +1121,12 @@ impl App {
                     ui.label(RichText::new(m).color(Color32::from_rgb(170, 80, 10)));
                     ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
                 }
+                None if self.under.busy().is_some() => drop(ui.label(self.under.busy().unwrap_or(""))),
                 None if self.arc_ends().is_some() => drop(ui.label(ARC_HINT)),
-                None => drop(ui.label(format!("{}：{}", info.1, info.4[self.points.len().min(info.4.len() - 1)]))),
+                None => {
+                    let hints = self.hints();
+                    ui.label(format!("{}：{}", info.1, hints[(self.points.len() + self.picked.is_some() as usize).min(hints.len() - 1)]));
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let frame: f32 = self.panes.iter().map(|p| p.stats.cpu_ms).sum();
@@ -1223,6 +1384,19 @@ impl App {
 }
 
 const ARC_HINT: &str = "円弧の通過点をクリック、または矢高を入力して Enter";
+const ROOFS: [(RoofKind, &str); 4] = [(RoofKind::Gable, "切妻"), (RoofKind::Shed, "片流れ"), (RoofKind::Hip, "寄棟"), (RoofKind::Vault, "ヴォールト")];
+
+/// 輪郭の描き方を選ぶ欄
+fn outline(ui: &mut Ui, shape: &mut Shape, arc: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.selectable_value(shape, Shape::Rect, "長方形");
+        ui.selectable_value(shape, Shape::Polygon, "多角形");
+        ui.selectable_value(shape, Shape::Circle, "円（中心→半径）");
+    });
+    if *shape == Shape::Polygon {
+        ui.checkbox(arc, "次の辺を円弧にする");
+    }
+}
 const RAILS: [(u8, &str); 3] = [(0, "縦格子"), (1, "ガラス"), (2, "横桟")];
 /// よく使う建具：名前、種類、（幅、高さ、下端の高さ）
 const FITTINGS: [(&str, Fill, (f64, f64, f64)); 11] = [

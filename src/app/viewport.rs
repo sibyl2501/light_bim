@@ -40,13 +40,20 @@ impl App {
 
         // カーソルの下の点と部材
         if let Some(c) = cursor.filter(|_| self.panes[pane].drag.is_none()) {
-            if matches!(self.tool, Tool::Select | Tool::Opening) {
+            let lines = matches!(self.tool, Tool::Trim | Tool::Parallel | Tool::Split);
+            if lines || matches!(self.tool, Tool::Select | Tool::Opening) {
                 self.snap = None;
                 let (o, d) = screen.ray(c);
                 let look = self.look(pane);
                 let hit = pick::pick(&self.engine.scene, &self.model, &look, o, d);
                 self.hovered = hit.map(|h| h.0);
-                if r.clicked() {
+                self.pointed = hit.map(|h| h.1.as_dvec3() * 1000.0);
+                if r.clicked() && lines {
+                    let at = screen.on_plane(c, self.work_z()).map_or(glam::DVec2::ZERO, |p| p.truncate());
+                    // 画面で8点分の長さまでを、通り芯の近くとみなす
+                    let reach = self.reach(&screen, c, 8.0);
+                    self.click_line(hit.map(|h| (h.0, h.1.as_dvec3() * 1000.0)), at, reach);
+                } else if r.clicked() {
                     match (self.tool, hit) {
                         (Tool::Opening, Some((id, p))) => self.open_wall(id, p.as_dvec3() * 1000.0),
                         (Tool::Opening, None) => self.say("開口は壁の上でクリックしてください"),
@@ -98,6 +105,9 @@ impl App {
         self.paint(ui, renderer, pane, rect);
         let screen = Screen { rect, cam: self.panes[pane].cam };
         let p = ui.painter_at(rect);
+        if pane == 0 {
+            self.paint_underlays(&p, &screen);
+        }
         self.overlay_grid(&p, &screen, pane);
         if pane == 0 {
             let line = Stroke::new(1.0, Color32::from_rgb(150, 130, 95));
@@ -147,7 +157,9 @@ impl App {
     /// Esc や右クリック：入力中の点 → ツール → 選択 の順に取り消す
     pub fn cancel(&mut self) {
         self.typed.clear();
-        if self.arc_end.take().is_some() {
+        if self.picked.take().is_some() {
+            // 延長切断の境界だけを取り消す
+        } else if self.arc_end.take().is_some() {
             // 円弧の終点だけを取り消す
         } else if self.polygon() && !self.points.is_empty() {
             self.points.pop();
@@ -366,6 +378,41 @@ impl App {
         }
     }
 
+    /// 延長切断・平行・分割で、クリックしたときの結果を先に見せる
+    fn overlay_lines(&self, painter: &egui::Painter, s: &Screen) {
+        if !matches!(self.tool, Tool::Trim | Tool::Parallel | Tool::Split) {
+            return;
+        }
+        let z = self.work_z();
+        if let Some((_, _, line)) = &self.picked {
+            let ends: Vec<Pos2> = line.points().iter().filter_map(|p| Some(s.at(p.extend(z))?.0)).collect();
+            painter.add(egui::Shape::line(ends, Stroke::new(3.0, GUIDE)));
+        }
+        let (Some(id), Some(p)) = (self.hovered, self.pointed) else { return };
+        let p = p.truncate();
+        let made: Vec<Element> = match self.tool {
+            Tool::Trim => match self.trim_at(id, p) {
+                Some(Ok(items)) => items.into_iter().filter_map(|i| if let Some(Item::Element(e)) = i.1 { Some(e) } else { None }).collect(),
+                _ => vec![],
+            },
+            Tool::Parallel => self.parallel_at(id, p).into_iter().collect(),
+            _ => {
+                if let Some(path) = self.doc.data.elements.get(&id).and_then(Element::path) {
+                    let step = self.opt.step.max(1.0);
+                    let at = (path.nearest(p).1 / step).round() * step;
+                    if let Some((c, _)) = s.at(path.point(at).extend(z)) {
+                        painter.circle(c, 5.0, Color32::WHITE, Stroke::new(2.0, GUIDE));
+                        tag(painter, c + vec2(0.0, -18.0), &format!("始点から {}　終点から {}", number(at), number(path.len() - at)), GUIDE);
+                    }
+                }
+                return;
+            }
+        };
+        for solid in made.iter().filter_map(|e| self.model.preview(&self.doc.data, e)) {
+            draw_solid(painter, s, &solid, true);
+        }
+    }
+
     fn overlay_draft(&mut self, painter: &egui::Painter, s: &Screen, pane: usize, cursor: Option<Pos2>) {
         let dot = |q: DVec3, c: Color32| {
             if let Some((o, _)) = s.at(q) {
@@ -374,11 +421,21 @@ impl App {
         };
         let typed = self.typed_point();
         let next = typed.or(self.snap.as_ref().map(|s| s.p));
+        self.overlay_lines(painter, s);
+        if let (Tool::Void, Some(q)) = (self.tool, next) {
+            if let Some(ring) = self.outline(q) {
+                let ring: Vec<Pos2> = ring.iter().filter_map(|p| Some(s.at(p.extend(q.z))?.0)).collect();
+                painter.add(egui::Shape::closed_line(ring, Stroke::new(1.5, ACCENT)));
+            }
+        }
         if let Some(q) = next.filter(|_| self.tool != Tool::Select) {
             let mut elements: Vec<Element> = vec![];
             let mut rooms: Vec<Room> = vec![];
             let plan = self.snap_plan;
             Doc::dry(self, |a| &mut a.doc, |a| {
+                if a.tool == Tool::Void {
+                    return;
+                }
                 if let Some((_, items)) = a.draft(q, plan) {
                     for (_, i) in items {
                         match i {

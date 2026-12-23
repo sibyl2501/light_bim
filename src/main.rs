@@ -1,14 +1,22 @@
 mod app;
+mod asset;
 mod bench;
 mod build;
 mod camera;
+mod cover;
 mod derive;
 mod doc;
 mod drawing;
+mod dxf;
+mod edit;
 mod engine;
 mod export;
+mod follow;
 mod geometry;
 mod ifc;
+mod ifc_geom;
+mod ifc_read;
+mod layers;
 mod memory;
 mod model;
 mod occlusion;
@@ -18,14 +26,18 @@ mod path;
 mod pdf;
 mod pick;
 mod pool;
+mod region;
 mod render;
 mod roof;
 mod scenario;
 mod scene;
 mod sheet;
+mod step;
 mod store;
 mod symbols;
 mod streamer;
+mod tables;
+mod underlay;
 
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
@@ -37,6 +49,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   bench      メモリと描画時間を測る  --geometry-mb 256  --samples 4  --occlusion 1  --target-clusters 40000  --out target/bench
   ui-test    画面に出さずに操作を試す  --out target/ui
   export     図面のPDFとIFCを書き出す   --file <ファイル>  --out target/export
+  import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
   render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角  --samples 128
   ui-bench   高層ビルで編集の速さを測る
@@ -81,6 +94,11 @@ fn main() -> Result<()> {
         Some("export") => {
             let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
             export::command(&file, &PathBuf::from(args.text("--out").unwrap_or("target/export")))
+        }
+        Some("import") => {
+            let file = args.text("--file").map(PathBuf::from).context("--file で IFC を指定する")?;
+            let out = args.text("--out").map_or_else(|| file.with_extension("lbim"), PathBuf::from);
+            scenario::import(&file, &out)
         }
         Some("shot") => {
             let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
