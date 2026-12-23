@@ -1,0 +1,236 @@
+//! 隠れた部材の判定。直前に描いた画面の深度を8×8画素ごとに縮小してCPUへ戻し、
+//! 部材がその奥に完全に隠れていれば描画を省く。
+//! 前の画面で判定するので、物陰から現れた部材の表示は1〜2フレーム遅れる。
+
+use crate::camera::{Camera, FOV_Y, NEAR};
+use glam::Vec3;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+const BLOCK: u32 = 8;
+
+/// 縮小した深度。値は「その範囲で最も遠い面までの奥行き（m）」。
+pub struct DepthMap {
+    pub cam: Camera,
+    axes: (Vec3, Vec3, Vec3),
+    /// 奥行き1mの位置で、1mが何区画に当たるか
+    scale: f32,
+    center: (f32, f32),
+    /// levels[0] が最も細かく、1段ごとに縦横を半分にする
+    levels: Vec<(usize, usize, Vec<f32>)>,
+}
+
+impl DepthMap {
+    pub fn new(cam: Camera, w: u32, h: u32, depth: Vec<f32>) -> Self {
+        let mut levels = vec![(w.div_ceil(BLOCK) as usize, h.div_ceil(BLOCK) as usize, depth)];
+        while let Some((w, h, d)) = levels.last().filter(|l| l.0 > 1 || l.1 > 1) {
+            let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
+            let mut next = vec![0f32; nw * nh];
+            for y in 0..*h {
+                for x in 0..*w {
+                    let n = &mut next[y / 2 * nw + x / 2];
+                    *n = n.max(d[y * w + x]);
+                }
+            }
+            levels.push((nw, nh, next));
+        }
+        let block = BLOCK as f32;
+        DepthMap {
+            cam,
+            axes: cam.axes(),
+            scale: h as f32 / 2.0 / (FOV_Y / 2.0).tan() / block,
+            center: (w as f32 / 2.0 / block, h as f32 / 2.0 / block),
+            levels,
+        }
+    }
+
+    /// 中心 center、半分の寸法 half の直方体が完全に隠れているか
+    pub fn hides(&self, center: Vec3, half: Vec3) -> bool {
+        let (dir, right, up) = self.axes;
+        let c = center - self.cam.eye;
+        let near = c.dot(dir) - half.dot(dir.abs());
+        if near < 0.5 {
+            return false;
+        }
+        // 画面上の範囲を広めに見積もる。奥行きの両端で投影し、外側を採る。
+        let far = c.dot(dir) + half.dot(dir.abs());
+        let span = |axis: Vec3, mid: f32| {
+            let (m, e) = (c.dot(axis), half.dot(axis.abs()));
+            let lo = ((m - e) / near).min((m - e) / far);
+            let hi = ((m + e) / near).max((m + e) / far);
+            (mid + lo * self.scale, mid + hi * self.scale)
+        };
+        let (x0, x1) = span(right, self.center.0);
+        let (y0, y1) = span(-up, self.center.1);
+        let (w, h, _) = self.levels[0];
+        if x0 < 0.0 || y0 < 0.0 || x1 >= w as f32 || y1 >= h as f32 {
+            return false; // 前の画面の外は判定できない
+        }
+        let size = (x1 - x0).max(y1 - y0).max(1.0);
+        let level = (size.log2().ceil() as usize).saturating_sub(1).min(self.levels.len() - 1);
+        let (w, h, d) = &self.levels[level];
+        let cell = |v: f32, n: usize| (v as usize >> level).min(n - 1);
+        (cell(y0, *h)..=cell(y1, *h))
+            .all(|y| (cell(x0, *w)..=cell(x1, *w)).all(|x| d[y * w + x] < near * 0.999))
+    }
+}
+
+const IDLE: u8 = 0;
+const WAITING: u8 = 1;
+const READY: u8 = 2;
+
+struct Slot {
+    buffer: wgpu::Buffer,
+    state: Arc<AtomicU8>,
+    cam: Camera,
+    order: u32,
+}
+
+/// 深度の縮小と、CPUへの読み戻し
+pub struct Readback {
+    pipeline: wgpu::ComputePipeline,
+    bind: wgpu::BindGroup,
+    reduced: wgpu::Buffer,
+    slots: Vec<Slot>,
+    size: (u32, u32),
+    order: u32,
+}
+
+impl Readback {
+    pub fn new(device: &wgpu::Device, depth: &wgpu::TextureView, w: u32, h: u32, samples: u32) -> Self {
+        let kind = if samples > 1 { "texture_depth_multisampled_2d" } else { "texture_depth_2d" };
+        let source = format!(
+            "@group(0) @binding(0) var depth: {kind};
+             @group(0) @binding(1) var<storage, read_write> reduced: array<f32>;
+             @compute @workgroup_size(8, 8)
+             fn main(@builtin(global_invocation_id) id: vec3u) {{
+                 let size = textureDimensions(depth);
+                 let w = (size.x + {BLOCK}u - 1u) / {BLOCK}u;
+                 let h = (size.y + {BLOCK}u - 1u) / {BLOCK}u;
+                 if id.x >= w || id.y >= h {{ return; }}
+                 var d = 1.0;
+                 for (var i = 0u; i < {BLOCK}u * {BLOCK}u; i++) {{
+                     let p = min(id.xy * {BLOCK}u + vec2u(i % {BLOCK}u, i / {BLOCK}u), size - 1u);
+                     d = min(d, textureLoad(depth, p, 0));
+                 }}
+                 reduced[id.y * w + id.x] = {NEAR:?} / max(d, 1e-9);
+             }}"
+        );
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("depth reduce"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("depth reduce"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let bytes = (w.div_ceil(BLOCK) * h.div_ceil(BLOCK)) as u64 * 4;
+        let buffer = |usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("reduced depth"),
+                size: bytes,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let reduced = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(depth) },
+                wgpu::BindGroupEntry { binding: 1, resource: reduced.as_entire_binding() },
+            ],
+        });
+        let slots = (0..3)
+            .map(|_| Slot {
+                buffer: buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+                state: Arc::new(AtomicU8::new(IDLE)),
+                cam: Camera { eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0 },
+                order: 0,
+            })
+            .collect();
+        Readback { pipeline, bind, reduced, slots, size: (w, h), order: 0 }
+    }
+
+    /// 縮小と複写の命令を積む。空きがなければ何もしない。
+    pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, cam: &Camera) -> Option<usize> {
+        let i = self.slots.iter().position(|s| s.state.load(Ordering::Acquire) == IDLE)?;
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind, &[]);
+            let groups = |v: u32| v.div_ceil(BLOCK).div_ceil(8);
+            pass.dispatch_workgroups(groups(self.size.0), groups(self.size.1), 1);
+        }
+        self.order += 1;
+        let s = &mut self.slots[i];
+        (s.cam, s.order) = (*cam, self.order);
+        encoder.copy_buffer_to_buffer(&self.reduced, 0, &s.buffer, 0, s.buffer.size());
+        Some(i)
+    }
+
+    /// 命令の送信後に呼ぶ
+    pub fn map(&self, i: usize) {
+        let state = self.slots[i].state.clone();
+        state.store(WAITING, Ordering::Release);
+        self.slots[i].buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+            state.store(if r.is_ok() { READY } else { IDLE }, Ordering::Release);
+        });
+    }
+
+    /// 届いているうち最も新しい深度を取り出す
+    pub fn take(&mut self) -> Option<DepthMap> {
+        let mut newest: Option<(u32, DepthMap)> = None;
+        for s in &self.slots {
+            if s.state.load(Ordering::Acquire) != READY {
+                continue;
+            }
+            if newest.as_ref().is_none_or(|n| n.0 < s.order) {
+                if let Ok(data) = s.buffer.get_mapped_range(..) {
+                    let depth = bytemuck::cast_slice(&data).to_vec();
+                    newest = Some((s.order, DepthMap::new(s.cam, self.size.0, self.size.1, depth)));
+                }
+            }
+            s.buffer.unmap();
+            s.state.store(IDLE, Ordering::Release);
+        }
+        newest.map(|n| n.1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 画面の左半分だけ、奥行き10mに壁がある
+    fn map() -> DepthMap {
+        let cam = Camera { eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0 };
+        let (w, h) = (100usize, 60usize);
+        let depth = (0..w * h).map(|i| if i % w < w / 2 { 10.0 } else { 1e6 }).collect();
+        DepthMap::new(cam, 800, 480, depth)
+    }
+
+    #[test]
+    fn hides_only_objects_fully_behind_the_wall() {
+        let (m, half) = (map(), Vec3::splat(0.5));
+        // 視線は +x、右は -y なので、画面の左は +y
+        assert!(m.hides(Vec3::new(20.0, 5.0, 0.0), half), "壁の奥");
+        assert!(!m.hides(Vec3::new(8.0, 2.0, 0.0), half), "壁の手前");
+        assert!(!m.hides(Vec3::new(20.0, -5.0, 0.0), half), "壁のない側");
+        assert!(!m.hides(Vec3::new(20.0, 0.2, 0.0), half), "壁の端からはみ出す");
+        assert!(!m.hides(Vec3::new(10.4, 3.0, 0.0), half), "壁に食い込む");
+        assert!(!m.hides(Vec3::new(20.0, 40.0, 0.0), half), "画面の外");
+    }
+
+    #[test]
+    fn large_objects_use_coarse_levels_safely() {
+        let m = map();
+        assert!(m.hides(Vec3::new(30.0, 9.0, 0.0), Vec3::new(1.0, 5.0, 6.0)));
+        assert!(!m.hides(Vec3::new(30.0, 3.0, 0.0), Vec3::new(1.0, 5.0, 6.0)));
+    }
+}

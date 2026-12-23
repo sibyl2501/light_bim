@@ -1,0 +1,221 @@
+//! 画面に出さずに決まった視点移動を描画し、フレーム時間とメモリを測る。
+//! CPUの処理とGPUの完了を1フレームずつ順に待つので、実際の表示より厳しい条件になる。
+
+use crate::camera::Camera;
+use crate::engine::{Config, Engine, Stats};
+use crate::geometry::{build, clusters};
+use crate::memory::{footprint, mb};
+use crate::model::{BAY, BAYS, DEPTH, LEVEL_HEIGHT, LEVELS, PITCH, building_origin};
+use crate::store;
+use anyhow::{Context, Result};
+use glam::Vec3;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const W: u32 = 2408;
+const H: u32 = 1506;
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+struct Scene {
+    name: &'static str,
+    file: &'static str,
+    frames: u32,
+    camera: Box<dyn Fn(u32) -> Camera>,
+}
+
+fn scenes(buildings: u32) -> Vec<Scene> {
+    let b = buildings / 2;
+    let corridor = building_origin(b) + Vec3::new(0.0, 7.2, 20.0 * LEVEL_HEIGHT + 1.8);
+    let cols = buildings.min(crate::model::COLUMNS) as f32;
+    let rows = buildings.div_ceil(crate::model::COLUMNS) as f32;
+    let site = Vec3::new(cols * PITCH.x, rows * PITCH.y, 0.0);
+    let mid = site / 2.0 + Vec3::Z * 50.0;
+    let radius = site.length() * 0.5 + 80.0;
+    let street = building_origin(b).y - (PITCH.y - DEPTH) / 2.0;
+    vec![
+        Scene {
+            name: "敷地全体を1周",
+            file: "overview",
+            frames: 180,
+            camera: Box::new(move |f| {
+                let a = f as f32 / 180.0 * std::f32::consts::TAU - 1.0;
+                Camera::look(mid + Vec3::new(a.cos() * radius, a.sin() * radius, 170.0), mid)
+            }),
+        },
+        Scene {
+            name: "街路を歩く",
+            file: "street",
+            frames: 180,
+            camera: Box::new(move |f| {
+                let eye = Vec3::new(f as f32 * 0.5, street, 1.6);
+                Camera::look(eye, eye + Vec3::new(1.0, 0.35, 0.25))
+            }),
+        },
+        Scene {
+            name: "廊下を歩く",
+            file: "corridor",
+            frames: 180,
+            camera: Box::new(move |f| {
+                let eye = corridor + Vec3::X * (1.0 + f as f32 * 0.25);
+                Camera::look(eye, eye + Vec3::new(1.0, 0.1, -0.05))
+            }),
+        },
+        Scene {
+            name: "別の棟の室内へ瞬間移動",
+            file: "jump",
+            frames: 240,
+            camera: Box::new(move |f| {
+                let k = f / 30;
+                let room = Vec3::new(0.6 + BAY * (k * 3 % BAYS) as f32, 5.4, (k * 7 % LEVELS) as f32 * LEVEL_HEIGHT + 1.8);
+                let eye = building_origin(k * 11 % buildings) + room;
+                Camera::look(eye, eye + Vec3::new(1.0, -0.8, -0.15))
+            }),
+        },
+    ]
+}
+
+fn percentile(v: &mut [f32], p: f32) -> f32 {
+    v.sort_by(f32::total_cmp);
+    v[((v.len() - 1) as f32 * p) as usize]
+}
+
+pub fn run(db: &Path, cfg: &Config, out: &Path) -> Result<()> {
+    std::fs::create_dir_all(out)?;
+    let start = Instant::now();
+    let gpu = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let mut e = Engine::new(&gpu, None, FORMAT, db, cfg)?;
+    let target = e.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        texture_binding_view_dimension: None,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    println!("部材 {}  形状 {}  階 {}", e.index.instances.len(), e.index.shapes, e.index.chunks.len());
+    println!("起動 {:.0}ms  起動直後のメモリ {:.0}MB  GPUバッファ {:.0}MB",
+        start.elapsed().as_secs_f32() * 1e3, mb(footprint().0), mb(e.gpu_buffer_bytes));
+    println!("画面 {W}×{H}  MSAA {}x  形状キャッシュの上限 {}MiB  隠れた部材の除去 {}\n", cfg.samples, cfg.geometry_mb, cfg.occlusion);
+    println!("| 場面 | 中央値 ms | 95% ms | 最大 ms | うちCPU ms | 視野判定 ms | 直方体 | クラスタ | 読込完了 ms | メモリ MB |");
+    println!("|---|---|---|---|---|---|---|---|---|---|");
+
+    let buildings = (e.index.chunks.len() as u32).div_ceil(LEVELS);
+    for s in scenes(buildings) {
+        let (mut total, mut cpu, mut cull) = (vec![], vec![], vec![]);
+        let mut peak = Stats::default();
+        let mut settle = vec![];
+        let mut jumped: Option<Instant> = None;
+        let mut memory = 0;
+        let mut last = None;
+        for f in 0..s.frames {
+            let cam = (s.camera)(f);
+            if s.file == "jump" && last != Some(cam) {
+                jumped = Some(Instant::now());
+            }
+            last = Some(cam);
+            let t = Instant::now();
+            let st = e.render(&cam, &view, W, H);
+            e.wait()?;
+            total.push(t.elapsed().as_secs_f32() * 1e3);
+            cpu.push(st.cpu_ms);
+            cull.push(st.cull_ms);
+            peak.boxes = peak.boxes.max(st.boxes);
+            peak.clusters = peak.clusters.max(st.clusters);
+            memory = memory.max(footprint().0);
+            if st.missing == 0 {
+                if let Some(j) = jumped.take() {
+                    settle.push(j.elapsed().as_secs_f32() * 1e3);
+                }
+            }
+        }
+        let max = total.iter().copied().fold(0.0, f32::max);
+        let settle = match settle.iter().copied().reduce(f32::max) {
+            Some(_) if jumped.is_some() => "未完了".into(),
+            Some(m) => format!("{m:.0}"),
+            None => "-".into(),
+        };
+        println!("| {} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {} | {} | {} | {:.0} |",
+            s.name, percentile(&mut total, 0.5), percentile(&mut total, 0.95), max,
+            percentile(&mut cpu, 0.5), percentile(&mut cull, 0.5), peak.boxes, peak.clusters,
+            settle, mb(memory));
+
+        // 最後の視点で読み込みが終わるまで描き、確認用の画像を残す（計測には含めない）
+        let cam = (s.camera)(s.frames - 1);
+        let limit = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < limit {
+            let st = e.render(&cam, &view, W, H);
+            e.wait()?;
+            let next = e.render(&cam, &view, W, H);
+            e.wait()?;
+            if next.missing == 0 && !next.stale && st.detail_px == next.detail_px {
+                break;
+            }
+        }
+        save(&e, &target, &out.join(format!("{}.png", s.file)))?;
+    }
+    println!("\n最大メモリ {:.0}MB（画像保存を含む）  形状キャッシュ使用 {:.0}MB  破棄した形状 {}",
+        mb(footprint().1), e.pool.used() as f64 * 1024.0 / 1e6, e.pool.evicted);
+    Ok(())
+}
+
+fn save(e: &Engine, texture: &wgpu::Texture, path: &Path) -> Result<()> {
+    let row = (W * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = e.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: (row * H) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = e.device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+        },
+        texture.size(),
+    );
+    e.queue.submit([encoder.finish()]);
+    buffer.map_async(wgpu::MapMode::Read, .., |_| {});
+    e.wait()?;
+    let data = buffer.get_mapped_range(..).context("画像を読み出せない")?;
+    let mut png = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), W, H);
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    let mut out = png.write_header()?;
+    let pixels: Vec<u8> = data.chunks(row as usize).flat_map(|r| &r[..W as usize * 4]).copied().collect();
+    out.write_image_data(&pixels)?;
+    Ok(())
+}
+
+/// 比較用：部材ごとに形状を持つ単純な方式のメモリを、一部の部材で実測する。
+/// 頂点は位置と法線（f32×6）、頂点番号は u32。
+pub fn naive(db: &Path, sample: usize) -> Result<()> {
+    let db = store::open(db, 8)?;
+    let index = store::load_index(&db)?;
+    let all = index.instances.len();
+    let step = (all / sample).max(1);
+    let before = footprint().0;
+    let (mut held, mut tris, mut packed) = (vec![], 0, 0);
+    for i in index.instances.iter().step_by(step) {
+        let s = store::load_shape(&db, i.shape())?;
+        let m = build(s.kind, &s.params);
+        tris += m.triangles();
+        packed += clusters(&m, Vec3::from(i.half)).len();
+        let vertices: Vec<[f32; 6]> = m.pos.iter().map(|p| [p[0], p[1], p[2], 0.1, 0.2, 0.3]).collect();
+        held.push((vertices, m.idx.into_boxed_slice()));
+    }
+    let n = held.len();
+    let used = footprint().0 - before;
+    let exact: usize = held.iter().map(|(v, i)| v.len() * 24 + i.len() * 4).sum();
+    println!("標本 {n} 部材  平均 {:.0} 三角形", tris as f64 / n as f64);
+    println!("単純な方式：標本の実測 {:.0}MB（データ量 {:.0}MB）→ {all} 部材に換算 {:.2}GB",
+        mb(used), exact as f64 / 1e6, used as f64 / n as f64 * all as f64 / 1e9);
+    println!("クラスタ化だけして共有しない場合の換算 {:.2}GB", packed as f64 * 1024.0 / n as f64 * all as f64 / 1e9);
+    std::hint::black_box(&held);
+    Ok(())
+}
