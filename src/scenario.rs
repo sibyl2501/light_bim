@@ -432,7 +432,7 @@ pub fn run(out: &Path) -> Result<()> {
     ensure!(ui.app().windows.studio.as_ref().is_some_and(|s| s.finished()), "レンダリングが終わらない");
     ui.save(&out.join("18-render.png"))?;
 
-    tabs(&mut ui, &dir)?;
+    tabs(&mut ui, &dir, out)?;
     editing(&mut ui, &dir, out)?;
     exchange(&mut ui, &dir, out)?;
     println!("操作の確認はすべて成功  画像: {}", out.display());
@@ -709,7 +709,7 @@ fn editing(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
 }
 
 /// タブの切り替え、道具のタイル、階の一覧、レンダリングの画像の上での視点の操作
-fn tabs(ui: &mut Headless, dir: &Path) -> Result<()> {
+fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     use crate::app::Tool;
     ui.app().open(&dir.join("tabs.lbim"), Some(Template::Concrete))?;
     let press = |ui: &mut Headless, text: &str, n: usize| -> Result<()> {
@@ -783,6 +783,34 @@ fn tabs(ui: &mut Headless, dir: &Path) -> Result<()> {
     ui.app().run(Action::GridSlabs);
     ui.settle()?;
     ensure!(ui.app().windows.studio.as_ref().is_some_and(|s| s.render.is_none()), "古くなった画像が残る");
+    // 拡大を続けると、窓を通り抜けて部屋の中に入れる
+    ui.app().open(&dir.join("tabs-home.lbim"), Some(Template::Home))?;
+    ui.app().run(Action::Layout(Layout::Space));
+    ui.settle()?;
+    // 南の掃き出し窓の正面、4m手前に立つ
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(1.9, -4.0, 1.6), yaw: 90f32.to_radians(), pitch: 0.0, ortho: 0.0 };
+    ui.settle()?;
+    let c = ui.app().screen(1).rect.center();
+    ui.hover(c.x, c.y)?;
+    let mut last = -4.0;
+    for n in 0..60 {
+        ui.scroll(60.0)?;
+        let y = ui.app().panes[1].cam.eye.y;
+        ensure!(y > last + 0.05, "面の手前で止まる: {n}回目 y = {y}");
+        last = y;
+        if y > 1.5 {
+            break;
+        }
+    }
+    ensure!(last > 1.5, "部屋の中に入れない: y = {last}");
+    // Option を押しながらドラッグすると、立ち位置を変えずに見回せる
+    let cam = ui.app().panes[1].cam;
+    ui.modifiers = Modifiers::ALT;
+    ui.drag([c.x, c.y], [c.x + 200.0, c.y], PointerButton::Primary)?;
+    ui.modifiers = Modifiers::NONE;
+    let now = ui.app().panes[1].cam;
+    ensure!(now.eye.distance(cam.eye) < 1e-4 && (now.yaw - cam.yaw).abs() > 0.1, "その場で見回せない: {:?} → {:?}", (cam.eye, cam.yaw), (now.eye, now.yaw));
+    ui.save(&out.join("27-inside.png"))?;
     // 高いビルでも、3Dに上から下まで入る
     ui.app().open(&dir.join("tabs-tower.lbim"), Some(Template::Tower))?;
     for l in [Layout::Space, Layout::Split] {

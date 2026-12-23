@@ -13,6 +13,8 @@ use glam::{DVec3, Vec3};
 
 pub enum Drag {
     Orbit(Vec3),
+    /// 立ち位置を変えずに、向きだけを変える
+    Look,
     Pan,
     Box(Pos2),
     /// 選択した部材の点を動かす。中身は点の番号と、今の行き先。
@@ -208,6 +210,7 @@ impl App {
                 _ if grip.is_some() => Drag::Grip(grip.unwrap_or(0), None),
                 (true, 0, Tool::Select) => Drag::Box(from),
                 (true, 1, Tool::Select) if shift => Drag::Box(from),
+                (true, 1, _) if ui.input(|i| i.modifiers.alt) => Drag::Look,
                 (true, 1, _) => Drag::Orbit(focus(self)),
                 _ => Drag::Pan,
             });
@@ -224,6 +227,12 @@ impl App {
                     cam.pitch = (cam.pitch - delta.y * 0.006).clamp(-1.55, 1.55);
                     let (d, r, u) = cam.axes();
                     cam.eye = pivot + d * local.x + r * local.y + u * local.z;
+                }
+                Some(Drag::Look) => {
+                    // つかんだ所がカーソルに付いてくる向きに回す
+                    let k = crate::camera::FOV_Y / rect.height();
+                    cam.yaw += delta.x * k;
+                    cam.pitch = (cam.pitch + delta.y * k).clamp(-1.55, 1.55);
                 }
                 Some(Drag::Pan) if pane == 0 => {
                     let k = 2.0 * cam.ortho / rect.height();
@@ -251,9 +260,10 @@ impl App {
                 }
                 cam.eye -= right * scroll.x * 2.0 * cam.ortho / rect.height();
             } else if (k - 1.0).abs() > 1e-4 {
-                let to = focus(self) - cam.eye;
-                let step = (to.length() * (1.0 - 1.0 / k)).clamp(-200.0, to.length() - 0.3);
-                cam.eye += to.normalize_or_zero() * step;
+                let away = focus(self).distance(cam.eye);
+                // 遠くでは距離に比例して進み、面の近くでは一定の速さにする。面の手前で止まらず、ガラスや壁を通り抜けて中に入れる。
+                let step = (away.max(1.5) * (1.0 - 1.0 / k)).max(-200.0);
+                cam.eye += screen.ray(cursor).1.normalize() * step;
             }
             if pane == 1 && self.typed.is_empty() && !ui.ctx().egui_wants_keyboard_input() && self.walking(ui) {
                 use egui::Key::*;
