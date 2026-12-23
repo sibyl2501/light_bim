@@ -13,6 +13,8 @@ pub enum Drag {
     Orbit(Vec3),
     Pan,
     Box(Pos2),
+    /// 選択した部材の点を動かす。中身は点の番号と、今の行き先。
+    Grip(usize, Option<glam::DVec2>),
 }
 
 const ACCENT: Color32 = Color32::from_rgb(20, 105, 230);
@@ -69,6 +71,18 @@ impl App {
             }
         }
 
+        // 端点の移動
+        if let Some(Drag::Grip(n, to)) = self.panes[pane].drag {
+            let at = ui.input(|i| i.pointer.latest_pos());
+            let to = at.and_then(|c| self.snap(pane, &screen, c, mods.alt, false)).map(|s| s.p.truncate()).or(to);
+            self.panes[pane].drag = Some(Drag::Grip(n, to));
+            if r.drag_stopped() {
+                self.panes[pane].drag = None;
+                if let Some((id, e)) = to.and_then(|t| self.with_grip(n, t)) {
+                    self.commit("端点を移動", vec![(id, Some(Item::Element(e)))]);
+                }
+            }
+        }
         // 範囲選択の確定
         if let Some(Drag::Box(from)) = self.panes[pane].drag {
             if r.drag_stopped() {
@@ -104,6 +118,9 @@ impl App {
             for (d, color) in list {
                 draw_dimension(&p, &screen, &d, color);
             }
+        }
+        if pane == 0 {
+            self.overlay_plan(&p, &screen);
         }
         self.overlay_draft(&p, &screen, pane, cursor);
         if let (Some(Drag::Box(from)), Some(to)) = (&self.panes[pane].drag, ui.input(|i| i.pointer.latest_pos())) {
@@ -165,7 +182,10 @@ impl App {
             let primary = ui.input(|i| i.pointer.button_down(PointerButton::Primary));
             let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(cursor);
             let shift = ui.input(|i| i.modifiers.shift);
+            let near = |g: &DVec3| screen.at(*g).is_some_and(|s| s.0.distance(from) < 10.0);
+            let grip = self.grips().iter().position(near).filter(|_| pane == 0 && primary);
             self.panes[pane].drag = Some(match (primary, pane, self.tool) {
+                _ if grip.is_some() => Drag::Grip(grip.unwrap_or(0), None),
                 (true, 0, Tool::Select) => Drag::Box(from),
                 (true, 1, Tool::Select) if shift => Drag::Box(from),
                 (true, 1, _) => Drag::Orbit(focus(self)),
@@ -307,6 +327,45 @@ impl App {
         }
     }
 
+    /// 平面だけに描くもの：建具の記号、部屋の名前、動かせる点
+    fn overlay_plan(&mut self, p: &egui::Painter, s: &Screen) {
+        let z = self.work_z();
+        let ink = Stroke::new(1.0, Color32::from_rgb(120, 85, 55));
+        for path in crate::symbols::openings(&self.doc.data, self.level) {
+            p.add(egui::Shape::line(path.iter().filter_map(|q| Some(s.at(q.extend(z))?.0)).collect(), ink));
+        }
+        let edge = Stroke::new(1.0, Color32::from_rgb(70, 130, 100));
+        for room in self.doc.data.rooms.values().filter(|r| r.level == self.level) {
+            if self.tool == Tool::Room {
+                p.add(egui::Shape::closed_line(room.outline.iter().filter_map(|q| Some(s.at(DVec3::new(q[0], q[1], z))?.0)).collect(), edge));
+            }
+            let Some((c, _)) = s.at(room.center().extend(z)) else { continue };
+            // 小さく見えるときは、名前が重なるので省く
+            let wide = room.outline.iter().filter_map(|q| Some(s.at(DVec3::new(q[0], q[1], z))?.0.x)).fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(x), h.max(x)));
+            if wide.1 - wide.0 < 40.0 {
+                continue;
+            }
+            for (dy, size, text) in [(-7.0, 12.0, room.name.clone()), (7.0, 10.0, format!("{:.2} m²", room.area()))] {
+                let g = p.layout_no_wrap(text, FontId::proportional(size), Color32::from_rgb(30, 80, 60));
+                let r = Rect::from_center_size(c + vec2(0.0, dy), g.size());
+                p.rect_filled(r.expand(1.0), 2.0, Color32::from_white_alpha(200));
+                p.galley(r.min, g, Color32::BLACK);
+            }
+        }
+        let moving = match self.panes[0].drag {
+            Some(Drag::Grip(n, Some(to))) => self.with_grip(n, to),
+            _ => None,
+        };
+        if let Some(solid) = moving.and_then(|(_, e)| self.model.preview(&self.doc.data, &e)) {
+            draw_solid(p, s, &solid, true);
+        }
+        for g in self.grips() {
+            if let Some((c, _)) = s.at(g) {
+                p.rect(Rect::from_center_size(c, vec2(9.0, 9.0)), 1.0, Color32::WHITE, Stroke::new(1.8, ACCENT), StrokeKind::Middle);
+            }
+        }
+    }
+
     fn overlay_draft(&mut self, painter: &egui::Painter, s: &Screen, pane: usize, cursor: Option<Pos2>) {
         let dot = |q: DVec3, c: Color32| {
             if let Some((o, _)) = s.at(q) {
@@ -317,12 +376,23 @@ impl App {
         let next = typed.or(self.snap.as_ref().map(|s| s.p));
         if let Some(q) = next.filter(|_| self.tool != Tool::Select) {
             let mut elements: Vec<Element> = vec![];
+            let mut rooms: Vec<Room> = vec![];
             let plan = self.snap_plan;
             Doc::dry(self, |a| &mut a.doc, |a| {
                 if let Some((_, items)) = a.draft(q, plan) {
-                    elements = items.into_iter().filter_map(|(_, i)| match i { Some(Item::Element(e)) => Some(e), _ => None }).collect();
+                    for (_, i) in items {
+                        match i {
+                            Some(Item::Element(e)) => elements.push(e),
+                            Some(Item::Room(r)) => rooms.push(r),
+                            _ => {}
+                        }
+                    }
                 }
             });
+            for r in &rooms {
+                let ring: Vec<Pos2> = r.outline.iter().filter_map(|p| Some(s.at(DVec3::new(p[0], p[1], q.z))?.0)).collect();
+                painter.add(egui::Shape::closed_line(ring, Stroke::new(1.5, ACCENT)));
+            }
             let fine = elements.len() <= 60;
             for e in elements.iter().take(400) {
                 if let Some(solid) = self.model.preview(&self.doc.data, e) {

@@ -59,6 +59,8 @@ pub struct Drawing {
 struct Piece {
     mesh: Mesh,
     material: Material,
+    /// 外構や植栽。図の大きさを決めるときは数えない。
+    site: bool,
 }
 
 fn pieces(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Vec<Piece> {
@@ -90,7 +92,7 @@ fn pieces(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Vec<Pi
                 let (q, d) = eye.see(center + s.rot * Vec3::from(*p).as_dvec3());
                 *p = [q.x as f32, q.y as f32, d as f32];
             }
-            Some(Piece { mesh, material: t.material })
+            Some(Piece { mesh, material: t.material, site: t.role == Role::Site })
         })
         .collect()
 }
@@ -183,6 +185,9 @@ impl Depth {
     fn fill(&self, rings: &[Vec<DVec2>]) {
         let c: Vec<Vec<Vec2>> = rings.iter().map(|r| r.iter().map(|p| self.cell(p.as_vec2())).collect()).collect();
         let (lo, hi) = c.iter().flatten().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p.y), h.max(p.y)));
+        if hi < 0.0 || lo > self.h as f32 - 1.0 {
+            return;
+        }
         for y in lo.ceil().max(0.0) as usize..=(hi.floor().max(0.0) as usize).min(self.h - 1) {
             let mut xs: Vec<f32> = vec![];
             for r in &c {
@@ -194,7 +199,7 @@ impl Depth {
                 }
             }
             xs.sort_by(f32::total_cmp);
-            for s in xs.chunks_exact(2) {
+            for s in xs.chunks_exact(2).filter(|s| s[1] >= 0.0 && s[0] <= self.w as f32 - 1.0) {
                 for x in s[0].ceil().max(0.0) as usize..=(s[1].floor().max(0.0) as usize).min(self.w - 1) {
                     self.put(x, y, 0.0);
                 }
@@ -216,7 +221,7 @@ impl Depth {
             Vec2::new(d1 * e2.y - d2 * e1.y, d2 * e1.x - d1 * e2.x) / area
         };
         let slope = grad(|v| v.z);
-        if lo.y > hi.y {
+        if lo.y > hi.y || lo.x > hi.x {
             return;
         }
         for y in lo.y as usize..=hi.y as usize {
@@ -272,10 +277,12 @@ fn outlines(mesh: &Mesh) -> Vec<[Vec3; 2]> {
             if e[0].is_none() { e[0] = Some(n) } else { e[1] = Some(n) }
         }
     }
+    // 植栽の葉は、外側の輪郭だけを描く
+    let leaf = |i: u32| mesh.mat.get(i as usize) == Some(&geometry::LEAF);
     let mut out: Vec<_> = faces
         .into_iter()
-        .filter(|(_, n)| match n {
-            [Some(a), Some(b)] => a.dot(*b) < 0.866 || (a.z > 1e-4) != (b.z > 1e-4) && a.dot(*b) < 0.9999,
+        .filter(|(k, n)| match n {
+            [Some(a), Some(b)] => a.dot(*b) < 0.866 && !leaf(k.0) || (a.z > 1e-4) != (b.z > 1e-4) && a.dot(*b) < 0.9999,
             _ => true,
         })
         .map(|(k, _)| k)
@@ -284,10 +291,29 @@ fn outlines(mesh: &Mesh) -> Vec<[Vec3; 2]> {
     out.into_iter().map(|(a, b)| [p(a), p(b)]).collect()
 }
 
-pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Drawing {
-    let list = pieces(data, model, eye, skip);
+/// crop なら、建物の周囲 crop（m）までで切り抜く。None なら外構も含めて全体を描く。
+pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>, crop: Option<f64>) -> Drawing {
+    let mut list = pieces(data, model, eye, skip);
+    let bounds = |site: bool| {
+        let all = list.iter().filter(|p| site || !p.site).map(|p| p.mesh.bounds());
+        all.fold((Vec3::MAX, Vec3::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)))
+    };
+    let window = crop.map(|c| (bounds(false), c)).filter(|((lo, hi), _)| lo.x <= hi.x).map(|((lo, hi), c)| (lo.truncate().as_dvec2() - c, hi.truncate().as_dvec2() + c));
+    if let Some((lo, hi)) = window {
+        list.retain(|p| {
+            let (a, b) = p.mesh.bounds();
+            let (a, b) = (a.truncate().as_dvec2(), b.truncate().as_dvec2());
+            // 植栽や車は、途中で切れるなら描かない
+            let whole = a.cmpge(lo).all() && b.cmple(hi).all();
+            a.cmple(hi).all() && b.cmpge(lo).all() && (whole || !p.site || p.mesh.triangles() <= 12)
+        });
+    }
     let depth_limit = eye.depth as f32;
-    let (lo, hi) = list.par_iter().map(|p| p.mesh.bounds()).reduce(|| (Vec3::MAX, Vec3::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+    let (mut lo, mut hi) = list.par_iter().map(|p| p.mesh.bounds()).reduce(|| (Vec3::MAX, Vec3::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+    if let Some((l, h)) = window {
+        lo = lo.max(l.as_vec2().extend(f32::MIN));
+        hi = hi.min(h.as_vec2().extend(f32::MAX));
+    }
     if list.is_empty() || lo.x > hi.x {
         return Drawing::default();
     }
@@ -316,6 +342,11 @@ pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Draw
             out
         })
         .collect();
+    let lines = match window {
+        Some((lo, hi)) => lines.into_iter().filter_map(|l| clip(l, lo, hi)).collect(),
+        None => lines,
+    };
+    let cuts = cuts.into_iter().filter(|c| window.is_none_or(|(lo, hi)| c.rings.iter().flatten().all(|p| p.cmpge(lo).all() && p.cmple(hi).all()))).collect();
     // 手前と奥で完全に重なる線は1本にする
     let mut seen = HashSet::new();
     let lines: Vec<_> = lines
@@ -332,6 +363,23 @@ pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Draw
         d.max = d.max.max(*p);
     }
     d
+}
+
+/// 線分を長方形の中に切り詰める
+fn clip([a, b]: [DVec2; 2], lo: DVec2, hi: DVec2) -> Option<[DVec2; 2]> {
+    let d = b - a;
+    let (mut t0, mut t1) = (0f64, 1f64);
+    for k in 0..2 {
+        if d[k].abs() < 1e-12 {
+            if a[k] < lo[k] || a[k] > hi[k] {
+                return None;
+            }
+        } else {
+            let (p, q) = ((lo[k] - a[k]) / d[k], (hi[k] - a[k]) / d[k]);
+            (t0, t1) = (t0.max(p.min(q)), t1.min(p.max(q)));
+        }
+    }
+    (t1 - t0 > 1e-9).then(|| [a + d * t0, a + d * t1])
 }
 
 /// 辺のうち見える部分を線分にする
@@ -411,7 +459,7 @@ mod tests {
         b.member(ty["C3 円柱"], DVec3::new(12_000.0, 0.0, 0.0), DVec3::new(12_000.0, 0.0, 3500.0));
         let items = b.items;
         doc.commit("柱", items);
-        let d = draw(&doc.data, &model(&doc), &Eye::plan(1.2, 3.0), &HashSet::new());
+        let d = draw(&doc.data, &model(&doc), &Eye::plan(1.2, 3.0), &HashSet::new(), None);
         let sizes: Vec<f64> = d.cuts.iter().map(|c| c.rings.iter().map(|r| area(r)).sum::<f64>().abs()).collect();
         let tube = 0.5 * 0.5 - 0.456 * 0.456;
         let round = 0.35f64.powi(2) * std::f64::consts::PI;
@@ -432,16 +480,16 @@ mod tests {
         doc.commit("梁と床", items);
         let m = model(&doc);
         let eye = Eye::plan(4.7, 3.0);
-        let d = draw(&doc.data, &m, &eye, &HashSet::new());
+        let d = draw(&doc.data, &m, &eye, &HashSet::new(), None);
         assert!(has(&d, [0.0, 0.0], [6.0, 0.0]), "床の縁が見えない");
         assert!(has(&d, [-3.0, 3.225], [0.0, 3.225]), "床の外に出た梁が見えない");
         assert!(!d.lines.iter().any(|l| (l[0].y - 3.225).abs() < 0.02 && l[0].x.min(l[1].x) < 3.0 && l[0].x.max(l[1].x) > 3.0), "床の下の梁が見えている");
         // 伏図では床を除くので、梁が端まで見える
-        let d = draw(&doc.data, &m, &eye, &[Role::Floor].into());
+        let d = draw(&doc.data, &m, &eye, &[Role::Floor].into(), None);
         assert!(has(&d, [-3.0, 3.225], [9.0, 3.225]));
         // 見る範囲の外にある部材は描かない
         doc.commit("床を削除", vec![(beam, None::<Item>)]);
-        assert!(draw(&doc.data, &model(&doc), &Eye::plan(20.0, 2.0), &HashSet::new()).lines.is_empty());
+        assert!(draw(&doc.data, &model(&doc), &Eye::plan(20.0, 2.0), &HashSet::new(), None).lines.is_empty());
     }
 
     #[test]
@@ -456,7 +504,7 @@ mod tests {
         // y = 3m で切り、北を見る。右が東になる。
         let eye = Eye::vertical(DVec3::new(0.0, 3.0, 0.0), DVec3::Y, 10.0);
         assert_eq!((eye.right, eye.dir()), (DVec3::X, DVec3::Y));
-        let d = draw(&doc.data, &model(&doc), &eye, &HashSet::new());
+        let d = draw(&doc.data, &model(&doc), &eye, &HashSet::new(), None);
         assert_eq!(d.cuts.len(), 2);
         assert!((area(&d.cuts[0].rings[0]).abs() - 0.18 * 3.5).abs() < 1e-3);
         assert!((d.max.y - 3.502).abs() < 1e-3 && (d.max.x - 8.0).abs() < 1e-3);

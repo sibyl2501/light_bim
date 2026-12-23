@@ -177,6 +177,7 @@ pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number:
         Sheet::Plan(l) => Eye::plan(level_z(&l) / 1000.0 + 1.2, 2.7),
         Sheet::Framing(l) => {
             skip.extend([Role::Floor, Role::Roof, Role::Wall, Role::Curtain, Role::Stair, Role::Stud]);
+            skip.extend([Role::Railing, Role::Ceiling, Role::Object, Role::Site]);
             Eye::plan(level_z(&l) / 1000.0 + 0.03, 1.5)
         }
         Sheet::Section { along_y: true, at, depth } => Eye::vertical(DVec3::X * at / 1000.0, DVec3::NEG_X, depth / 1000.0),
@@ -187,7 +188,10 @@ pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number:
         }
     };
     let flat = matches!(sheet, Sheet::Plan(_) | Sheet::Framing(_));
-    let d: Drawing = draw(data, model, &eye, &skip);
+    // 最も下の階の平面図は、敷地まで描いて配置図にする
+    let lowest = data.sorted_levels().first().map(|l| l.0);
+    let crop = if matches!(sheet, Sheet::Plan(l) if Some(l) == lowest) { None } else { Some(1.5) };
+    let d: Drawing = draw(data, model, &eye, &skip, crop);
 
     // 通り芯：(紙の横方向の線か, 図面での位置 m, 名前)
     let mut across: Vec<(f64, &str)> = vec![];
@@ -246,16 +250,33 @@ pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number:
         c.text(at, if name.chars().count() > 2 { 2.4 } else { 3.0 }, name, 0.5, 0.0);
     };
     let base = DVec2::new(p0.x - 6.0, p0.y - 6.0);
+    let mut before = (f64::MIN, 0.0);
+    // 記号が隣と重なるときは、1つ分だけ外へずらす
+    let mut dodge = |v: f64| {
+        let out = if v - before.0 < 8.6 && before.1 == 0.0 { 8.6 } else { 0.0 };
+        before = (v, out);
+        out
+    };
     for (x, name) in &across {
         let x = c.at(DVec2::new(*x, 0.0)).x;
+        let out = dodge(x);
         c.prims.push(Prim::Line { a: DVec2::new(x, base.y - 18.0), b: DVec2::new(x, p1.y + 6.0), width: 0.1, dash: Dash::Chain });
-        bubble(&mut c, DVec2::new(x, base.y - 22.0), name);
+        c.line(DVec2::new(x, base.y - 18.0 - out), DVec2::new(x, base.y - 18.0), 0.1);
+        bubble(&mut c, DVec2::new(x, base.y - 22.0 - out), name);
     }
+    let mut before = (f64::MIN, 0.0);
+    let mut dodge = |v: f64| {
+        let out = if v - before.0 < 8.6 && before.1 == 0.0 { 8.6 } else { 0.0 };
+        before = (v, out);
+        out
+    };
     for (y, name) in &along {
         let y = c.at(DVec2::new(0.0, *y)).y;
         c.prims.push(Prim::Line { a: DVec2::new(base.x - 18.0, y), b: DVec2::new(p1.x + 6.0, y), width: 0.1, dash: Dash::Chain });
         if flat {
-            bubble(&mut c, DVec2::new(base.x - 22.0, y), name);
+            let out = dodge(y);
+            c.line(DVec2::new(base.x - 18.0 - out, y), DVec2::new(base.x - 18.0, y), 0.1);
+            bubble(&mut c, DVec2::new(base.x - 22.0 - out, y), name);
         } else {
             c.text(DVec2::new(base.x - 19.0, y), 2.8, *name, 1.0, 0.0);
         }
@@ -282,6 +303,29 @@ pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number:
             let mm = (DVec2::from(*b) - DVec2::from(*a)).dot(DVec2::from(*dir)).abs();
             let (a, b, on) = (c.at(f(a)), c.at(f(b)), c.at(f(on)));
             c.dimension(a, b, on, DVec2::from(*dir), mm);
+        }
+    }
+    if let Sheet::Plan(l) = sheet {
+        for path in crate::symbols::openings(data, l) {
+            for w in path.windows(2) {
+                let (a, b) = (c.at(w[0] / 1000.0), c.at(w[1] / 1000.0));
+                c.line(a, b, 0.13);
+            }
+        }
+        for room in data.rooms.values().filter(|r| r.level == l) {
+            let at = c.at(room.center() / 1000.0);
+            // 狭い部屋では、幅に収まるまで文字を小さくする
+            let xs = room.outline.iter().map(|p| p[0] / scale);
+            let width = xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min) - 3.0;
+            for (dy, size, text) in [(1.8, 3.2f64, room.name.clone()), (-2.2, 2.4, format!("{:.2} m²", room.area()))] {
+                let units: f64 = text.chars().map(|c| if c.is_ascii() { 0.32 } else { 0.55 }).sum();
+                let size = size.min(width / units / 2.0).max(1.2);
+                let w = units * size;
+                let (p, h) = (at + DVec2::Y * dy, size * 0.65);
+                let ring = vec![p + DVec2::new(-w, -h), p + DVec2::new(w, -h), p + DVec2::new(w, h), p + DVec2::new(-w, h)];
+                c.prims.push(Prim::Fill { rings: vec![ring], gray: 1.0, width: 0.0 });
+                c.text(p, size, text, 0.5, 0.0);
+            }
         }
     }
     if let Sheet::Framing(l) = sheet {

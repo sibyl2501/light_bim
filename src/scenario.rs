@@ -255,7 +255,7 @@ pub fn run(out: &Path) -> Result<()> {
     let p = plan(&mut ui, 6000.0, -3000.0);
     click(&mut ui, p)?;
     let hole = ui.app().doc.data.elements.values().find_map(|e| if let Body::Wall { openings, .. } = &e.body { openings.first().copied() } else { None });
-    ensure!(hole.is_some_and(|o| o.fill == crate::doc::Fill::Window), "円弧の壁に窓が入らない");
+    ensure!(hole.is_some_and(|o| o.fill == crate::doc::Fill::Sliding), "円弧の壁に窓が入らない");
     ui.key(Key::L)?;
     for (x, y) in [(0.0, 12000.0), (12000.0, 12000.0), (6000.0, 15000.0)] {
         let p = plan(&mut ui, x, y);
@@ -352,13 +352,81 @@ pub fn run(out: &Path) -> Result<()> {
     }
     ensure!(std::fs::read(&pdf)?.starts_with(b"%PDF"), "PDFができない");
 
-    for (t, name) in [(Template::House, "house"), (Template::Concrete, "concrete"), (Template::Tower, "tower"), (Template::Twisted, "twisted")] {
+    for (t, name) in [(Template::House, "house"), (Template::Concrete, "concrete"), (Template::Tower, "tower"), (Template::Twisted, "twisted"), (Template::Home, "home")] {
         ui.app().open(&dir.join(format!("{name}.lbim")), Some(t))?;
         ui.save(&out.join(format!("10-{name}.png")))?;
         let app = ui.app();
         let w = app.model.check(&app.doc.data).len();
         println!("{name}: {} 部材  形状 {}  点検 {w}件", ui.app().doc.data.elements.len(), ui.app().model.shape_count());
     }
+    // 部品：壁の近くに置くと、背面が壁に付く
+    ui.app().run(Action::Layout(Layout::Plan));
+    ui.settle()?;
+    ui.key(Key::N)?;
+    let ty = crate::build::type_ids(&ui.app().doc.data);
+    ui.app().set_type(crate::app::Tool::Object, ty["本棚"]);
+    let before: std::collections::HashSet<_> = ui.app().doc.data.elements.keys().copied().collect();
+    let p = plan(&mut ui, 9400.0, 2900.0);
+    click(&mut ui, p)?;
+    let placed = ui.app().doc.data.elements.iter().find(|e| !before.contains(e.0)).map(|e| (*e.0, e.1.body.clone()));
+    let Some((shelf, Body::Object { at, angle, .. })) = placed else { anyhow::bail!("部品が置けない") };
+    // 東の外壁（芯 x = 10010、厚さ150）の内側の面に、奥行き300の本棚の背面が付く
+    ensure!((at.x - (10_010.0 - 75.0 - 150.0)).abs() < 1.0 && (angle - 270.0).abs() < 1e-6, "壁に沿わない: {} {angle}", at.x);
+    // 選択すると出る点をドラッグして動かす
+    ui.key(Key::Escape)?;
+    ui.key(Key::V)?;
+    ui.app().selected = [shelf].into();
+    ui.step(vec![])?;
+    let (a, b) = (plan(&mut ui, at.x, at.y), plan(&mut ui, 8000.0, 2000.0));
+    ui.drag(a, b, PointerButton::Primary)?;
+    let moved = ui.app().doc.data.elements[&shelf].points()[0].xy();
+    ensure!(moved.distance(glam::DVec2::new(8000.0, 2000.0)) < 60.0, "点を動かせない: {moved}");
+    // コピーして別の階に貼り付ける
+    ui.step(vec![egui::Event::Copy])?;
+    let n = ui.app().doc.data.elements.len();
+    ui.app().run(Action::LevelUp);
+    ui.step(vec![egui::Event::Paste("x".into())])?;
+    ensure!(ui.app().doc.data.elements.len() == n + 1, "貼り付けできない");
+    for _ in 0..4 {
+        ui.app().run(Action::Undo);
+    }
+    ui.app().run(Action::LevelDown);
+    // 部屋
+    let rooms = ui.app().doc.data.rooms.len();
+    ui.key(Key::Z)?;
+    ui.app().opt.shape = crate::app::Shape::Rect;
+    for (x, y) in [(0.0, 0.0), (3640.0, 3640.0)] {
+        let p = plan(&mut ui, x, y);
+        click(&mut ui, p)?;
+    }
+    let area = ui.app().doc.data.rooms.values().last().map_or(0.0, |r| r.area());
+    ensure!(ui.app().doc.data.rooms.len() == rooms + 1 && (area - 13.2496).abs() < 1e-6, "部屋: {area}");
+    ui.app().run(Action::Undo);
+    ui.key(Key::Escape)?;
+    ui.key(Key::V)?;
+    ui.app().run(Action::Layout(Layout::Split));
+    ui.settle()?;
+    ui.save(&out.join("17-parts.png"))?;
+    // レンダリング：下書きの品質で最後まで進める
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(12.5, -11.0, 1.6), yaw: 118f32.to_radians(), pitch: 0.07, ortho: 0.0 };
+    ui.app().run(Action::Render);
+    if let Some(s) = &mut ui.app().windows.studio {
+        s.settings.samples = 32;
+    }
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut times = vec![];
+    while !ui.app().windows.studio.as_ref().is_some_and(|s| s.finished()) && std::time::Instant::now() < limit {
+        let t = std::time::Instant::now();
+        ui.step(vec![])?;
+        times.push(t.elapsed().as_secs_f32() * 1e3);
+    }
+    times.sort_by(f32::total_cmp);
+    if let Some(last) = times.len().checked_sub(1) {
+        println!("レンダリング中の1フレーム: 中央値 {:.1}ms  95% {:.1}ms", times[last / 2], times[last * 95 / 100]);
+    }
+    ensure!(ui.app().windows.studio.as_ref().is_some_and(|s| s.finished()), "レンダリングが終わらない");
+    ui.save(&out.join("18-render.png"))?;
+
     println!("操作の確認はすべて成功  画像: {}", out.display());
     Ok(())
 }
@@ -494,4 +562,32 @@ fn cut_faces(dir: &Path) -> Result<()> {
         ensure!(rgb[0] < 80 && base[0] > 100, "切り口が塗られない（壁が先: {wall_first}）: 壁 {rgb:?} 基礎 {base:?}");
     }
     Ok(())
+}
+
+/// 画面を開かずにレンダリングする。--view は視点の位置（m）と、向き（+x を0とする反時計回りの度、仰角の度）。
+pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
+    use crate::render::{Render, Settings, World};
+    let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(String::as_str);
+    let num = |k: &str, d: f64| get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
+    let doc = crate::doc::Doc::open(file)?;
+    let (mut model, mut scene) = (crate::derive::Model::default(), crate::scene::Scene::default());
+    model.rebuild(&doc.data, &mut scene);
+    let v: Vec<f32> = get("--view").unwrap_or("-9,-13,2,55,2").split(',').filter_map(|v| v.parse().ok()).collect();
+    ensure!(v.len() == 5, "--view は5つの数で指定する");
+    let cam = crate::camera::Camera { eye: glam::Vec3::new(v[0], v[1], v[2]), yaw: v[3].to_radians(), pitch: v[4].to_radians(), ortho: 0.0 };
+    let set = Settings {
+        width: num("--width", 1280.0) as u32, height: num("--height", 720.0) as u32, samples: num("--samples", 128.0) as u32,
+        month: num("--month", 4.0) as u32, day: num("--day", 20.0) as u32, hour: num("--hour", 10.0), lens: num("--lens", 22.0) as f32,
+        exposure: num("--exposure", 0.0) as f32, white: get("--white") == Some("1"), denoise: get("--denoise") != Some("0"), ..Default::default()
+    };
+    let ground = doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
+    let t = std::time::Instant::now();
+    let world = World::new(&scene, &model, 0, crate::engine::NO_CLIP, ground)?;
+    println!("形状の準備 {:.2}秒  三角形 {}  {:.1}MB", t.elapsed().as_secs_f32(), world.triangles(), world.bytes() as f64 / 1e6);
+    let gpu = crate::engine::Gpu::headless()?;
+    let mut r = Render::new(&gpu, &world, &cam, &set);
+    r.run(&gpu)?;
+    let rays = set.width as f64 * set.height as f64 * r.done as f64 / 1e6;
+    println!("{}×{}  標本 {}  {:.2}秒  {:.1}百万経路/秒  最大メモリ {:.0}MB", set.width, set.height, r.done, r.seconds, rays / r.seconds as f64, crate::memory::mb(crate::memory::footprint().1));
+    crate::bench::save(&gpu, &r.texture, out)
 }

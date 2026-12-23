@@ -1,7 +1,7 @@
 //! 作図ツール：スナップ、点の入力、部材の配置。
 
 use super::{App, Shape, Tool};
-use crate::build::{Builder, Items, Roof, RoofKind, corners, default_roof, type_ids};
+use crate::build::{Builder, Items, Roof, RoofKind, StairShape, Stairs, corners, default_roof, type_ids};
 use crate::doc::*;
 use crate::path::{Path, bulge_through};
 use crate::scene::CATEGORY_SHIFT;
@@ -277,15 +277,15 @@ impl App {
     /// 円弧の通過点を入力する段階なら、円弧の両端
     pub fn arc_ends(&self) -> Option<(DVec3, DVec3)> {
         match (self.tool, &self.points[..]) {
-            (Tool::Beam | Tool::Wall | Tool::Curtain, [a, b]) if self.opt.arc => Some((*a, *b)),
-            (Tool::Slab, [.., a]) if self.polygon() => Some((*a, self.arc_end?)),
+            (Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing, [a, b]) if self.opt.arc => Some((*a, *b)),
+            (Tool::Slab | Tool::Room, [.., a]) if self.polygon() => Some((*a, self.arc_end?)),
             _ => None,
         }
     }
 
     /// 角を順に入力して輪郭を描く状態か
     pub fn polygon(&self) -> bool {
-        self.tool == Tool::Slab && self.opt.shape == Shape::Polygon
+        matches!(self.tool, Tool::Slab | Tool::Room) && self.opt.shape == Shape::Polygon
             || self.tool == Tool::Roof && self.opt.roof == RoofKind::Hip && self.opt.roof_polygon
     }
 
@@ -312,14 +312,76 @@ impl App {
         }
     }
 
+    /// 床や部屋の輪郭
+    fn outline(&self, p: DVec3) -> Option<Vec<DVec2>> {
+        let mut ring = self.points.iter().map(|p| p.truncate()).collect::<Vec<_>>();
+        let (from, to) = (ring.first().copied()?, p.truncate());
+        if self.opt.shape == Shape::Rect {
+            ring = corners(from, to);
+        } else if self.opt.shape == Shape::Circle {
+            let r = from.distance(to);
+            let n = ((r / 60.0).sqrt() * 8.0).clamp(24.0, 128.0) as usize / 4 * 4;
+            let round = |v: DVec2| (v * 100.0).round() / 100.0;
+            ring = (0..n).map(|i| round(from + DVec2::from_angle(i as f64 / n as f64 * std::f64::consts::TAU) * r)).collect();
+        } else if let Some(end) = self.arc_end {
+            ring.extend(arc_points(*ring.last()?, end.truncate(), to));
+        } else if ring.last().is_none_or(|l| l.distance(to) > 1.0) {
+            ring.push(to);
+        }
+        if ring.len() > 3 && ring[0].distance(ring[ring.len() - 1]) < 1.0 {
+            ring.pop();
+        }
+        (ring.len() >= 3).then_some(ring)
+    }
+
+    /// 部品の位置と向き。壁の近くなら、背面を壁の面に付ける。
+    fn object_place(&self, ty: Id, p: DVec3) -> (DVec3, f64) {
+        let at = p + DVec3::Z * self.opt.lift;
+        let Some(t) = self.doc.data.types.get(&ty) else { return (at, self.opt.angle) };
+        let (Section::Block { d, .. }, Some(part)) = (t.section, t.part) else { return (at, self.opt.angle) };
+        if !self.opt.hug || !part.info().wall {
+            return (at, self.opt.angle);
+        }
+        let q = p.truncate();
+        let mut best: Option<(f64, DVec2, f64)> = None;
+        for e in self.doc.data.elements.values() {
+            let (Body::Wall { a, top, offset, .. }, Some(path), Some(w)) = (&e.body, e.path(), self.doc.data.types.get(&e.ty)) else { continue };
+            if at.z < self.doc.data.z(a) - 1.0 || at.z > self.doc.data.z(top) {
+                continue;
+            }
+            let (_, s) = path.nearest(q);
+            if s <= 1.0 || s >= path.len() - 1.0 {
+                continue;
+            }
+            let normal = path.tangent(s).perp();
+            let core = path.point(s) + normal * *offset;
+            let side = if (q - core).dot(normal) >= 0.0 { 1.0 } else { -1.0 };
+            let half = w.section.size().0 / 2.0;
+            let gap = (q - core).dot(normal) * side - half;
+            if gap < d / 2.0 + 500.0 && best.is_none_or(|b| gap < b.0) {
+                let out = normal * side;
+                // 正面（-y）を壁から離れる向きに向ける
+                best = Some((gap, core + out * (half + d / 2.0), out.to_angle().to_degrees() + 90.0));
+            }
+        }
+        best.map_or((at, self.opt.angle), |(_, c, a)| (c.extend(at.z), (a * 1e6).round() / 1e6))
+    }
+
     /// 次の点を p としたときにできる部材。確定前の表示にも使う。
     pub fn draft(&mut self, p: DVec3, plan: bool) -> Option<(&'static str, Items)> {
+        if self.tool == Tool::Room {
+            let outline = self.outline(p)?.into_iter().map(Into::into).collect();
+            let name = format!("部屋{}", self.doc.data.rooms.len() + 1);
+            let room = Room { level: self.level, name, outline };
+            return Some(("部屋を作成", vec![(self.doc.new_id(), Some(Item::Room(room)))]));
+        }
         let ty = self.current_type(self.tool)?;
         let first = self.points.first().copied();
         let last = self.points.last().copied();
         let (above, opt) = (self.next_z(p.z), self.opt.clone());
         let names = type_ids(&self.doc.data);
         let selected: Vec<Id> = self.selected.iter().copied().collect();
+        let place = (self.tool == Tool::Object).then(|| self.object_place(ty, p));
         let mut b = Builder::new(&mut self.doc);
         let label = match self.tool {
             Tool::Column => {
@@ -361,35 +423,36 @@ impl App {
                 return Some(("壁を配置", b2.items));
             }
             Tool::Slab => {
-                let mut ring = self.points.iter().map(|p| p.truncate()).collect::<Vec<_>>();
-                let (from, to) = (first?.truncate(), p.truncate());
-                if opt.shape == Shape::Rect {
-                    ring = corners(from, to);
-                } else if opt.shape == Shape::Circle {
-                    let r = from.distance(to);
-                    let n = ((r / 60.0).sqrt() * 8.0).clamp(24.0, 128.0) as usize / 4 * 4;
-                    let round = |v: DVec2| (v * 100.0).round() / 100.0;
-                    ring = (0..n).map(|i| round(from + DVec2::from_angle(i as f64 / n as f64 * std::f64::consts::TAU) * r)).collect();
-                } else if let Some(end) = self.arc_end {
-                    ring.extend(arc_points(*ring.last()?, end.truncate(), to));
-                } else if ring.last().is_none_or(|l| l.distance(p.truncate()) > 1.0) {
-                    ring.push(p.truncate());
-                }
-                if ring.len() > 3 && ring[0].distance(ring[ring.len() - 1]) < 1.0 {
-                    ring.pop();
-                }
-                if ring.len() < 3 {
-                    return None;
-                }
-                b.slab(ty, first?, ring, DVec2::ZERO);
-                "床を配置"
+                let ring = self.outline(p)?;
+                let mut b = Builder::new(&mut self.doc);
+                b.slab(ty, first? + DVec3::Z * opt.slab_dz, ring, DVec2::ZERO);
+                return Some(("床を配置", b.items));
             }
             Tool::Stair => {
                 let a = last?;
                 let z = if p.z > a.z + 500.0 { p.z } else { above };
-                let (a, p) = (b.point(a), b.point(p.truncate().extend(z)));
-                b.add(ty, Body::Stair { a, b: p, width: opt.stair });
+                if opt.stair_shape == StairShape::Spiral {
+                    let d = p.truncate() - a.truncate();
+                    let (at, top) = (b.point(a), b.point(a.truncate().extend(z)));
+                    let turn = opt.turn * if opt.stair_left { 1.0 } else { -1.0 };
+                    b.add(ty, Body::Spiral { at, top, radius: d.length().round(), start: d.to_angle().to_degrees(), turn });
+                } else {
+                    let rail = names.get("手すり").copied().filter(|_| opt.stair_rail);
+                    b.stairs(&Stairs { ty, shape: opt.stair_shape, width: opt.stair, left: opt.stair_left, rail }, a, p.truncate(), z);
+                }
                 "階段を配置"
+            }
+            Tool::Object => {
+                let (at, angle) = place?;
+                let at = b.point(at);
+                b.add(ty, Body::Object { at, angle: angle.rem_euclid(360.0), flip: opt.mirror });
+                "部品を配置"
+            }
+            Tool::Railing => {
+                let (from, to, bulge) = arc(&self.points, p)?;
+                let (a, e) = (b.point(from), b.point(to));
+                b.add(ty, Body::Railing { a, b: e, bulge, style: opt.rail_style });
+                "手すりを配置"
             }
             Tool::Spread => {
                 let [p0, p1, q0] = self.points[..] else { return None };
@@ -435,7 +498,7 @@ impl App {
                 }
                 if self.tool == Tool::Copy { "複写" } else { "移動" }
             }
-            Tool::Select | Tool::Opening | Tool::Dim => return None,
+            Tool::Select | Tool::Opening | Tool::Dim | Tool::Room => return None,
         };
         Some((label, b.items))
     }
@@ -444,7 +507,7 @@ impl App {
     pub fn click(&mut self, p: DVec3, plan: bool) {
         self.typed.clear();
         let need = match self.tool {
-            Tool::Column | Tool::Footing => 1,
+            Tool::Column | Tool::Footing | Tool::Object => 1,
             Tool::Spread => 4,
             Tool::Dim => {
                 let [a, b] = self.points[..] else {
@@ -459,9 +522,9 @@ impl App {
                 self.points.clear();
                 return;
             }
-            Tool::Beam | Tool::Wall | Tool::Curtain if self.opt.arc => 3,
+            Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing if self.opt.arc => 3,
             _ if self.polygon() => {
-                if self.opt.arc && self.tool == Tool::Slab && !self.points.is_empty() {
+                if self.opt.arc && self.tool != Tool::Roof && !self.points.is_empty() {
                     let Some(end) = self.arc_end else {
                         self.arc_end = Some(p);
                         return;
@@ -501,7 +564,7 @@ impl App {
         let end = if need == 3 { self.points[1] } else { p };
         // 梁と壁は、続けて描けるよう終点を次の始点にする
         self.points = match self.tool {
-            Tool::Beam | Tool::Wall | Tool::Curtain => vec![end],
+            Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing => vec![end],
             _ => vec![],
         };
         if matches!(self.tool, Tool::Move) {
@@ -553,14 +616,58 @@ impl App {
             return;
         }
         let t = path.nearest(hit.truncate()).1;
+        // 指した側へ開くようにする
+        let right = (hit.truncate() - path.point(t)).dot(path.tangent(t).perp()) < 0.0;
+        let flip = self.opt.flip & 1 | (right as u8) << 1;
         let step = self.opt.step.max(1.0);
         let at = (((t - w / 2.0) / step).round() * step).clamp(0.0, len - w);
         if openings.iter().any(|o| at < o.at + o.w && o.at < at + w && sill < o.sill + o.h && o.sill < sill + h) {
             self.say("ほかの開口と重なっています");
             return;
         }
-        openings.push(Opening { at, sill, w, h, fill: self.opt.fill });
+        openings.push(Opening { at, sill, w, h, fill: self.opt.fill, flip });
         self.commit("開口を追加", vec![(id, Some(Item::Element(e)))]);
+    }
+
+    /// 選択した部材1つの、動かせる点
+    pub fn grips(&self) -> Vec<DVec3> {
+        let (Tool::Select, 1) = (self.tool, self.selected.len()) else { return vec![] };
+        let Some(e) = self.selected.iter().next().and_then(|i| self.doc.data.elements.get(i)) else { return vec![] };
+        let z = self.work_z();
+        match &e.body {
+            Body::Slab { outline, .. } if outline.len() <= 60 => outline.iter().map(|p| DVec3::new(p[0], p[1], z)).collect(),
+            Body::Slab { .. } => vec![],
+            Body::Object { at, .. } | Body::Spiral { at, .. } => vec![at.xy().extend(z)],
+            _ => e.points()[..2].iter().map(|p| p.xy().extend(z)).collect(),
+        }
+    }
+
+    /// n 番目の点を to へ動かした部材
+    pub fn with_grip(&self, n: usize, to: DVec2) -> Option<(Id, Element)> {
+        let id = *self.selected.iter().next()?;
+        let mut e = self.doc.data.elements.get(&id)?.clone();
+        // 柱のように両端が同じ位置なら、傾けずに全体を動かす
+        let whole = matches!(e.path(), Some(p) if p.chord() < 1.0);
+        match &mut e.body {
+            Body::Slab { outline, .. } => *outline.get_mut(n)? = to.into(),
+            Body::Object { at, .. } => at.set_xy(to),
+            Body::Spiral { at, top, .. } => {
+                at.set_xy(to);
+                top.set_xy(to);
+            }
+            Body::Wall { a, top, .. } | Body::Curtain { a, top, .. } if n == 0 => {
+                a.set_xy(to);
+                top.set_xy(to);
+            }
+            _ => {
+                for (i, p) in e.points_mut().into_iter().take(2).enumerate() {
+                    if whole || i == n {
+                        p.set_xy(to);
+                    }
+                }
+            }
+        }
+        Some((id, e))
     }
 
     /// 平面で見せる床の輪郭
@@ -607,7 +714,7 @@ fn set_curve(items: &mut Items, id: Id, curve: f64, rise: f64, shift: f64) {
 }
 
 /// 床・屋根面を隠すためのビット
-pub const FLOORS: u32 = 1 << Role::Floor as u32 | 1 << Role::Roof as u32;
+pub const FLOORS: u32 = 1 << Role::Floor as u32 | 1 << Role::Roof as u32 | 1 << Role::Ceiling as u32;
 const _: () = assert!(CATEGORY_SHIFT == 16);
 
 #[cfg(test)]

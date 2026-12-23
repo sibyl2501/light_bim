@@ -100,7 +100,7 @@ impl Gpu {
         Ok(())
     }
 
-    fn buffer(&self, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    pub fn buffer(&self, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
         self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size,
@@ -191,7 +191,10 @@ impl Engine {
         let capacity = cfg.geometry_mb * (1 << 20) / CLUSTER_BYTES as u32;
         let geometry = gpu.buffer("geometry", capacity as u64 * CLUSTER_BYTES as u64, U::STORAGE);
         let instances = gpu.buffer("instances", size_of::<Instance>() as u64, U::STORAGE);
-        let module = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shader"),
+            source: wgpu::ShaderSource::Wgsl(format!("{}{}", crate::palette::wgsl(), include_str!("shader.wgsl")).into()),
+        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
             entries: &[0, 1, 2, 3, 4].map(|binding| wgpu::BindGroupLayoutEntry {

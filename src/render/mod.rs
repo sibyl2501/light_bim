@@ -1,0 +1,625 @@
+//! レンダリング：建物の形状と素材から、光の反射を計算した画像を作る。
+//! 計算はGPUで少しずつ進め、その間も画面の操作を続けられる。
+
+pub mod bvh;
+pub mod sun;
+
+use crate::camera::Camera;
+use crate::derive::Model;
+use crate::engine::Gpu;
+use crate::geometry::{self, Kind, LAMP};
+use crate::palette::{LOOKS, Pattern};
+use crate::parts::Part;
+use crate::scene::Scene;
+use anyhow::{Result, ensure};
+use bvh::Node;
+use glam::{Vec2, Vec3};
+use rayon::prelude::*;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+/// 作る画像と光の条件
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub width: u32,
+    pub height: u32,
+    /// 1画素あたりの標本の数
+    pub samples: u32,
+    /// 反射を追う回数
+    pub bounces: u32,
+    /// レンズの焦点距離（縦24mmの撮像面に換算、mm）
+    pub lens: f32,
+    /// 縦の線を平行にそろえる（建築写真のあおり）
+    pub upright: bool,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub month: u32,
+    pub day: u32,
+    pub hour: f64,
+    /// 建物の +y が、真北から東へ傾いている角度（度）
+    pub north: f64,
+    /// 空気のかすみ（1 が晴天）
+    pub haze: f64,
+    /// 露出の補正（段）
+    pub exposure: f32,
+    pub lamps: bool,
+    /// 素材を白一色にする
+    pub white: bool,
+    pub denoise: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            width: 1280, height: 720, samples: 256, bounces: 6, lens: 22.0, upright: true,
+            latitude: 35.68, longitude: 139.77, month: 4, day: 20, hour: 10.0, north: 0.0, haze: 1.0,
+            exposure: 0.0, lamps: true, white: false, denoise: true,
+        }
+    }
+}
+
+impl Settings {
+    /// 太陽の (高度, 方位)（度）
+    pub fn sun(&self) -> (f64, f64) {
+        sun::position(self.latitude, self.longitude, 9.0, sun::day_of_year(self.month, self.day), self.hour)
+    }
+}
+
+/// 形状と素材のデータ。視点や光の条件を変えても作り直さない。
+pub struct World {
+    nodes: Vec<Node>,
+    items: Vec<Item>,
+    triangles: Vec<Triangle>,
+    lights: Vec<Light>,
+    ground: f32,
+    ground_look: u32,
+    pub clip: Vec2,
+}
+
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct Item {
+    center: [f32; 3],
+    root: u32,
+    half: [f32; 3],
+    look: u32,
+    rot: [f32; 4],
+}
+
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct Triangle {
+    v: [f32; 3],
+    mat: u32,
+    e1: [f32; 3],
+    p1: u32,
+    e2: [f32; 3],
+    p2: u32,
+}
+
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct Light {
+    at: [f32; 3],
+    r: f32,
+    normal: [f32; 3],
+    glow: f32,
+    rgb: [f32; 3],
+    pad: f32,
+}
+
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct LookData {
+    rgb: [f32; 3],
+    rough: f32,
+    metal: f32,
+    pattern: u32,
+    pad: [u32; 2],
+}
+
+/// 計算するときの1つの形状：階層と三角形
+type Mesh = (Vec<Node>, Vec<Triangle>);
+
+const BOX: u32 = u32::MAX;
+
+impl World {
+    /// hidden は隠す分類、clip は表示する高さの範囲、ground は地面の高さ（m）
+    pub fn new(scene: &Scene, model: &Model, hidden: u32, clip: Vec2, ground: f32) -> Result<World> {
+        let list: Vec<_> = (0..scene.chunks.len())
+            .flat_map(|c| &scene.instances[scene.chunk_range(c)])
+            .filter(|i| hidden >> i.category() & 1 == 0)
+            .copied()
+            .collect();
+        ensure!(!list.is_empty(), "描く部材がありません");
+        let mut ids: Vec<u32> = list.iter().filter(|i| !i.is_box()).map(|i| i.shape).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let meshes: Vec<Mesh> = ids.par_iter().map(|id| mesh(&model.shape(*id))).collect();
+        let boxes: Vec<_> = list.iter().map(|i| (Vec3::from(i.center) - i.world_half(), Vec3::from(i.center) + i.world_half())).collect();
+        let (mut nodes, order) = bvh::build(&boxes, 2);
+        let mut triangles = vec![];
+        let mut roots: HashMap<u32, u32> = HashMap::new();
+        for (id, (tree, tris)) in ids.iter().zip(meshes) {
+            let (n, t) = (nodes.len() as u32, triangles.len() as u32);
+            roots.insert(*id, n);
+            nodes.extend(tree.into_iter().map(|mut k| {
+                k.first += if k.count > 0 { t } else { n };
+                k
+            }));
+            triangles.extend(tris);
+        }
+        let mut lights = vec![];
+        let mut grass: Option<f32> = None;
+        let items: Vec<Item> = order
+            .iter()
+            .map(|k| {
+                let i = &list[*k as usize];
+                let look = i.style & 63;
+                if i.is_box() && LOOKS[look as usize].pattern == Pattern::Leaf && i.half[0].min(i.half[1]) > 2.0 {
+                    // 芝生の敷地があれば、その外側も同じ高さの芝生として続ける
+                    grass = Some(grass.unwrap_or(f32::MIN).max(i.center[2] + i.half[2] - 0.001));
+                }
+                if !i.is_box() {
+                    let s = model.shape(i.shape);
+                    if s.kind == Kind::Part {
+                        if let Some(p) = Part::from_u8(s.params[3] as u8).filter(|p| p.light()) {
+                            lights.push(light(p, i.center.into(), i.half.into()));
+                        }
+                    }
+                }
+                Item { center: i.center, root: if i.is_box() { BOX } else { roots[&i.shape] }, half: i.half, look, rot: i.rot }
+            })
+            .collect();
+        if triangles.is_empty() {
+            triangles.push(bytemuck::Zeroable::zeroed());
+        }
+        Ok(World { nodes, items, triangles, lights, ground: grass.unwrap_or(ground), ground_look: if grass.is_some() { 34 } else { 20 }, clip })
+    }
+
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of_val(&self.nodes[..]) + std::mem::size_of_val(&self.items[..]) + std::mem::size_of_val(&self.triangles[..])
+    }
+
+    pub fn triangles(&self) -> usize {
+        self.triangles.len()
+    }
+}
+
+fn mesh(s: &crate::model::Shape) -> Mesh {
+    let m = geometry::build(s.kind, &s.params);
+    let p = |i: u32| Vec3::from(m.pos[i as usize]);
+    let list: Vec<[u32; 3]> = m.idx.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).filter(|t| (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length_squared() > 1e-16).collect();
+    let boxes: Vec<_> = list.iter().map(|t| {
+        let [a, b, c] = t.map(p);
+        (a.min(b).min(c), a.max(b).max(c))
+    }).collect();
+    let (nodes, order) = bvh::build(&boxes, 3);
+    let tris = order.iter().map(|i| {
+        let t = list[*i as usize];
+        let [a, b, c] = t.map(p);
+        let mat = m.mat.get(t[0] as usize).copied().unwrap_or(0) as u32;
+        Triangle { v: a.into(), mat, e1: (b - a).into(), p1: 0, e2: (c - a).into(), p2: 0 }
+    }).collect();
+    (nodes, tris)
+}
+
+/// 照明器具の光源。glow は、日の当たる面の明るさ（約10万ルクス）を基準にした値。
+fn light(p: Part, center: Vec3, half: Vec3) -> Light {
+    let rgb = LOOKS[crate::palette::of_material(LAMP) as usize].linear();
+    let below = center - Vec3::Z * (half.z + 0.01);
+    let (at, r, normal, glow) = match p {
+        // 光束 800 / 4000 / 1000 ルーメンの器具に相当
+        Part::Downlight => (below, half.x * 0.8, Vec3::NEG_Z, 5.2),
+        Part::CeilingLight => (below, half.x * 0.8, Vec3::NEG_Z, 1.2),
+        _ => {
+            let shade = (half.x * 1.1).min(half.z);
+            (center - Vec3::Z * (half.z - shade * 0.42), half.x * 0.28, Vec3::ZERO, 1.7)
+        }
+    };
+    Light { at: at.into(), r, normal: normal.into(), glow, rgb, pad: 0.0 }
+}
+
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct Setup {
+    eye: [f32; 3],
+    frame: u32,
+    front: [f32; 3],
+    bounces: u32,
+    right: [f32; 3],
+    lights: u32,
+    up: [f32; 3],
+    white: u32,
+    sun: [f32; 3],
+    sun_size: f32,
+    sunlight: [f32; 3],
+    ground: f32,
+    clip: [f32; 2],
+    size: [u32; 2],
+    row: u32,
+    rows: u32,
+    ground_look: u32,
+    lamp_gain: f32,
+    exposure: f32,
+    denoise: u32,
+    passes: u32,
+    pad: u32,
+}
+
+/// 進行中のレンダリング
+pub struct Render {
+    pub settings: Settings,
+    setup: Setup,
+    #[cfg(test)]
+    total: wgpu::Buffer,
+    #[cfg(test)]
+    guide: wgpu::Buffer,
+    uniform: wgpu::Buffer,
+    trace: wgpu::ComputePipeline,
+    trace_bind: wgpu::BindGroup,
+    finish: [wgpu::ComputePipeline; 4],
+    /// 準備・平滑化・測光・現像に使う組。平滑化は往復で2つ。
+    finish_bind: Vec<wgpu::BindGroup>,
+    steps: Vec<wgpu::Buffer>,
+    pub texture: wgpu::Texture,
+    pub view: wgpu::TextureView,
+    /// 終わった標本の数と、次の標本で計算する行
+    pub done: u32,
+    row: u32,
+    /// 1回に計算する行数。かかった時間に合わせて変える。
+    rows: u32,
+    sent: Option<(Instant, Arc<AtomicBool>)>,
+    pub started: Instant,
+    pub seconds: f32,
+}
+
+const SMOOTH: usize = 5;
+
+impl Render {
+    pub fn new(gpu: &Gpu, world: &World, cam: &Camera, settings: &Settings) -> Self {
+        use wgpu::BufferUsages as U;
+        let device = &gpu.device;
+        let s = settings;
+        let (altitude, azimuth) = s.sun();
+        let (table, sunlight) = sun::sky(altitude, s.haze);
+        let (dir, right, up) = cam.axes();
+        let t = 12.0 / s.lens.max(5.0);
+        let aspect = s.width as f32 / s.height as f32;
+        // あおり：視線を水平にし、撮像面を上下にずらす。真上や真下に近い向きでは行わない。
+        let flat = Vec3::new(dir.x, dir.y, 0.0);
+        let (front, up) = if s.upright && flat.length() > 0.5 {
+            (flat.normalize() + Vec3::Z * dir.z / flat.length(), Vec3::Z)
+        } else {
+            (dir, up)
+        };
+        let setup = Setup {
+            eye: cam.eye.into(),
+            frame: 0,
+            front: front.into(),
+            bounces: s.bounces,
+            right: (right * t * aspect).into(),
+            lights: if s.lamps { world.lights.len() as u32 } else { 0 },
+            up: (up * t).into(),
+            white: s.white as u32,
+            sun: sun::direction(altitude, azimuth, s.north).into(),
+            sun_size: 0.0047 * (1.0 + s.haze as f32),
+            sunlight,
+            ground: world.ground,
+            clip: world.clip.into(),
+            size: [s.width, s.height],
+            row: 0,
+            rows: 0,
+            ground_look: world.ground_look,
+            lamp_gain: if s.lamps { 1.0 } else { 0.0 },
+            exposure: 2f32.powf(s.exposure),
+            denoise: s.denoise as u32,
+            passes: SMOOTH as u32,
+            pad: 0,
+        };
+        let filled = |label: &str, data: &[u8], usage| {
+            let b = gpu.buffer(label, data.len().max(64) as u64, usage);
+            gpu.queue.write_buffer(&b, 0, data);
+            b
+        };
+        let looks: Vec<LookData> = LOOKS.iter().map(|l| LookData { rgb: l.linear(), rough: l.rough, metal: l.metal, pattern: l.pattern as u32, pad: [0; 2] }).collect();
+        let lights = if world.lights.is_empty() { vec![bytemuck::Zeroable::zeroed()] } else { world.lights.clone() };
+        let pixels = s.width as u64 * s.height as u64;
+        let uniform = gpu.buffer("setup", size_of::<Setup>() as u64, U::UNIFORM);
+        let inputs = [
+            filled("nodes", bytemuck::cast_slice(&world.nodes), U::STORAGE),
+            filled("items", bytemuck::cast_slice(&world.items), U::STORAGE),
+            filled("triangles", bytemuck::cast_slice(&world.triangles), U::STORAGE),
+            filled("looks", bytemuck::cast_slice(&looks), U::STORAGE),
+            filled("sky", bytemuck::cast_slice(&table), U::STORAGE),
+            filled("lights", bytemuck::cast_slice(&lights), U::STORAGE),
+        ];
+        let total = gpu.buffer("total", pixels * 16, U::STORAGE | U::COPY_SRC);
+        let guide = gpu.buffer("guide", pixels * 16, U::STORAGE | U::COPY_SRC);
+        // ノイズ除去をしないときは、作業用の領域を最小にする
+        let work = [0, 1].map(|_| gpu.buffer("work", if s.denoise { pixels * 8 } else { 64 }, U::STORAGE));
+        let meter = gpu.buffer("meter", 16, U::STORAGE);
+        let module = |label, source: &'static str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
+        };
+        let layout = |n: u32, writes: &[u32], image: bool| {
+            let entries: Vec<_> = (0..n)
+                .map(|binding| wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: if image && binding == 6 {
+                        wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::WriteOnly,
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        }
+                    } else {
+                        wgpu::BindingType::Buffer {
+                            ty: if binding == 0 || image && binding == 7 {
+                                wgpu::BufferBindingType::Uniform
+                            } else {
+                                wgpu::BufferBindingType::Storage { read_only: !writes.contains(&binding) }
+                            },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        }
+                    },
+                    count: None,
+                })
+                .collect();
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries })
+        };
+        let pipeline = |module: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, entry| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(layout)], immediate_size: 0 });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&layout),
+                module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let group = |layout: &wgpu::BindGroupLayout, list: Vec<wgpu::BindingResource>| {
+            let entries: Vec<_> = list.into_iter().enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource }).collect();
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
+        };
+        let first = layout(9, &[7, 8], false);
+        let trace_module = module("trace", include_str!("trace.wgsl"));
+        let trace = pipeline(&trace_module, &first, "main");
+        let mut list = vec![uniform.as_entire_binding()];
+        list.extend(inputs.iter().map(|b| b.as_entire_binding()));
+        list.extend([total.as_entire_binding(), guide.as_entire_binding()]);
+        let trace_bind = group(&first, list);
+
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("render"),
+            size: wgpu::Extent3d { width: s.width, height: s.height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let second = layout(8, &[4, 5], true);
+        let finish_module = module("finish", include_str!("finish.wgsl"));
+        let finish = ["prepare", "smooth_", "measure", "develop"].map(|e| pipeline(&finish_module, &second, e));
+        let steps: Vec<_> = (0..SMOOTH).map(|i| filled("step", bytemuck::cast_slice(&[1u32 << i, 0, 0, 0]), U::UNIFORM)).collect();
+        // 組 k は work[1-k%2] を読み、work[k%2] に書く
+        let finish_bind = (0..=SMOOTH)
+            .map(|k| {
+                group(&second, vec![
+                    uniform.as_entire_binding(), total.as_entire_binding(), guide.as_entire_binding(),
+                    work[1 - k % 2].as_entire_binding(), work[k % 2].as_entire_binding(), meter.as_entire_binding(),
+                    wgpu::BindingResource::TextureView(&view), steps[k.saturating_sub(1)].as_entire_binding(),
+                ])
+            })
+            .collect();
+        let final_bind = group(&second, vec![
+            uniform.as_entire_binding(), total.as_entire_binding(), guide.as_entire_binding(),
+            work[SMOOTH % 2].as_entire_binding(), work[1 - SMOOTH % 2].as_entire_binding(), meter.as_entire_binding(),
+            wgpu::BindingResource::TextureView(&view), steps[0].as_entire_binding(),
+        ]);
+        let mut finish_bind: Vec<_> = finish_bind;
+        finish_bind.push(final_bind);
+        Render {
+            #[cfg(test)]
+            total,
+            #[cfg(test)]
+            guide,
+            settings: s.clone(), setup, uniform, trace, trace_bind, finish, finish_bind, steps, texture, view,
+            done: 0, row: 0, rows: 32.min(s.height), sent: None, started: Instant::now(), seconds: 0.0,
+        }
+    }
+
+    pub fn finished(&self) -> bool {
+        self.done >= self.settings.samples
+    }
+
+    /// 前に送った計算が終わっていれば、次の分を送る。budget は1回にかける時間の目安（ms）。
+    /// 標本が1つ増えたら true。
+    pub fn advance(&mut self, gpu: &Gpu, budget: f32) -> bool {
+        let _ = gpu.device.poll(wgpu::PollType::Poll);
+        if let Some((at, done)) = &self.sent {
+            if !done.load(Ordering::Acquire) {
+                return false;
+            }
+            let ms = at.elapsed().as_secs_f32() * 1e3;
+            let next = self.rows as f32 * (budget / ms.max(0.1)).clamp(0.5, 2.0);
+            self.rows = (next as u32).clamp(4, self.settings.height);
+            self.sent = None;
+        }
+        if self.finished() {
+            return false;
+        }
+        let rows = self.rows.min(self.settings.height - self.row);
+        (self.setup.frame, self.setup.row, self.setup.rows) = (self.done, self.row, rows);
+        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&self.setup));
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.trace);
+            pass.set_bind_group(0, &self.trace_bind, &[]);
+            pass.dispatch_workgroups(self.settings.width.div_ceil(8), rows.div_ceil(4), 1);
+        }
+        gpu.queue.submit([encoder.finish()]);
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        gpu.queue.on_submitted_work_done(move || flag.store(true, Ordering::Release));
+        self.sent = Some((Instant::now(), done));
+        self.row += rows;
+        if self.row < self.settings.height {
+            return false;
+        }
+        self.row = 0;
+        self.done += 1;
+        self.seconds = self.started.elapsed().as_secs_f32();
+        true
+    }
+
+    /// 露出とノイズ除去の設定だけを変える（計算し直さない）
+    pub fn adjust(&mut self, exposure: f32) {
+        self.settings.exposure = exposure;
+        self.setup.exposure = 2f32.powf(exposure);
+    }
+
+    /// これまでの標本から画像を作る
+    pub fn develop(&mut self, gpu: &Gpu) {
+        if self.done == 0 {
+            return;
+        }
+        self.setup.frame = self.done;
+        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&self.setup));
+        let (x, y) = (self.settings.width.div_ceil(8), self.settings.height.div_ceil(8));
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            if self.settings.denoise {
+                pass.set_pipeline(&self.finish[0]);
+                pass.set_bind_group(0, &self.finish_bind[0], &[]);
+                pass.dispatch_workgroups(x, y, 1);
+                pass.set_pipeline(&self.finish[1]);
+                for k in 1..=self.steps.len() {
+                    pass.set_bind_group(0, &self.finish_bind[k], &[]);
+                    pass.dispatch_workgroups(x, y, 1);
+                }
+            }
+            pass.set_bind_group(0, &self.finish_bind[SMOOTH + 1], &[]);
+            pass.set_pipeline(&self.finish[2]);
+            pass.dispatch_workgroups(1, 1, 1);
+            pass.set_pipeline(&self.finish[3]);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        gpu.queue.submit([encoder.finish()]);
+    }
+
+    /// 最後まで計算する（画面を使わないとき）
+    pub fn run(&mut self, gpu: &Gpu) -> Result<()> {
+        while !self.finished() {
+            self.advance(gpu, 60.0);
+            gpu.wait()?;
+        }
+        self.develop(gpu);
+        gpu.wait()?;
+        self.seconds = self.started.elapsed().as_secs_f32();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{Template, create};
+    use crate::doc::Doc;
+    use crate::engine::NO_CLIP;
+    use crate::scene::{BOX as BOXED, Instance};
+
+    /// 画素ごとの、明るさ（標本の平均）と最初の面までの距離
+    fn read(gpu: &Gpu, r: &Render, total: bool) -> Vec<[f32; 4]> {
+        let source = if total { &r.total } else { &r.guide };
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: source.size(), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
+        });
+        let mut e = gpu.device.create_command_encoder(&Default::default());
+        e.copy_buffer_to_buffer(source, 0, &buffer, 0, source.size());
+        gpu.queue.submit([e.finish()]);
+        buffer.map_async(wgpu::MapMode::Read, .., |_| {});
+        gpu.wait().unwrap();
+        let data = buffer.get_mapped_range(..).unwrap();
+        bytemuck::cast_slice(&data).to_vec()
+    }
+
+    fn settings() -> Settings {
+        Settings { width: 160, height: 120, samples: 400, bounces: 2, denoise: false, upright: false, lamps: false, hour: 11.7, ..Default::default() }
+    }
+
+    #[test]
+    fn sunlit_plane_matches_calculated_brightness() {
+        // 広い拡散面を真上から見る。明るさは、反射率 ÷ π × 照度（太陽 + 空）になるはず。
+        let mut scene = Scene::default();
+        let i = Instance { center: [0.0, 0.0, -0.5], shape: 0, half: [500.0, 500.0, 0.5], style: BOXED, rot: [0.0, 0.0, 0.0, 1.0] };
+        scene.set_chunk(0, vec![(i, 1)]);
+        let world = World::new(&scene, &Model::default(), 0, NO_CLIP, -5.0).unwrap();
+        let set = settings();
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -1.5, ortho: 0.0 };
+        let gpu = Gpu::headless().unwrap();
+        let mut r = Render::new(&gpu, &world, &cam, &set);
+        r.run(&gpu).unwrap();
+        let px = read(&gpu, &r, true);
+        let y = |c: &[f32]| 0.2126 * c[0] as f64 + 0.7152 * c[1] as f64 + 0.0722 * c[2] as f64;
+        let got = px.iter().map(|p| y(p)).sum::<f64>() / px.len() as f64 / set.samples as f64;
+        let (alt, _) = set.sun();
+        let (sky, sun) = sun::horizontal(alt, set.haze);
+        let albedo = y(&LOOKS[0].linear());
+        // 誘電体の表面で反射する分（約4%）だけ拡散は減り、その反射が少し加わる
+        let want = albedo / std::f64::consts::PI * (sky + sun);
+        println!("計算値 {want:.3}  画像 {got:.3}  比 {:.3}", got / want);
+        assert!((got / want - 1.0).abs() < 0.06, "{got} と {want} が合わない");
+    }
+
+    #[test]
+    fn rays_hit_the_same_surfaces_as_picking() {
+        let path = std::env::temp_dir().join(format!("light-bim-render-{}.lbim", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut d = Doc::open(&path).unwrap();
+        create(&mut d, Template::House);
+        let (mut model, mut scene) = (Model::default(), Scene::default());
+        model.rebuild(&d.data, &mut scene);
+        let world = World::new(&scene, &model, 0, NO_CLIP, -50.0).unwrap();
+        let set = Settings { samples: 1, ..settings() };
+        let cam = Camera::look(Vec3::new(-9.0, -12.0, 7.0), Vec3::new(5.0, 3.6, 3.0));
+        let gpu = Gpu::headless().unwrap();
+        let mut r = Render::new(&gpu, &world, &cam, &set);
+        r.run(&gpu).unwrap();
+        let guide: Vec<[u32; 4]> = bytemuck::cast_vec(read(&gpu, &r, false));
+        let half = |v: u32| {
+            // 半精度の上位16bitを取り出す
+            let h = v >> 16;
+            let (e, m) = ((h >> 10 & 31) as i32, (h & 1023) as f32);
+            if e == 0 { m * 2f32.powi(-24) } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) }
+        };
+        let look = crate::engine::Look::new(cam);
+        let (t, aspect) = (12.0 / set.lens, set.width as f32 / set.height as f32);
+        let (dir, right, up) = cam.axes();
+        let (mut same, mut all) = (0, 0);
+        for y in (4..set.height).step_by(7) {
+            for x in (4..set.width).step_by(7) {
+                let q = Vec2::new((x as f32 + 0.5) / set.width as f32 * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / set.height as f32 * 2.0);
+                let v = (dir + right * (q.x * t * aspect) + up * (q.y * t)).normalize();
+                let cpu = crate::pick::pick(&scene, &model, &look, cam.eye, v).map_or(1e4, |h| h.1.distance(cam.eye));
+                let gpu = half(guide[(y * set.width + x) as usize][1]);
+                all += 1;
+                // 画素の中で位置がずれる分と、斜めの面の分の差を許す
+                same += ((cpu - gpu).abs() < 0.25 || cpu > 9e3 && gpu > 40.0) as u32;
+            }
+        }
+        println!("一致 {same} / {all}");
+        assert!(same as f32 / all as f32 > 0.93, "{same} / {all}");
+        drop(d);
+        let _ = std::fs::remove_file(path);
+    }
+}

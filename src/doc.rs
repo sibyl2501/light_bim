@@ -4,6 +4,7 @@
 //! そのため、符号や階高を変えると、参照している部材すべてに反映される。
 //! 変更は Edit（変更前と変更後の組）として記録し、保存とUndoの両方に使う。
 
+use crate::parts::Part;
 use crate::path::Path as Curve;
 use anyhow::{Context, Result, anyhow};
 use glam::{DVec2, DVec3};
@@ -48,15 +49,22 @@ pub enum Role {
     Footing,
     Stair,
     Curtain,
+    Railing,
+    Ceiling,
+    /// 家具や設備
+    Object,
+    /// 外構、植栽、人や車
+    Site,
 }
 
 impl Role {
-    pub const ALL: [Role; 14] = [
+    pub const ALL: [Role; 18] = [
         Self::Column, Self::Girder, Self::Beam, Self::Sill, Self::Stud, Self::Brace, Self::Purlin,
         Self::Rafter, Self::Wall, Self::Floor, Self::Roof, Self::Footing, Self::Stair, Self::Curtain,
+        Self::Railing, Self::Ceiling, Self::Object, Self::Site,
     ];
     pub fn label(self) -> &'static str {
-        ["柱", "大梁・桁", "小梁", "土台", "間柱", "筋かい・ブレース", "母屋・棟木", "垂木", "壁", "床", "屋根面", "基礎", "階段", "カーテンウォール"]
+        ["柱", "大梁・桁", "小梁", "土台", "間柱", "筋かい・ブレース", "母屋・棟木", "垂木", "壁", "床", "屋根面", "基礎", "階段", "カーテンウォール", "手すり", "天井", "家具・設備", "外構・人"]
             [self as usize]
     }
     /// 線を描いて置く部材での、基準線と断面の位置関係
@@ -81,6 +89,8 @@ pub enum Section {
     Round { d: f64, t: f64 },
     /// 壁・床・屋根・階段の厚さ
     Plate { t: f64 },
+    /// 部品の幅・奥行き・高さ
+    Block { w: f64, d: f64, h: f64 },
 }
 
 impl Section {
@@ -90,6 +100,7 @@ impl Section {
             Section::Rect { b, h } | Section::H { h, b, .. } | Section::Tube { b, h, .. } => (b, h),
             Section::Round { d, .. } => (d, d),
             Section::Plate { t } => (t, t),
+            Section::Block { w, d, .. } => (w, d),
         }
     }
     /// 断面積 mm²
@@ -103,6 +114,7 @@ impl Section {
                 std::f64::consts::FRAC_PI_4 * (d * d - inner * inner)
             }
             Section::Plate { t } => t * t,
+            Section::Block { w, d, .. } => w * d,
         }
     }
     pub fn label(&self) -> String {
@@ -113,6 +125,7 @@ impl Section {
             Section::Round { d, t: 0.0 } => format!("φ{d}"),
             Section::Round { d, t } => format!("φ{d}×{t}"),
             Section::Plate { t } => format!("厚{t}"),
+            Section::Block { w, d, h } => format!("{w}×{d}×{h}"),
         }
     }
     /// 形にならない寸法を弾く
@@ -123,6 +136,7 @@ impl Section {
             Section::Tube { b, h, t } => t > 0.0 && b > 2.0 * t && h > 2.0 * t,
             Section::Round { d, t } => d > 0.0 && t >= 0.0 && d > 2.0 * t,
             Section::Plate { t } => t > 0.0,
+            Section::Block { w, d, h } => w >= 10.0 && d >= 10.0 && h >= 10.0,
         }
     }
 }
@@ -136,6 +150,9 @@ pub struct Type {
     /// 仕上げの色。0 なら材料の色、1以降は FINISHES の番号。
     #[serde(default)]
     pub finish: u8,
+    /// 家具や設備などの部品なら、その種類
+    #[serde(default)]
+    pub part: Option<Part>,
 }
 
 /// 仕上げの色の名前。shader.wgsl の COLORS（24番以降）と同じ順にする。
@@ -201,6 +218,9 @@ pub struct Opening {
     pub h: f64,
     #[serde(default)]
     pub fill: Fill,
+    /// 開き方。1の位のビットは吊元が終点側、2の位のビットは壁の右側へ開く。
+    #[serde(default)]
+    pub flip: u8,
 }
 
 /// 開口に入れる建具
@@ -210,6 +230,26 @@ pub enum Fill {
     Open,
     Window,
     Door,
+    Sliding,
+    Casement,
+    DoubleDoor,
+    SlideDoor,
+    GlassDoor,
+    Shutter,
+}
+
+impl Fill {
+    pub const ALL: [(Fill, &str); 9] = [
+        (Fill::Open, "なし"), (Fill::Window, "FIX窓"), (Fill::Sliding, "引違い窓"), (Fill::Casement, "開き窓"),
+        (Fill::Door, "片開きドア"), (Fill::DoubleDoor, "両開きドア"), (Fill::SlideDoor, "引き戸"),
+        (Fill::GlassDoor, "ガラスドア"), (Fill::Shutter, "シャッター"),
+    ];
+    pub fn label(self) -> &'static str {
+        Self::ALL.iter().find(|f| f.0 == self).map_or("", |f| f.1)
+    }
+    pub fn is_window(self) -> bool {
+        matches!(self, Fill::Window | Fill::Sliding | Fill::Casement)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -239,6 +279,12 @@ pub enum Body {
     },
     /// カーテンウォール。u は方立の間隔、v は無目の間隔。ほかは壁と同じ。
     Curtain { a: Point, b: Point, top: Point, offset: f64, bulge: f64, u: f64, v: f64 },
+    /// 手すり。高さは符号の断面のせい。style は 0 縦格子、1 ガラス、2 横桟。
+    Railing { a: Point, b: Point, bulge: f64, style: u8 },
+    /// 部品。at は底面の中心、angle は度、flip なら左右を反転する。
+    Object { at: Point, angle: f64, flip: bool },
+    /// らせん階段。at は芯の下端、top は上の階（高さだけを使う）。turn は上るまでに回る角度（度）。
+    Spiral { at: Point, top: Point, radius: f64, start: f64, turn: f64 },
     /// a から b へ架かる、幅 width の板。arch が正なら上に反るヴォールトになる。
     Shell { a: Point, b: Point, width: f64, arch: f64 },
     /// 多角形の板。at は上面の高さと勾配の基準点、slope は x, y 方向の勾配。
@@ -257,24 +303,26 @@ impl Element {
     /// 高さを決めている点（階を参照する点）
     pub fn points(&self) -> Vec<&Point> {
         match &self.body {
-            Body::Member { a, b, .. } | Body::Stair { a, b, .. } | Body::Shell { a, b, .. } => vec![a, b],
+            Body::Member { a, b, .. } | Body::Stair { a, b, .. } | Body::Shell { a, b, .. } | Body::Railing { a, b, .. } => vec![a, b],
             Body::Wall { a, b, top, .. } | Body::Curtain { a, b, top, .. } => vec![a, b, top],
-            Body::Slab { at, .. } => vec![at],
+            Body::Slab { at, .. } | Body::Object { at, .. } => vec![at],
+            Body::Spiral { at, top, .. } => vec![at, top],
         }
     }
     pub fn points_mut(&mut self) -> Vec<&mut Point> {
         match &mut self.body {
-            Body::Member { a, b, .. } | Body::Stair { a, b, .. } | Body::Shell { a, b, .. } => vec![a, b],
+            Body::Member { a, b, .. } | Body::Stair { a, b, .. } | Body::Shell { a, b, .. } | Body::Railing { a, b, .. } => vec![a, b],
             Body::Wall { a, b, top, .. } | Body::Curtain { a, b, top, .. } => vec![a, b, top],
-            Body::Slab { at, .. } => vec![at],
+            Body::Slab { at, .. } | Body::Object { at, .. } => vec![at],
+            Body::Spiral { at, top, .. } => vec![at, top],
         }
     }
     /// 平面で見た芯の線。板には線がない。
     pub fn path(&self) -> Option<Curve> {
         let (a, b, bulge) = match &self.body {
-            Body::Member { a, b, bulge, .. } | Body::Wall { a, b, bulge, .. } | Body::Curtain { a, b, bulge, .. } => (a, b, *bulge),
+            Body::Member { a, b, bulge, .. } | Body::Wall { a, b, bulge, .. } | Body::Curtain { a, b, bulge, .. } | Body::Railing { a, b, bulge, .. } => (a, b, *bulge),
             Body::Stair { a, b, .. } | Body::Shell { a, b, .. } => (a, b, 0.0),
-            Body::Slab { .. } => return None,
+            Body::Slab { .. } | Body::Object { .. } | Body::Spiral { .. } => return None,
         };
         Some(Curve::new(a.xy(), b.xy(), bulge))
     }
@@ -287,7 +335,7 @@ impl Element {
             p.set_xy(f(p.xy()));
         }
         if i.perp_dot(j) < 0.0 {
-            if let Body::Member { bulge, .. } | Body::Wall { bulge, .. } | Body::Curtain { bulge, .. } = &mut self.body {
+            if let Body::Member { bulge, .. } | Body::Wall { bulge, .. } | Body::Curtain { bulge, .. } | Body::Railing { bulge, .. } = &mut self.body {
                 *bulge = -*bulge;
             }
         }
@@ -297,6 +345,19 @@ impl Element {
                 *roll = (*roll * 1e6).round() / 1e6 % 360.0;
             }
             Body::Wall { offset, .. } | Body::Curtain { offset, .. } if i.perp_dot(j) < 0.0 => *offset = -*offset,
+            Body::Object { angle, flip, .. } => {
+                // 変換後の「背面の向き」から、新しい角度を求める
+                let back = DVec2::from_angle((*angle + 90.0).to_radians());
+                *angle = tidy((i * back.x + j * back.y).to_angle().to_degrees() - 90.0);
+                *flip ^= i.perp_dot(j) < 0.0;
+            }
+            Body::Spiral { start, turn, .. } => {
+                let d = DVec2::from_angle(start.to_radians());
+                *start = tidy((i * d.x + j * d.y).to_angle().to_degrees());
+                if i.perp_dot(j) < 0.0 {
+                    *turn = -*turn;
+                }
+            }
             Body::Slab { outline, holes, slope, .. } => {
                 for p in outline.iter_mut().chain(holes.iter_mut().flatten()) {
                     *p = f(DVec2::from(*p)).into();
@@ -311,6 +372,44 @@ impl Element {
     }
 }
 
+/// 角度の計算誤差を丸め、0〜360度にそろえる
+fn tidy(a: f64) -> f64 {
+    ((a * 1e6).round() / 1e6).rem_euclid(360.0)
+}
+
+/// 部屋
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Room {
+    pub level: Id,
+    pub name: String,
+    pub outline: Vec<[f64; 2]>,
+}
+
+impl Room {
+    /// 面積（m²）
+    pub fn area(&self) -> f64 {
+        let r: Vec<DVec2> = self.outline.iter().map(|p| DVec2::from(*p)).collect();
+        crate::roof::area(&r).abs() / 1e6
+    }
+    /// 名前を書く位置。へこんだ形でも部屋の内側になるよう、最も広い横幅の中央を採る。
+    pub fn center(&self) -> DVec2 {
+        let r: Vec<DVec2> = self.outline.iter().map(|p| DVec2::from(*p)).collect();
+        let (lo, hi) = r.iter().fold((DVec2::MAX, DVec2::MIN), |(l, h), p| (l.min(*p), h.max(*p)));
+        let mid = (lo + hi) / 2.0;
+        let mut best = (0.0, mid);
+        for k in [0.5, 0.42, 0.58, 0.33, 0.67, 0.25, 0.75] {
+            let y = lo.y + (hi.y - lo.y) * k;
+            for (a, b) in crate::roof::clip_line(&r, DVec2::new(0.0, y), DVec2::X) {
+                // ほぼ同じ幅なら、中央に近い高さを優先する
+                if b - a > best.0 * 1.15 {
+                    best = (b - a, DVec2::new((a + b) / 2.0, y));
+                }
+            }
+        }
+        best.1
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Item {
     Level(Level),
@@ -318,6 +417,7 @@ pub enum Item {
     Type(Type),
     Element(Element),
     Dim(Dim),
+    Room(Room),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -334,6 +434,7 @@ pub struct Data {
     pub types: BTreeMap<Id, Type>,
     pub elements: HashMap<Id, Element>,
     pub dims: BTreeMap<Id, Dim>,
+    pub rooms: BTreeMap<Id, Room>,
 }
 
 impl Data {
@@ -343,6 +444,7 @@ impl Data {
             .or_else(|| self.types.get(&id).cloned().map(Item::Type))
             .or_else(|| self.elements.get(&id).cloned().map(Item::Element))
             .or_else(|| self.dims.get(&id).copied().map(Item::Dim))
+            .or_else(|| self.rooms.get(&id).cloned().map(Item::Room))
     }
 
     fn set(&mut self, id: Id, item: Option<Item>) {
@@ -352,12 +454,14 @@ impl Data {
             Some(Item::Type(v)) => drop(self.types.insert(id, v)),
             Some(Item::Element(v)) => drop(self.elements.insert(id, v)),
             Some(Item::Dim(v)) => drop(self.dims.insert(id, v)),
+            Some(Item::Room(v)) => drop(self.rooms.insert(id, v)),
             None => {
                 self.levels.remove(&id);
                 self.grids.remove(&id);
                 self.types.remove(&id);
                 self.elements.remove(&id);
                 self.dims.remove(&id);
+                self.rooms.remove(&id);
             }
         }
     }

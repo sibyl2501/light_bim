@@ -12,15 +12,19 @@ mod ifc;
 mod memory;
 mod model;
 mod occlusion;
+mod palette;
+mod parts;
 mod path;
 mod pdf;
 mod pick;
 mod pool;
+mod render;
 mod roof;
 mod scenario;
 mod scene;
 mod sheet;
 mod store;
+mod symbols;
 mod streamer;
 
 use anyhow::{Context, Result, bail};
@@ -34,6 +38,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   ui-test    画面に出さずに操作を試す  --out target/ui
   export     図面のPDFとIFCを書き出す   --file <ファイル>  --out target/export
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
+  render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角  --samples 128
   ui-bench   高層ビルで編集の速さを測る
   naive      単純な方式と比べる      --sample 50000
 共通: --db <ファイル>（既定 ~/Library/Caches/light-bim/model.db）";
@@ -80,6 +85,10 @@ fn main() -> Result<()> {
         Some("shot") => {
             let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
             scenario::shot(&file, &PathBuf::from(args.text("--out").unwrap_or("target/shot.png")))
+        }
+        Some("render") => {
+            let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
+            scenario::render(&file, &args.text("--out").map_or(PathBuf::from("target/render.png"), PathBuf::from), &args.0)
         }
         Some("ui-bench") => scenario::bench(&PathBuf::from(args.text("--out").unwrap_or("target/ui")), args.number("--limit", 3)?),
         Some("naive") => bench::naive(&db, args.number("--sample", 50_000)?),

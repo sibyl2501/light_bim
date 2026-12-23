@@ -2,6 +2,7 @@
 
 mod drawings;
 mod panels;
+mod render;
 mod shell;
 mod tools;
 mod viewport;
@@ -9,7 +10,7 @@ mod viewport;
 pub use shell::{Headless, japanese_font, run};
 pub use viewport::number;
 
-use crate::build::{self, Builder, Items, RoofKind, Template, Twist};
+use crate::build::{self, Builder, Items, RoofKind, StairShape, Template, Twist};
 use crate::camera::Camera;
 use crate::derive::Model;
 use crate::doc::*;
@@ -41,11 +42,14 @@ pub enum Tool {
     Copy,
     Curtain,
     Dim,
+    Object,
+    Railing,
+    Room,
 }
 
 impl Tool {
     /// (ツール, 名前, キー, 別名, 点ごとの案内)
-    const ALL: [(Tool, &str, egui::Key, &str, &[&str]); 15] = {
+    const ALL: [(Tool, &str, egui::Key, &str, &[&str]); 18] = {
         use egui::Key::*;
         [
             (Tool::Select, "選択", V, "select せんたく", &["クリックで選択、ドラッグで範囲選択（左から右：完全に入るもの／右から左：掛かるもの）"]),
@@ -63,6 +67,9 @@ impl Tool {
             (Tool::Copy, "複写", P, "copy ふくしゃ コピー", &["基準点をクリック", "複写先をクリック、または距離を入力して Enter"]),
             (Tool::Curtain, "CW", L, "curtain wall カーテンウォール ガラス がらす", &["カーテンウォールの始点をクリック", "終点をクリック、または長さを入力して Enter"]),
             (Tool::Dim, "寸法", M, "dimension すんぽう", &["測る点をクリック", "もう1つの点をクリック", "寸法線を置く位置をクリック（図面のPDFにも載ります）"]),
+            (Tool::Object, "部品", N, "object furniture かぐ 家具 設備 照明 植栽 車 人物 キッチン トイレ", &["置く位置をクリック（スペースキーで90度回転、壁の近くでは壁に沿います）"]),
+            (Tool::Railing, "手すり", H, "railing てすり 柵", &["始点をクリック", "終点をクリック、または長さを入力して Enter"]),
+            (Tool::Room, "部屋", Z, "room へや 面積 部屋名", &["部屋の角をクリック（壁の芯で測ります）", "反対側の角をクリック（多角形では順にクリックし、Enter で閉じます）"]),
         ]
     };
 
@@ -78,9 +85,11 @@ impl Tool {
             Tool::Column => matches!(t.role, Column | Stud) && !plate,
             Tool::Beam => matches!(t.role, Girder | Beam | Sill | Purlin | Footing) && !plate,
             Tool::Slant => matches!(t.role, Brace | Rafter | Column | Girder | Beam | Purlin) && !plate,
-            Tool::Spread => !matches!(t.role, Footing | Curtain) && !plate,
+            Tool::Object => t.part.is_some(),
+            Tool::Railing => t.role == Railing,
+            Tool::Spread => matches!(t.role, Column | Girder | Beam | Sill | Stud | Brace | Purlin | Rafter) && !plate,
             Tool::Wall => matches!(t.role, Wall | Footing) && plate,
-            Tool::Slab => matches!(t.role, Floor | Roof | Footing) && plate,
+            Tool::Slab => matches!(t.role, Floor | Roof | Footing | Ceiling | Site) && plate,
             Tool::Footing => t.role == Footing && matches!(t.section, Section::Rect { .. } | Section::Round { .. }),
             Tool::Stair => t.role == Stair && plate,
             Tool::Curtain => t.role == Curtain,
@@ -100,6 +109,8 @@ impl Tool {
             Tool::Stair => "ST15",
             Tool::Spread => "B1",
             Tool::Curtain => "CW1 アルミ",
+            Tool::Object => "机",
+            Tool::Railing => "手すり",
             _ => "",
         }
     }
@@ -125,9 +136,25 @@ pub struct Options {
     /// 壁の芯からのずれ
     pub offset: f64,
     pub stair: f64,
+    pub stair_shape: StairShape,
+    /// L字・折り返しで左へ曲がる。らせんでは左回り。
+    pub stair_left: bool,
+    /// 階段に手すりを付ける
+    pub stair_rail: bool,
+    /// らせん階段が上るまでに回る角度（度）
+    pub turn: f64,
+    pub rail_style: u8,
+    /// 部品の向き（度）、左右反転、床からの高さ、壁に沿わせるか
+    pub angle: f64,
+    pub mirror: bool,
+    pub lift: f64,
+    pub hug: bool,
+    /// 床を階の高さからずらす量
+    pub slab_dz: f64,
     /// 開口の幅、高さ、下端の高さ
     pub opening: (f64, f64, f64),
     pub fill: Fill,
+    pub flip: u8,
     pub pitch: f64,
     pub ends: bool,
     pub copies: usize,
@@ -145,8 +172,9 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Options {
-            step: 10.0, upper: false, shape: Shape::Rect, arc: false, rise: 0.0, curtain: (1500.0, 1500.0), depth: 800.0, offset: 0.0, stair: 1200.0,
-            opening: (1600.0, 1200.0, 900.0), fill: Fill::Window, pitch: 455.0, ends: true, copies: 1,
+            step: 10.0, upper: false, shape: Shape::Rect, arc: false, rise: 0.0, curtain: (1500.0, 1500.0), depth: 800.0, offset: 0.0, stair: 1200.0, stair_shape: StairShape::Straight, stair_left: true, stair_rail: true, turn: 300.0,
+            rail_style: 0, angle: 0.0, mirror: false, lift: 0.0, hug: true, slab_dz: 0.0,
+            opening: (1600.0, 1200.0, 900.0), fill: Fill::Sliding, flip: 0, pitch: 455.0, ends: true, copies: 1,
             roof: RoofKind::Gable, roof_polygon: false, vault_rise: 2000.0, rib_pitch: 1820.0, ridge_x: true, slope: 4.0, eaves: 600.0, verge: 455.0,
         }
     }
@@ -202,6 +230,7 @@ pub enum Action {
     Grids,
     Quantities,
     Drawings,
+    Render,
     Ifc,
     Check,
     New,
@@ -212,7 +241,7 @@ pub enum Action {
 
 impl Action {
     /// (操作, 名前, 別名, キーの表示)
-    const ALL: [(Action, &str, &str, &str); 30] = [
+    const ALL: [(Action, &str, &str, &str); 31] = [
         (Action::Undo, "元に戻す", "undo もどす", "⌘Z"),
         (Action::Redo, "やり直す", "redo やりなおす", "⇧⌘Z"),
         (Action::Delete, "削除", "delete さくじょ けす", "⌫"),
@@ -239,6 +268,7 @@ impl Action {
         (Action::Grids, "通り芯を編集…", "grid とおりしん", ""),
         (Action::Quantities, "数量表…", "quantity すうりょう 体積", ""),
         (Action::Drawings, "図面をPDFに書き出す…", "drawing pdf ずめん 平面図 断面図 立面図 伏図 印刷", "⌘P"),
+        (Action::Render, "レンダリング…", "render パース がぞう 写真 日影 太陽", "⌘R"),
         (Action::Ifc, "IFCを書き出す…", "ifc export かきだし", ""),
         (Action::Check, "躯体を点検…", "check てんけん 警告", ""),
         (Action::New, "新しい建物…", "new しんき", "⌘N"),
@@ -248,7 +278,7 @@ impl Action {
 
 /// 開いている補助画面
 #[derive(Default)]
-struct Windows {
+pub struct Windows {
     palette: Option<(String, usize)>,
     grids: Option<(String, String, bool)>,
     copy_up: Option<(i32, i32, Twist)>,
@@ -256,6 +286,7 @@ struct Windows {
     checks: Option<Vec<(Id, String)>>,
     new: bool,
     drawings: Option<drawings::Drawings>,
+    pub studio: Option<render::Studio>,
 }
 
 pub struct Pane {
@@ -287,13 +318,17 @@ pub struct App {
     pub snap: Option<Snap>,
     snap_plan: bool,
     pub typed: String,
+    /// コピーした部材と、その元の階
+    clipboard: Option<(Id, Vec<Element>)>,
+    /// 部品の一覧を絞り込む言葉
+    filter: String,
     pub selected: HashSet<Id>,
     hovered: Option<Id>,
     range: Range,
     /// 隠している分類（ビットごと）
     pub hidden: u32,
     xray: bool,
-    windows: Windows,
+    pub windows: Windows,
     message: Option<(String, Instant)>,
     /// 選択表示が変わるたびに増える番号
     marks: u64,
@@ -327,7 +362,7 @@ impl App {
         });
         let mut app = App {
             doc, model, engine, panes, layout: Layout::Split, level: 0, tool: Tool::Select, types: HashMap::new(),
-            opt: Options::default(), points: vec![], arc_end: None, snap: None, snap_plan: true, typed: String::new(),
+            opt: Options::default(), points: vec![], arc_end: None, snap: None, snap_plan: true, typed: String::new(), clipboard: None, filter: String::new(),
             selected: HashSet::new(), hovered: None, range: Range::All, hidden: 0, xray: true,
             windows: Windows { new: fresh, ..Default::default() }, message: None, marks: 0, edit_ms: 0.0, opened: false,
         };
@@ -349,6 +384,7 @@ impl App {
         self.hidden = 0;
         self.range = Range::All;
         self.message = None;
+        (self.windows.drawings, self.windows.checks, self.windows.studio) = (None, None, None);
         self.fit();
     }
 
@@ -441,6 +477,9 @@ impl App {
     }
 
     pub fn set_type(&mut self, tool: Tool, id: Id) {
+        if let Some(p) = self.doc.data.types.get(&id).and_then(|t| t.part) {
+            self.opt.lift = p.info().lift;
+        }
         self.types.insert(tool, id);
     }
 
@@ -458,11 +497,56 @@ impl App {
         }
     }
 
+    /// 選択した部材を控える
+    pub fn copy(&mut self) {
+        let list: Vec<Element> = self.selected.iter().filter_map(|i| self.doc.data.elements.get(i).cloned()).collect();
+        if list.is_empty() {
+            return self.say("先に部材を選択してください");
+        }
+        self.say(format!("{}個をコピーしました（別の階で貼り付けると、同じ位置に入ります）", list.len()));
+        self.clipboard = Some((self.level, list));
+    }
+
+    /// 控えた部材を作業中の階に貼り付ける。同じ階なら、複写先を選ぶ状態にする。
+    pub fn paste(&mut self) {
+        let Some((from, list)) = self.clipboard.clone() else { return self.say("コピーした部材がありません") };
+        if from == self.level {
+            return self.set_tool(Tool::Copy);
+        }
+        let order: Vec<Id> = self.doc.data.sorted_levels().iter().map(|l| l.0).collect();
+        let at = |l: Id| order.iter().position(|o| *o == l).unwrap_or(0) as i32;
+        let n = at(self.level) - at(from);
+        let total = list.len();
+        let mut items: Items = vec![];
+        for mut e in list {
+            if !self.doc.data.types.contains_key(&e.ty) {
+                continue;
+            }
+            // 上に階が足りなければ、いちばん上の階からの高さで表す
+            for p in e.points_mut() {
+                let z = self.doc.data.z(p);
+                if !crate::derive::shift_level(&self.doc.data, p, n) {
+                    let shift = self.doc.data.levels.get(&self.level).map_or(0.0, |l| l.z) - self.doc.data.levels.get(&from).map_or(0.0, |l| l.z);
+                    *p = self.doc.data.point_at(DVec3::new(p.x, p.y, z + shift));
+                }
+            }
+            items.push((self.doc.new_id(), Some(Item::Element(e))));
+        }
+        let ids: Vec<Id> = items.iter().map(|i| i.0).collect();
+        self.commit("貼り付け", items);
+        self.tool = Tool::Select;
+        self.say(format!("{} / {total}個を貼り付けました", ids.len()));
+        self.selected = ids.into_iter().collect();
+    }
+
     /// 画面ごとの表示条件
     pub fn look(&self, pane: usize) -> Look {
         let mut l = Look::new(self.panes[pane].cam);
         l.edges = true;
         l.hidden = self.hidden;
+        if self.hidden >> Role::Site as u32 & 1 == 1 {
+            l.hidden |= 1 << crate::derive::GROUND;
+        }
         let z = self.doc.data.levels.get(&self.level).map_or(0.0, |l| l.z);
         let (m, top) = ((z / 1000.0) as f32, (self.next_z(z) / 1000.0) as f32);
         if pane == 0 {
@@ -472,7 +556,7 @@ impl App {
                 l.clip += top - m;
             }
             if self.xray {
-                l.hidden |= FLOORS;
+                l.hidden |= FLOORS | 1 << crate::derive::GROUND;
             }
         } else {
             l.background = [0.80, 0.85, 0.90];
@@ -489,9 +573,16 @@ impl App {
     fn bounds(&self) -> (Vec3, Vec3) {
         let mut lo = Vec3::MAX;
         let mut hi = Vec3::MIN;
-        for c in self.engine.scene.chunks.iter().filter(|c| !c.groups.is_empty()) {
-            lo = lo.min(c.min);
-            hi = hi.max(c.max);
+        // 敷地や植栽は、建物があれば数えない
+        let s = &self.engine.scene;
+        for site in [false, true] {
+            for i in (0..s.chunks.len()).flat_map(|c| &s.instances[s.chunk_range(c)]).filter(|i| (i.category() >= Role::Site as u32) == site) {
+                lo = lo.min(Vec3::from(i.center) - i.world_half());
+                hi = hi.max(Vec3::from(i.center) + i.world_half());
+            }
+            if lo.x < hi.x {
+                break;
+            }
         }
         for g in self.doc.data.grids.values() {
             let p = (g.pos / 1000.0) as f32;
@@ -609,6 +700,11 @@ impl App {
             }
             Action::Quantities => self.windows.quantities = true,
             Action::Drawings => self.windows.drawings = Some(drawings::Drawings::new(&self.doc.data)),
+            Action::Render => {
+                if self.windows.studio.is_none() {
+                    self.windows.studio = Some(render::Studio::new());
+                }
+            }
             Action::Ifc => {
                 let name = crate::export::name(&self.doc.path);
                 if let Some(p) = rfd::FileDialog::new().add_filter("IFC", &["ifc"]).set_file_name(format!("{name}.ifc")).save_file() {

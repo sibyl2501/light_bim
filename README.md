@@ -1,14 +1,15 @@
 # light-bim
 
-木造・RC・鉄骨の躯体と、曲面を含む外装を組み立てるBIMの試作。大規模なモデルを少ないメモリで扱うことと、操作の快適さを重視している。Rust、wgpu、egui で書いている。
+木造・RC・鉄骨の躯体から、曲面の外装、建具、家具までを組み立て、図面・IFC・レンダリング画像を作れるBIMの試作。大規模なモデルを少ないメモリで扱うことと、操作の快適さを重視している。Rust、wgpu、egui で書いている。
 
-![ねじれた高層ビルの見本](docs/images/editor-twisted.jpg)
+![見本の住宅のレンダリング](docs/images/render-outside.jpg)
 
 - 設計案：[docs/design.md](docs/design.md)
 - 検証1（100万部材の表示）：[docs/verification-1.md](docs/verification-1.md)
 - 検証2（高さ100mのビルの編集）：[docs/verification-2.md](docs/verification-2.md)
 - 検証3（曲面のあるビルの編集）：[docs/verification-3.md](docs/verification-3.md)
 - 検証4（図面とIFCの書き出し）：[docs/verification-4.md](docs/verification-4.md)
+- 検証5（部品とレンダリング）：[docs/verification-5.md](docs/verification-5.md)
 
 ## 起動
 
@@ -27,12 +28,28 @@ scripts/bundle.sh && open target/LightBIM.app
 | 拡大・縮小 | スクロール、ピンチ |
 | 移動（3D） | W A S D、Q / E（Shift で速く） |
 | 範囲選択 | 平面では左ドラッグ、3Dでは Shift＋左ドラッグ |
+| 端点や角の移動 | 部材を1つ選び、平面に出る四角をドラッグ |
+| コピー、貼り付け | ⌘C、⌘V（別の階で貼り付けると同じ位置に入る） |
 | 長さの指定 | 1点目の後に `3640`、`910*4`、`3640,910` などを打って Enter |
 | 向きの固定、スナップの解除 | Shift、Alt |
 | 取り消し | Esc、右クリック |
 | 機能の検索 | ⌘K（ひらがなや英語でも探せる） |
 
 ツールのキーは画面の左に表示される。
+
+## 部品と部屋
+
+- **部品（N）**：家具、水まわり、設備、照明、植栽、車、人物の30種類。壁の近くでは背面が壁に付き、スペースキーで90度回る。寸法は符号で変えられる
+- **開口（O）**：引違い窓、開き窓、片開き・両開きのドア、引き戸、シャッターなど。ドアはクリックした側へ開き、平面に開き方が描かれる
+- **階段（T）**：直進、L字、折り返し、らせん
+- **手すり（H）**：縦格子、ガラス、横桟。円弧にもなる
+- **部屋（Z）**：名前と面積。平面、図面、数量表、IFC に出る
+
+## レンダリング（⌘R）
+
+3Dの視点のまま、太陽と空の光、照明、素材の反射を計算した画像を作る。緯度と日時から太陽の位置を求めるので、日当たりの確認にも使える。3Dを階で切断していれば、断面の画像になる。
+
+![室内](docs/images/render-inside.jpg)
 
 ## 曲線と意匠
 
@@ -76,6 +93,8 @@ scripts/bundle.sh && open target/LightBIM.app
 | `build.rs` | 一括配置、割付、小屋組、見本の建物 |
 | `app/` | 画面。`tools.rs` が作図とスナップ、`viewport.rs` が平面と3D、`panels.rs` がパネル、`shell.rs` がウィンドウ |
 | `scene.rs`、`pick.rs` | 表示用の索引、選択 |
+| `parts.rs`、`palette.rs`、`symbols.rs` | 部品の形状、素材の色と質感、平面の記号 |
+| `render/` | レンダリング。`trace.wgsl` が光の計算、`finish.wgsl` がノイズ除去と階調、`sun.rs` が太陽と空、`bvh.rs` が交差計算の階層 |
 | `path.rs`、`roof.rs` | 円弧の計算、多角形から屋根面を求める計算 |
 | `geometry.rs` | 形状の生成、クラスタへの分割と量子化 |
 | `engine.rs`、`occlusion.rs`、`pool.rs`、`streamer.rs`、`shader.wgsl` | 描画、隠れた部材の判定、上限付きの形状キャッシュ |

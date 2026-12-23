@@ -5,7 +5,7 @@
 //! 壁の開口は「開口」として書き出し、窓とドアをそこに入れる。
 
 use crate::derive::{Model, Solid};
-use crate::doc::{Body, Data, Element, FINISHES, Fill, Id, Material, Role, Section, Type};
+use crate::doc::{Body, Data, Element, FINISHES, Fill, Id, Role, Section, Type};
 use crate::geometry::{self, BASE, DOOR, GLASS, Kind, Mesh};
 use glam::{DVec2, DVec3};
 use std::collections::{BTreeMap, HashMap};
@@ -180,31 +180,42 @@ impl Writer {
     }
 }
 
-/// 部材の材料の色。shader.wgsl の COLORS と同じ値（画面と同じく線形の値から変換する）。
+/// 部材の材料の色（sRGB）
 fn color(t: &Type) -> [f64; 3] {
-    const FINISH: [[f64; 3]; 12] = [
-        [0.93, 0.93, 0.91], [0.80, 0.80, 0.78], [0.62, 0.30, 0.22], [0.66, 0.44, 0.25], [0.16, 0.17, 0.18], [0.72, 0.74, 0.76],
-        [0.78, 0.70, 0.56], [0.36, 0.38, 0.41], [0.60, 0.40, 0.26], [0.28, 0.46, 0.38], [0.36, 0.52, 0.24], [0.20, 0.32, 0.50],
-    ];
-    let linear = match (t.finish, t.material, t.role) {
-        (f @ 1.., ..) if (f as usize) <= FINISH.len() => FINISH[f as usize - 1],
-        (_, Material::Concrete, Role::Footing) => [0.60, 0.61, 0.62],
-        (_, Material::Timber, _) => [0.84, 0.64, 0.40],
-        (_, Material::Concrete, _) => [0.74, 0.74, 0.71],
-        (_, Material::Steel, _) => [0.60, 0.27, 0.21],
-        (_, Material::Panel, _) => [0.88, 0.77, 0.57],
-        (_, Material::Glass, _) => [0.38, 0.60, 0.70],
-    };
-    linear.map(|v| v.powf(1.0 / 2.2))
+    rgb_of(crate::derive::color(t.material, t.role, t.finish))
 }
 
-const FRAME_RGB: [f64; 3] = [0.58, 0.60, 0.61];
+fn rgb_of(index: u32) -> [f64; 3] {
+    crate::palette::LOOKS[index as usize & 63].rgb.map(f64::from)
+}
+
+const FRAME_RGB: [f64; 3] = [0.30, 0.32, 0.34];
 const GLASS_RGB: [f64; 3] = [0.64, 0.79, 0.85];
-const DOOR_RGB: [f64; 3] = [0.80, 0.67, 0.53];
+const DOOR_RGB: [f64; 3] = [0.62, 0.42, 0.25];
 
 /// (部材の種類, PredefinedType, 数量の名前)
 fn class(t: &Type, body: &Body) -> (&'static str, &'static str, &'static str) {
+    use crate::parts::Part;
     match (body, t.role) {
+        (Body::Object { .. }, _) => match t.part {
+            Some(Part::Toilet) => ("IFCSANITARYTERMINAL", ".TOILETPAN.", ""),
+            Some(Part::Bath) => ("IFCSANITARYTERMINAL", ".BATH.", ""),
+            Some(Part::WashStand) => ("IFCSANITARYTERMINAL", ".WASHHANDBASIN.", ""),
+            Some(p) if p.light() => ("IFCLIGHTFIXTURE", ".POINTSOURCE.", ""),
+            Some(Part::Bed) => ("IFCFURNITURE", ".BED.", ""),
+            Some(Part::Desk) => ("IFCFURNITURE", ".DESK.", ""),
+            Some(Part::Table) => ("IFCFURNITURE", ".TABLE.", ""),
+            Some(Part::OfficeChair | Part::DiningChair) => ("IFCFURNITURE", ".CHAIR.", ""),
+            Some(Part::Sofa) => ("IFCFURNITURE", ".SOFA.", ""),
+            Some(Part::Shelf | Part::Closet) => ("IFCFURNITURE", ".SHELF.", ""),
+            _ if t.role == Role::Object => ("IFCFURNITURE", ".NOTDEFINED.", ""),
+            _ => ("IFCBUILDINGELEMENTPROXY", ".NOTDEFINED.", ""),
+        },
+        (Body::Railing { .. }, _) => ("IFCRAILING", ".GUARDRAIL.", "Qto_RailingBaseQuantities"),
+        (Body::Spiral { .. }, _) => ("IFCSTAIRFLIGHT", ".SPIRAL.", "Qto_StairFlightBaseQuantities"),
+        (Body::Slab { .. }, Role::Ceiling) => ("IFCCOVERING", ".CEILING.", "Qto_CoveringBaseQuantities"),
+        (Body::Slab { .. }, Role::Site) => ("IFCBUILDINGELEMENTPROXY", ".NOTDEFINED.", ""),
+        (Body::Slab { .. }, Role::Stair) => ("IFCSLAB", ".LANDING.", "Qto_SlabBaseQuantities"),
         (Body::Stair { .. }, _) => ("IFCSTAIRFLIGHT", ".STRAIGHT.", "Qto_StairFlightBaseQuantities"),
         (Body::Curtain { .. }, _) => ("IFCCURTAINWALL", ".NOTDEFINED.", "Qto_CurtainWallQuantities"),
         (Body::Wall { .. }, _) => ("IFCWALL", ".STANDARD.", "Qto_WallBaseQuantities"),
@@ -329,6 +340,27 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> S
             s.3.extend(made.fillings);
         }
     }
+    // 部屋
+    for (id, room) in &data.rooms {
+        let Some((storey, parent, z, _)) = storeys.get(&room.level) else { continue };
+        let (storey, parent) = (*storey, *parent);
+        let above = data.sorted_levels().iter().map(|l| l.1.z).find(|h| *h > *z + 500.0).map_or(2700.0, |h| h - *z);
+        let mut ring: Vec<DVec2> = room.outline.iter().map(|p| DVec2::from(*p)).collect();
+        if crate::roof::area(&ring) < 0.0 {
+            ring.reverse();
+        }
+        let p = w.profile(&[ring]);
+        let solid = w.extrude(p, DVec3::ZERO, above);
+        let shape = w.shape(body, "SweptSolid", &[solid]);
+        let at = w.placement(Some(parent), DVec3::ZERO, DVec3::Z, DVec3::X);
+        let g = w.guid("room", *id as u64);
+        let r = w.add(format!("IFCSPACE({g},$,{},$,$,#{at},#{shape},{},.ELEMENT.,.INTERNAL.,$)", text(&room.name), text(&room.name)));
+        w.relate("IFCRELAGGREGATES", "agg-room", *id as u64, format!("#{storey},(#{r})"));
+        let q = w.share(format!("IFCQUANTITYAREA('GrossFloorArea',$,$,{},$)", real(room.area())));
+        let g = w.guid("room-quantity", *id as u64);
+        let set = w.add(format!("IFCELEMENTQUANTITY({g},$,'Qto_SpaceBaseQuantities',$,$,(#{q}))"));
+        w.relate("IFCRELDEFINESBYPROPERTIES", "room-define", *id as u64, format!("(#{r}),#{set}"));
+    }
     for (id, s) in &storeys {
         if !s.3.is_empty() {
             w.relate("IFCRELCONTAINEDINSPATIALSTRUCTURE", "contain", *id as u64, format!("{},#{}", list(&s.3), s.0));
@@ -342,7 +374,9 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> S
         let key = format!("{class}{kind}");
         let g = w.guid(&key, *id as u64);
         let label = format!("{} {}", t.name, t.section.label());
-        let r = w.add(format!("{class}TYPE({g},$,{},{},$,$,$,$,$,{kind})", text(&t.name), text(&label)));
+        // 家具の型だけは、組み立て場所の項目が1つ多い
+        let extra = if *class == "IFCFURNITURE" { ".NOTDEFINED.," } else { "" };
+        let r = w.add(format!("{class}TYPE({g},$,{},{},$,$,$,$,$,{extra}{kind})", text(&t.name), text(&label)));
         w.relate("IFCRELDEFINESBYTYPE", &format!("type{key}"), *id as u64, format!("{},#{r}", list(members)));
         let finish = (t.finish as usize).checked_sub(1).and_then(|i| FINISHES.get(i));
         let material = finish.map_or(t.material.label().to_owned(), |f| format!("{}（{f}）", t.material.label()));
@@ -406,6 +440,7 @@ fn section_profile(w: &mut Writer, s: &Section) -> Ref {
         Section::Round { d, t: 0.0 } => format!("IFCCIRCLEPROFILEDEF(.AREA.,$,#{at},{})", r(d / 2.0)),
         Section::Round { d, t } => format!("IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,$,#{at},{},{})", r(d / 2.0), r(t)),
         Section::Plate { t } => format!("IFCRECTANGLEPROFILEDEF(.AREA.,$,#{at},{},{})", r(t), r(t)),
+        Section::Block { w, d, .. } => format!("IFCRECTANGLEPROFILEDEF(.AREA.,$,#{at},{},{})", r(w), r(d)),
     };
     w.share(body)
 }
@@ -462,9 +497,11 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, 
             Some((k, p)) => geometry::build(*k, p),
             None => geometry::build(Kind::Column, &(s.half * 2.0).to_array()),
         };
-        for (keep, rgb, clear, name) in [(BASE, rgb, 0.0, look.as_str()), (geometry::FRAME, FRAME_RGB, 0.0, "枠"), (GLASS, GLASS_RGB, 0.6, "ガラス")] {
+        for keep in 0..=geometry::STONE {
             if let Some(i) = w.faces(&mesh, |m| m == keep) {
-                w.paint(i, name, rgb, clear);
+                let rgb = if keep == BASE { rgb } else { rgb_of(crate::palette::of_material(keep)) };
+                let name = if keep == BASE { look.clone() } else { format!("素材 {keep}") };
+                w.paint(i, &name, rgb, if keep == GLASS { 0.6 } else { 0.0 });
                 items.push(i);
             }
         }
@@ -479,6 +516,7 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, 
             let run = a.xy().distance(b.xy());
             w.add(format!("IFCSTAIRFLIGHT({head},{n:.0},{n:.0},{},{},.STRAIGHT.)", real(rise / n), real(run / n)))
         }
+        (Body::Spiral { .. }, _) => w.add(format!("IFCSTAIRFLIGHT({head},$,$,$,$,.SPIRAL.)")),
         (_, c) => w.add(format!("{c}({head},{})", class.1)),
     };
     if let Some(wall) = &wall {
@@ -492,7 +530,7 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, 
             let g = w.guid("opening", key);
             let opening = w.add(format!("IFCOPENINGELEMENT({g},$,{},$,$,#{at},#{shape},$,.OPENING.)", text("開口")));
             w.relate("IFCRELVOIDSELEMENT", "void", key, format!("#{product},#{opening}"));
-            let fill = [Fill::Open, Fill::Window, Fill::Door][h[4] as usize % 3];
+            let fill = Fill::ALL.iter().map(|f| f.0).find(|f| *f as u8 == h[4] as u8 % 16).unwrap_or_default();
             let Some((_, params)) = s.params.as_ref().filter(|_| fill != Fill::Open) else { continue };
             // 同じ壁で、この開口だけを持つ形を作り、建具の部分を取り出す
             let start = params.len() - wall.holes.len() * 5;
@@ -501,7 +539,7 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, 
             one.extend_from_slice(&params[start + k * 5..start + k * 5 + 5]);
             let mesh = geometry::build(Kind::Panel, &one);
             let mut parts = vec![];
-            for (mat, rgb, clear, name) in [(geometry::FRAME, FRAME_RGB, 0.0, "枠"), (GLASS, GLASS_RGB, 0.6, "ガラス"), (DOOR, DOOR_RGB, 0.0, "扉")] {
+            for (mat, rgb, clear, name) in [(geometry::FRAME, FRAME_RGB, 0.0, "枠"), (GLASS, GLASS_RGB, 0.6, "ガラス"), (DOOR, DOOR_RGB, 0.0, "扉"), (geometry::CHROME, rgb_of(43), 0.0, "金物")] {
                 if let Some(i) = w.faces(&mesh, |m| m == mat) {
                     w.paint(i, name, rgb, clear);
                     parts.push(i);
@@ -511,10 +549,20 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, 
             let at = w.placement(Some(at), DVec3::ZERO, DVec3::Z, DVec3::X);
             let (height, width) = (real((h[3] - h[1]) * 1000.0), real((h[2] - h[0]) * 1000.0));
             let g = w.guid("filling", key);
-            let filling = if fill == Fill::Window {
-                w.add(format!("IFCWINDOW({g},$,{},$,$,#{at},#{shape},$,{height},{width},.WINDOW.,.NOTDEFINED.,$)", text("窓")))
+            let label = text(fill.label());
+            let filling = if fill.is_window() {
+                w.add(format!("IFCWINDOW({g},$,{},$,$,#{at},#{shape},$,{height},{width},.WINDOW.,.NOTDEFINED.,$)", label))
             } else {
-                w.add(format!("IFCDOOR({g},$,{},$,$,#{at},#{shape},$,{height},{width},.DOOR.,.SINGLE_SWING_LEFT.,$)", text("ドア")))
+                // 吊元は、開く側から見た左右で表す
+                let left = (h[4] as u8 / 16 & 1 == 1) == (h[4] as u8 / 16 & 2 == 2);
+                let how = match fill {
+                    Fill::DoubleDoor => "DOUBLE_DOOR_SINGLE_SWING",
+                    Fill::SlideDoor => "SLIDING_TO_LEFT",
+                    Fill::Shutter => "ROLLINGUP",
+                    _ if left => "SINGLE_SWING_LEFT",
+                    _ => "SINGLE_SWING_RIGHT",
+                };
+                w.add(format!("IFCDOOR({g},$,{label},$,$,#{at},#{shape},$,{height},{width},.DOOR.,.{how}.,$)"))
             };
             w.relate("IFCRELFILLSELEMENT", "fill", key, format!("#{opening},#{filling}"));
             fillings.push(filling);
@@ -526,6 +574,9 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, 
 
 /// 長さ・面積・体積
 fn quantities(w: &mut Writer, id: Id, s: &Solid, set: &str, product: Ref) {
+    if set.is_empty() {
+        return;
+    }
     let mut q = vec![];
     if s.net.length > 0.0 {
         q.push(w.share(format!("IFCQUANTITYLENGTH('Length',$,$,{},$)", real(s.net.length * 1000.0))));
@@ -561,7 +612,7 @@ mod tests {
 
     #[test]
     fn references_are_defined_and_ids_are_unique_and_stable() {
-        for t in [Template::House, Template::Concrete, Template::Twisted] {
+        for t in [Template::Home, Template::House, Template::Concrete, Template::Twisted] {
             let path = std::env::temp_dir().join(format!("light-bim-ifc-{t:?}-{}.lbim", std::process::id()));
             let _ = std::fs::remove_file(&path);
             let mut d = Doc::open(&path).unwrap();

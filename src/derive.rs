@@ -336,9 +336,9 @@ impl Joiner<'_> {
                 let w = self.wall_line(id, e.path()?, (self.data.z(a), self.data.z(top)))?;
                 let (l, h) = (w.l1 - w.l0, w.z1 - w.z0);
                 // 開口は壁の中に収まる分だけを切り抜く。重なる開口は後のものを無視する。
-                let mut holes: Vec<(f64, f64, f64, f64, Fill)> = openings
+                let mut holes: Vec<(f64, f64, f64, f64, Fill, u8)> = openings
                     .iter()
-                    .map(|o| (o.at.max(w.l0 + 1.0), o.sill.max(0.0), (o.at + o.w).min(w.l1 - 1.0), (o.sill + o.h).min(h - 1.0), o.fill))
+                    .map(|o| (o.at.max(w.l0 + 1.0), o.sill.max(0.0), (o.at + o.w).min(w.l1 - 1.0), (o.sill + o.h).min(h - 1.0), o.fill, o.flip))
                     .filter(|o| o.2 - o.0 > EPS && o.3 - o.1 > EPS)
                     .collect();
                 holes.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -357,7 +357,7 @@ impl Joiner<'_> {
                     });
                 }
                 let m = |v: f64| (v / 1000.0) as f32;
-                let holes = holes.iter().map(|o| Hole { s0: m(o.0), z0: m(o.1), s1: m(o.2), z1: m(o.3), fill: o.4 as u8 }).collect();
+                let holes = holes.iter().map(|o| Hole { s0: m(o.0), z0: m(o.1), s1: m(o.2), z1: m(o.3), fill: o.4 as u8, flip: o.5 & 3 }).collect();
                 Some(w.solid(*offset, t, &PanelBody::Wall(holes), net))
             }
             Body::Curtain { a, top, offset, u, v, .. } => {
@@ -367,6 +367,47 @@ impl Joiner<'_> {
                 let m = |v: f64| (v / 1000.0) as f32;
                 let body = PanelBody::Curtain { u: m(u.max(100.0)), v: m(v.max(100.0)), face: m(face), depth: m(depth) };
                 Some(w.solid(*offset, depth, &body, Net { length: l, volume: 0.0, area: l * h }))
+            }
+            Body::Railing { a, b, style, .. } => {
+                let (thick, height) = ty.section.size();
+                let (pa, pb, path) = (self.data.at(a), self.data.at(b), e.path()?);
+                let len = path.len();
+                if len < 50.0 {
+                    return None;
+                }
+                let line = WallLine { path, l0: 0.0, l1: len, z0: pa.z, z1: pa.z + height, shear: [0.0; 2] };
+                let grade = ((pb.z - pa.z) / len) as f32;
+                let net = Net { length: len * (1.0 + (grade as f64).powi(2)).sqrt() / 1000.0, ..Net::default() };
+                Some(line.solid(0.0, thick, &PanelBody::Rail { style: *style, grade }, net))
+            }
+            Body::Object { at, angle, flip } => {
+                let (Section::Block { w, d, h }, Some(part)) = (ty.section, ty.part) else { return None };
+                let half = (DVec3::new(w, d, h) / 2000.0).as_vec3();
+                Some(Solid {
+                    center: (self.data.at(at) + DVec3::Z * h / 2.0) / 1000.0,
+                    rot: DQuat::from_rotation_z(angle.to_radians()),
+                    half,
+                    params: Some((Kind::Part, vec![half.x * 2.0, half.y * 2.0, half.z * 2.0, part as u8 as f32, *flip as u8 as f32])),
+                    net: Net::default(),
+                })
+            }
+            Body::Spiral { at, top, radius, start, turn } => {
+                let (z0, z1) = (self.data.z(at), self.data.z(top));
+                let (h, r) = ((z1 - z0) / 1000.0, radius / 1000.0);
+                if h < 0.1 || r < 0.3 {
+                    return None;
+                }
+                let n = (h / 0.2).ceil();
+                // 手すりは最上段より上に出るので、範囲を上下に広げておく
+                let size = [r * 2.0, r * 2.0, h + 1.9];
+                let p = [r, 0.08, h, n, start.to_radians(), turn.to_radians()];
+                Some(Solid {
+                    center: at.xy().extend((z0 + z1) / 2.0) / 1000.0,
+                    rot: DQuat::IDENTITY,
+                    half: (DVec3::from(size) / 2.0).as_vec3(),
+                    params: Some((Kind::Spiral, size.iter().chain(&p).map(|v| *v as f32).collect())),
+                    net: Net { length: r * turn.to_radians().abs(), ..Net::default() },
+                })
             }
             Body::Shell { a, b, width, arch } => {
                 let (a, b, t) = (self.data.at(a), self.data.at(b), ty.section.size().0);
@@ -537,7 +578,7 @@ fn section_rings(section: &Section, w: f64, h: f64) -> Vec<Vec<P2>> {
         (0..32).map(|i| (i as f32 / 32.0 * std::f32::consts::TAU).sin_cos()).map(|(s, c)| [r * c, r * s]).collect()
     };
     match *section {
-        Section::Rect { .. } | Section::Plate { .. } => vec![rect(w, h)],
+        Section::Rect { .. } | Section::Plate { .. } | Section::Block { .. } => vec![rect(w, h)],
         Section::H { tw, tf, .. } => {
             let (t, f) = (m(tw) / 2.0, h - m(tf));
             vec![vec![
@@ -622,11 +663,21 @@ impl WallLine {
     fn solid(&self, offset: f64, thick: f64, body: &PanelBody, net: Net) -> Solid {
         let n = self.path.segments();
         let frame = DVec2::from_angle(-(self.path.b - self.path.a).to_angle());
-        let line: Vec<_> = (0..=n)
-            .map(|i| {
-                let s = self.l0 + (self.l1 - self.l0) * i as f64 / n as f64;
+        // 留めの傾きは端の近くだけにし、その内側の開口が斜めに切れないようにする
+        let mut stops: Vec<(f64, f64)> = (0..=n).map(|i| (self.l0 + (self.l1 - self.l0) * i as f64 / n as f64, 0.0)).collect();
+        let last = stops.len() - 1;
+        (stops[0].1, stops[last].1) = (self.shear[0], self.shear[1]);
+        for (end, sign) in [(stops[0], 1.0), (stops[last], -1.0)] {
+            let near = end.0 + sign * (end.1.abs() * thick / 2.0 + 5.0);
+            if end.1 != 0.0 && near > self.l0 && near < self.l1 {
+                stops.push((near, 0.0));
+            }
+        }
+        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let line: Vec<_> = stops
+            .into_iter()
+            .map(|(s, shear)| {
                 let d = self.path.tangent(s);
-                let shear = if i == 0 { self.shear[0] } else if i == n { self.shear[1] } else { 0.0 };
                 let normal = d.perp() + d * shear;
                 let p = frame.rotate(self.path.point(s) - self.path.a + normal * offset) / 1000.0;
                 (p.as_vec2().to_array(), frame.rotate(normal).as_vec2().to_array(), (s / 1000.0) as f32)
@@ -644,7 +695,10 @@ impl WallLine {
     }
 }
 
-fn color(m: Material, r: Role, finish: u8) -> u32 {
+/// 敷地の面の分類番号。Role の番号の次。
+pub const GROUND: u32 = Role::ALL.len() as u32;
+
+pub fn color(m: Material, r: Role, finish: u8) -> u32 {
     if finish > 0 {
         return 23 + finish as u32;
     }
@@ -750,7 +804,10 @@ impl Model {
             .map(|id| {
                 let made = data.elements.get(id).and_then(|e| {
                     let t = data.types.get(&e.ty)?;
-                    let style = color(t.material, t.role, t.finish) | (t.role as u32) << CATEGORY_SHIFT;
+                    // 敷地の面は、植栽とは別に表示を切り替える
+                    let ground = t.role == Role::Site && matches!(e.body, Body::Slab { .. });
+                    let category = if ground { GROUND } else { t.role as u32 };
+                    let style = color(t.material, t.role, t.finish) | category << CATEGORY_SHIFT;
                     Some((joiner.solid(*id, e)?, style))
                 });
                 (*id, made)
@@ -944,7 +1001,7 @@ mod tests {
         }
         fn ty(&mut self, role: Role, material: Material, section: Section) -> Id {
             self.next += 1;
-            self.data.types.insert(self.next, Type { name: "T".into(), role, material, section, finish: 0 });
+            self.data.types.insert(self.next, Type { name: "T".into(), role, material, section, finish: 0, part: None });
             self.next
         }
         fn bar(&mut self, ty: Id, a: [f64; 3], b: [f64; 3]) -> Id {
@@ -1043,7 +1100,7 @@ mod tests {
     fn walls_are_mitred_and_stop_at_columns_and_beams() {
         let mut f = Fixture::new();
         let w = f.ty(Role::Wall, RC, Section::Plate { t: 200.0 });
-        let a = f.wall(w, [0.0, 0.0], [5000.0, 0.0], vec![Opening { at: 1000.0, sill: 0.0, w: 900.0, h: 2100.0, fill: Fill::Open }]);
+        let a = f.wall(w, [0.0, 0.0], [5000.0, 0.0], vec![Opening { at: 1000.0, sill: 0.0, w: 900.0, h: 2100.0, fill: Fill::Open, flip: 0 }]);
         let b = f.wall(w, [0.0, 0.0], [0.0, 4000.0], vec![]);
         assert_eq!(f.range(a), ([-100, -100, 0], [5000, 100, 3000]));
         assert_eq!(f.range(b), ([-100, -100, 0], [100, 4000, 3000]));
@@ -1054,6 +1111,14 @@ mod tests {
         };
         let door = 0.9 * 2.1 * 0.2;
         assert!((mesh(a) + mesh(b) + door - (5.0 + 4.0) * 0.2 * 3.0).abs() < 1e-3);
+        // 開口の側面は、角が留めの壁でも壁に直角
+        let (k, p) = f.solid(a).params.unwrap();
+        let m = geometry::build(k, &p);
+        let shift = f.solid(a).center.x as f32;
+        for x in [1.0, 1.9] {
+            let jamb = m.pos.iter().filter(|q| (q[0] + shift - x).abs() < 0.02).map(|q| q[0] + shift).collect::<Vec<_>>();
+            assert!(jamb.len() >= 4 && jamb.iter().all(|v| (v - x).abs() < 1e-4), "開口の側面が斜め: {jamb:?}");
+        }
         let c = f.ty(Role::Column, RC, Section::Rect { b: 600.0, h: 600.0 });
         f.bar(c, [5000.0, 0.0, 0.0], [5000.0, 0.0, 3000.0]);
         let g = f.ty(Role::Girder, RC, Section::Rect { b: 400.0, h: 700.0 });
