@@ -157,6 +157,16 @@ pub struct Grid {
     pub pos: f64,
 }
 
+/// 平面に書き込む寸法。a と b を、on を通り dir に平行な寸法線に投影して測る。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Dim {
+    pub level: Id,
+    pub a: [f64; 2],
+    pub b: [f64; 2],
+    pub on: [f64; 2],
+    pub dir: [f64; 2],
+}
+
 /// 階からの差で高さを決める点
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Point {
@@ -307,6 +317,7 @@ pub enum Item {
     Grid(Grid),
     Type(Type),
     Element(Element),
+    Dim(Dim),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -322,6 +333,7 @@ pub struct Data {
     pub grids: BTreeMap<Id, Grid>,
     pub types: BTreeMap<Id, Type>,
     pub elements: HashMap<Id, Element>,
+    pub dims: BTreeMap<Id, Dim>,
 }
 
 impl Data {
@@ -330,6 +342,7 @@ impl Data {
             .or_else(|| self.grids.get(&id).cloned().map(Item::Grid))
             .or_else(|| self.types.get(&id).cloned().map(Item::Type))
             .or_else(|| self.elements.get(&id).cloned().map(Item::Element))
+            .or_else(|| self.dims.get(&id).copied().map(Item::Dim))
     }
 
     fn set(&mut self, id: Id, item: Option<Item>) {
@@ -338,11 +351,13 @@ impl Data {
             Some(Item::Grid(v)) => drop(self.grids.insert(id, v)),
             Some(Item::Type(v)) => drop(self.types.insert(id, v)),
             Some(Item::Element(v)) => drop(self.elements.insert(id, v)),
+            Some(Item::Dim(v)) => drop(self.dims.insert(id, v)),
             None => {
                 self.levels.remove(&id);
                 self.grids.remove(&id);
                 self.types.remove(&id);
                 self.elements.remove(&id);
+                self.dims.remove(&id);
             }
         }
     }
@@ -387,6 +402,8 @@ pub struct Doc {
     pub data: Data,
     pub path: PathBuf,
     next: Id,
+    /// ファイルごとに決まる値。IFC の GlobalId の元にする。
+    pub uid: u64,
     /// 操作の名前。先頭から cursor 個が適用済み。
     labels: Vec<String>,
     cursor: usize,
@@ -425,6 +442,15 @@ impl Doc {
             Ok(db.query_row("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0)).optional()?)
         };
         let (next, cursor) = (meta("next")?.unwrap_or(1) as Id, meta("cursor")?.unwrap_or(0) as usize);
+        let uid = match meta("uid")? {
+            Some(v) => v as u64,
+            None => {
+                use std::hash::{BuildHasher, Hasher};
+                let v = std::collections::hash_map::RandomState::new().build_hasher().finish();
+                db.execute("INSERT INTO meta VALUES ('uid', ?)", [v as i64])?;
+                v
+            }
+        };
         let labels = db
             .prepare("SELECT label FROM history ORDER BY seq")?
             .query_map([], |r| r.get(0))?
@@ -437,6 +463,7 @@ impl Doc {
             data,
             path: path.into(),
             next,
+            uid,
             cursor: cursor.min(labels.len()),
             labels,
             writer: Some(tx),

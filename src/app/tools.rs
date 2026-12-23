@@ -435,7 +435,7 @@ impl App {
                 }
                 if self.tool == Tool::Copy { "複写" } else { "移動" }
             }
-            Tool::Select | Tool::Opening => return None,
+            Tool::Select | Tool::Opening | Tool::Dim => return None,
         };
         Some((label, b.items))
     }
@@ -446,6 +446,19 @@ impl App {
         let need = match self.tool {
             Tool::Column | Tool::Footing => 1,
             Tool::Spread => 4,
+            Tool::Dim => {
+                let [a, b] = self.points[..] else {
+                    if self.points.last().is_none_or(|l| l.distance(p) > 1.0) {
+                        self.points.push(p);
+                    }
+                    return;
+                };
+                let d = self.dimension(a.truncate(), b.truncate(), p.truncate());
+                let id = self.doc.new_id();
+                self.commit("寸法を記入", vec![(id, Some(Item::Dim(d)))]);
+                self.points.clear();
+                return;
+            }
             Tool::Beam | Tool::Wall | Tool::Curtain if self.opt.arc => 3,
             _ if self.polygon() => {
                 if self.opt.arc && self.tool == Tool::Slab && !self.points.is_empty() {
@@ -494,6 +507,21 @@ impl App {
         if matches!(self.tool, Tool::Move) {
             self.tool = Tool::Select;
         }
+    }
+
+    /// 2点 a, b と、寸法線を置く位置から寸法を決める。
+    /// a と b が斜めに並ぶとき、寸法線を上下に引き出せば横の長さ、左右に引き出せば縦の長さを測る。
+    pub fn dimension(&self, a: DVec2, b: DVec2, on: DVec2) -> Dim {
+        let (lo, hi) = (a.min(b), a.max(b));
+        let between = |v: f64, k: usize| v > lo[k] && v < hi[k];
+        let dir = match (between(on.x, 0), between(on.y, 1)) {
+            _ if hi.x - lo.x < 1.0 => DVec2::Y,
+            _ if hi.y - lo.y < 1.0 => DVec2::X,
+            (true, false) => DVec2::X,
+            (false, true) => DVec2::Y,
+            _ => (b - a).normalize_or_zero(),
+        };
+        Dim { level: self.level, a: a.into(), b: b.into(), on: on.into(), dir: dir.into() }
     }
 
     /// 多角形の入力を閉じる

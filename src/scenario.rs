@@ -320,6 +320,38 @@ pub fn run(out: &Path) -> Result<()> {
     ui.key(Key::Escape)?;
     ui.save(&out.join("14-vault.png"))?;
 
+    // 寸法を書き込み、図面を下見してPDFに書き出す
+    ui.app().open(&dir.join("sheet.lbim"), Some(Template::Concrete))?;
+    ui.settle()?;
+    ui.key(Key::M)?;
+    // X1・Y1 から X2・Y2 を、下に引き出して測ると横の長さになる
+    for (x, y) in [(0.0, 0.0), (6500.0, 7500.0), (3000.0, -3000.0)] {
+        let p = plan(&mut ui, x, y);
+        click(&mut ui, p)?;
+    }
+    ui.save(&out.join("15-dimension.png"))?;
+    let dims: Vec<_> = ui.app().doc.data.dims.values().copied().collect();
+    ensure!(dims.len() == 1 && dims[0].dir == [1.0, 0.0], "寸法: {dims:?}");
+    ui.app().run(Action::Undo);
+    ensure!(ui.app().doc.data.dims.is_empty(), "寸法を元に戻せない");
+    ui.app().run(Action::Redo);
+    ui.key(Key::Escape)?;
+    ui.app().run(Action::Drawings);
+    ui.save(&out.join("16-sheets.png"))?;
+    let texts = ui.app().sheet_page().map_or(0, |p| {
+        p.prims.iter().filter(|p| matches!(p, crate::sheet::Prim::Text { text, .. } if text == "6,500")).count()
+    });
+    ensure!(texts == 5, "書き込んだ寸法が図面に出ない: {texts}");
+    let pdf = out.join("sheet.pdf");
+    let _ = std::fs::remove_file(&pdf);
+    ui.app().export_drawings(pdf.clone(), &egui::Context::default());
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while ui.app().exporting() && std::time::Instant::now() < limit {
+        ui.step(vec![])?;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    ensure!(std::fs::read(&pdf)?.starts_with(b"%PDF"), "PDFができない");
+
     for (t, name) in [(Template::House, "house"), (Template::Concrete, "concrete"), (Template::Tower, "tower"), (Template::Twisted, "twisted")] {
         ui.app().open(&dir.join(format!("{name}.lbim")), Some(t))?;
         ui.save(&out.join(format!("10-{name}.png")))?;

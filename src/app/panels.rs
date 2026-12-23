@@ -97,7 +97,7 @@ impl App {
             for (m, k, a) in [
                 (shift, Key::Z, Action::Redo), (cmd, Key::Z, Action::Undo), (cmd, Key::K, Action::Palette),
                 (cmd, Key::A, Action::SelectAll), (cmd, Key::Num0, Action::Fit), (cmd, Key::N, Action::New),
-                (cmd, Key::O, Action::Open), (shift, Key::S, Action::SaveCopy),
+                (cmd, Key::O, Action::Open), (shift, Key::S, Action::SaveCopy), (cmd, Key::P, Action::Drawings),
             ] {
                 // 欄に入力している間は、文字の全選択や取り消しとして扱う
                 let text = typing && matches!(k, Key::A | Key::Z);
@@ -165,6 +165,13 @@ impl App {
             let mut run = None;
             ui.menu_button("ファイル", |ui| {
                 for (a, n) in [(Action::New, "新しい建物…　⌘N"), (Action::Open, "開く…　⌘O"), (Action::SaveCopy, "写しを保存…　⇧⌘S")] {
+                    if ui.button(n).clicked() {
+                        run = Some(a);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                for (a, n) in [(Action::Drawings, "図面をPDFに書き出す…　⌘P"), (Action::Ifc, "IFCを書き出す…")] {
                     if ui.button(n).clicked() {
                         run = Some(a);
                         ui.close();
@@ -424,7 +431,7 @@ impl App {
             num(ui, "刻み", &mut o.step, " mm", 1.0..=10_000.0);
             ui.label(RichText::new("Shift：向きを固定　Alt：スナップなし").small().color(MUTED));
         }
-        let picks = !matches!(self.tool, Tool::Select | Tool::Opening | Tool::Roof | Tool::Move | Tool::Copy);
+        let picks = !matches!(self.tool, Tool::Select | Tool::Opening | Tool::Roof | Tool::Move | Tool::Copy | Tool::Dim);
         if picks {
             heading(ui, "符号");
             let current = self.current_type(self.tool);
@@ -446,8 +453,25 @@ impl App {
                 ui.separator();
                 self.type_editor(ui, id, false);
             }
+        } else if self.tool == Tool::Dim {
+            self.dimension_list(ui);
         } else if self.tool == Tool::Select {
             ui.label(RichText::new("部材を選ぶと、ここで断面や位置を編集できます。ダブルクリックで同じ符号をまとめて選べます。").color(MUTED));
+        }
+    }
+
+    /// 作業中の階に書き込んだ寸法の一覧
+    fn dimension_list(&mut self, ui: &mut Ui) {
+        let list: Vec<(Id, Dim)> = self.doc.data.dims.iter().filter(|d| d.1.level == self.level).map(|(i, d)| (*i, *d)).collect();
+        heading(ui, &format!("この階の寸法　{}件", list.len()));
+        for (id, d) in list {
+            ui.horizontal(|ui| {
+                let len = (glam::DVec2::from(d.b) - glam::DVec2::from(d.a)).dot(d.dir.into()).abs();
+                ui.label(format!("{} mm", number(len)));
+                if ui.small_button("削除").clicked() {
+                    self.commit("寸法を削除", vec![(id, None)]);
+                }
+            });
         }
     }
 
@@ -799,6 +823,7 @@ impl App {
 
     fn dialogs(&mut self, ui: &mut Ui) {
         self.palette(ui);
+        self.drawings(ui);
         let ctx = ui.ctx().clone();
         let center = |title: &'static str| egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]);
 

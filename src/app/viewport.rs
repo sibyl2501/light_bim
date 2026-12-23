@@ -95,6 +95,16 @@ impl App {
                 }
             }
         }
+        if pane == 0 {
+            let mut list: Vec<(Dim, Color32)> =
+                self.doc.data.dims.values().filter(|d| d.level == self.level).map(|d| (*d, Color32::from_gray(70))).collect();
+            if let (Tool::Dim, [a, b], Some(s)) = (self.tool, &self.points[..], &self.snap) {
+                list.push((self.dimension(a.truncate(), b.truncate(), s.p.truncate()), ACCENT));
+            }
+            for (d, color) in list {
+                draw_dimension(&p, &screen, &d, color);
+            }
+        }
         self.overlay_draft(&p, &screen, pane, cursor);
         if let (Some(Drag::Box(from)), Some(to)) = (&self.panes[pane].drag, ui.input(|i| i.pointer.latest_pos())) {
             let c = if to.x < from.x { Color32::from_rgb(40, 150, 80) } else { ACCENT };
@@ -435,6 +445,23 @@ fn tag(p: &egui::Painter, at: Pos2, text: &str, color: Color32) {
     let r = Rect::from_center_size(at, g.size() + vec2(10.0, 4.0));
     p.rect_filled(r, 4.0, color.gamma_multiply(0.92));
     p.galley(r.min + vec2(5.0, 2.0), g, Color32::WHITE);
+}
+
+fn draw_dimension(p: &egui::Painter, s: &Screen, d: &Dim, color: Color32) {
+    let v = |q: [f64; 2]| glam::DVec2::from(q);
+    let (on, dir) = (v(d.on), v(d.dir));
+    let foot = |q: glam::DVec2| on + dir * (q - on).dot(dir);
+    let (a, b) = (v(d.a), v(d.b));
+    let at = |q: glam::DVec2| s.at(q.extend(0.0)).map(|p| p.0);
+    let (Some(a0), Some(b0), Some(a1), Some(b1)) = (at(a), at(b), at(foot(a)), at(foot(b))) else { return };
+    let thin = Stroke::new(1.0, color.gamma_multiply(0.6));
+    p.line_segment([a0, a1], thin);
+    p.line_segment([b0, b1], thin);
+    p.line_segment([a1, b1], Stroke::new(1.0, color));
+    for q in [a1, b1] {
+        p.circle_filled(q, 2.5, color);
+    }
+    tag(p, a1 + (b1 - a1) / 2.0, &number((b - a).dot(dir).abs()), color);
 }
 
 fn draw_solid(p: &egui::Painter, s: &Screen, solid: &Solid, fine: bool) {

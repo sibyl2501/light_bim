@@ -1,0 +1,464 @@
+//! 図面の計算：建物を平面で切り、切り口と、その奥に見える線を求める。
+//!
+//! 隠れた線は、奥行きの画像（各画素で最も手前の面までの距離）と比べて取り除く。
+//! 結果は線分なので、拡大しても粗くならない。
+
+use crate::derive::Model;
+use crate::doc::{Data, Id, Material, Role};
+use crate::geometry::{self, Kind, Mesh};
+use glam::{DVec2, DVec3, Vec2, Vec3};
+use rayon::prelude::*;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// 平行投影の見方。長さは m。
+#[derive(Clone, Copy, Debug)]
+pub struct Eye {
+    /// 切断面上の点
+    pub origin: DVec3,
+    /// 図面の右と上
+    pub right: DVec3,
+    pub up: DVec3,
+    /// 切断面から奥へ見る距離
+    pub depth: f64,
+}
+
+impl Eye {
+    pub fn plan(z: f64, depth: f64) -> Self {
+        Eye { origin: DVec3::Z * z, right: DVec3::X, up: DVec3::Y, depth }
+    }
+    /// 鉛直面で切り、水平な向き dir を見る
+    pub fn vertical(origin: DVec3, dir: DVec3, depth: f64) -> Self {
+        Eye { origin, right: dir.cross(DVec3::Z), up: DVec3::Z, depth }
+    }
+    fn dir(&self) -> DVec3 {
+        self.up.cross(self.right)
+    }
+    /// 図面上の位置と、切断面からの奥行き
+    pub fn see(&self, p: DVec3) -> (DVec2, f64) {
+        (DVec2::new(p.dot(self.right), p.dot(self.up)), (p - self.origin).dot(self.dir()))
+    }
+}
+
+/// 部材1つの切り口
+pub struct Cut {
+    pub rings: Vec<Vec<DVec2>>,
+    pub material: Material,
+}
+
+#[derive(Default)]
+pub struct Drawing {
+    pub cuts: Vec<Cut>,
+    /// 奥に見える線
+    pub lines: Vec<[DVec2; 2]>,
+    pub min: DVec2,
+    pub max: DVec2,
+}
+
+/// 図面の座標へ移した部材。x, y が図面上の位置、z が奥行き。
+struct Piece {
+    mesh: Mesh,
+    material: Material,
+}
+
+fn pieces(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Vec<Piece> {
+    let ids: Vec<Id> = {
+        let mut v: Vec<Id> = data.elements.keys().copied().collect();
+        v.sort_unstable();
+        v
+    };
+    ids.par_iter()
+        .filter_map(|id| {
+            let t = data.types.get(&data.elements[id].ty)?;
+            if skip.contains(&t.role) {
+                return None;
+            }
+            let s = model.solid(data, *id)?;
+            // 画面と同じく、床は2mm上げて、同じ高さにある梁の線が床に透けないようにする
+            let lift = if t.role == Role::Floor { 0.002 } else { 0.0 };
+            let center = s.center + DVec3::Z * lift;
+            let (_, d) = eye.see(center);
+            let reach = s.half.length() as f64;
+            if d + reach < 0.0 || d - reach > eye.depth {
+                return None;
+            }
+            let mut mesh = match &s.params {
+                Some((k, p)) => geometry::build(*k, p),
+                None => geometry::build(Kind::Column, &(s.half * 2.0).to_array()),
+            };
+            for p in &mut mesh.pos {
+                let (q, d) = eye.see(center + s.rot * Vec3::from(*p).as_dvec3());
+                *p = [q.x as f32, q.y as f32, d as f32];
+            }
+            Some(Piece { mesh, material: t.material })
+        })
+        .collect()
+}
+
+/// 切断面を面の境目からわずかにずらし、面と切断面がちょうど重なるのを避ける
+const NUDGE: f32 = 2e-5;
+
+/// 立体を z = 0 で切った輪郭
+fn section(mesh: &Mesh) -> Vec<Vec<DVec2>> {
+    // 切り口の点は、切った辺ごとに1つ。辺の番号でつなぐので、誤差で途切れない。
+    type Key = (u32, u32);
+    let mut next: HashMap<Key, Vec<Key>> = HashMap::new();
+    let mut at: HashMap<Key, DVec2> = HashMap::new();
+    let front = |i: u32| mesh.pos[i as usize][2] < NUDGE;
+    for t in mesh.idx.chunks_exact(3) {
+        let (mut enter, mut leave) = (None, None);
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            if front(a) == front(b) {
+                continue;
+            }
+            let key = (a.min(b), a.max(b));
+            at.entry(key).or_insert_with(|| {
+                let (p, q) = (Vec3::from(mesh.pos[key.0 as usize]), Vec3::from(mesh.pos[key.1 as usize]));
+                p.lerp(q, (NUDGE - p.z) / (q.z - p.z)).truncate().as_dvec2()
+            });
+            if front(a) { leave = Some(key) } else { enter = Some(key) }
+        }
+        if let (Some(a), Some(b)) = (enter, leave) {
+            next.entry(a).or_default().push(b);
+        }
+    }
+    let mut rings = vec![];
+    let mut starts: Vec<Key> = next.keys().copied().collect();
+    starts.sort_unstable();
+    for s in starts {
+        while let Some(mut k) = next.get_mut(&s).and_then(Vec::pop) {
+            let mut ring = vec![at[&s]];
+            while k != s {
+                ring.push(at[&k]);
+                let Some(n) = next.get_mut(&k).and_then(Vec::pop) else { break };
+                k = n;
+            }
+            let ring = straighten(ring);
+            if ring.len() >= 3 {
+                rings.push(ring);
+            }
+        }
+    }
+    rings
+}
+
+/// 一直線上の点を除く
+fn straighten(ring: Vec<DVec2>) -> Vec<DVec2> {
+    let n = ring.len();
+    let mut out: Vec<DVec2> = vec![];
+    for i in 0..n {
+        let (a, b, c) = (out.last().copied().unwrap_or(ring[(i + n - 1) % n]), ring[i], ring[(i + 1) % n]);
+        if a.distance(b) > 1e-5 && (b - a).normalize_or_zero().perp_dot((c - b).normalize_or_zero()).abs() > 1e-4 {
+            out.push(b);
+        }
+    }
+    out
+}
+
+/// 奥行きの画像
+struct Depth {
+    min: Vec2,
+    px: f32,
+    w: usize,
+    h: usize,
+    data: Vec<AtomicU32>,
+}
+
+impl Depth {
+    fn new(min: Vec2, max: Vec2) -> Self {
+        let size = (max - min).max(Vec2::splat(0.1));
+        let px = (size.max_element() / 4000.0).max(0.002);
+        let (w, h) = ((size.x / px) as usize + 3, (size.y / px) as usize + 3);
+        let far = f32::MAX.to_bits();
+        Depth { min: min - px, px, w, h, data: (0..w * h).map(|_| AtomicU32::new(far)).collect() }
+    }
+    fn put(&self, x: usize, y: usize, d: f32) {
+        // 正の値だけなので、ビット列の大小が値の大小と一致する
+        self.data[y * self.w + x].fetch_min(d.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+    fn cell(&self, p: Vec2) -> Vec2 {
+        (p - self.min) / self.px - 0.5
+    }
+    /// 画素の列のうち、多角形の辺で区切られた区間を塗る
+    fn fill(&self, rings: &[Vec<DVec2>]) {
+        let c: Vec<Vec<Vec2>> = rings.iter().map(|r| r.iter().map(|p| self.cell(p.as_vec2())).collect()).collect();
+        let (lo, hi) = c.iter().flatten().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p.y), h.max(p.y)));
+        for y in lo.ceil().max(0.0) as usize..=(hi.floor().max(0.0) as usize).min(self.h - 1) {
+            let mut xs: Vec<f32> = vec![];
+            for r in &c {
+                for i in 0..r.len() {
+                    let (a, b) = (r[i], r[(i + 1) % r.len()]);
+                    if (a.y > y as f32) != (b.y > y as f32) {
+                        xs.push(a.x + (y as f32 - a.y) / (b.y - a.y) * (b.x - a.x));
+                    }
+                }
+            }
+            xs.sort_by(f32::total_cmp);
+            for s in xs.chunks_exact(2) {
+                for x in s[0].ceil().max(0.0) as usize..=(s[1].floor().max(0.0) as usize).min(self.w - 1) {
+                    self.put(x, y, 0.0);
+                }
+            }
+        }
+    }
+    fn triangle(&self, p: [Vec3; 3]) {
+        let c = p.map(|p| self.cell(p.truncate()));
+        let area = (c[1] - c[0]).perp_dot(c[2] - c[0]);
+        if area.abs() < 1e-6 {
+            return;
+        }
+        let lo = c[0].min(c[1]).min(c[2]).ceil().max(Vec2::ZERO);
+        let hi = c[0].max(c[1]).max(c[2]).floor().min(Vec2::new(self.w as f32 - 1.0, self.h as f32 - 1.0));
+        // 奥行きは画面上で1次式になるので、行ごとに両端を求め、その間を塗る
+        let grad = |f: fn(&Vec3) -> f32| {
+            let (d1, d2) = (f(&p[1]) - f(&p[0]), f(&p[2]) - f(&p[0]));
+            let (e1, e2) = (c[1] - c[0], c[2] - c[0]);
+            Vec2::new(d1 * e2.y - d2 * e1.y, d2 * e1.x - d1 * e2.x) / area
+        };
+        let slope = grad(|v| v.z);
+        if lo.y > hi.y {
+            return;
+        }
+        for y in lo.y as usize..=hi.y as usize {
+            let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+            for i in 0..3 {
+                let (a, b) = (c[i], c[(i + 1) % 3]);
+                let t = (y as f32 - a.y) / (b.y - a.y);
+                if (0.0..=1.0).contains(&t) {
+                    let x = a.x + (b.x - a.x) * t;
+                    (x0, x1) = (x0.min(x), x1.max(x));
+                } else if a.y == b.y && a.y == y as f32 {
+                    (x0, x1) = (x0.min(a.x).min(b.x), x1.max(a.x).max(b.x));
+                }
+            }
+            let (x0, x1) = (x0.ceil().max(lo.x), x1.floor().min(hi.x));
+            if x0 > x1 {
+                continue;
+            }
+            for x in x0 as usize..=x1 as usize {
+                let d = p[0].z + slope.dot(Vec2::new(x as f32, y as f32) - c[0]);
+                // 切断面より手前の部分は、切り取られていて見えない
+                if d >= NUDGE {
+                    self.put(x, y, d);
+                }
+            }
+        }
+    }
+    /// 奥行き d の点が見えるか。周囲の画素のうち最も奥の値と比べ、輪郭の線が消えないようにする。
+    fn sees(&self, p: Vec2, d: f32) -> bool {
+        let c = self.cell(p).round();
+        let mut far = 0f32;
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let (x, y) = (c.x as i64 + dx, c.y as i64 + dy);
+                if x < 0 || y < 0 || x >= self.w as i64 || y >= self.h as i64 {
+                    return true;
+                }
+                far = far.max(f32::from_bits(self.data[y as usize * self.w + x as usize].load(Ordering::Relaxed)));
+            }
+        }
+        d <= far + 0.001
+    }
+}
+
+/// 図に描く辺：角になっている辺と、曲面の輪郭
+fn outlines(mesh: &Mesh) -> Vec<[Vec3; 2]> {
+    let p = |i: u32| Vec3::from(mesh.pos[i as usize]);
+    let mut faces: HashMap<(u32, u32), [Option<Vec3>; 2]> = HashMap::new();
+    for t in mesh.idx.chunks_exact(3) {
+        let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).normalize_or_zero();
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let e = faces.entry((a.min(b), a.max(b))).or_default();
+            if e[0].is_none() { e[0] = Some(n) } else { e[1] = Some(n) }
+        }
+    }
+    let mut out: Vec<_> = faces
+        .into_iter()
+        .filter(|(_, n)| match n {
+            [Some(a), Some(b)] => a.dot(*b) < 0.866 || (a.z > 1e-4) != (b.z > 1e-4) && a.dot(*b) < 0.9999,
+            _ => true,
+        })
+        .map(|(k, _)| k)
+        .collect();
+    out.sort_unstable();
+    out.into_iter().map(|(a, b)| [p(a), p(b)]).collect()
+}
+
+pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Drawing {
+    let list = pieces(data, model, eye, skip);
+    let depth_limit = eye.depth as f32;
+    let (lo, hi) = list.par_iter().map(|p| p.mesh.bounds()).reduce(|| (Vec3::MAX, Vec3::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+    if list.is_empty() || lo.x > hi.x {
+        return Drawing::default();
+    }
+    let buffer = Depth::new(lo.truncate(), hi.truncate());
+    let cuts: Vec<Cut> = list
+        .par_iter()
+        .filter_map(|p| {
+            for t in p.mesh.idx.chunks_exact(3) {
+                let v = [t[0], t[1], t[2]].map(|i| Vec3::from(p.mesh.pos[i as usize]));
+                if v.iter().any(|v| v.z > 0.0) {
+                    buffer.triangle(v);
+                }
+            }
+            let rings = section(&p.mesh);
+            buffer.fill(&rings);
+            (!rings.is_empty()).then_some(Cut { rings, material: p.material })
+        })
+        .collect();
+    let lines: Vec<[DVec2; 2]> = list
+        .par_iter()
+        .flat_map_iter(|p| {
+            let mut out = vec![];
+            for [a, b] in outlines(&p.mesh) {
+                visible(&buffer, a, b, depth_limit, &mut out);
+            }
+            out
+        })
+        .collect();
+    // 手前と奥で完全に重なる線は1本にする
+    let mut seen = HashSet::new();
+    let lines: Vec<_> = lines
+        .into_iter()
+        .filter(|l| {
+            let k = |p: DVec2| ((p.x * 500.0).round() as i64, (p.y * 500.0).round() as i64);
+            let (a, b) = (k(l[0]), k(l[1]));
+            seen.insert((a.min(b), a.max(b)))
+        })
+        .collect();
+    let mut d = Drawing { cuts, lines, min: DVec2::MAX, max: DVec2::MIN };
+    for p in d.lines.iter().flatten().chain(d.cuts.iter().flat_map(|c| c.rings.iter().flatten())) {
+        d.min = d.min.min(*p);
+        d.max = d.max.max(*p);
+    }
+    d
+}
+
+/// 辺のうち見える部分を線分にする
+fn visible(buffer: &Depth, mut a: Vec3, mut b: Vec3, limit: f32, out: &mut Vec<[DVec2; 2]>) {
+    // 切断面より奥、かつ見る範囲より手前に切り詰める
+    for (z, keep_far) in [(NUDGE, true), (limit, false)] {
+        let inside = |p: Vec3| if keep_far { p.z >= z } else { p.z <= z };
+        match (inside(a), inside(b)) {
+            (false, false) => return,
+            (true, true) => {}
+            (ia, _) => {
+                let m = a.lerp(b, (z - a.z) / (b.z - a.z));
+                if ia { b = m } else { a = m }
+            }
+        }
+    }
+    let len = a.truncate().distance(b.truncate());
+    if len < 1e-4 {
+        return; // 奥へまっすぐ伸びる辺は、図では点になる
+    }
+    let n = (len / buffer.px).ceil().max(2.0) as usize;
+    let seen: Vec<bool> = (0..=n).map(|i| a.lerp(b, i as f32 / n as f32)).map(|p| buffer.sees(p.truncate(), p.z)).collect();
+    // 画素の粗さによる1〜2点の途切れはつなぎ、同じ長さの切れ端は捨てる
+    let mut runs: Vec<(usize, usize)> = vec![];
+    for i in (0..=n).filter(|i| seen[*i]) {
+        match runs.last_mut() {
+            Some(r) if i - r.1 <= 3 => r.1 = i,
+            _ => runs.push((i, i)),
+        }
+    }
+    let at = |i: usize| a.lerp(b, i as f32 / n as f32).truncate().as_dvec2();
+    for (s, e) in runs {
+        if e - s > 2 || (s == 0 && e == n) {
+            out.push([at(s), at(e)]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{Builder, Template, corners, create, type_ids};
+    use crate::doc::{Doc, Item};
+    use crate::scene::Scene;
+
+    fn empty(name: &str) -> Doc {
+        let path = std::env::temp_dir().join(format!("light-bim-draw-{name}-{}.lbim", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut d = Doc::open(&path).unwrap();
+        create(&mut d, Template::Empty);
+        d
+    }
+
+    fn model(d: &Doc) -> Model {
+        let mut m = Model::default();
+        m.rebuild(&d.data, &mut Scene::default());
+        m
+    }
+
+    fn area(r: &[DVec2]) -> f64 {
+        crate::roof::area(r)
+    }
+
+    fn has(d: &Drawing, a: [f64; 2], b: [f64; 2]) -> bool {
+        let (a, b) = (DVec2::from(a), DVec2::from(b));
+        let near = |p: DVec2, q: DVec2| p.distance(q) < 0.03;
+        d.lines.iter().any(|l| near(l[0], a) && near(l[1], b) || near(l[0], b) && near(l[1], a))
+    }
+
+    #[test]
+    fn cut_areas_match_sections() {
+        let mut doc = empty("cut");
+        let ty = type_ids(&doc.data);
+        let mut b = Builder::new(&mut doc);
+        b.member(ty["C1"], DVec3::ZERO, DVec3::new(0.0, 0.0, 3500.0));
+        b.member(ty["SC1"], DVec3::new(6000.0, 0.0, 0.0), DVec3::new(6000.0, 0.0, 3500.0));
+        b.member(ty["C3 円柱"], DVec3::new(12_000.0, 0.0, 0.0), DVec3::new(12_000.0, 0.0, 3500.0));
+        let items = b.items;
+        doc.commit("柱", items);
+        let d = draw(&doc.data, &model(&doc), &Eye::plan(1.2, 3.0), &HashSet::new());
+        let sizes: Vec<f64> = d.cuts.iter().map(|c| c.rings.iter().map(|r| area(r)).sum::<f64>().abs()).collect();
+        let tube = 0.5 * 0.5 - 0.456 * 0.456;
+        let round = 0.35f64.powi(2) * std::f64::consts::PI;
+        for (got, want) in sizes.iter().zip([0.64, tube, round]) {
+            assert!((got / want - 1.0).abs() < 0.01, "切り口の面積 {got} が {want} と違う");
+        }
+        assert_eq!(d.cuts[1].rings.len(), 2, "角形鋼管は内側の輪郭も持つ");
+    }
+
+    #[test]
+    fn floor_hides_beams_below_but_not_edges() {
+        let mut doc = empty("hidden");
+        let ty = type_ids(&doc.data);
+        let mut b = Builder::new(&mut doc);
+        let beam = b.member(ty["G1"], DVec3::new(-3000.0, 3000.0, 3500.0), DVec3::new(9000.0, 3000.0, 3500.0));
+        b.slab(ty["S18"], DVec3::new(0.0, 0.0, 3500.0), corners(DVec2::ZERO, DVec2::splat(6000.0)), DVec2::ZERO);
+        let items = b.items;
+        doc.commit("梁と床", items);
+        let m = model(&doc);
+        let eye = Eye::plan(4.7, 3.0);
+        let d = draw(&doc.data, &m, &eye, &HashSet::new());
+        assert!(has(&d, [0.0, 0.0], [6.0, 0.0]), "床の縁が見えない");
+        assert!(has(&d, [-3.0, 3.225], [0.0, 3.225]), "床の外に出た梁が見えない");
+        assert!(!d.lines.iter().any(|l| (l[0].y - 3.225).abs() < 0.02 && l[0].x.min(l[1].x) < 3.0 && l[0].x.max(l[1].x) > 3.0), "床の下の梁が見えている");
+        // 伏図では床を除くので、梁が端まで見える
+        let d = draw(&doc.data, &m, &eye, &[Role::Floor].into());
+        assert!(has(&d, [-3.0, 3.225], [9.0, 3.225]));
+        // 見る範囲の外にある部材は描かない
+        doc.commit("床を削除", vec![(beam, None::<Item>)]);
+        assert!(draw(&doc.data, &model(&doc), &Eye::plan(20.0, 2.0), &HashSet::new()).lines.is_empty());
+    }
+
+    #[test]
+    fn vertical_section_shows_storeys() {
+        let mut doc = empty("section");
+        let ty = type_ids(&doc.data);
+        let mut b = Builder::new(&mut doc);
+        b.wall(ty["W18"], DVec3::new(0.0, 0.0, 0.0), DVec2::new(0.0, 6000.0), 3500.0, vec![]);
+        b.slab(ty["S18"], DVec3::new(0.0, 0.0, 3500.0), corners(DVec2::ZERO, DVec2::new(8000.0, 6000.0)), DVec2::ZERO);
+        let items = b.items;
+        doc.commit("壁と床", items);
+        // y = 3m で切り、北を見る。右が東になる。
+        let eye = Eye::vertical(DVec3::new(0.0, 3.0, 0.0), DVec3::Y, 10.0);
+        assert_eq!((eye.right, eye.dir()), (DVec3::X, DVec3::Y));
+        let d = draw(&doc.data, &model(&doc), &eye, &HashSet::new());
+        assert_eq!(d.cuts.len(), 2);
+        assert!((area(&d.cuts[0].rings[0]).abs() - 0.18 * 3.5).abs() < 1e-3);
+        assert!((d.max.y - 3.502).abs() < 1e-3 && (d.max.x - 8.0).abs() < 1e-3);
+    }
+}

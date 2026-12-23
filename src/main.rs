@@ -4,17 +4,22 @@ mod build;
 mod camera;
 mod derive;
 mod doc;
+mod drawing;
 mod engine;
+mod export;
 mod geometry;
+mod ifc;
 mod memory;
 mod model;
 mod occlusion;
 mod path;
+mod pdf;
 mod pick;
 mod pool;
 mod roof;
 mod scenario;
 mod scene;
+mod sheet;
 mod store;
 mod streamer;
 
@@ -27,6 +32,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   generate   検証用モデルを作る      --elements 1000000  --unique 5（固有形状の割合 %）
   bench      メモリと描画時間を測る  --geometry-mb 256  --samples 4  --occlusion 1  --target-clusters 40000  --out target/bench
   ui-test    画面に出さずに操作を試す  --out target/ui
+  export     図面のPDFとIFCを書き出す   --file <ファイル>  --out target/export
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
   ui-bench   高層ビルで編集の速さを測る
   naive      単純な方式と比べる      --sample 50000
@@ -67,6 +73,10 @@ fn main() -> Result<()> {
         }
         Some("bench") => bench::run(&db, cfg, &PathBuf::from(args.text("--out").unwrap_or("target/bench"))),
         Some("ui-test") => scenario::run(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
+        Some("export") => {
+            let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
+            export::command(&file, &PathBuf::from(args.text("--out").unwrap_or("target/export")))
+        }
         Some("shot") => {
             let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
             scenario::shot(&file, &PathBuf::from(args.text("--out").unwrap_or("target/shot.png")))

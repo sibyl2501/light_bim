@@ -169,6 +169,10 @@ pub fn set_grids(doc: &mut Doc, xs: &[f64], ys: &[f64], follow: bool) -> Items {
             }
             items.push((*id, Some(Item::Element(e))));
         }
+        for (id, d) in &doc.data.dims {
+            let f = |p: [f64; 2]| [warp(&maps[0], p[0]), warp(&maps[1], p[1])];
+            items.push((*id, Some(Item::Dim(Dim { a: f(d.a), b: f(d.b), on: f(d.on), ..*d }))));
+        }
     }
     items
 }

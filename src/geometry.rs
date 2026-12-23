@@ -331,7 +331,6 @@ impl Mesh {
         self.revolve(&[[0.0, z0], [r, z0], [r, z1], [0.0, z1]], seg, cx, cy);
     }
 
-    #[cfg(test)]
     pub fn bounds(&self) -> (Vec3, Vec3) {
         self.pos.iter().fold(
             (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),

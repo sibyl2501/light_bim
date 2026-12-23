@@ -684,6 +684,11 @@ impl Model {
         self.shapes.read().unwrap()[id as usize].clone()
     }
 
+    /// 置いてある部材の、取り合いを考慮した立体
+    pub fn solid(&self, data: &Data, id: Id) -> Option<Solid> {
+        Joiner { data, plan: &self.plan }.solid(id, data.elements.get(&id)?)
+    }
+
     /// まだ置いていない部材の立体
     pub fn preview(&self, data: &Data, e: &Element) -> Option<Solid> {
         Joiner { data, plan: &self.plan }.solid(Id::MAX, e)

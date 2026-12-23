@@ -62,7 +62,7 @@ impl Shell {
 }
 
 /// OSに入っている日本語フォントを使う
-fn japanese_font() -> Option<Vec<u8>> {
+pub fn japanese_font() -> Option<Vec<u8>> {
     let mut files: Vec<PathBuf> = std::fs::read_dir("/System/Library/Fonts")
         .into_iter()
         .flatten()
@@ -214,6 +214,10 @@ impl Headless {
 
     pub fn save(&mut self, path: &Path) -> Result<()> {
         self.settle()?;
+        // 補助画面が現れる動きが終わるまで進める
+        for _ in 0..15 {
+            self.step(vec![])?;
+        }
         crate::bench::save(&self.shell.app.engine.gpu, &self.texture, path)
     }
 }

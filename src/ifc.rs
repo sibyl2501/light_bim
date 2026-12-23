@@ -1,0 +1,596 @@
+//! 建物を IFC4 で書き出す。長さの単位は mm。
+//!
+//! まっすぐな部材・壁・水平な床は、断面と押し出しで表す（相手のソフトで寸法を読める）。
+//! 勾配のある部材、傾いた柱、階段、曲面は、三角形の面で表す。
+//! 壁の開口は「開口」として書き出し、窓とドアをそこに入れる。
+
+use crate::derive::{Model, Solid};
+use crate::doc::{Body, Data, Element, FINISHES, Fill, Id, Material, Role, Section, Type};
+use crate::geometry::{self, BASE, DOOR, GLASS, Kind, Mesh};
+use glam::{DVec2, DVec3};
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+
+/// STEP の番号
+type Ref = u32;
+
+struct Writer {
+    out: String,
+    next: Ref,
+    /// 点や向きなど、同じ内容を何度も使う行
+    shared: HashMap<String, Ref>,
+    seed: u64,
+}
+
+/// STEP の実数。必ず小数点を含める。
+fn real(v: f64) -> String {
+    let v = if v.abs() < 5e-7 { 0.0 } else { v };
+    let mut s = format!("{v:.6}");
+    s.truncate(s.trim_end_matches('0').len());
+    s
+}
+
+/// STEP の文字列。ASCII 以外は \X2\ で書く。
+fn text(s: &str) -> String {
+    let mut out = String::from("'");
+    let mut wide = false;
+    for c in s.chars() {
+        let plain = (' '..='~').contains(&c);
+        if plain == wide {
+            out.push_str(if plain { "\\X0\\" } else { "\\X2\\" });
+            wide = !plain;
+        }
+        match c {
+            '\'' => out.push_str("''"),
+            '\\' => out.push_str("\\\\"),
+            c if plain => out.push(c),
+            c => c.encode_utf16(&mut [0; 2]).iter().for_each(|u| out.push_str(&format!("{u:04X}"))),
+        }
+    }
+    if wide {
+        out.push_str("\\X0\\");
+    }
+    out.push('\'');
+    out
+}
+
+fn list(refs: &[Ref]) -> String {
+    let v: Vec<String> = refs.iter().map(|r| format!("#{r}")).collect();
+    format!("({})", v.join(","))
+}
+
+impl Writer {
+    fn add(&mut self, body: impl AsRef<str>) -> Ref {
+        self.next += 1;
+        let _ = writeln!(self.out, "#{}={};", self.next, body.as_ref());
+        self.next
+    }
+
+    fn share(&mut self, body: String) -> Ref {
+        if let Some(r) = self.shared.get(&body) {
+            return *r;
+        }
+        let r = self.add(&body);
+        self.shared.insert(body, r);
+        r
+    }
+
+    /// 部材のIDと用途から決まる GlobalId。書き出し直しても同じ値になる。
+    fn guid(&self, use_: &str, id: u64) -> String {
+        let mut hash = [self.seed ^ 0x9E37_79B9_7F4A_7C15, self.seed.rotate_left(32) ^ 0xC2B2_AE3D_27D4_EB4F];
+        for b in use_.bytes().chain(id.to_le_bytes()) {
+            for (k, h) in hash.iter_mut().enumerate() {
+                *h = (*h ^ b as u64).wrapping_mul(0x100_0000_01B3 + k as u64 * 2);
+                *h ^= *h >> 29;
+            }
+        }
+        let bits = (hash[0] as u128) << 64 | hash[1] as u128;
+        const DIGITS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
+        let s: String = (0..22).map(|i| DIGITS[(bits >> (126 - i * 6) & 63) as usize] as char).collect();
+        format!("'{s}'")
+    }
+
+    fn point(&mut self, p: DVec3) -> Ref {
+        self.share(format!("IFCCARTESIANPOINT(({},{},{}))", real(p.x), real(p.y), real(p.z)))
+    }
+    fn point2(&mut self, p: DVec2) -> Ref {
+        self.share(format!("IFCCARTESIANPOINT(({},{}))", real(p.x), real(p.y)))
+    }
+    fn direction(&mut self, d: DVec3) -> Ref {
+        self.share(format!("IFCDIRECTION(({},{},{}))", real(d.x), real(d.y), real(d.z)))
+    }
+    fn axes(&mut self, at: DVec3, z: DVec3, x: DVec3) -> Ref {
+        let p = self.point(at);
+        if z == DVec3::Z && x == DVec3::X {
+            return self.share(format!("IFCAXIS2PLACEMENT3D(#{p},$,$)"));
+        }
+        let (z, x) = (self.direction(z), self.direction(x));
+        self.share(format!("IFCAXIS2PLACEMENT3D(#{p},#{z},#{x})"))
+    }
+    fn placement(&mut self, parent: Option<Ref>, at: DVec3, z: DVec3, x: DVec3) -> Ref {
+        let a = self.axes(at, z, x);
+        let parent = parent.map_or("$".into(), |p| format!("#{p}"));
+        self.add(format!("IFCLOCALPLACEMENT({parent},#{a})"))
+    }
+
+    fn polyline(&mut self, ring: &[DVec2]) -> Ref {
+        let mut refs: Vec<Ref> = ring.iter().map(|p| self.point2(*p)).collect();
+        refs.push(refs[0]);
+        self.add(format!("IFCPOLYLINE({})", list(&refs)))
+    }
+
+    fn profile(&mut self, rings: &[Vec<DVec2>]) -> Ref {
+        let outer = self.polyline(&rings[0]);
+        if rings.len() == 1 {
+            return self.add(format!("IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#{outer})"));
+        }
+        let holes: Vec<Ref> = rings[1..].iter().map(|r| self.polyline(r)).collect();
+        self.add(format!("IFCARBITRARYPROFILEDEFWITHVOIDS(.AREA.,$,#{outer},{})", list(&holes)))
+    }
+
+    /// 断面を z 方向へ押し出す
+    fn extrude(&mut self, profile: Ref, base: DVec3, height: f64) -> Ref {
+        let a = self.axes(base, DVec3::Z, DVec3::X);
+        let d = self.direction(DVec3::Z);
+        self.add(format!("IFCEXTRUDEDAREASOLID(#{profile},#{a},#{d},{})", real(height)))
+    }
+
+    /// 三角形の面。素材が合う面だけを使う。
+    fn faces(&mut self, mesh: &Mesh, keep: impl Fn(u8) -> bool) -> Option<Ref> {
+        let mut index: HashMap<u32, u32> = HashMap::new();
+        let (mut points, mut tris) = (String::new(), String::new());
+        for t in mesh.idx.chunks_exact(3) {
+            if !keep(mesh.mat.get(t[0] as usize).copied().unwrap_or(BASE)) {
+                continue;
+            }
+            let mut v = [0; 3];
+            for (k, i) in t.iter().enumerate() {
+                let n = index.len() as u32 + 1;
+                v[k] = *index.entry(*i).or_insert_with(|| {
+                    let p = mesh.pos[*i as usize].map(|v| real((v as f64 * 1e6).round() / 1e3));
+                    let _ = write!(points, "{}({},{},{})", if n > 1 { "," } else { "" }, p[0], p[1], p[2]);
+                    n
+                });
+            }
+            let _ = write!(tris, "{}({},{},{})", if tris.is_empty() { "" } else { "," }, v[0], v[1], v[2]);
+        }
+        if index.is_empty() {
+            return None;
+        }
+        let p = self.add(format!("IFCCARTESIANPOINTLIST3D(({points}))"));
+        Some(self.add(format!("IFCTRIANGULATEDFACESET(#{p},$,.T.,({tris}),$)")))
+    }
+
+    /// 形に色を付ける
+    fn paint(&mut self, item: Ref, name: &str, rgb: [f64; 3], clear: f64) {
+        let c = self.share(format!("IFCCOLOURRGB($,{},{},{})", real(rgb[0]), real(rgb[1]), real(rgb[2])));
+        let r = self.share(format!("IFCSURFACESTYLERENDERING(#{c},{},$,$,$,$,$,$,.NOTDEFINED.)", real(clear)));
+        let s = self.share(format!("IFCSURFACESTYLE({},.BOTH.,(#{r}))", text(name)));
+        self.add(format!("IFCSTYLEDITEM(#{item},(#{s}),$)"));
+    }
+
+    fn shape(&mut self, body: Ref, kind: &str, items: &[Ref]) -> Ref {
+        let r = self.add(format!("IFCSHAPEREPRESENTATION(#{body},'Body','{kind}',{})", list(items)));
+        self.add(format!("IFCPRODUCTDEFINITIONSHAPE($,$,(#{r}))"))
+    }
+
+    fn relate(&mut self, entity: &str, use_: &str, id: u64, tail: String) {
+        let g = self.guid(use_, id);
+        self.add(format!("{entity}({g},$,$,$,{tail})"));
+    }
+}
+
+/// 部材の材料の色。shader.wgsl の COLORS と同じ値（画面と同じく線形の値から変換する）。
+fn color(t: &Type) -> [f64; 3] {
+    const FINISH: [[f64; 3]; 12] = [
+        [0.93, 0.93, 0.91], [0.80, 0.80, 0.78], [0.62, 0.30, 0.22], [0.66, 0.44, 0.25], [0.16, 0.17, 0.18], [0.72, 0.74, 0.76],
+        [0.78, 0.70, 0.56], [0.36, 0.38, 0.41], [0.60, 0.40, 0.26], [0.28, 0.46, 0.38], [0.36, 0.52, 0.24], [0.20, 0.32, 0.50],
+    ];
+    let linear = match (t.finish, t.material, t.role) {
+        (f @ 1.., ..) if (f as usize) <= FINISH.len() => FINISH[f as usize - 1],
+        (_, Material::Concrete, Role::Footing) => [0.60, 0.61, 0.62],
+        (_, Material::Timber, _) => [0.84, 0.64, 0.40],
+        (_, Material::Concrete, _) => [0.74, 0.74, 0.71],
+        (_, Material::Steel, _) => [0.60, 0.27, 0.21],
+        (_, Material::Panel, _) => [0.88, 0.77, 0.57],
+        (_, Material::Glass, _) => [0.38, 0.60, 0.70],
+    };
+    linear.map(|v| v.powf(1.0 / 2.2))
+}
+
+const FRAME_RGB: [f64; 3] = [0.58, 0.60, 0.61];
+const GLASS_RGB: [f64; 3] = [0.64, 0.79, 0.85];
+const DOOR_RGB: [f64; 3] = [0.80, 0.67, 0.53];
+
+/// (部材の種類, PredefinedType, 数量の名前)
+fn class(t: &Type, body: &Body) -> (&'static str, &'static str, &'static str) {
+    match (body, t.role) {
+        (Body::Stair { .. }, _) => ("IFCSTAIRFLIGHT", ".STRAIGHT.", "Qto_StairFlightBaseQuantities"),
+        (Body::Curtain { .. }, _) => ("IFCCURTAINWALL", ".NOTDEFINED.", "Qto_CurtainWallQuantities"),
+        (Body::Wall { .. }, _) => ("IFCWALL", ".STANDARD.", "Qto_WallBaseQuantities"),
+        (Body::Shell { .. }, _) | (Body::Slab { .. }, Role::Roof) => ("IFCSLAB", ".ROOF.", "Qto_SlabBaseQuantities"),
+        (Body::Slab { .. }, Role::Footing) => ("IFCSLAB", ".BASESLAB.", "Qto_SlabBaseQuantities"),
+        (Body::Slab { .. }, _) => ("IFCSLAB", ".FLOOR.", "Qto_SlabBaseQuantities"),
+        (_, Role::Column) => ("IFCCOLUMN", ".COLUMN.", "Qto_ColumnBaseQuantities"),
+        (Body::Member { a, b, .. }, Role::Footing) if a.xy() == b.xy() => ("IFCFOOTING", ".PAD_FOOTING.", "Qto_FootingBaseQuantities"),
+        (_, Role::Footing) => ("IFCFOOTING", ".FOOTING_BEAM.", "Qto_FootingBaseQuantities"),
+        (_, Role::Girder) => ("IFCBEAM", ".BEAM.", "Qto_BeamBaseQuantities"),
+        (_, Role::Beam) => ("IFCBEAM", ".JOIST.", "Qto_BeamBaseQuantities"),
+        (_, Role::Purlin) => ("IFCMEMBER", ".PURLIN.", "Qto_MemberBaseQuantities"),
+        (_, Role::Rafter) => ("IFCMEMBER", ".RAFTER.", "Qto_MemberBaseQuantities"),
+        (_, Role::Stud) => ("IFCMEMBER", ".STUD.", "Qto_MemberBaseQuantities"),
+        (_, Role::Brace) => ("IFCMEMBER", ".BRACE.", "Qto_MemberBaseQuantities"),
+        _ => ("IFCMEMBER", ".MEMBER.", "Qto_MemberBaseQuantities"),
+    }
+}
+
+/// 壁の芯の線（位置, 左向き, 長さ）と、高さ・厚さ・開口。geometry::panel のパラメータから読む。単位は m。
+struct Wall {
+    line: Vec<(DVec2, DVec2, f64)>,
+    height: f64,
+    thick: f64,
+    /// (始まり, 下端, 終わり, 上端, 建具)
+    holes: Vec<[f64; 5]>,
+}
+
+impl Wall {
+    fn read(s: &Solid) -> Option<Wall> {
+        let h = s.half.as_dvec3();
+        let Some((kind, p)) = &s.params else {
+            let end = |x: f64| (DVec2::new(x * h.x, 0.0), DVec2::Y, x * h.x + h.x);
+            return Some(Wall { line: vec![end(-1.0), end(1.0)], height: h.z * 2.0, thick: h.y * 2.0, holes: vec![] });
+        };
+        if *kind != Kind::Panel {
+            return None;
+        }
+        let n = p[6] as usize;
+        let v = |i: usize| p[i] as f64;
+        let line = (0..n).map(|i| 7 + i * 5).map(|i| (DVec2::new(v(i), v(i + 1)), DVec2::new(v(i + 2), v(i + 3)), v(i + 4))).collect();
+        let rest = 7 + n * 5;
+        if p[rest] != 0.0 {
+            return None;
+        }
+        let holes = (0..p[rest + 1] as usize).map(|k| std::array::from_fn(|j| v(rest + 2 + k * 5 + j))).collect();
+        Some(Wall { line, height: v(4), thick: v(5), holes })
+    }
+
+    /// 芯の線の s0〜s1 を、両側へ half ずつ広げた輪郭（mm）
+    fn outline(&self, s0: f64, s1: f64, half: f64) -> Vec<DVec2> {
+        let at = |s: f64| {
+            let k = self.line.partition_point(|l| l.2 <= s).clamp(1, self.line.len() - 1);
+            let (a, b) = (&self.line[k - 1], &self.line[k]);
+            let t = ((s - a.2) / (b.2 - a.2)).clamp(0.0, 1.0);
+            (a.0.lerp(b.0, t), a.1.lerp(b.1, t))
+        };
+        let mut stops: Vec<f64> = self.line.iter().map(|l| l.2).filter(|s| *s > s0 + 1e-4 && *s < s1 - 1e-4).collect();
+        stops.insert(0, s0);
+        stops.push(s1);
+        let side = |k: f64| stops.iter().map(move |s| at(*s)).map(move |(p, n)| (p + n * half * k) * 1000.0).collect::<Vec<_>>();
+        let mut ring = side(-1.0);
+        ring.extend(side(1.0).into_iter().rev());
+        ring
+    }
+}
+
+pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> String {
+    let mut w = Writer { out: String::new(), next: 0, shared: HashMap::new(), seed };
+    let origin = w.axes(DVec3::ZERO, DVec3::Z, DVec3::X);
+    let context = w.add(format!("IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#{origin},$)"));
+    let body = w.add(format!("IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#{context},$,.MODEL_VIEW.,$)"));
+    let plan = w.add(format!("IFCGEOMETRICREPRESENTATIONSUBCONTEXT('FootPrint','Model',*,*,*,*,#{context},$,.PLAN_VIEW.,$)"));
+    let units: Vec<Ref> = ["LENGTHUNIT.,.MILLI.,.METRE.", "AREAUNIT.,$,.SQUARE_METRE.", "VOLUMEUNIT.,$,.CUBIC_METRE.", "PLANEANGLEUNIT.,$,.RADIAN."]
+        .map(|u| w.add(format!("IFCSIUNIT(*,.{u})")))
+        .to_vec();
+    let units = w.add(format!("IFCUNITASSIGNMENT({})", list(&units)));
+    let g = w.guid("project", 0);
+    let project = w.add(format!("IFCPROJECT({g},$,{},$,$,$,$,(#{context}),#{units})", text(name)));
+    let at = w.placement(None, DVec3::ZERO, DVec3::Z, DVec3::X);
+    let g = w.guid("site", 0);
+    let site = w.add(format!("IFCSITE({g},$,{},$,$,#{at},$,$,.ELEMENT.,$,$,$,$,$)", text("敷地")));
+    let at = w.placement(Some(at), DVec3::ZERO, DVec3::Z, DVec3::X);
+    let g = w.guid("building", 0);
+    let building = w.add(format!("IFCBUILDING({g},$,{},$,$,#{at},$,$,.ELEMENT.,$,$,$)", text(name)));
+    w.relate("IFCRELAGGREGATES", "agg-project", 0, format!("#{project},(#{site})"));
+    w.relate("IFCRELAGGREGATES", "agg-site", 0, format!("#{site},(#{building})"));
+
+    // 階
+    let mut storeys: BTreeMap<Id, (Ref, Ref, f64, Vec<Ref>)> = BTreeMap::new();
+    for (id, l) in data.sorted_levels() {
+        let place = w.placement(Some(at), DVec3::Z * l.z, DVec3::Z, DVec3::X);
+        let g = w.guid("storey", id as u64);
+        let r = w.add(format!("IFCBUILDINGSTOREY({g},$,{},$,$,#{place},$,$,.ELEMENT.,{})", text(&l.name), real(l.z)));
+        storeys.insert(id, (r, place, l.z, vec![]));
+    }
+    let refs: Vec<Ref> = data.sorted_levels().iter().map(|l| storeys[&l.0].0).collect();
+    if !refs.is_empty() {
+        w.relate("IFCRELAGGREGATES", "agg-building", 0, format!("#{building},{}", list(&refs)));
+    }
+    let Some(ground) = data.sorted_levels().first().map(|l| l.0) else { return finish(w, name, time) };
+
+    if let Some(g) = grid(&mut w, data, plan, storeys[&ground].1) {
+        if let Some(s) = storeys.get_mut(&ground) {
+            s.3.push(g);
+        }
+    }
+
+    let mut by_type: BTreeMap<(Id, &str, &str), Vec<Ref>> = BTreeMap::new();
+    let mut ids: Vec<Id> = data.elements.keys().copied().collect();
+    ids.sort_unstable();
+    for id in ids {
+        let e = &data.elements[&id];
+        let (Some(t), Some(s)) = (data.types.get(&e.ty), model.solid(data, id)) else { continue };
+        let level = e.points()[0].level;
+        let Some((_, storey, z, _)) = storeys.get(&level).or(storeys.get(&ground)) else { continue };
+        let (storey, z) = (*storey, *z);
+        let made = element(&mut w, id, e, t, &s, body, storey, z);
+        by_type.entry((e.ty, made.class.0, made.class.1)).or_default().push(made.product);
+        if let Some(s) = storeys.get_mut(&level) {
+            s.3.push(made.product);
+            s.3.extend(made.fillings);
+        }
+    }
+    for (id, s) in &storeys {
+        if !s.3.is_empty() {
+            w.relate("IFCRELCONTAINEDINSPATIALSTRUCTURE", "contain", *id as u64, format!("{},#{}", list(&s.3), s.0));
+        }
+    }
+
+    // 符号を「型」として書き、材料を結び付ける
+    let mut materials: BTreeMap<String, Vec<Ref>> = BTreeMap::new();
+    for ((id, class, kind), members) in &by_type {
+        let t = &data.types[id];
+        let key = format!("{class}{kind}");
+        let g = w.guid(&key, *id as u64);
+        let label = format!("{} {}", t.name, t.section.label());
+        let r = w.add(format!("{class}TYPE({g},$,{},{},$,$,$,$,$,{kind})", text(&t.name), text(&label)));
+        w.relate("IFCRELDEFINESBYTYPE", &format!("type{key}"), *id as u64, format!("{},#{r}", list(members)));
+        let finish = (t.finish as usize).checked_sub(1).and_then(|i| FINISHES.get(i));
+        let material = finish.map_or(t.material.label().to_owned(), |f| format!("{}（{f}）", t.material.label()));
+        materials.entry(material).or_default().push(r);
+    }
+    for (i, (name, types)) in materials.iter().enumerate() {
+        let m = w.add(format!("IFCMATERIAL({},$,$)", text(name)));
+        w.relate("IFCRELASSOCIATESMATERIAL", "material", i as u64, format!("{},#{m}", list(types)));
+    }
+    finish(w, name, time)
+}
+
+fn finish(w: Writer, name: &str, time: &str) -> String {
+    format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');\nFILE_NAME({},'{time}',(''),(''),'light-bim','light-bim','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
+        text(&format!("{name}.ifc")),
+        w.out
+    )
+}
+
+fn grid(w: &mut Writer, data: &Data, plan: Ref, parent: Ref) -> Option<Ref> {
+    let range = |along: bool| {
+        let p = crate::build::grid_positions(data, along);
+        Some((p.first()? - 3000.0, p.last()? + 3000.0))
+    };
+    let (x, y) = (range(true)?, range(false)?);
+    let mut axes = [vec![], vec![]];
+    let mut curves = vec![];
+    let mut list_: Vec<_> = data.grids.values().collect();
+    list_.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    for g in list_ {
+        let ends = if g.along_y { [DVec2::new(g.pos, y.0), DVec2::new(g.pos, y.1)] } else { [DVec2::new(x.0, g.pos), DVec2::new(x.1, g.pos)] };
+        let p = ends.map(|p| w.point2(p));
+        let c = w.add(format!("IFCPOLYLINE({})", list(&p)));
+        curves.push(c);
+        axes[!g.along_y as usize].push(w.add(format!("IFCGRIDAXIS({},#{c},.T.)", text(&g.name))));
+    }
+    let set = w.add(format!("IFCGEOMETRICCURVESET({})", list(&curves)));
+    let r = w.add(format!("IFCSHAPEREPRESENTATION(#{plan},'FootPrint','GeometricCurveSet',(#{set}))"));
+    let r = w.add(format!("IFCPRODUCTDEFINITIONSHAPE($,$,(#{r}))"));
+    let at = w.placement(Some(parent), DVec3::ZERO, DVec3::Z, DVec3::X);
+    let g = w.guid("grid", 0);
+    Some(w.add(format!("IFCGRID({g},$,{},$,$,#{at},#{r},{},{},$,.RECTANGULAR.)", text("通り芯"), list(&axes[0]), list(&axes[1]))))
+}
+
+struct Made {
+    product: Ref,
+    fillings: Vec<Ref>,
+    class: (&'static str, &'static str, &'static str),
+}
+
+/// 断面をそのまま押し出せる線材なら、断面の種類を書く
+fn section_profile(w: &mut Writer, s: &Section) -> Ref {
+    let at = w.point2(DVec2::ZERO);
+    let at = w.share(format!("IFCAXIS2PLACEMENT2D(#{at},$)"));
+    let r = real;
+    let body = match *s {
+        Section::Rect { b, h } => format!("IFCRECTANGLEPROFILEDEF(.AREA.,$,#{at},{},{})", r(b), r(h)),
+        Section::H { h, b, tw, tf } => format!("IFCISHAPEPROFILEDEF(.AREA.,$,#{at},{},{},{},{},$,$,$)", r(b), r(h), r(tw), r(tf)),
+        Section::Tube { b, h, t } => format!("IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{at},{},{},{},$,$)", r(b), r(h), r(t)),
+        Section::Round { d, t: 0.0 } => format!("IFCCIRCLEPROFILEDEF(.AREA.,$,#{at},{})", r(d / 2.0)),
+        Section::Round { d, t } => format!("IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,$,#{at},{},{})", r(d / 2.0), r(t)),
+        Section::Plate { t } => format!("IFCRECTANGLEPROFILEDEF(.AREA.,$,#{at},{},{})", r(t), r(t)),
+    };
+    w.share(body)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, s: &Solid, body: Ref, storey: Ref, z: f64) -> Made {
+    let class = class(t, &e.body);
+    let center = s.center * 1000.0 - DVec3::Z * z;
+    let (x, y, up) = (s.rot * DVec3::X, s.rot * DVec3::Y, s.rot * DVec3::Z);
+    let half = s.half.as_dvec3() * 1000.0;
+    // 両端を直角に切った、まっすぐな線材か
+    let straight = match &s.params {
+        None => true,
+        Some((Kind::Solid, p)) => p[3] == 0.0 && p[5] == 0.0 && p[6] == 0.0,
+        _ => false,
+    };
+    let wall = matches!(e.body, Body::Wall { .. }).then(|| Wall::read(s)).flatten();
+    let (rgb, look) = (color(t), format!("{} {}", t.material.label(), t.finish));
+    let (mut place, kind, mut items) = (None, "SweptSolid", vec![]);
+    match (&e.body, &wall) {
+        (Body::Member { .. }, _) if straight => {
+            // 部材の軸を z、断面の幅を x に向ける
+            place = Some(w.placement(Some(storey), center - x * half.x, x, y));
+            let p = section_profile(w, &t.section);
+            items.push(w.extrude(p, DVec3::ZERO, half.x * 2.0));
+        }
+        (_, Some(wall)) => {
+            let (l0, l1) = (wall.line[0].2, wall.line[wall.line.len() - 1].2);
+            let p = w.profile(&[wall.outline(l0, l1, wall.thick / 2.0)]);
+            items.push(w.extrude(p, DVec3::Z * -half.z, wall.height * 1000.0));
+        }
+        (Body::Slab { outline, holes, slope: [0.0, 0.0], .. }, _) => {
+            // 平面の座標をそのまま使うと、相手のソフトで輪郭を編集しやすい
+            let mid = (s.center * 1000.0).truncate();
+            let rings: Vec<Vec<DVec2>> = std::iter::once(outline).chain(holes).map(|r| {
+                let mut r: Vec<DVec2> = r.iter().map(|p| DVec2::from(*p) - mid).collect();
+                if crate::roof::area(&r) < 0.0 { r.reverse(); }
+                r
+            }).collect();
+            let p = w.profile(&rings);
+            items.push(w.extrude(p, DVec3::Z * -half.z, half.z * 2.0));
+        }
+        _ => {}
+    }
+    for i in &items {
+        w.paint(*i, &look, rgb, 0.0);
+    }
+    let mut fillings = vec![];
+    let mut kind = kind;
+    let place = place.unwrap_or_else(|| w.placement(Some(storey), center, up, x));
+    if items.is_empty() {
+        kind = "Tessellation";
+        let mesh = match &s.params {
+            Some((k, p)) => geometry::build(*k, p),
+            None => geometry::build(Kind::Column, &(s.half * 2.0).to_array()),
+        };
+        for (keep, rgb, clear, name) in [(BASE, rgb, 0.0, look.as_str()), (geometry::FRAME, FRAME_RGB, 0.0, "枠"), (GLASS, GLASS_RGB, 0.6, "ガラス")] {
+            if let Some(i) = w.faces(&mesh, |m| m == keep) {
+                w.paint(i, name, rgb, clear);
+                items.push(i);
+            }
+        }
+    }
+    let shape = w.shape(body, kind, &items);
+    let g = w.guid("element", id as u64);
+    let head = format!("{g},$,{},$,{},#{place},#{shape},'{id}'", text(&t.name), text(&t.section.label()));
+    let product = match (&e.body, class.0) {
+        (Body::Stair { a, b, .. }, _) => {
+            let rise = s.half.z as f64 * 2000.0;
+            let n = (rise / 200.0).ceil().max(1.0);
+            let run = a.xy().distance(b.xy());
+            w.add(format!("IFCSTAIRFLIGHT({head},{n:.0},{n:.0},{},{},.STRAIGHT.)", real(rise / n), real(run / n)))
+        }
+        (_, c) => w.add(format!("{c}({head},{})", class.1)),
+    };
+    if let Some(wall) = &wall {
+        for (k, h) in wall.holes.iter().enumerate() {
+            let key = (id as u64) << 16 | k as u64;
+            // 壁より少し厚くし、面が重なって切り残しが出るのを防ぐ
+            let p = w.profile(&[wall.outline(h[0], h[2], wall.thick / 2.0 + 0.02)]);
+            let solid = w.extrude(p, DVec3::Z * (h[1] * 1000.0 - half.z), (h[3] - h[1]) * 1000.0);
+            let shape = w.shape(body, "SweptSolid", &[solid]);
+            let at = w.placement(Some(place), DVec3::ZERO, DVec3::Z, DVec3::X);
+            let g = w.guid("opening", key);
+            let opening = w.add(format!("IFCOPENINGELEMENT({g},$,{},$,$,#{at},#{shape},$,.OPENING.)", text("開口")));
+            w.relate("IFCRELVOIDSELEMENT", "void", key, format!("#{product},#{opening}"));
+            let fill = [Fill::Open, Fill::Window, Fill::Door][h[4] as usize % 3];
+            let Some((_, params)) = s.params.as_ref().filter(|_| fill != Fill::Open) else { continue };
+            // 同じ壁で、この開口だけを持つ形を作り、建具の部分を取り出す
+            let start = params.len() - wall.holes.len() * 5;
+            let mut one = params[..start].to_vec();
+            one[start - 1] = 1.0;
+            one.extend_from_slice(&params[start + k * 5..start + k * 5 + 5]);
+            let mesh = geometry::build(Kind::Panel, &one);
+            let mut parts = vec![];
+            for (mat, rgb, clear, name) in [(geometry::FRAME, FRAME_RGB, 0.0, "枠"), (GLASS, GLASS_RGB, 0.6, "ガラス"), (DOOR, DOOR_RGB, 0.0, "扉")] {
+                if let Some(i) = w.faces(&mesh, |m| m == mat) {
+                    w.paint(i, name, rgb, clear);
+                    parts.push(i);
+                }
+            }
+            let shape = w.shape(body, "Tessellation", &parts);
+            let at = w.placement(Some(at), DVec3::ZERO, DVec3::Z, DVec3::X);
+            let (height, width) = (real((h[3] - h[1]) * 1000.0), real((h[2] - h[0]) * 1000.0));
+            let g = w.guid("filling", key);
+            let filling = if fill == Fill::Window {
+                w.add(format!("IFCWINDOW({g},$,{},$,$,#{at},#{shape},$,{height},{width},.WINDOW.,.NOTDEFINED.,$)", text("窓")))
+            } else {
+                w.add(format!("IFCDOOR({g},$,{},$,$,#{at},#{shape},$,{height},{width},.DOOR.,.SINGLE_SWING_LEFT.,$)", text("ドア")))
+            };
+            w.relate("IFCRELFILLSELEMENT", "fill", key, format!("#{opening},#{filling}"));
+            fillings.push(filling);
+        }
+    }
+    quantities(w, id, s, class.2, product);
+    Made { product, fillings, class }
+}
+
+/// 長さ・面積・体積
+fn quantities(w: &mut Writer, id: Id, s: &Solid, set: &str, product: Ref) {
+    let mut q = vec![];
+    if s.net.length > 0.0 {
+        q.push(w.share(format!("IFCQUANTITYLENGTH('Length',$,$,{},$)", real(s.net.length * 1000.0))));
+    }
+    if s.net.area > 0.0 {
+        let name = if set.contains("Wall") { "NetSideArea" } else { "NetArea" };
+        q.push(w.share(format!("IFCQUANTITYAREA('{name}',$,$,{},$)", real(s.net.area))));
+    }
+    if s.net.volume > 0.0 {
+        q.push(w.share(format!("IFCQUANTITYVOLUME('NetVolume',$,$,{},$)", real(s.net.volume))));
+    }
+    if q.is_empty() {
+        return;
+    }
+    let g = w.guid("quantity", id as u64);
+    let set = w.add(format!("IFCELEMENTQUANTITY({g},$,'{set}',$,$,{})", list(&q)));
+    w.relate("IFCRELDEFINESBYPROPERTIES", "define", id as u64, format!("(#{product}),#{set}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{Template, create};
+    use crate::doc::Doc;
+    use crate::scene::Scene;
+    use std::collections::HashSet;
+
+    #[test]
+    fn strings_and_numbers_follow_step_syntax() {
+        assert_eq!(text("C1 円柱's"), "'C1 \\X2\\518667F1\\X0\\''s'");
+        assert_eq!((real(1.0).as_str(), real(-0.25).as_str(), real(1e-9).as_str()), ("1.", "-0.25", "0."));
+    }
+
+    #[test]
+    fn references_are_defined_and_ids_are_unique_and_stable() {
+        for t in [Template::House, Template::Concrete, Template::Twisted] {
+            let path = std::env::temp_dir().join(format!("light-bim-ifc-{t:?}-{}.lbim", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let mut d = Doc::open(&path).unwrap();
+            create(&mut d, t);
+            let mut m = Model::default();
+            m.rebuild(&d.data, &mut Scene::default());
+            let s = write(&d.data, &m, "見本", 42, "2026-12-23T00:00:00");
+            assert!(s.is_ascii());
+            let mut guids = HashSet::new();
+            let mut last = 0;
+            for l in s.lines().filter(|l| l.starts_with('#')) {
+                let (id, rest) = l.split_once('=').unwrap();
+                let id: u32 = id[1..].parse().unwrap();
+                assert_eq!(id, last + 1);
+                last = id;
+                // 参照はすべて、それより前に定義された行を指す
+                for r in rest.split('#').skip(1) {
+                    let n: u32 = r[..r.find(|c: char| !c.is_ascii_digit()).unwrap()].parse().unwrap();
+                    assert!(n > 0 && n < id, "{l}");
+                }
+                if let Some((_, g)) = rest.split_once("('").filter(|g| g.1.as_bytes().get(22) == Some(&b'\'')) {
+                    assert!(guids.insert(g[..22].to_owned()), "GlobalId が重複: {l}");
+                    assert!(g.as_bytes()[0] <= b'3', "{l}");
+                }
+            }
+            assert!(guids.len() > d.data.elements.len());
+            assert_eq!(s, write(&d.data, &m, "見本", 42, "2026-12-23T00:00:00"));
+            drop(d);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}

@@ -1,11 +1,13 @@
 //! 編集画面。状態と操作をここにまとめ、画面の部品は panels.rs と viewport.rs に置く。
 
+mod drawings;
 mod panels;
 mod shell;
 mod tools;
 mod viewport;
 
-pub use shell::{Headless, run};
+pub use shell::{Headless, japanese_font, run};
+pub use viewport::number;
 
 use crate::build::{self, Builder, Items, RoofKind, Template, Twist};
 use crate::camera::Camera;
@@ -38,11 +40,12 @@ pub enum Tool {
     Move,
     Copy,
     Curtain,
+    Dim,
 }
 
 impl Tool {
     /// (ツール, 名前, キー, 別名, 点ごとの案内)
-    const ALL: [(Tool, &str, egui::Key, &str, &[&str]); 14] = {
+    const ALL: [(Tool, &str, egui::Key, &str, &[&str]); 15] = {
         use egui::Key::*;
         [
             (Tool::Select, "選択", V, "select せんたく", &["クリックで選択、ドラッグで範囲選択（左から右：完全に入るもの／右から左：掛かるもの）"]),
@@ -59,6 +62,7 @@ impl Tool {
             (Tool::Move, "移動", G, "move いどう", &["基準点をクリック", "移動先をクリック、または距離を入力して Enter"]),
             (Tool::Copy, "複写", P, "copy ふくしゃ コピー", &["基準点をクリック", "複写先をクリック、または距離を入力して Enter"]),
             (Tool::Curtain, "CW", L, "curtain wall カーテンウォール ガラス がらす", &["カーテンウォールの始点をクリック", "終点をクリック、または長さを入力して Enter"]),
+            (Tool::Dim, "寸法", M, "dimension すんぽう", &["測る点をクリック", "もう1つの点をクリック", "寸法線を置く位置をクリック（図面のPDFにも載ります）"]),
         ]
     };
 
@@ -197,6 +201,8 @@ pub enum Action {
     LevelDown,
     Grids,
     Quantities,
+    Drawings,
+    Ifc,
     Check,
     New,
     Open,
@@ -206,7 +212,7 @@ pub enum Action {
 
 impl Action {
     /// (操作, 名前, 別名, キーの表示)
-    const ALL: [(Action, &str, &str, &str); 28] = [
+    const ALL: [(Action, &str, &str, &str); 30] = [
         (Action::Undo, "元に戻す", "undo もどす", "⌘Z"),
         (Action::Redo, "やり直す", "redo やりなおす", "⇧⌘Z"),
         (Action::Delete, "削除", "delete さくじょ けす", "⌫"),
@@ -232,6 +238,8 @@ impl Action {
         (Action::LevelDown, "1つ下の階へ", "level down した", "PgDn"),
         (Action::Grids, "通り芯を編集…", "grid とおりしん", ""),
         (Action::Quantities, "数量表…", "quantity すうりょう 体積", ""),
+        (Action::Drawings, "図面をPDFに書き出す…", "drawing pdf ずめん 平面図 断面図 立面図 伏図 印刷", "⌘P"),
+        (Action::Ifc, "IFCを書き出す…", "ifc export かきだし", ""),
         (Action::Check, "躯体を点検…", "check てんけん 警告", ""),
         (Action::New, "新しい建物…", "new しんき", "⌘N"),
         (Action::SaveCopy, "写しを保存…", "save copy ほぞん", "⇧⌘S"),
@@ -247,6 +255,7 @@ struct Windows {
     quantities: bool,
     checks: Option<Vec<(Id, String)>>,
     new: bool,
+    drawings: Option<drawings::Drawings>,
 }
 
 pub struct Pane {
@@ -599,6 +608,16 @@ impl App {
                 self.windows.grids = Some((spans(true), spans(false), true));
             }
             Action::Quantities => self.windows.quantities = true,
+            Action::Drawings => self.windows.drawings = Some(drawings::Drawings::new(&self.doc.data)),
+            Action::Ifc => {
+                let name = crate::export::name(&self.doc.path);
+                if let Some(p) = rfd::FileDialog::new().add_filter("IFC", &["ifc"]).set_file_name(format!("{name}.ifc")).save_file() {
+                    self.say(match crate::export::write_ifc(&p, &self.doc.data, &self.model, &name, self.doc.uid) {
+                        Ok(()) => format!("書き出しました：{}", p.display()),
+                        Err(e) => format!("{e:#}"),
+                    });
+                }
+            }
             Action::Check => self.windows.checks = Some(self.model.check(&self.doc.data)),
             Action::New => self.windows.new = true,
             Action::Open => {
