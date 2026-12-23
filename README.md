@@ -22,6 +22,10 @@ cargo run --release -- view       # ウィンドウで見る
 cargo run --release -- bench      # メモリと描画時間を測る（画像は target/bench）
 ```
 
+```bash
+scripts/bundle.sh                 # ダブルクリックで開ける target/LightBIM.app を作る
+```
+
 モデルは `~/Library/Caches/light-bim/` に保存する。設定の一覧は、引数を付けずに実行すると表示される。
 
 ## ソースの構成

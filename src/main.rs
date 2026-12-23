@@ -58,6 +58,8 @@ fn main() -> Result<()> {
         Some("bench") => bench::run(&db, &cfg, &PathBuf::from(args.text("--out").unwrap_or("target/bench"))),
         Some("naive") => bench::naive(&db, args.number("--sample", 50_000)?),
         Some("view") => viewer::run(db, cfg),
+        // .app から開いたときは引数が付かない
+        None if std::env::current_exe()?.to_string_lossy().contains(".app/Contents/MacOS") => viewer::run(db, cfg),
         _ => bail!("{USAGE}"),
     }
 }

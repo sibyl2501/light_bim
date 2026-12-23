@@ -57,7 +57,9 @@ pub fn run(db: PathBuf, cfg: Config) -> Result<()> {
 
 impl App {
     fn start(&self, el: &ActiveEventLoop) -> Result<Running> {
-        let window = Arc::new(el.create_window(Window::default_attributes().with_title("light-bim"))?);
+        let window = Arc::new(el.create_window(Window::default_attributes()
+            .with_title("light-bim")
+            .with_inner_size(winit::dpi::LogicalSize::new(1200.0, 750.0)))?);
         let gpu = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = gpu.create_surface(window.clone())?;
         let format = wgpu::TextureFormat::Bgra8UnormSrgb;
@@ -104,14 +106,16 @@ impl App {
         let view = frame.texture.create_view(&Default::default());
         let st = r.engine.render(&self.cam, &view, r.config.width, r.config.height);
         r.engine.queue.present(frame);
-        if self.titled.elapsed().as_millis() > 250 {
+        let busy = moving || st.missing > 0 || st.stale;
+        // 動いている間は数値がちらつくので間引き、止まったら最後の値を必ず出す
+        if !busy || self.titled.elapsed().as_millis() > 250 {
             self.titled = Instant::now();
             r.window.set_title(&format!(
                 "light-bim  {}部材  メモリ {:.0}MB  CPU {:.1}ms  直方体 {}  詳細 {}  読込待ち {}",
                 r.engine.index.instances.len(), mb(footprint().0), st.cpu_ms, st.boxes, st.detailed, st.missing
             ));
         }
-        if moving || st.missing > 0 || st.stale {
+        if busy {
             r.window.request_redraw();
         }
     }
@@ -142,6 +146,8 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => self.keys.clear(),
+            // 隠れている間は描画を省くので、見えるようになったら描き直す
+            WindowEvent::Occluded(false) => {}
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(k) = event.physical_key else { return };
                 if k == KeyCode::Escape {
