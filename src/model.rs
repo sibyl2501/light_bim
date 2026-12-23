@@ -22,6 +22,13 @@ impl Instance {
     pub fn shape(&self) -> u32 {
         self.tag & 0x0fff_ffff
     }
+    /// 視野判定で同じ組にまとめる条件。大きさ（半径1m未満か）と、一辺6mの区画で分ける。
+    /// 大きい部材と小さい部材を混ぜると、組の範囲が広がって隠れにくくなる。
+    pub fn group_key(&self) -> (bool, i32, i32, i32) {
+        let cell = |v: f32| (v / 6.0).floor() as i32;
+        let [x, y, z] = self.center;
+        (Vec3::from(self.half).length() < 1.0, cell(z), cell(y), cell(x))
+    }
 }
 
 pub struct Shape {
@@ -148,6 +155,7 @@ impl Iterator for Generator {
             }
         }
         f.elements.truncate(self.left);
+        f.elements.sort_by_key(Instance::group_key);
         self.left -= f.elements.len();
         Some(f)
     }

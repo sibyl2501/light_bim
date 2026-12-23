@@ -17,8 +17,6 @@ use std::time::Instant;
 const MIN_PX: f32 = 0.75;
 /// これより大きく見える部材（半径、画素）は、外接直方体ではなく正確な形状で描く
 const DETAIL_PX: f32 = 16.0;
-/// 1フレームに描くクラスタ数の目標。超えたら DETAIL_PX を一時的に上げる。
-const TARGET_CLUSTERS: usize = 40_000;
 const MAX_CLUSTERS: usize = 160_000;
 /// 1フレームにGPUへ送るクラスタ数の上限（4MB）
 const UPLOAD_CLUSTERS: usize = 4096;
@@ -29,11 +27,13 @@ pub struct Config {
     pub samples: u32,
     pub workers: usize,
     pub occlusion: bool,
+    /// 1フレームに描くクラスタ数の目標。超えたら、詳細に描く範囲を一時的に狭める。
+    pub target_clusters: usize,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { geometry_mb: 256, samples: 4, workers: 2, occlusion: true }
+        Config { geometry_mb: 256, samples: 4, workers: 2, occlusion: true, target_clusters: 40_000 }
     }
 }
 
@@ -89,6 +89,7 @@ pub struct Engine {
     attachments: Option<Attachments>,
     depth_map: Option<DepthMap>,
     occlusion: bool,
+    target_clusters: usize,
     format: wgpu::TextureFormat,
     samples: u32,
     frame: u32,
@@ -221,6 +222,7 @@ impl Engine {
             attachments: None,
             depth_map: None,
             occlusion: cfg.occlusion,
+            target_clusters: cfg.target_clusters,
             format,
             samples: cfg.samples,
             frame: 1,
@@ -241,32 +243,37 @@ impl Engine {
             .par_iter()
             .with_min_len(16)
             .filter_map(|c| {
-                let mid = (c.min + c.max) / 2.0 - cam.eye;
-                let ext = (c.max - c.min) / 2.0;
-                if planes.iter().any(|n| n.dot(mid) + n.abs().dot(ext) < 0.0) {
-                    return None;
-                }
-                if hides((c.min + c.max) / 2.0, ext) {
+                let outside = |min: Vec3, max: Vec3| {
+                    let (mid, half) = ((min + max) / 2.0, (max - min) / 2.0);
+                    planes.iter().any(|n| n.dot(mid - cam.eye) + n.abs().dot(half) < 0.0) || hides(mid, half)
+                };
+                if outside(c.min, c.max) {
                     return None;
                 }
                 let mut v = Visible::default();
-                let range = c.first as usize..(c.first + c.count) as usize;
-                for (k, i) in self.index.instances[range].iter().enumerate() {
-                    let p = Vec3::from(i.center) - cam.eye;
-                    let r = Vec3::from(i.half).length();
-                    // 部材の表面までの距離で大きさを測る。長い部材の近くでも簡略化しない。
-                    let px = r * scale / (p.length() - r).max(0.05);
-                    if px < MIN_PX || planes.iter().any(|n| n.dot(p) < -r) {
+                for g in &self.index.groups[c.first as usize..(c.first + c.count) as usize] {
+                    let nearest = (cam.eye.clamp(g.min, g.max) - cam.eye).length();
+                    if g.radius * scale < MIN_PX * nearest || outside(g.min, g.max) {
                         continue;
                     }
-                    if hides(Vec3::from(i.center), store::world_half(i)) {
-                        continue;
-                    }
-                    let id = c.first + k as u32;
-                    if px > detail_px && !i.kind().is_box() {
-                        v.detail.push((px, id));
-                    } else {
-                        v.boxes.push(id);
+                    let range = g.first as usize..(g.first + g.count) as usize;
+                    for (k, i) in self.index.instances[range].iter().enumerate() {
+                        let p = Vec3::from(i.center) - cam.eye;
+                        let r = Vec3::from(i.half).length();
+                        // 部材の表面までの距離で大きさを測る。長い部材の近くでも簡略化しない。
+                        let px = r * scale / (p.length() - r).max(0.05);
+                        if px < MIN_PX || planes.iter().any(|n| n.dot(p) < -r) {
+                            continue;
+                        }
+                        if hides(Vec3::from(i.center), store::world_half(i)) {
+                            continue;
+                        }
+                        let id = g.first + k as u32;
+                        if px > detail_px && !i.kind().is_box() {
+                            v.detail.push((px, id));
+                        } else {
+                            v.boxes.push(id);
+                        }
                     }
                 }
                 Some(v)
@@ -290,7 +297,7 @@ impl Engine {
 
         let mut stats = Stats { cull_ms, detail_px: self.detail_px, ..Default::default() };
         stats.stale = self.occlusion && self.depth_map.as_ref().is_none_or(|m| m.cam != *cam);
-        let mut entries: Vec<[u32; 2]> = Vec::with_capacity(TARGET_CLUSTERS);
+        let mut entries: Vec<[u32; 2]> = Vec::with_capacity(self.target_clusters);
         let mut missing: Vec<(f32, u32)> = vec![];
         let mut late = vec![];
         for (px, id) in visible.iter().flat_map(|v| &v.detail) {
@@ -314,21 +321,19 @@ impl Engine {
         missing.truncate(MAX_REQUESTS);
         self.streamer.request(missing.iter().rev().map(|m| m.1).collect());
 
-        let mut at = 0;
-        for list in visible.iter().map(|v| &v.boxes).chain([&late]).filter(|l| !l.is_empty()) {
-            self.queue.write_buffer(&self.boxes, at * 4, bytemuck::cast_slice(list));
-            at += list.len() as u64;
-        }
-        stats.boxes = at as usize;
+        // 階ごとに分けて送ると転送の呼び出しだけで数msかかるので、1回にまとめる
+        let boxes: Vec<u32> = visible.iter().map(|v| &v.boxes).chain([&late]).flatten().copied().collect();
+        self.queue.write_buffer(&self.boxes, 0, bytemuck::cast_slice(&boxes));
+        stats.boxes = boxes.len();
         stats.clusters = entries.len();
         self.queue.write_buffer(&self.entries, 0, bytemuck::cast_slice(&entries));
         let uniform = CameraUniform { view_proj: cam.view_proj(w as f32 / h as f32), eye: cam.eye, pad: 0.0 };
         self.queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniform));
 
         // 描画量が目標を超えたら詳細に描く範囲を狭め、余裕ができたら戻す
-        if entries.len() > TARGET_CLUSTERS {
-            self.detail_px *= (entries.len() as f32 / TARGET_CLUSTERS as f32).sqrt().clamp(1.02, 1.5);
-        } else if entries.len() < TARGET_CLUSTERS * 7 / 10 {
+        if entries.len() > self.target_clusters {
+            self.detail_px *= (entries.len() as f32 / self.target_clusters as f32).sqrt().clamp(1.02, 1.5);
+        } else if entries.len() < self.target_clusters * 7 / 10 {
             self.detail_px = (self.detail_px * 0.95).max(DETAIL_PX);
         }
 

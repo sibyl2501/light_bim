@@ -16,7 +16,7 @@ use std::time::Instant;
 
 const USAGE: &str = "使い方: light-bim <コマンド> [設定]
   generate   検証用モデルを作る      --elements 1000000  --unique 5（固有形状の割合 %）
-  bench      メモリと描画時間を測る  --geometry-mb 256  --samples 4  --occlusion 1  --out target/bench
+  bench      メモリと描画時間を測る  --geometry-mb 256  --samples 4  --occlusion 1  --target-clusters 40000  --out target/bench
   naive      単純な方式と比べる      --sample 50000
   view       ウィンドウで見る        --geometry-mb 256  --samples 4
 共通: --db <ファイル>（既定 ~/Library/Caches/light-bim/model.db）";
@@ -43,6 +43,7 @@ fn main() -> Result<()> {
         geometry_mb: args.number("--geometry-mb", 256)? as u32,
         samples: args.number("--samples", 4)? as u32,
         occlusion: args.number("--occlusion", 1)? != 0,
+        target_clusters: args.number("--target-clusters", 40_000)?,
         ..Default::default()
     };
     match args.0.first().map(String::as_str) {

@@ -13,20 +13,38 @@ use std::path::Path;
 pub struct Chunk {
     pub min: Vec3,
     pub max: Vec3,
+    /// groups の範囲
     pub first: u32,
     pub count: u32,
 }
 
+/// 近くにある、同じくらいの大きさの部材を最大32個まとめたもの。視野判定をまとめて行う。
+#[derive(Clone, Copy, Debug)]
+pub struct Group {
+    pub min: Vec3,
+    pub max: Vec3,
+    /// 含まれる部材の半径の最大値
+    pub radius: f32,
+    pub first: u32,
+    pub count: u32,
+}
+
+const GROUP_MAX: usize = 32;
+
 pub struct Index {
     pub instances: Vec<Instance>,
     pub chunks: Vec<Chunk>,
+    pub groups: Vec<Group>,
     pub shapes: u32,
 }
 
 /// yaw だけ回転した外接直方体を、さらに軸に平行な直方体で囲む
 pub fn world_half(i: &Instance) -> Vec3 {
-    let (s, c) = (i.yaw.sin().abs(), i.yaw.cos().abs());
     let [x, y, z] = i.half;
+    if i.yaw == 0.0 {
+        return Vec3::new(x, y, z);
+    }
+    let (s, c) = (i.yaw.sin().abs(), i.yaw.cos().abs());
     Vec3::new(c * x + s * y, s * x + c * y, z)
 }
 
@@ -96,7 +114,7 @@ pub fn load_index(db: &Connection) -> Result<Index> {
     let bytes: i64 = db.query_row("SELECT SUM(LENGTH(instances)) FROM chunks", [], |r| r.get(0))?;
     let shapes = db.query_row("SELECT COUNT(*) FROM shapes", [], |r| r.get(0))?;
     let mut instances = Vec::with_capacity(bytes as usize / size_of::<Instance>());
-    let mut chunks = vec![];
+    let (mut chunks, mut groups) = (vec![], Vec::<Group>::new());
     let mut q = db.prepare("SELECT instances FROM chunks ORDER BY id")?;
     let mut rows = q.query([])?;
     while let Some(r) = rows.next()? {
@@ -105,14 +123,27 @@ pub fn load_index(db: &Connection) -> Result<Index> {
         let first = instances.len();
         instances.extend(blob.chunks_exact(size_of::<Instance>()).map(bytemuck::pod_read_unaligned::<Instance>));
         let (mut min, mut max) = (Vec3::MAX, Vec3::MIN);
-        for i in &instances[first..] {
-            let (c, h) = (Vec3::from(i.center), world_half(i));
-            min = min.min(c - h);
-            max = max.max(c + h);
+        let first_group = groups.len();
+        let mut at = first;
+        for same in instances[first..].chunk_by(|a, b| a.group_key() == b.group_key()) {
+            for part in same.chunks(GROUP_MAX) {
+                let mut g = Group { min: Vec3::MAX, max: Vec3::MIN, radius: 0.0, first: at as u32, count: part.len() as u32 };
+                for i in part {
+                    let (c, h) = (Vec3::from(i.center), world_half(i));
+                    g.min = g.min.min(c - h);
+                    g.max = g.max.max(c + h);
+                    g.radius = g.radius.max(h.length());
+                }
+                min = min.min(g.min);
+                max = max.max(g.max);
+                at += part.len();
+                groups.push(g);
+            }
         }
-        chunks.push(Chunk { min, max, first: first as u32, count: (instances.len() - first) as u32 });
+        chunks.push(Chunk { min, max, first: first_group as u32, count: (groups.len() - first_group) as u32 });
     }
-    Ok(Index { instances, chunks, shapes })
+    groups.shrink_to_fit();
+    Ok(Index { instances, chunks, groups, shapes })
 }
 
 pub fn load_shape(db: &Connection, id: u32) -> Result<Shape> {
@@ -137,7 +168,22 @@ mod tests {
         let floors: Vec<_> = Generator::new(3000, 20).collect();
         let expect: Vec<_> = floors.iter().flat_map(|f| f.elements.clone()).collect();
         assert_eq!(index.instances, expect);
-        assert_eq!(index.chunks.iter().map(|c| c.count).sum::<u32>(), 3000);
+
+        // 全部材がちょうど1回ずつ、いずれかの組に入り、組の範囲に収まること
+        let mut next = 0;
+        for c in &index.chunks {
+            for g in &index.groups[c.first as usize..(c.first + c.count) as usize] {
+                assert_eq!(g.first, next);
+                assert!((1..=GROUP_MAX as u32).contains(&g.count));
+                next += g.count;
+                for i in &index.instances[g.first as usize..next as usize] {
+                    let (p, h) = (Vec3::from(i.center), world_half(i));
+                    assert!(g.min.cmple(p - h).all() && g.max.cmpge(p + h).all());
+                    assert!(c.min.cmple(g.min).all() && c.max.cmpge(g.max).all());
+                }
+            }
+        }
+        assert_eq!(next, 3000);
 
         // 索引のキャッシュが、元データの elements 表と一致すること
         let mut q = db.prepare("SELECT kind, shape, x, y, z FROM elements ORDER BY id").unwrap();

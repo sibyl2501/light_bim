@@ -2,7 +2,7 @@
 //! CPUの処理とGPUの完了を1フレームずつ順に待つので、実際の表示より厳しい条件になる。
 
 use crate::camera::Camera;
-use crate::engine::{Config, Engine, Stats};
+use crate::engine::{Config, Engine};
 use crate::geometry::{build, clusters};
 use crate::memory::{footprint, mb};
 use crate::model::{BAY, BAYS, DEPTH, LEVEL_HEIGHT, LEVELS, PITCH, building_origin};
@@ -100,13 +100,14 @@ pub fn run(db: &Path, cfg: &Config, out: &Path) -> Result<()> {
     println!("起動 {:.0}ms  起動直後のメモリ {:.0}MB  GPUバッファ {:.0}MB",
         start.elapsed().as_secs_f32() * 1e3, mb(footprint().0), mb(e.gpu_buffer_bytes));
     println!("画面 {W}×{H}  MSAA {}x  形状キャッシュの上限 {}MiB  隠れた部材の除去 {}\n", cfg.samples, cfg.geometry_mb, cfg.occlusion);
-    println!("| 場面 | 中央値 ms | 95% ms | 最大 ms | うちCPU ms | 視野判定 ms | 直方体 | クラスタ | 読込完了 ms | メモリ MB |");
-    println!("|---|---|---|---|---|---|---|---|---|---|");
+    println!("| 場面 | 中央値 ms | 95% ms | 最大 ms | うちCPU ms | 視野判定 ms | 直方体（中央値） | クラスタ（中央値） | 読込完了 ms | 破棄 | メモリ MB |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|");
 
     let buildings = (e.index.chunks.len() as u32).div_ceil(LEVELS);
     for s in scenes(buildings) {
         let (mut total, mut cpu, mut cull) = (vec![], vec![], vec![]);
-        let mut peak = Stats::default();
+        let (mut boxes, mut drawn) = (vec![], vec![]);
+        let evicted = e.pool.evicted;
         let mut settle = vec![];
         let mut jumped: Option<Instant> = None;
         let mut memory = 0;
@@ -123,8 +124,8 @@ pub fn run(db: &Path, cfg: &Config, out: &Path) -> Result<()> {
             total.push(t.elapsed().as_secs_f32() * 1e3);
             cpu.push(st.cpu_ms);
             cull.push(st.cull_ms);
-            peak.boxes = peak.boxes.max(st.boxes);
-            peak.clusters = peak.clusters.max(st.clusters);
+            boxes.push(st.boxes as f32);
+            drawn.push(st.clusters as f32);
             memory = memory.max(footprint().0);
             if st.missing == 0 {
                 if let Some(j) = jumped.take() {
@@ -138,10 +139,10 @@ pub fn run(db: &Path, cfg: &Config, out: &Path) -> Result<()> {
             Some(m) => format!("{m:.0}"),
             None => "-".into(),
         };
-        println!("| {} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {} | {} | {} | {:.0} |",
+        println!("| {} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {} | {} | {} | {} | {:.0} |",
             s.name, percentile(&mut total, 0.5), percentile(&mut total, 0.95), max,
-            percentile(&mut cpu, 0.5), percentile(&mut cull, 0.5), peak.boxes, peak.clusters,
-            settle, mb(memory));
+            percentile(&mut cpu, 0.5), percentile(&mut cull, 0.5), percentile(&mut boxes, 0.5), percentile(&mut drawn, 0.5),
+            settle, e.pool.evicted - evicted, mb(memory));
 
         // 最後の視点で読み込みが終わるまで描き、確認用の画像を残す（計測には含めない）
         let cam = (s.camera)(s.frames - 1);
