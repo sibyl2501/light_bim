@@ -2,6 +2,7 @@
 
 use super::theme::{self, BLUE, INK, MUTED, RED, act, choice, heading, item, line_edit, main_act, muted, option, row, strong};
 use super::gestures::Hand;
+use super::pace::Pace;
 use super::viewport::number;
 use super::{Action, App, GROUPS, Layout, Range, Shape, Summary, Tool};
 use crate::build::{self, RoofKind, StairShape, Template, parse_spans};
@@ -259,7 +260,11 @@ impl App {
             });
             // 表示する分類を続けて切り替えられるよう、外を押すまで閉じない
             let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-            egui::containers::menu::MenuButton::new("表示").config(config).ui(ui, |ui| self.show_menu(ui, &mut run));
+            egui::containers::menu::MenuButton::new("表示").config(config).ui(ui, |ui| {
+                // 低いウィンドウでも、下の項目まで選べるようにする
+                let height = ui.ctx().content_rect().bottom() - ui.cursor().top() - 12.0;
+                ScrollArea::vertical().max_height(height).show(ui, |ui| self.show_menu(ui, &mut run));
+            });
             ui.add_space(14.0);
             let (rect, _) = ui.allocate_exact_size(vec2(1.0, 16.0), egui::Sense::hover());
             ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1.0, theme::LINE));
@@ -342,6 +347,17 @@ impl App {
         });
         if self.hand == Hand::Trackpad {
             ui.label(muted("3本指は、Macの「システム設定 → アクセシビリティ → ポインタコントロール」で「3本指のドラッグ」を選ぶと使えます。"));
+        }
+        heading(ui, "画面の動き");
+        ui.horizontal(|ui| {
+            for (p, _, n) in Pace::ALL {
+                if option(ui, self.pace == p, n).clicked() {
+                    *run = Some(Action::Pace(p));
+                }
+            }
+        });
+        if self.pace == Pace::Auto {
+            ui.label(muted("レンダリングの計算中と、Macの低電力モードや発熱のときだけ、1秒30コマに抑えます。"));
         }
     }
 
