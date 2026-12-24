@@ -2,7 +2,7 @@
 
 木造・RC・鉄骨の躯体から、曲面の外装、建具、家具までを組み立て、図面・IFC・レンダリング画像を作れるBIMの試作。大規模なモデルを少ないメモリで扱うことと、操作の快適さを重視している。Rust、wgpu、egui で書いている。
 
-![見本の美術館のレンダリング](docs/images/sample-museum.jpg)
+![見本の図書館のレンダリング](docs/images/library-dusk.jpg)
 
 - 設計案：[docs/design.md](docs/design.md)
 - 検証1（100万部材の表示）：[docs/verification-1.md](docs/verification-1.md)
@@ -20,6 +20,7 @@
 - 検証13（トラックパッドの指の操作）：[docs/verification-13.md](docs/verification-13.md)
 - 検証14（ほかのタブを見ている間のレンダリング）：[docs/verification-14.md](docs/verification-14.md)
 - 検証15（ウィンドウが隠れている間のレンダリング）：[docs/verification-15.md](docs/verification-15.md)
+- 検証16（幾何カーネルを使った見本と、レンダリングの表現）：[docs/verification-16.md](docs/verification-16.md)
 - 改善点の一覧：[docs/improvements.md](docs/improvements.md)
 
 ## 起動
@@ -102,7 +103,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 
 ## 部品と部屋
 
-- **部品（N）**：家具、水まわり、設備、照明、植栽、外構、窓まわり、構造金物など74種類。壁の近くでは背面が壁に付き、スペースキーで90度回る。寸法は符号で変えられる
+- **部品（N）**：家具、水まわり、設備、照明、植栽、外構、窓まわり、構造金物など92種類。壁の近くでは背面が壁に付き、スペースキーで90度回る。寸法は符号で変えられる
 - **開口（O）**：引違い窓、すべり出し窓、上げ下げ窓、片開き・両開きのドア、引き戸、折れ戸、シャッター、ガラリなど12種類。枠の色とガラスの種類も選べる。ドアはクリックした側へ開き、平面に開き方が描かれる
 - **階段（T）**：直進、L字、折り返し、らせん
 - **手すり（H）**：縦格子、ガラス、横桟。円弧にもなる
@@ -137,7 +138,11 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 
 3Dの視点のまま、太陽と空の光、照明、素材の反射を計算した画像を作る。緯度と日時から太陽の位置を求めるので、日当たりの確認にも使える。3Dを階で切断していれば、断面の画像になる。
 
-![室内](docs/images/render-inside.jpg)
+- **ぼけ**：「カメラ」の「ぼけ」を上げると、ピントから外れた物がぼける。ピントは、距離を入れなければ画面の中央の物に合う
+- **光のにじみ**：「見せ方」にある。照明など、とくに明るい部分の光が周りへ広がる
+- **見本の構図**：「新しい建物」の見本には、時刻とレンズまで決めた視点が入っている
+
+![室内](docs/images/library-inside.jpg)
 
 ## 曲線と意匠
 
@@ -181,7 +186,8 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 | `derive.rs` | 部材の取り合いの計算、変更箇所だけの更新、躯体の点検 |
 | `build.rs`、`trim.rs` | 一括配置、割付、小屋組、見本の建物と、端の納まり |
 | `foliage.rs` | レンダリングで使う木、低木、生け垣、芝の細かい形 |
-| `samples/` | 仕上げ、家具、街並みまで入った見本 |
+| `samples/` | 仕上げ、家具、街並みまで入った見本。`solid.rs` が、立体の足し引きで作る形 |
+| `fittings.rs` | 書架、照明、庭の植物など、後から加えた部品の形 |
 | `palette.rs`、`layers.rs`、`parts.rs` | 仕上げと素材の表、層の材料、部品の形 |
 | `app/` | 画面。`tools.rs` が作図とスナップ、`viewport.rs` が平面と3D、`panels.rs` がパネル、`theme.rs` が見た目と記号、`shell.rs` がウィンドウ |
 | `scene.rs`、`pick.rs` | 表示用の索引、選択 |
