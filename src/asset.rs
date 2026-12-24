@@ -243,7 +243,7 @@ pub fn load(path: &Path, page: usize, paper: f64) -> Result<Loaded> {
             let pdf = open_pdf(path)?;
             let (w, h) = pdf.pages().get(page).context("そのページはない")?.render_dimensions();
             let k = LIMIT / w.max(h).max(1.0);
-            let font: Option<Arc<&'static [u8]>> = crate::app::japanese_font().map(Arc::new);
+            let font: Option<Arc<&'static [u8]>> = crate::text::japanese_font().map(Arc::new);
             let settings = InterpreterSettings {
                 // 埋め込まれていない日本語の文字は、端末のフォントで描く
                 font_resolver: Arc::new(move |q| match q {
@@ -310,7 +310,7 @@ mod tests {
     fn own_pdf_is_read_at_full_size() {
         use crate::sheet::{Dash, Page, Prim};
         use glam::DVec2;
-        let Some(font) = crate::app::japanese_font() else { return };
+        let Some(font) = crate::text::japanese_font() else { return };
         // A3 の紙の、左下から (100, 50) mm の位置に、100mm の太い線を引く
         let line = Prim::Line { a: DVec2::new(100.0, 50.0), b: DVec2::new(200.0, 50.0), width: 2.0, dash: Dash::Solid };
         let page = Page { size: DVec2::new(420.0, 297.0), title: "試験".into(), scale: 100.0, prims: vec![line], shift: DVec2::ZERO, layers: vec![] };

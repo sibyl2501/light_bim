@@ -4,12 +4,12 @@
 //! 墨：文字と、選んでいる道具。赤：選んだ部材と、描いている途中の線。青：吸着の案内。
 
 use super::Tool;
+use crate::text::{bold_font, japanese_font};
 use egui::{DragValue, 
     Align, Align2, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke,
     TextStyle, Ui, Vec2, pos2, vec2,
 };
-use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 pub const INK: Color32 = Color32::from_gray(26);
 pub const MUTED: Color32 = Color32::from_gray(112);
@@ -24,36 +24,6 @@ const TEXT: f32 = 12.5;
 
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
-}
-
-/// OSに入っている日本語フォントを使う。太さは W3 か W6 のように指定する。
-/// 約10MBあるので、読み込まずにファイルをそのまま割り当て、使う部分だけをメモリに置く。
-fn system_font(weight: &str, others: &[&str]) -> Option<&'static [u8]> {
-    let end = format!("{weight}.ttc");
-    let mut files: Vec<PathBuf> = std::fs::read_dir("/System/Library/Fonts")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('ヒ') && n.to_string_lossy().ends_with(&end)))
-        .collect();
-    files.extend(others.iter().map(PathBuf::from));
-    files.into_iter().find_map(|f| {
-        let file = std::fs::File::open(f).ok()?;
-        // OSのフォントは、動作中に書き換えられることがない
-        let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
-        Some(&**Box::leak(Box::new(map)))
-    })
-}
-
-pub fn japanese_font() -> Option<&'static [u8]> {
-    static FONT: OnceLock<Option<&'static [u8]>> = OnceLock::new();
-    *FONT.get_or_init(|| system_font("W3", &["C:/Windows/Fonts/YuGothM.ttc", "C:/Windows/Fonts/meiryo.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"]))
-}
-
-fn bold_font() -> Option<&'static [u8]> {
-    static FONT: OnceLock<Option<&'static [u8]>> = OnceLock::new();
-    *FONT.get_or_init(|| system_font("W6", &["C:/Windows/Fonts/YuGothB.ttc", "C:/Windows/Fonts/meiryob.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"]))
 }
 
 /// 書体、色、余白、線の太さなど、画面全体の見た目を egui に設定する

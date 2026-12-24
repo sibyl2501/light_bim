@@ -1,8 +1,8 @@
 //! 図面をPDFに書き出す。文字は字形の輪郭として書くので、フォントのない環境でも同じに見える。
 //! その代わり、PDFの中の文字は検索や選択ができない。
 
-use crate::export::Fixed;
 use crate::sheet::{Dash, Page, Prim};
+use crate::text::Fixed;
 use anyhow::{Context, Result};
 use glam::DVec2;
 use rayon::prelude::*;

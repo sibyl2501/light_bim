@@ -93,8 +93,8 @@ impl App {
             return;
         }
         // 操作している間は1回の計算を短くして、画面の動きを優先する
-        if let Some(r) = s.render.as_ref().filter(|_| self.touched.elapsed() < Duration::from_millis(50)) {
-            r.yield_for(Duration::from_millis(300), self.slow);
+        if let Some(r) = s.render.as_ref().filter(|_| self.control.touched.elapsed() < Duration::from_millis(50)) {
+            r.yield_for(Duration::from_millis(300), self.control.slow);
         }
         s.follow(ctx, false);
         if s.finished() && !std::mem::replace(&mut s.told, true) {

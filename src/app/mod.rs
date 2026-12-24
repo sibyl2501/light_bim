@@ -16,8 +16,6 @@ mod underlay;
 mod viewport;
 
 pub use shell::{Headless, run};
-pub use theme::japanese_font;
-pub use viewport::number;
 
 use crate::build::{self, Builder, Items, RoofKind, StairShape, Template, Twist};
 use crate::camera::Camera;
@@ -460,6 +458,72 @@ impl Sight {
     }
 }
 
+/// 入力の途中のもの。道具を変えるか、取り消すと消える。
+pub struct Input {
+    /// 置いた点（mm）
+    pub points: Vec<DVec3>,
+    /// 多角形の辺を円弧で描くときの、入力済みの終点
+    pub arc_end: Option<DVec3>,
+    /// 今の吸着先
+    pub snap: Option<Snap>,
+    /// 吸着先を、平面で求めたか
+    pub snap_plan: bool,
+    /// 延長切断で最初に選んだ部材（通り芯なら番号なし）と、クリックした位置、その線
+    pub picked: Option<(Option<Id>, DVec2, Curve)>,
+    /// カーソルの下の、部材の表面の点
+    pub pointed: Option<DVec3>,
+    /// 打ちかけの数字
+    pub typed: String,
+    /// 直前に動かした部材。距離を打ち直すときに使う。
+    pub nudge: Option<gestures::Nudge>,
+}
+
+/// 前に求めた結果。編集の回数などの番号が変わるまで、使い回す。
+pub struct Cache {
+    /// 壁に囲まれた範囲。panels_changed と階が変わったら求め直す。
+    pub regions: Option<(u64, Id, Vec<Region>)>,
+    /// 編集した回数。前に求めた結果を使い回せるかの判定に使う。
+    pub edits: u64,
+    /// edits のうち、床や壁、階、符号が変わった回数
+    pub panels_changed: u64,
+    /// 平面に重ねる床の輪郭と建具の記号、それを求めたときの条件
+    pub lines: Option<((u64, Id, u32, [u32; 2]), Vec<Vec<DVec3>>, Vec<Vec<DVec2>>)>,
+    /// 符号ごとの使用数と、それを数えたときの編集の回数
+    pub uses: Option<(u64, HashMap<Id, usize>)>,
+    /// 表示中の表と、それを求めたときの編集の回数
+    pub table: Option<(u64, Option<crate::tables::Kind>, crate::tables::Table)>,
+    /// 選択した部材の集計と、それを求めたときの編集の回数・選択の番号
+    pub summary: Option<((u64, u64), Summary)>,
+}
+
+/// 操作の割り当てと、画面を描き直す頻度
+pub struct Control {
+    /// 視点と部材を動かす操作の割り当て
+    pub hand: Hand,
+    /// 設定を保存するファイル
+    pub settings: Option<PathBuf>,
+    /// 画面を描き直す頻度の決め方
+    pub pace: Pace,
+    /// 今、1秒30コマに抑えているか
+    pub slow: bool,
+    /// 最後のスクロールが、トラックパッドの指によるものか
+    pub fingers: bool,
+    /// 2本指のダブルタップが届いた。次のフレームで処理する。
+    pub smart: bool,
+    /// 最後にキーや指の操作があった時刻
+    pub touched: Instant,
+}
+
+/// 画面の下に出す知らせ
+pub struct Notice {
+    /// 保存できていない理由
+    pub trouble: Option<String>,
+    /// 保存できたかを最後に確かめたときの編集の回数
+    pub checked: u64,
+    /// 知らせの文と、出した時刻
+    pub message: Option<(String, Instant)>,
+}
+
 pub struct App {
     pub doc: Doc,
     pub model: Model,
@@ -474,69 +538,32 @@ pub struct App {
     pub tool: Tool,
     types: HashMap<Tool, Id>,
     pub opt: Options,
-    pub points: Vec<DVec3>,
-    /// 多角形の辺を円弧で描くときの、入力済みの終点
-    pub arc_end: Option<DVec3>,
-    pub snap: Option<Snap>,
-    /// カーソルの下の、部材の表面の点
-    pointed: Option<DVec3>,
-    /// 延長切断で最初に選んだ部材（通り芯なら番号なし）と、クリックした位置、その線
-    picked: Option<(Option<Id>, DVec2, Curve)>,
-    /// 壁に囲まれた範囲。panels_changed と階が変わったら求め直す。
-    regions: Option<(u64, Id, Vec<Region>)>,
-    /// 編集した回数。前に求めた結果を使い回せるかの判定に使う。
-    edits: u64,
-    /// edits のうち、床や壁、階、符号が変わった回数
-    panels_changed: u64,
-    /// 保存できていない理由と、それを最後に確かめたときの編集の回数
-    trouble: Option<String>,
-    /// 平面に重ねる床の輪郭と建具の記号、それを求めたときの条件
-    lines: Option<((u64, Id, u32, [u32; 2]), Vec<Vec<DVec3>>, Vec<Vec<DVec2>>)>,
-    /// 符号ごとの使用数と、それを数えたときの編集の回数
-    uses: Option<(u64, HashMap<Id, usize>)>,
-    checked: u64,
     pub under: underlay::Underlays,
-    /// 表示中の表と、それを求めたときの編集の回数
-    table: Option<(u64, Option<crate::tables::Kind>, crate::tables::Table)>,
-    snap_plan: bool,
-    pub typed: String,
     clipboard: Option<Clipboard>,
     /// 中を編集しているグループと、その何番目の写しか
     pub inside: Option<(Id, usize)>,
     /// 部品の一覧を絞り込む言葉
     filter: String,
     pub selected: Selection,
-    /// 選択した部材の集計と、それを求めたときの編集の回数・選択の番号
-    summary: Option<((u64, u64), Summary)>,
     hovered: Option<Id>,
     range: Range,
     /// 隠している分類（ビットごと）
     pub hidden: u32,
     xray: bool,
     pub windows: Windows,
-    message: Option<(String, Instant)>,
     /// 選択表示が変わるたびに増える番号
     marks: u64,
     /// 直近の編集にかかった時間（ms）
     pub edit_ms: f32,
-    /// 視点と部材を動かす操作の割り当てと、それを保存するファイル
-    pub hand: Hand,
-    settings: Option<PathBuf>,
-    /// 画面を描き直す頻度の決め方と、今、1秒30コマに抑えているか
-    pub pace: Pace,
-    pub slow: bool,
-    /// 最後のスクロールが、トラックパッドの指によるものか
-    fingers: bool,
-    /// 2本指のダブルタップが届いた。次のフレームで処理する。
-    pub smart: bool,
     /// レンダリングのタブを開いている間だけ控えておく、3Dのタブの見え方。
     /// 2つのタブの視点を分け、3Dを動かしても計算をやり直さないようにする。
     parked: Option<Sight>,
     /// ほかのアプリを使っているか
     away: bool,
-    /// 最後にキーや指の操作があった時刻
-    touched: Instant,
-    nudge: Option<gestures::Nudge>,
+    pub input: Input,
+    pub cache: Cache,
+    pub control: Control,
+    notice: Notice,
 }
 
 impl App {
@@ -569,10 +596,14 @@ impl App {
         });
         let mut app = App {
             doc, model, engine, panes, layout: Layout::Plan, model_layout: Layout::Plan, kind: Some(crate::tables::Kind::Area), level: 0, tool: Tool::Select, types: HashMap::new(),
-            opt: Options::default(), points: vec![], arc_end: None, snap: None, picked: None, pointed: None, regions: None, edits: 0, panels_changed: 0, trouble: None, lines: None, uses: None, checked: 0, under: Default::default(), table: None, snap_plan: true, typed: String::new(), clipboard: None, inside: None, filter: String::new(),
-            selected: Selection::default(), summary: None, hovered: None, range: Range::All, hidden: 0, xray: true,
-            windows: Windows { new: fresh, ..Default::default() }, message: None, marks: 0, edit_ms: 0.0,
-            hand: Hand::default(), settings: None, pace: Pace::default(), slow: false, fingers: false, smart: false, nudge: None, parked: None, away: false, touched: Instant::now(),
+            opt: Options::default(), under: Default::default(), clipboard: None, inside: None, filter: String::new(),
+            selected: Selection::default(), hovered: None, range: Range::All, hidden: 0, xray: true,
+            windows: Windows { new: fresh, ..Default::default() }, marks: 0, edit_ms: 0.0,
+            parked: None, away: false,
+            input: Input { points: vec![], arc_end: None, snap: None, snap_plan: true, picked: None, pointed: None, typed: String::new(), nudge: None },
+            cache: Cache { regions: None, edits: 0, panels_changed: 0, lines: None, uses: None, table: None, summary: None },
+            control: Control { hand: Hand::default(), settings: None, pace: Pace::default(), slow: false, fingers: false, smart: false, touched: Instant::now() },
+            notice: Notice { trouble: None, checked: 0, message: None },
         };
         if fresh {
             app.create(Template::Empty);
@@ -588,16 +619,16 @@ impl App {
         self.types.clear();
         self.selected.clear();
         self.inside = None;
-        self.points.clear();
+        self.input.points.clear();
         self.hovered = None;
         self.hidden = 0;
         self.range = Range::All;
-        self.message = None;
+        self.notice.message = None;
         (self.windows.drawings, self.windows.checks, self.windows.studio) = (None, None, None);
         self.parked = None;
         // 素材の番号はファイルごとに違うので、前の建物の画像は捨てる
         self.under = Default::default();
-        self.picked = None;
+        self.input.picked = None;
         if !self.layout.modeling() {
             self.go(self.model_layout);
         }
@@ -610,7 +641,7 @@ impl App {
     }
 
     fn reload(&mut self) {
-        (self.edits, self.panels_changed) = (self.edits + 1, self.panels_changed + 1);
+        (self.cache.edits, self.cache.panels_changed) = (self.cache.edits + 1, self.cache.panels_changed + 1);
         self.model.rebuild(&self.doc.data, &mut self.engine.scene);
         self.engine.pool.grow(self.model.shape_count());
     }
@@ -636,18 +667,18 @@ impl App {
 
     /// 符号を使っている部材の数
     fn used(&mut self, ty: Id) -> usize {
-        if self.uses.as_ref().is_none_or(|u| u.0 != self.edits) {
+        if self.cache.uses.as_ref().is_none_or(|u| u.0 != self.cache.edits) {
             let mut n = HashMap::new();
             for e in self.doc.data.elements.values() {
                 *n.entry(e.ty).or_default() += 1;
             }
-            self.uses = Some((self.edits, n));
+            self.cache.uses = Some((self.cache.edits, n));
         }
-        self.uses.as_ref().and_then(|u| u.1.get(&ty)).copied().unwrap_or(0)
+        self.cache.uses.as_ref().and_then(|u| u.1.get(&ty)).copied().unwrap_or(0)
     }
 
     fn say(&mut self, text: impl Into<String>) {
-        self.message = Some((text.into(), Instant::now()));
+        self.notice.message = Some((text.into(), Instant::now()));
     }
 
     /// 変更を適用し、影響する部材だけを描き直す
@@ -664,14 +695,14 @@ impl App {
         if changes.is_empty() {
             return;
         }
-        self.edits += 1;
+        self.cache.edits += 1;
         // 床、壁、階、符号のどれかが変わったか。柱や家具だけの変更では、床の輪郭や部屋の範囲は変わらない。
         let panel = |i: &Option<Item>| match i {
             Some(Item::Element(e)) => matches!(e.body, Body::Slab { .. } | Body::Wall { .. } | Body::Curtain { .. } | Body::Mesh { .. }),
             Some(Item::Level(_) | Item::Type(_) | Item::Asset(_)) => true,
             _ => false,
         };
-        self.panels_changed += changes.iter().any(|c| panel(&c.before) || panel(&c.after)) as u64;
+        self.cache.panels_changed += changes.iter().any(|c| panel(&c.before) || panel(&c.after)) as u64;
         self.model.update(&self.doc.data, &mut self.engine.scene, changes);
         self.engine.pool.grow(self.model.shape_count());
         self.selected.retain(|i| self.doc.data.elements.contains_key(i));
@@ -698,7 +729,7 @@ impl App {
             }
             Err(e) => self.say(format!("{e:#}")),
         }
-        self.points.clear();
+        self.input.points.clear();
     }
 
     /// ツールで使う符号
@@ -741,9 +772,9 @@ impl App {
             return self.say("先に部材を選択してください");
         }
         self.tool = tool;
-        (self.arc_end, self.picked) = (None, None);
-        self.points.clear();
-        self.typed.clear();
+        (self.input.arc_end, self.input.picked) = (None, None);
+        self.input.points.clear();
+        self.input.typed.clear();
         self.hovered = None;
         if !matches!(tool, Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror | Tool::Select) {
             self.selected.clear();
@@ -1053,7 +1084,7 @@ impl App {
             Action::LevelUp | Action::LevelDown => {
                 if let Some(l) = self.doc.data.level_above(self.level, if a == Action::LevelUp { 1 } else { -1 }) {
                     self.level = l;
-                    self.points.clear();
+                    self.input.points.clear();
                 }
             }
             Action::Grids => {

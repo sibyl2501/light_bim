@@ -6,10 +6,10 @@ use super::gestures::Hand;
 use super::options::ARC_HINT;
 use super::pace::Pace;
 use super::theme::{self, BLUE, INK, MUTED, RED, act, field, heading, item, line_edit, main_act, muted, option, row, strong, text_field};
-use super::viewport::number;
 use crate::bench::{footprint, mb};
 use crate::build::{self, Template, parse_spans};
 use crate::doc::*;
+use crate::text::number;
 use egui::{Button, DragValue, Frame, Key, Margin, Modifiers, Panel, Rect, RichText, ScrollArea, Stroke, Ui, vec2};
 use std::collections::BTreeMap;
 
@@ -18,7 +18,7 @@ impl App {
     pub fn ui(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer) {
         // 修飾キーだけの知らせは、操作とみなさない
         if ui.input(|i| i.pointer.any_down() || i.events.iter().any(|e| !matches!(e, egui::Event::ModifiersChanged(_)))) {
-            self.touched = std::time::Instant::now();
+            self.control.touched = std::time::Instant::now();
         }
         self.keys(ui);
         self.nudging();
@@ -44,7 +44,7 @@ impl App {
             }
         }
         // 作図の画面の外でのダブルタップは無視する
-        self.smart = false;
+        self.control.smart = false;
         self.finish_export();
         self.rest(ui.ctx(), renderer);
         self.dialogs(ui);
@@ -59,13 +59,13 @@ impl App {
         }
         // 保存できていない間は、知らせを出し続ける
         let trouble = self.doc.trouble();
-        if trouble.is_none() && self.trouble.is_some() {
+        if trouble.is_none() && self.notice.trouble.is_some() {
             self.say("保存できました");
         }
-        self.trouble = trouble;
+        self.notice.trouble = trouble;
         // 保存は別のスレッドで進むので、操作の直後は、失敗していないかをもう一度見に来る
-        if self.trouble.is_some() || self.checked != self.edits {
-            self.checked = self.edits;
+        if self.notice.trouble.is_some() || self.notice.checked != self.cache.edits {
+            self.notice.checked = self.cache.edits;
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(900));
         }
     }
@@ -112,7 +112,7 @@ impl App {
         if self.windows.palette.is_none() && !ui.ctx().egui_wants_keyboard_input() {
             let none = Modifiers::NONE;
             let (mut cancel, mut enter, mut back, mut text) = (false, false, false, String::new());
-            let taking = !self.points.is_empty();
+            let taking = !self.input.points.is_empty();
             // 部材をつかんでいる間と動かした直後は、数字を距離として受け取る
             let shifting = modeling && (self.carries() || self.nudging());
             ui.input_mut(|i| {
@@ -155,30 +155,30 @@ impl App {
                     }
                 }
             });
-            self.typed += &text;
+            self.input.typed += &text;
             self.note_typing();
             if cancel {
                 if self.windows.new && !self.doc.data.levels.is_empty() { self.windows.new = false } else { self.cancel() }
             }
             if back {
-                if self.typed.pop().is_none() && !taking && !self.carries() && !self.nudge_typing() {
+                if self.input.typed.pop().is_none() && !taking && !self.carries() && !self.nudge_typing() {
                     run.push(Action::Delete);
                 }
             }
             if enter {
-                if self.tool == Tool::Underlay && self.points.len() == 2 {
-                    if let Some(v) = super::tools::expression(&self.typed) {
+                if self.tool == Tool::Underlay && self.input.points.len() == 2 {
+                    if let Some(v) = super::tools::expression(&self.input.typed) {
                         self.scale_underlay(v);
                     }
                 } else if self.carries() {
                     let copy = ui.input(|i| i.modifiers.alt);
                     self.drop_carry(copy);
-                } else if self.typed.is_empty() {
+                } else if self.input.typed.is_empty() {
                     self.finish();
                 } else if shifting {
                     self.redo_nudge();
                 } else if let Some(p) = self.typed_point() {
-                    let plan = self.snap_plan;
+                    let plan = self.input.snap_plan;
                     self.click(p, plan);
                 }
             }
@@ -308,23 +308,23 @@ impl App {
         heading(ui, "視点と部材の動かし方");
         ui.horizontal(|ui| {
             for (h, n) in [(Hand::Trackpad, "トラックパッド"), (Hand::Mouse, "マウス")] {
-                if option(ui, self.hand == h, n).clicked() {
+                if option(ui, self.control.hand == h, n).clicked() {
                     *run = Some(Action::Hand(h));
                 }
             }
         });
-        if self.hand == Hand::Trackpad {
+        if self.control.hand == Hand::Trackpad {
             ui.label(muted("3本指は、Macの「システム設定 → アクセシビリティ → ポインタコントロール」で「3本指のドラッグ」を選ぶと使えます。"));
         }
         heading(ui, "画面の動き");
         ui.horizontal(|ui| {
             for (p, _, n) in Pace::ALL {
-                if option(ui, self.pace == p, n).clicked() {
+                if option(ui, self.control.pace == p, n).clicked() {
                     *run = Some(Action::Pace(p));
                 }
             }
         });
-        if self.pace == Pace::Auto {
+        if self.control.pace == Pace::Auto {
             ui.label(muted("レンダリングの計算中と、Macの低電力モードや発熱のときだけ、1秒30コマに抑えます。"));
         }
     }
@@ -384,7 +384,7 @@ impl App {
                         }
                         if r.clicked() {
                             self.level = *id;
-                            self.points.clear();
+                            self.input.points.clear();
                         }
                         if let (true, Some((_, up))) = (open, list.get(n + 1)) {
                             // 階高を変えると、それより上の階がまとめて動く
@@ -442,10 +442,10 @@ impl App {
     fn bottom(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let info = self.tool.info();
-            if let Some(t) = &self.trouble {
+            if let Some(t) = &self.notice.trouble {
                 ui.label(strong(t.as_str(), 12.5).color(RED));
             }
-            let recent = self.message.as_ref().filter(|m| m.1.elapsed().as_secs_f32() < 6.0).map(|m| m.0.clone());
+            let recent = self.notice.message.as_ref().filter(|m| m.1.elapsed().as_secs_f32() < 6.0).map(|m| m.0.clone());
             match recent {
                 Some(m) => {
                     ui.label(RichText::new(m).color(BLUE));
@@ -456,7 +456,7 @@ impl App {
                 None if self.arc_ends().is_some() => drop(ui.label(ARC_HINT)),
                 None => {
                     let hints = self.hints();
-                    ui.label(format!("{}：{}", info.1, hints[(self.points.len() + self.picked.is_some() as usize).min(hints.len() - 1)]));
+                    ui.label(format!("{}：{}", info.1, hints[(self.input.points.len() + self.input.picked.is_some() as usize).min(hints.len() - 1)]));
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

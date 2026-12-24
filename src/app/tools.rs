@@ -140,7 +140,7 @@ impl App {
     }
 
     pub fn snap(&self, pane: usize, screen: &Screen, cursor: Pos2, free: bool, lock: bool) -> Option<Snap> {
-        self.snap_from(pane, screen, cursor, free, lock, self.points.last().copied(), false)
+        self.snap_from(pane, screen, cursor, free, lock, self.input.points.last().copied(), false)
     }
 
     /// last を前の点とみなしてスナップする。moving なら、選択中の部材は動かしている途中なので、合わせる相手から外す。
@@ -208,7 +208,7 @@ impl App {
                     node(n.extend(z), "下図の端点", 1.0);
                 }
             }
-            for (i, p) in self.points.iter().enumerate() {
+            for (i, p) in self.input.points.iter().enumerate() {
                 node(*p, if i == 0 { "始点" } else { "入力した点" }, 0.0);
             }
         }
@@ -315,9 +315,9 @@ impl App {
 
     /// 円弧の通過点を入力する段階なら、円弧の両端
     pub fn arc_ends(&self) -> Option<(DVec3, DVec3)> {
-        match (self.tool, &self.points[..]) {
+        match (self.tool, &self.input.points[..]) {
             (Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing, [a, b]) if self.opt.arc => Some((*a, *b)),
-            (Tool::Slab | Tool::Room | Tool::Void, [.., a]) if self.polygon() => Some((*a, self.arc_end?)),
+            (Tool::Slab | Tool::Room | Tool::Void, [.., a]) if self.polygon() => Some((*a, self.input.arc_end?)),
             _ => None,
         }
     }
@@ -330,18 +330,18 @@ impl App {
 
     /// 打ち込んだ数値から、次の点を決める
     pub fn typed_point(&self) -> Option<DVec3> {
-        let values = parse_input(&self.typed)?;
+        let values = parse_input(&self.input.typed)?;
         if let (Some((a, b)), [rise]) = (self.arc_ends(), &values[..]) {
             // 円弧の通過点では、数値を矢高（弦からの膨らみ）として、カーソルのある側に膨らませる
             let (p, q) = (a.truncate(), b.truncate());
             let left = (q - p).normalize_or_zero().perp();
-            let side = (self.snap.as_ref()?.p.truncate() - p).dot(left).signum();
+            let side = (self.input.snap.as_ref()?.p.truncate() - p).dot(left).signum();
             return Some(((p + q) / 2.0 + left * side * *rise).extend(b.z));
         }
-        let last = *self.points.last()?;
+        let last = *self.input.points.last()?;
         match values[..] {
             [len] => {
-                let to = self.snap.as_ref()?.p;
+                let to = self.input.snap.as_ref()?.p;
                 let d = (to - last).normalize_or_zero();
                 (d != DVec3::ZERO).then(|| last + d * len)
             }
@@ -353,7 +353,7 @@ impl App {
 
     /// 床や部屋の輪郭
     pub fn outline(&self, p: DVec3) -> Option<Vec<DVec2>> {
-        let mut ring = self.points.iter().map(|p| p.truncate()).collect::<Vec<_>>();
+        let mut ring = self.input.points.iter().map(|p| p.truncate()).collect::<Vec<_>>();
         let (from, to) = (ring.first().copied()?, p.truncate());
         if self.opt.shape == Shape::Rect {
             ring = corners(from, to);
@@ -362,7 +362,7 @@ impl App {
             let n = ((r / 60.0).sqrt() * 8.0).clamp(24.0, 128.0) as usize / 4 * 4;
             let round = |v: DVec2| (v * 100.0).round() / 100.0;
             ring = (0..n).map(|i| round(from + DVec2::from_angle(i as f64 / n as f64 * std::f64::consts::TAU) * r)).collect();
-        } else if let Some(end) = self.arc_end {
+        } else if let Some(end) = self.input.arc_end {
             ring.extend(arc_points(*ring.last()?, end.truncate(), to));
         } else if ring.last().is_none_or(|l| l.distance(to) > 1.0) {
             ring.push(to);
@@ -437,8 +437,8 @@ impl App {
             return Some((label, self.transfer(steps, copy)));
         }
         let ty = self.current_type(self.tool)?;
-        let first = self.points.first().copied();
-        let last = self.points.last().copied();
+        let first = self.input.points.first().copied();
+        let last = self.input.points.last().copied();
         let (above, opt) = (self.next_z(p.z), self.opt.clone());
         let names = type_ids(&self.doc.data);
         let place = (self.tool == Tool::Object).then(|| self.object_place(ty, p));
@@ -453,7 +453,7 @@ impl App {
                 "独立基礎を配置"
             }
             Tool::Beam => {
-                let (from, to, bulge) = arc(&self.points, p)?;
+                let (from, to, bulge) = arc(&self.input.points, p)?;
                 let id = b.member(ty, from, to);
                 set_curve(&mut b.items, id, bulge, opt.rise / (from.distance(to) / 2.0).max(1.0), 0.0);
                 "梁を配置"
@@ -469,7 +469,7 @@ impl App {
                 "斜材を配置"
             }
             Tool::Wall | Tool::Curtain => {
-                let (a, p, bulge) = arc(&self.points, p)?;
+                let (a, p, bulge) = arc(&self.input.points, p)?;
                 let top = self.doc.data.sorted_levels().iter().map(|l| l.1.z).find(|l| *l > a.z + 500.0).unwrap_or(a.z + 3000.0);
                 let mut b2 = Builder::new(&mut self.doc);
                 if self.tool == Tool::Curtain {
@@ -512,13 +512,13 @@ impl App {
                 "部品を配置"
             }
             Tool::Railing => {
-                let (from, to, bulge) = arc(&self.points, p)?;
+                let (from, to, bulge) = arc(&self.input.points, p)?;
                 let (a, e) = (b.point(from), b.point(to));
                 b.add(ty, Body::Railing { a, b: e, bulge, style: opt.rail_style });
                 "手すりを配置"
             }
             Tool::Spread => {
-                let [p0, p1, q0] = self.points[..] else { return None };
+                let [p0, p1, q0] = self.input.points[..] else { return None };
                 b.spread(ty, [p0, p1], [q0, p], opt.pitch.max(50.0), opt.ends);
                 "割付で配置"
             }
@@ -539,7 +539,7 @@ impl App {
                 }
                 let mut ring = corners(lo, hi);
                 if opt.roof == RoofKind::Hip && opt.roof_polygon {
-                    ring = self.points.iter().map(|p| p.truncate()).chain([p.truncate()]).collect();
+                    ring = self.input.points.iter().map(|p| p.truncate()).chain([p.truncate()]).collect();
                 }
                 let mut items = new_roof(&mut self.doc, roof, ring, first?.z).ok()?;
                 if opt.gable {
@@ -554,15 +554,15 @@ impl App {
 
     /// 1点を入力する
     pub fn click(&mut self, p: DVec3, plan: bool) {
-        self.typed.clear();
+        self.input.typed.clear();
         if self.tool == Tool::Underlay {
             if self.under.current.is_none_or(|c| !self.doc.data.underlays.contains_key(&c)) {
                 return self.say("先に、右の欄で下図を読み込んでください");
             }
-            if self.points.len() >= 2 {
-                self.points.clear();
+            if self.input.points.len() >= 2 {
+                self.input.points.clear();
             }
-            self.points.push(p);
+            self.input.points.push(p);
             return self.align_underlay();
         }
         let need = match self.tool {
@@ -571,39 +571,39 @@ impl App {
             Tool::Turn => if self.opt.turn_points { 3 } else { 1 },
             Tool::Spread => 4,
             Tool::Dim => {
-                let [a, b] = self.points[..] else {
-                    if self.points.last().is_none_or(|l| l.distance(p) > 1.0) {
-                        self.points.push(p);
+                let [a, b] = self.input.points[..] else {
+                    if self.input.points.last().is_none_or(|l| l.distance(p) > 1.0) {
+                        self.input.points.push(p);
                     }
                     return;
                 };
                 let d = self.dimension(a.truncate(), b.truncate(), p.truncate());
                 let id = self.doc.new_id();
                 self.commit("寸法を記入", vec![(id, Some(Item::Dim(d)))]);
-                self.points.clear();
+                self.input.points.clear();
                 return;
             }
             Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing if self.opt.arc => 3,
             _ if self.polygon() => {
-                if self.opt.arc && self.tool != Tool::Roof && !self.points.is_empty() {
-                    let Some(end) = self.arc_end else {
-                        self.arc_end = Some(p);
+                if self.opt.arc && self.tool != Tool::Roof && !self.input.points.is_empty() {
+                    let Some(end) = self.input.arc_end else {
+                        self.input.arc_end = Some(p);
                         return;
                     };
-                    let from = self.points[self.points.len() - 1];
-                    self.arc_end = None;
-                    let z = self.points[0].z;
-                    self.points.extend(arc_points(from.truncate(), end.truncate(), p.truncate()).into_iter().map(|q| q.extend(z)));
-                    if self.points.len() > 3 && self.points[0].distance(end) < 1.0 {
-                        self.points.pop();
+                    let from = self.input.points[self.input.points.len() - 1];
+                    self.input.arc_end = None;
+                    let z = self.input.points[0].z;
+                    self.input.points.extend(arc_points(from.truncate(), end.truncate(), p.truncate()).into_iter().map(|q| q.extend(z)));
+                    if self.input.points.len() > 3 && self.input.points[0].distance(end) < 1.0 {
+                        self.input.points.pop();
                         return self.finish();
                     }
                     return;
                 }
-                let close = self.points.len() >= 3 && self.points[0].distance(p) < 1.0;
+                let close = self.input.points.len() >= 3 && self.input.points[0].distance(p) < 1.0;
                 if !close {
-                    if self.points.last().is_none_or(|l| l.distance(p) > 1.0) {
-                        self.points.push(p);
+                    if self.input.points.last().is_none_or(|l| l.distance(p) > 1.0) {
+                        self.input.points.push(p);
                     }
                     return;
                 }
@@ -611,11 +611,11 @@ impl App {
             }
             _ => 2,
         };
-        if self.points.len() + 1 < need {
-            self.points.push(p);
+        if self.input.points.len() + 1 < need {
+            self.input.points.push(p);
             return;
         }
-        if self.points.last().is_some_and(|l| l.distance(p) < 1.0) {
+        if self.input.points.last().is_some_and(|l| l.distance(p) < 1.0) {
             return;
         }
         let Some((label, mut items)) = self.draft(p, plan) else {
@@ -641,9 +641,9 @@ impl App {
             items.extend(cut_floors(&mut self.doc, &rings, low + 1500.0, top));
         }
         self.commit(label, items);
-        let end = if need == 3 { self.points[1] } else { p };
+        let end = if need == 3 { self.input.points[1] } else { p };
         // 梁と壁は、続けて描けるよう終点を次の始点にする
-        self.points = match self.tool {
+        self.input.points = match self.tool {
             Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing => vec![end],
             _ => vec![],
         };
@@ -670,16 +670,16 @@ impl App {
 
     /// 多角形の入力を閉じる
     pub fn finish(&mut self) {
-        self.arc_end = None;
-        if self.polygon() && self.points.len() >= 3 {
-            let last = self.points[self.points.len() - 1];
+        self.input.arc_end = None;
+        if self.polygon() && self.input.points.len() >= 3 {
+            let last = self.input.points[self.input.points.len() - 1];
             match self.draft(last, true) {
                 Some((label, items)) => self.commit(label, items),
                 None => self.say("輪郭が交差しているか、軒の出が大きすぎます"),
             }
         }
-        self.points.clear();
-        self.typed.clear();
+        self.input.points.clear();
+        self.input.typed.clear();
     }
 
     /// 指した壁に開口をあける
@@ -741,10 +741,10 @@ impl App {
 
     /// 点 p を囲む壁の内側
     pub fn region_at(&mut self, p: DVec2) -> Option<Region> {
-        if self.regions.as_ref().is_none_or(|r| (r.0, r.1) != (self.panels_changed, self.level)) {
-            self.regions = Some((self.panels_changed, self.level, crate::region::enclosed(&self.doc.data, self.level)));
+        if self.cache.regions.as_ref().is_none_or(|r| (r.0, r.1) != (self.cache.panels_changed, self.level)) {
+            self.cache.regions = Some((self.cache.panels_changed, self.level, crate::region::enclosed(&self.doc.data, self.level)));
         }
-        self.regions.as_ref()?.2.iter().find(|r| r.contains(p)).cloned()
+        self.cache.regions.as_ref()?.2.iter().find(|r| r.contains(p)).cloned()
     }
 
     /// 平行複写でできる部材。p のある側へ写す。
@@ -758,7 +758,7 @@ impl App {
 
     /// 延長切断で、指した部材がどう変わるか
     pub fn trim_at(&self, id: Id, p: DVec2) -> Option<Result<Items, String>> {
-        let (first, at, line) = self.picked?;
+        let (first, at, line) = self.input.picked?;
         Some(match first {
             Some(f) if self.opt.corner => edit::corner(&self.doc.data, (f, at), (id, p)),
             _ => edit::trim(&self.doc.data, id, p, &line).map(|e| vec![(id, Some(Item::Element(e)))]),
@@ -768,15 +768,15 @@ impl App {
     /// 部材を直接指すツール（延長切断、平行、分割）でのクリック
     pub fn click_line(&mut self, hit: Option<(Id, DVec3)>, cursor: DVec2, reach: f64) {
         let result = match (self.tool, hit) {
-            (Tool::Trim, hit) if self.picked.is_none() => {
+            (Tool::Trim, hit) if self.input.picked.is_none() => {
                 let line = hit.and_then(|(id, p)| Some((Some(id), p.truncate(), self.doc.data.elements.get(&id)?.path().filter(|p| p.chord() > 1.0)?)));
                 // 部材がなければ、近くの通り芯を境界にする
                 let grid = || self.doc.data.grids.values().filter(|_| !self.opt.corner).find_map(|g| {
                     let (a, d) = if g.along_y { (DVec2::new(g.pos, 0.0), DVec2::Y) } else { (DVec2::new(0.0, g.pos), DVec2::X) };
                     ((cursor - a).perp_dot(d).abs() < reach).then(|| (None, cursor, Path::new(a, a + d * 1000.0, 0.0)))
                 });
-                self.picked = line.or_else(grid);
-                if self.picked.is_none() {
+                self.input.picked = line.or_else(grid);
+                if self.input.picked.is_none() {
                     self.say("壁や梁など、線で描いた部材か通り芯をクリックしてください");
                 }
                 return;
@@ -785,7 +785,7 @@ impl App {
             (Tool::Trim, Some((id, p))) => {
                 let r = self.trim_at(id, p.truncate()).unwrap_or(Ok(vec![]));
                 if self.opt.corner && r.is_ok() {
-                    self.picked = None;
+                    self.input.picked = None;
                 }
                 r.map(|items| ("延長・切断", items))
             }

@@ -1,14 +1,15 @@
 //! 平面と3Dの表示、視点の操作、クリックとドラッグの処理。
 
-use super::theme::{BLUE as GUIDE, INK, LINE, RED as ACCENT};
-use super::gestures::{Hand, look_around, orbit};
-use super::tools::Screen;
 use super::{App, Layout, Range, Tool};
+use super::gestures::{Hand, look_around, orbit};
+use super::theme::{BLUE as GUIDE, INK, LINE, RED as ACCENT};
+use super::tools::Screen;
 use crate::camera::Camera;
-use crate::joint::Solid;
 use crate::doc::*;
 use crate::geometry;
+use crate::joint::Solid;
 use crate::pick;
+use crate::text::number;
 use egui::{Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use glam::{DVec3, Vec3};
 
@@ -55,12 +56,12 @@ impl App {
         if let Some(c) = cursor.filter(|_| self.panes[pane].drag.is_none()) {
             let lines = matches!(self.tool, Tool::Trim | Tool::Parallel | Tool::Split);
             if lines || matches!(self.tool, Tool::Select | Tool::Opening) {
-                self.snap = None;
+                self.input.snap = None;
                 let (o, d) = screen.ray(c);
                 let look = self.look(pane);
                 let hit = pick::pick(&self.engine.scene, &self.model, &look, o, d);
                 self.hovered = hit.map(|h| h.0);
-                self.pointed = hit.map(|h| h.1.as_dvec3() * 1000.0);
+                self.input.pointed = hit.map(|h| h.1.as_dvec3() * 1000.0);
                 if r.clicked() && lines {
                     let at = screen.on_plane(c, self.work_z()).map_or(glam::DVec2::ZERO, |p| p.truncate());
                     // 画面で8点分の長さまでを、通り芯の近くとみなす
@@ -78,10 +79,10 @@ impl App {
                 }
             } else {
                 self.hovered = None;
-                self.snap = self.snap(pane, &screen, c, mods.alt, mods.shift);
-                self.snap_plan = pane == 0;
+                self.input.snap = self.snap(pane, &screen, c, mods.alt, mods.shift);
+                self.input.snap_plan = pane == 0;
                 if r.clicked() {
-                    if let Some(s) = self.snap.clone() {
+                    if let Some(s) = self.input.snap.clone() {
                         self.click(s.p, pane == 0);
                     }
                 }
@@ -133,7 +134,7 @@ impl App {
         if pane == 0 {
             let line = Stroke::new(1.0, Color32::from_rgb(150, 130, 95));
             self.plan_lines();
-            for ring in self.lines.iter().flat_map(|l| &l.1).filter(|_| self.xray) {
+            for ring in self.cache.lines.iter().flat_map(|l| &l.1).filter(|_| self.xray) {
                 for i in 0..ring.len() {
                     if let Some(s) = screen.line(ring[i], ring[(i + 1) % ring.len()]) {
                         p.extend(egui::Shape::dashed_line(&s, line, 6.0, 3.0));
@@ -144,7 +145,7 @@ impl App {
         if pane == 0 {
             let mut list: Vec<(Dim, Color32)> =
                 self.doc.data.dims.values().filter(|d| d.level == self.level).map(|d| (*d, Color32::from_gray(70))).collect();
-            if let (Tool::Dim, [a, b], Some(s)) = (self.tool, &self.points[..], &self.snap) {
+            if let (Tool::Dim, [a, b], Some(s)) = (self.tool, &self.input.points[..], &self.input.snap) {
                 list.push((self.dimension(a.truncate(), b.truncate(), s.p.truncate()), ACCENT));
             }
             for (d, color) in list {
@@ -183,22 +184,22 @@ impl App {
     pub fn cancel(&mut self) {
         if self.panes[0].drag.take_if(|d| matches!(d, Drag::Carry(_) | Drag::Grip(..))).is_some() {
             // 動かしている部材を、元の位置に戻す
-            self.typed.clear();
-            self.snap = None;
+            self.input.typed.clear();
+            self.input.snap = None;
             return;
         }
         if self.forget_nudge() {
             return;
         }
-        self.typed.clear();
-        if self.picked.take().is_some() {
+        self.input.typed.clear();
+        if self.input.picked.take().is_some() {
             // 延長切断の境界だけを取り消す
-        } else if self.arc_end.take().is_some() {
+        } else if self.input.arc_end.take().is_some() {
             // 円弧の終点だけを取り消す
-        } else if self.polygon() && !self.points.is_empty() {
-            self.points.pop();
-        } else if !self.points.is_empty() {
-            self.points.clear();
+        } else if self.polygon() && !self.input.points.is_empty() {
+            self.input.points.pop();
+        } else if !self.input.points.is_empty() {
+            self.input.points.clear();
         } else if self.tool != Tool::Select {
             self.tool = Tool::Select;
         } else if !self.selected.is_empty() {
@@ -246,7 +247,7 @@ impl App {
                 (true, 0, Tool::Select) => Drag::Box(from),
                 (true, 1, Tool::Select) if shift => Drag::Box(from),
                 (true, 1, _) if ui.input(|i| i.modifiers.alt) => Drag::Look,
-                (true, 1, _) if self.hand == Hand::Mouse => Drag::Orbit(self.focus(&screen, pane, cursor)),
+                (true, 1, _) if self.control.hand == Hand::Mouse => Drag::Orbit(self.focus(&screen, pane, cursor)),
                 (_, 0, _) => Drag::Pan(0.0),
                 _ => Drag::Pan(self.depth(&screen, from)),
             });
@@ -267,14 +268,14 @@ impl App {
                 _ => {}
             }
         }
-        let swipe = self.swipe(ui).filter(|_| self.hand == Hand::Trackpad);
+        let swipe = self.swipe(ui).filter(|_| self.control.hand == Hand::Trackpad);
         if r.contains_pointer() {
-            if std::mem::take(&mut self.smart) && self.panes[pane].drag.is_none() {
+            if std::mem::take(&mut self.control.smart) && self.panes[pane].drag.is_none() {
                 self.smart_zoom(&screen, pane, cursor);
                 cam = self.panes[pane].cam;
             }
             let (mut scroll, zoom, mods, time) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta(), i.modifiers, i.time));
-            if self.hand == Hand::Trackpad && self.fingers {
+            if self.control.hand == Hand::Trackpad && self.control.fingers {
                 // 指のスクロールは拡大に使わない（⌘ を押していれば、egui が zoom に入れる）
                 scroll = egui::Vec2::ZERO;
             }
@@ -312,7 +313,7 @@ impl App {
                 let step = (away.max(1.5) * (1.0 - 1.0 / k)).max(-200.0);
                 cam.eye += screen.ray(cursor).1.normalize() * step;
             }
-            if pane == 1 && self.typed.is_empty() && !ui.ctx().egui_wants_keyboard_input() && self.walking(ui) {
+            if pane == 1 && self.input.typed.is_empty() && !ui.ctx().egui_wants_keyboard_input() && self.walking(ui) {
                 use egui::Key::*;
                 let (dt, fast, on) = ui.input(|i| {
                     let on = |k| i.key_down(k) as i32 as f32;
@@ -408,9 +409,9 @@ impl App {
     /// 床の輪郭と建具の記号を用意する。編集や表示の条件が変わるまでは、前に求めたものを使う。
     fn plan_lines(&mut self) {
         let clip = self.look(0).clip;
-        let key = (self.panels_changed, self.level, self.hidden, clip.to_array().map(f32::to_bits));
-        if self.lines.as_ref().is_none_or(|l| l.0 != key) {
-            self.lines = Some((key, self.floor_outlines(), crate::symbols::openings(&self.doc.data, self.level)));
+        let key = (self.cache.panels_changed, self.level, self.hidden, clip.to_array().map(f32::to_bits));
+        if self.cache.lines.as_ref().is_none_or(|l| l.0 != key) {
+            self.cache.lines = Some((key, self.floor_outlines(), crate::symbols::openings(&self.doc.data, self.level)));
         }
     }
 
@@ -418,7 +419,7 @@ impl App {
     fn overlay_plan(&mut self, p: &egui::Painter, s: &Screen) {
         let z = self.work_z();
         let ink = Stroke::new(1.0, Color32::from_rgb(120, 85, 55));
-        for path in self.lines.iter().flat_map(|l| &l.2) {
+        for path in self.cache.lines.iter().flat_map(|l| &l.2) {
             p.add(egui::Shape::line(path.iter().filter_map(|q| Some(s.at(q.extend(z))?.0)).collect(), ink));
         }
         let edge = Stroke::new(1.0, Color32::from_rgb(70, 130, 100));
@@ -459,11 +460,11 @@ impl App {
             return;
         }
         let z = self.work_z();
-        if let Some((_, _, line)) = &self.picked {
+        if let Some((_, _, line)) = &self.input.picked {
             let ends: Vec<Pos2> = line.points().iter().filter_map(|p| Some(s.at(p.extend(z))?.0)).collect();
             painter.add(egui::Shape::line(ends, Stroke::new(3.0, GUIDE)));
         }
-        let (Some(id), Some(p)) = (self.hovered, self.pointed) else { return };
+        let (Some(id), Some(p)) = (self.hovered, self.input.pointed) else { return };
         let p = p.truncate();
         let made: Vec<Element> = match self.tool {
             Tool::Trim => match self.trim_at(id, p) {
@@ -496,7 +497,7 @@ impl App {
             }
         };
         let typed = self.typed_point();
-        let next = typed.or(self.snap.as_ref().map(|s| s.p));
+        let next = typed.or(self.input.snap.as_ref().map(|s| s.p));
         self.overlay_lines(painter, s);
         if let (Tool::Void, Some(q)) = (self.tool, next) {
             if let Some(ring) = self.outline(q) {
@@ -507,7 +508,7 @@ impl App {
         if let Some(q) = next.filter(|_| self.tool != Tool::Select) {
             let mut elements: Vec<Element> = vec![];
             let mut rooms: Vec<Room> = vec![];
-            let plan = self.snap_plan;
+            let plan = self.input.snap_plan;
             Doc::dry(self, |a| &mut a.doc, |a| {
                 if a.tool == Tool::Void {
                     return;
@@ -537,7 +538,7 @@ impl App {
             let arc = self.arc_ends();
             let chain: Vec<DVec3> = match arc {
                 Some((a, b)) => vec![a, b],
-                None => self.points.iter().copied().chain([q]).collect(),
+                None => self.input.points.iter().copied().chain([q]).collect(),
             };
             for (i, w) in chain.windows(2).enumerate() {
                 if let Some(l) = s.line(w[0], w[1]) {
@@ -562,10 +563,10 @@ impl App {
                 }
             }
         }
-        for q in self.points.iter().chain(&self.arc_end) {
+        for q in self.input.points.iter().chain(&self.input.arc_end) {
             dot(*q, ACCENT);
         }
-        let Some(snap) = &self.snap else { return };
+        let Some(snap) = &self.input.snap else { return };
         for (a, b) in &snap.guides {
             if let Some(l) = s.line(*a, *b) {
                 painter.extend(egui::Shape::dashed_line(&l, Stroke::new(1.0, GUIDE), 5.0, 4.0));
@@ -574,9 +575,9 @@ impl App {
         dot(typed.unwrap_or(snap.p), GUIDE);
         if let Some(c) = cursor {
             tag(painter, c + vec2(0.0, 26.0), &snap.label, GUIDE);
-            if !self.typed.is_empty() {
+            if !self.input.typed.is_empty() {
                 let ok = typed.is_some();
-                let text = format!("{}▏{}", self.typed, if ok { "  Enter で確定" } else { "" });
+                let text = format!("{}▏{}", self.input.typed, if ok { "  Enter で確定" } else { "" });
                 tag(painter, c + vec2(0.0, 48.0), &text, if ok { ACCENT } else { Color32::from_gray(110) });
             }
         }
@@ -666,19 +667,6 @@ impl App {
 /// 一点鎖線
 fn chain(p: &egui::Painter, l: [Pos2; 2], pen: Stroke) {
     p.extend(egui::Shape::dashed_line_with_offset(&l, pen, &[14.0, 2.0], &[3.0, 3.0], 0.0));
-}
-
-/// 3桁ごとに区切った mm
-pub fn number(v: f64) -> String {
-    let s = format!("{:.0}", v.abs().round());
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    if v.round() < 0.0 { format!("-{out}") } else { out }
 }
 
 pub(super) fn tag(p: &egui::Painter, at: Pos2, text: &str, color: Color32) {

@@ -114,7 +114,7 @@ impl App {
     /// 図面の書き出しを始める。path が .pdf なら1つのPDF、フォルダーなら図面ごとのDXF。
     pub fn export_drawings(&mut self, path: PathBuf, ctx: &egui::Context) {
         let Some(mut d) = self.windows.drawings.take() else { return };
-        d.sync(&self.doc.data, &self.model, self.edits);
+        d.sync(&self.doc.data, &self.model, self.cache.edits);
         let sheets: Vec<Sheet> = d.list.iter().filter(|s| s.1).map(|s| s.0).collect();
         d.job = Some(start(self.doc.data.clone(), sheets, self.sheet_settings(d.paper, d.scale), path, ctx.clone()));
         self.windows.drawings = Some(d);
@@ -132,7 +132,7 @@ impl App {
     /// 「図面」のタブの画面。左が図面の一覧、右が下見。
     pub(super) fn sheets(&mut self, ui: &mut Ui) {
         let Some(mut d) = self.windows.drawings.take() else { return };
-        d.sync(&self.doc.data, &self.model, self.edits);
+        d.sync(&self.doc.data, &self.model, self.cache.edits);
         let mut save = None;
         let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(16, 0));
         egui::Panel::left("sheets").resizable(false).exact_size(278.0).frame(frame).show(ui, |ui| save = self.sheet_list(ui, &mut d));
@@ -246,7 +246,7 @@ impl App {
     /// 右側：選んだ図面の下見
     fn preview(&mut self, ui: &mut Ui, d: &mut Drawings) {
         let Some((sheet, _)) = d.list.get(d.shown).copied() else { return };
-        let version = self.edits as u32;
+        let version = self.cache.edits as u32;
         let same = d.page.as_ref().is_some_and(|p| (p.0, p.1, p.2, p.3) == (sheet, d.paper, d.scale, version));
         if !same {
             let page = compose(&self.doc.data, &self.model, sheet, &self.sheet_settings(d.paper, d.scale), (d.shown + 1, d.list.len()));

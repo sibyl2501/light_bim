@@ -6,9 +6,9 @@
 
 use crate::derive::Model;
 use crate::doc::{Body, Data, Element, FINISHES, Fill, Id, Role, Section, Type};
-use crate::export::Fixed;
 use crate::geometry::{self, BASE, DOOR, GLASS, Kind, Mesh};
 use crate::joint::Solid;
+use crate::text::Fixed;
 use glam::{DVec2, DVec3};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};

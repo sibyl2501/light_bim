@@ -215,7 +215,7 @@ impl Headless {
 
     /// 2本指のダブルタップ
     pub fn smart_tap(&mut self) -> Result<()> {
-        self.app().smart = true;
+        self.app().control.smart = true;
         self.step(vec![])
     }
 
@@ -350,7 +350,7 @@ impl Trial {
             4 => r.window.set_minimized(false),
             5 | 7 => {
                 app.run(super::Action::Layout(super::Layout::Space));
-                app.pace = if self.step == 5 { Pace::Full } else { Pace::Auto };
+                app.control.pace = if self.step == 5 { Pace::Full } else { Pace::Auto };
                 let cam = app.panes[1].cam;
                 r.orbit = Some(cam.eye + cam.axes().0 * 40.0);
                 r.touch();
@@ -425,7 +425,7 @@ impl Running {
     /// 操作があった。抑えるかどうかを、必要なら切り替える。
     fn touch(&mut self) {
         let now = Instant::now();
-        let slow = match self.shell.app.pace {
+        let slow = match self.shell.app.control.pace {
             Pace::Auto => self.shell.app.rendering().is_some() || self.power.tight(now),
             Pace::Full => false,
             Pace::Half => true,
@@ -464,9 +464,9 @@ impl Running {
         let view = frame.texture.create_view(&Default::default());
         if let Some(pivot) = self.orbit {
             super::gestures::orbit(&mut self.shell.app.panes[1].cam, pivot, egui::vec2(3.0, 0.0));
-            self.shell.app.touched = start;
+            self.shell.app.control.touched = start;
         }
-        self.shell.app.slow = self.clock.slow;
+        self.shell.app.control.slow = self.clock.slow;
         self.clock.drew(start);
         self.calls[1] += 1;
         let input = self.state.take_egui_input(&self.window);
@@ -530,7 +530,7 @@ impl ApplicationHandler<Wake> for Main {
             WindowEvent::Occluded(false) => r.window.request_redraw(),
             WindowEvent::Focused(on) => r.shell.app.front(on),
             WindowEvent::DoubleTapGesture { .. } => {
-                r.shell.app.smart = true;
+                r.shell.app.control.smart = true;
                 r.window.request_redraw();
             }
             _ => {}

@@ -155,7 +155,7 @@ impl Canvas {
         let mut angle = (q - p).to_angle().to_degrees();
         if angle > 90.5 { angle -= 180.0 } else if angle <= -89.5 { angle += 180.0 }
         let up = DVec2::from_angle((angle + 90.0).to_radians());
-        let label = crate::app::number(mm);
+        let label = crate::text::number(mm);
         let room = p.distance(q);
         // 狭いときは文字を小さくし、それでも入らなければ寸法線の外へ出す
         let size = (room / (label.len() as f64 * 0.62)).clamp(1.5, 2.6);

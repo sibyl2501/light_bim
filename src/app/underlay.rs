@@ -151,17 +151,17 @@ impl App {
 
     /// 下図の上の2点をクリックし終えたときの処理。縮尺では、続けて打ち込む長さを待つ。
     pub fn align_underlay(&mut self) {
-        let ([a, b], Some(id)) = (&self.points[..], self.under.current) else { return };
+        let ([a, b], Some(id)) = (&self.input.points[..], self.under.current) else { return };
         let (a, b) = (a.truncate(), b.truncate());
         let Some(mut u) = self.doc.data.underlays.get(&id).cloned().filter(|_| self.under.moving) else { return };
         u.at = (DVec2::from(u.at) + b - a).into();
         self.commit("下図の位置を合わせる", vec![(id, Some(Item::Underlay(u)))]);
-        self.points.clear();
+        self.input.points.clear();
     }
 
     /// クリックした2点の間が len（mm）になるよう、1点目を動かさずに拡大する
     pub fn scale_underlay(&mut self, len: f64) {
-        let ([a, b], Some(id)) = (&self.points[..], self.under.current) else { return };
+        let ([a, b], Some(id)) = (&self.input.points[..], self.under.current) else { return };
         let (a, now) = (a.truncate(), a.truncate().distance(b.truncate()));
         let Some(mut u) = self.doc.data.underlays.get(&id).cloned() else { return };
         if now < 1.0 || len < 1.0 {
@@ -171,8 +171,8 @@ impl App {
         u.at = (a + (DVec2::from(u.at) - a) * k).into();
         u.scale *= k;
         self.commit("下図の縮尺を合わせる", vec![(id, Some(Item::Underlay(u)))]);
-        self.points.clear();
-        self.typed.clear();
+        self.input.points.clear();
+        self.input.typed.clear();
         self.say(format!("縮尺を合わせました（{:.3}倍）", k));
     }
 

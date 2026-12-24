@@ -3,10 +3,10 @@
 use super::{Action, App, Summary, Tool};
 use super::options::{ROOFS, title};
 use super::theme::{MUTED, RED, act, choice, field, heading, item, muted, option, row, text_field};
-use super::viewport::number;
 use crate::asset::Content;
 use crate::build::{self, RoofKind};
 use crate::doc::*;
+use crate::text::number;
 use egui::{ComboBox, RichText, Ui, vec2};
 use glam::DVec2;
 
@@ -281,8 +281,8 @@ impl App {
 
     /// 右の欄：選んだ部材の寸法と位置、数量。数量などは、選択と編集が変わったときだけ求め直す。
     fn properties(&mut self, ui: &mut Ui) {
-        let key = (self.edits, self.selected.stamp());
-        if self.summary.as_ref().is_none_or(|s| s.0 != key) {
+        let key = (self.cache.edits, self.selected.stamp());
+        if self.cache.summary.as_ref().is_none_or(|s| s.0 != key) {
             let mut s = Summary::default();
             for i in self.selected.iter() {
                 if let Some(e) = self.doc.data.elements.get(i) {
@@ -294,9 +294,9 @@ impl App {
                 s.overlap = crate::carve::overlaps(&self.doc.data, &self.model, Some(*id)).volume.get(id).copied().unwrap_or(0.0);
             }
             s.roof = self.doc.data.roofs.iter().find(|(_, r)| r.members.iter().any(|m| self.selected.contains(m))).map(|r| *r.0);
-            self.summary = Some((key, s));
+            self.cache.summary = Some((key, s));
         }
-        let Some((_, Summary { counts, volume, roof, .. })) = self.summary.clone() else { return };
+        let Some((_, Summary { counts, volume, roof, .. })) = self.cache.summary.clone() else { return };
         title(ui, &format!("{} 個を選択中", number(self.selected.len() as f64)), "");
         for (t, n) in counts.iter().take(6) {
             if let Some(t) = self.doc.data.types.get(t) {
@@ -450,7 +450,7 @@ impl App {
             let len = if len > 0.0 { format!("正味の長さ {} mm　", number(len * 1000.0)) } else { String::new() };
             let area = if net.area > 0.0 { format!("面積 {:.2} m²　", net.area) } else { String::new() };
             ui.label(RichText::new(format!("{len}{area}体積 {vol:.3} m³")).color(MUTED));
-            let over = self.summary.as_ref().map_or(0.0, |s| s.1.overlap);
+            let over = self.cache.summary.as_ref().map_or(0.0, |s| s.1.overlap);
             if over > 0.0 {
                 ui.label(RichText::new(format!("うちRCの柱・梁・基礎と重なる部分 {over:.3} m³")).color(MUTED));
             }

@@ -1,14 +1,15 @@
 //! トラックパッドの指の操作：2本指の視点操作、選んだ部材をつかんで動かす処理、距離の打ち直し。
 //! macOS の「3本指のドラッグ」は、アプリには左ドラッグとして届く。
 
-use super::tools::{Screen, parse_input};
-use super::viewport::{Drag, draw_solid, number, tag};
 use super::{App, Layout, Pace, Tool};
+use super::tools::{Screen, parse_input};
+use super::viewport::{Drag, draw_solid, tag};
 use crate::camera::{Camera, FOV_Y};
 use crate::doc::*;
 use crate::edit::moved;
 use crate::ids::Selection;
 use crate::pick;
+use crate::text::number;
 use egui::{Color32, Event, MouseWheelSource, MouseWheelUnit, Pos2, Stroke, TouchPhase, Ui, vec2};
 use glam::{DVec2, DVec3, Vec3};
 use std::path::PathBuf;
@@ -104,14 +105,14 @@ impl App {
     /// 保存してある割り当てを読み、以後の変更も保存する
     pub fn remember(&mut self, file: Option<PathBuf>) {
         let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-        self.hand = if text.lines().any(|l| l.trim() == "hand=mouse") { Hand::Mouse } else { Hand::Trackpad };
+        self.control.hand = if text.lines().any(|l| l.trim() == "hand=mouse") { Hand::Mouse } else { Hand::Trackpad };
         let pace = text.lines().find_map(|l| l.trim().strip_prefix("pace="));
-        self.pace = Pace::ALL.iter().find(|p| Some(p.1) == pace).map_or(Pace::Auto, |p| p.0);
-        self.settings = file;
+        self.control.pace = Pace::ALL.iter().find(|p| Some(p.1) == pace).map_or(Pace::Auto, |p| p.0);
+        self.control.settings = file;
     }
 
     pub fn set_hand(&mut self, hand: Hand) {
-        self.hand = hand;
+        self.control.hand = hand;
         self.say(match hand {
             Hand::Trackpad => "トラックパッド用の操作にしました（2本指で画面移動と3Dの回転、3本指で部材の移動）",
             Hand::Mouse => "マウス用の操作にしました（左ドラッグで3Dの回転、スクロールで拡大）",
@@ -120,7 +121,7 @@ impl App {
     }
 
     pub fn set_pace(&mut self, pace: Pace) {
-        self.pace = pace;
+        self.control.pace = pace;
         self.say(match pace {
             Pace::Auto => "レンダリングの計算中と、省電力や発熱のときだけ、画面の動きを1秒30コマに抑えます",
             Pace::Full => "画面の動きを、いつも滑らかにします",
@@ -131,7 +132,7 @@ impl App {
 
     /// 設定を1つ保存する。ほかの設定の行はそのまま残す。
     fn keep(&mut self, key: &str, value: &str) {
-        let Some(f) = &self.settings else { return };
+        let Some(f) = &self.control.settings else { return };
         let old = std::fs::read_to_string(f).unwrap_or_default();
         let head = format!("{key}=");
         let mut text: String = old.lines().filter(|l| !l.trim().starts_with(&head)).map(|l| format!("{l}\n")).collect();
@@ -148,8 +149,8 @@ impl App {
         ui.input(|i| {
             for e in &i.events {
                 let Event::MouseWheel { unit, delta, phase, source, .. } = e else { continue };
-                self.fingers = matches!(source, MouseWheelSource::Trackpad | MouseWheelSource::Momentum) && *unit == MouseWheelUnit::Point;
-                if !self.fingers {
+                self.control.fingers = matches!(source, MouseWheelSource::Trackpad | MouseWheelSource::Momentum) && *unit == MouseWheelUnit::Point;
+                if !self.control.fingers {
                     continue;
                 }
                 let s = out.get_or_insert(Swipe { by: egui::Vec2::ZERO, fresh: false, inertia: false });
@@ -214,7 +215,7 @@ impl App {
 
     /// 平面の点 from にある、選択中の部材をつかむ。端点だけを動かす位置なら None。
     pub(super) fn carry(&self, s: &Screen, from: Pos2) -> Option<Carry> {
-        if self.hand != Hand::Trackpad || self.tool != Tool::Select || self.selected.is_empty() {
+        if self.control.hand != Hand::Trackpad || self.tool != Tool::Select || self.selected.is_empty() {
             return None;
         }
         let z = self.work_z();
@@ -276,8 +277,8 @@ impl App {
         let z = self.work_z();
         let at = ui.input(|i| i.pointer.latest_pos()).and_then(|p| screen.on_plane(p, z)).and_then(|p| screen.at(p + c.shift));
         if let Some((at, _)) = at {
-            self.snap = self.snap_from(0, screen, at, mods.command, mods.shift, Some(c.base), true);
-            if let Some(s) = &self.snap {
+            self.input.snap = self.snap_from(0, screen, at, mods.command, mods.shift, Some(c.base), true);
+            if let Some(s) = &self.input.snap {
                 c.by = (s.p - c.base).truncate();
             }
             // 軸線の途中をつかんで横へ動かすときは、交点などに引かれて軸方向へずれないようにする
@@ -303,9 +304,9 @@ impl App {
     /// つかんでいる部材を置く。数値を打ってあれば、その距離にする。
     pub(super) fn drop_carry(&mut self, copy: bool) {
         let Some(Drag::Carry(c)) = self.panes[0].drag.take() else { return };
-        let by = typed_shift(&self.typed, c.by).unwrap_or(c.by);
-        self.typed.clear();
-        self.snap = None;
+        let by = typed_shift(&self.input.typed, c.by).unwrap_or(c.by);
+        self.input.typed.clear();
+        self.input.snap = None;
         self.shift_selected(c.base, by, copy);
     }
 
@@ -316,53 +317,53 @@ impl App {
         }
         let items = self.transfer(vec![(Box::new(move |p| p + by), 0.0)], copy);
         let new: Vec<Id> = items.iter().filter(|i| matches!(i.1, Some(Item::Element(_)))).map(|i| i.0).collect();
-        let edits = self.edits;
+        let edits = self.cache.edits;
         let from: Selection = self.selected.iter().copied().collect();
         self.commit(if copy { "複写" } else { "移動" }, items);
-        if self.edits == edits {
+        if self.cache.edits == edits {
             return;
         }
         if copy {
             self.selected = new.into_iter().collect();
         }
-        self.nudge = Some(Nudge { by, copy, from, at: base + by.extend(0.0), key: (self.edits, self.selected.stamp()), typing: false });
+        self.input.nudge = Some(Nudge { by, copy, from, at: base + by.extend(0.0), key: (self.cache.edits, self.selected.stamp()), typing: false });
     }
 
     /// 直前に動かした距離を打ち直せる状態か。ほかの操作をしていたら、打ちかけの数値ごと捨てる。
     pub(super) fn nudging(&mut self) -> bool {
-        let now = (self.edits, self.selected.stamp());
+        let now = (self.cache.edits, self.selected.stamp());
         let ok = |n: &Nudge| n.key == now && self.tool == Tool::Select && matches!(self.layout, Layout::Plan | Layout::Split);
-        if self.nudge.as_ref().is_some_and(|n| !ok(n)) {
+        if self.input.nudge.as_ref().is_some_and(|n| !ok(n)) {
             self.forget_nudge();
         }
-        self.nudge.is_some()
+        self.input.nudge.is_some()
     }
 
     /// 打ち直しをやめる。数値を打ちかけていたら true。
     pub(super) fn forget_nudge(&mut self) -> bool {
-        let typing = self.nudge.take().is_some_and(|n| n.typing);
+        let typing = self.input.nudge.take().is_some_and(|n| n.typing);
         if typing {
-            self.typed.clear();
+            self.input.typed.clear();
         }
         typing
     }
 
     /// 数字を打ち始めたことを記録する。以後は、消し過ぎても部材を削除しない。
     pub(super) fn note_typing(&mut self) {
-        if let Some(n) = &mut self.nudge {
-            n.typing |= !self.typed.is_empty();
+        if let Some(n) = &mut self.input.nudge {
+            n.typing |= !self.input.typed.is_empty();
         }
     }
 
     pub(super) fn nudge_typing(&self) -> bool {
-        self.nudge.as_ref().is_some_and(|n| n.typing)
+        self.input.nudge.as_ref().is_some_and(|n| n.typing)
     }
 
     /// 打った距離で動かし直す。取り消しの記録は1回分のままにする。
     pub(super) fn redo_nudge(&mut self) {
-        let Some(by) = self.nudge.as_ref().and_then(|n| typed_shift(&self.typed, n.by)) else { return };
-        let Some(n) = self.nudge.take() else { return };
-        self.typed.clear();
+        let Some(by) = self.input.nudge.as_ref().and_then(|n| typed_shift(&self.input.typed, n.by)) else { return };
+        let Some(n) = self.input.nudge.take() else { return };
+        self.input.typed.clear();
         match self.doc.travel(false) {
             Ok(changes) => self.applied(&changes),
             Err(e) => return self.say(format!("{e:#}")),
@@ -380,7 +381,7 @@ impl App {
             }
         };
         if let Some(Drag::Carry(c)) = self.panes[0].drag {
-            let typed = typed_shift(&self.typed, c.by);
+            let typed = typed_shift(&self.input.typed, c.by);
             let by = typed.unwrap_or(c.by);
             if by.length() >= 0.5 {
                 let list = self.selected.iter().filter_map(|i| self.doc.data.elements.get(i)).take(400);
@@ -389,7 +390,7 @@ impl App {
                     draw_solid(p, s, &solid, fine);
                 }
             }
-            for (a, b) in self.snap.iter().flat_map(|s| &s.guides) {
+            for (a, b) in self.input.snap.iter().flat_map(|s| &s.guides) {
                 if let Some(l) = s.line(*a, *b) {
                     p.extend(egui::Shape::dashed_line(&l, Stroke::new(1.0, BLUE), 5.0, 4.0));
                 }
@@ -399,9 +400,9 @@ impl App {
             if let Some((q, _)) = s.at(to) {
                 p.circle(q, 4.0, Color32::WHITE, Stroke::new(1.8, BLUE));
                 let name = if copy { "複写" } else { "移動" };
-                let text = if self.typed.is_empty() { format!("{name} {}", describe(by)) } else { format!("{name} {}▏", self.typed) };
+                let text = if self.input.typed.is_empty() { format!("{name} {}", describe(by)) } else { format!("{name} {}▏", self.input.typed) };
                 tag(p, q + vec2(0.0, -24.0), &text, RED);
-                if let Some(snap) = self.snap.as_ref().filter(|_| self.typed.is_empty()) {
+                if let Some(snap) = self.input.snap.as_ref().filter(|_| self.input.typed.is_empty()) {
                     tag(p, q + vec2(0.0, 24.0), &snap.label, BLUE);
                 }
             }
@@ -410,13 +411,13 @@ impl App {
         if !self.nudging() {
             return;
         }
-        let Some(n) = &self.nudge else { return };
+        let Some(n) = &self.input.nudge else { return };
         let Some((q, _)) = s.at(n.at) else { return };
         let name = if n.copy { "複写" } else { "移動" };
-        if self.typed.is_empty() {
+        if self.input.typed.is_empty() {
             tag(p, q + vec2(0.0, -24.0), &format!("{name} {}　数字を打つと直せます", describe(n.by)), Color32::from_gray(110));
         } else {
-            let to = typed_shift(&self.typed, n.by);
+            let to = typed_shift(&self.input.typed, n.by);
             if let Some(by) = to {
                 let base = n.at - n.by.extend(0.0);
                 mark(p, base, base + by.extend(0.0), RED);
@@ -426,7 +427,7 @@ impl App {
                     draw_solid(p, s, &solid, self.selected.len() <= 60);
                 }
             }
-            let text = format!("{name} {}▏{}", self.typed, if to.is_some() { "  Enter で決定" } else { "" });
+            let text = format!("{name} {}▏{}", self.input.typed, if to.is_some() { "  Enter で決定" } else { "" });
             tag(p, q + vec2(0.0, -24.0), &text, if to.is_some() { RED } else { Color32::from_gray(110) });
         }
     }

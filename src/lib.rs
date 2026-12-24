@@ -40,6 +40,7 @@ mod sheet;
 mod step;
 mod symbols;
 mod tables;
+mod text;
 mod trim;
 
 use anyhow::{Context, Result, bail};

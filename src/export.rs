@@ -9,37 +9,6 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 use std::path::Path;
 
-/// 小数点以下 N 桁の数。`format!("{:.N}")` と同じ文字になるが、数倍速い。
-/// 図面や IFC には数百万個の座標を書くので、その時間が無視できない。
-pub struct Fixed<const N: usize>(pub f64);
-
-impl<const N: usize> std::fmt::Display for Fixed<N> {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let x = self.0 * 10f64.powi(N as i32);
-        let r = x.round();
-        // 掛け算の誤差で丸めの向きが変わりうる値（端数がほぼ 0.5）と、-0 になる値、大きすぎる値は、標準の処理に任せる
-        if !(x.abs() < 1e13 && (x - r).abs() < 0.49) || r == 0.0 && x.is_sign_negative() {
-            return write!(f, "{:.N$}", self.0);
-        }
-        // 下の桁から順に書く
-        let (mut buf, mut at, mut v) = ([b'0'; 24], 24, r.abs() as u64);
-        while v > 0 || 24 - at < N + 2 {
-            at -= 1;
-            if 24 - at == N + 1 {
-                buf[at] = b'.';
-                continue;
-            }
-            buf[at] = b'0' + (v % 10) as u8;
-            v /= 10;
-        }
-        if r < 0.0 {
-            at -= 1;
-            buf[at] = b'-';
-        }
-        f.write_str(std::str::from_utf8(&buf[at..]).unwrap_or_default())
-    }
-}
-
 /// 今の日付と時刻（端末の時刻帯）
 pub fn now() -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as libc::time_t;
@@ -127,7 +96,7 @@ pub fn write_dxf(dir: &Path, name: &str, pages: &[Page]) -> Result<()> {
 }
 
 pub fn write_pdf(path: &Path, pages: &[Page]) -> Result<()> {
-    let font = crate::app::japanese_font().context("日本語フォントが見つからない")?;
+    let font = crate::text::japanese_font().context("日本語フォントが見つからない")?;
     std::fs::write(path, pdf::write(pages, &font)?).with_context(|| format!("{} に書き込めない", path.display()))
 }
 
@@ -160,30 +129,4 @@ pub fn command(file: &Path, out: &Path) -> Result<()> {
         println!("  {:2} {} 1/{}", i + 1, p.title, p.scale);
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Fixed;
-
-    #[test]
-    fn fixed_writes_the_same_text_as_format() {
-        let mut seed = 1u64;
-        let check = |v: f64| {
-            assert_eq!(Fixed::<3>(v).to_string(), format!("{v:.3}"), "{v:e}");
-            assert_eq!(Fixed::<4>(v).to_string(), format!("{v:.4}"), "{v:e}");
-            assert_eq!(Fixed::<6>(v).to_string(), format!("{v:.6}"), "{v:e}");
-        };
-        for v in [0.0, -0.0, 0.5, 1.0, 9.9995, 0.0005, 0.0015, 0.0025, 0.000_000_5, 1e-9, 999.999_999_9, 1e7, 1e12, 1e18, f64::MAX, f64::INFINITY] {
-            check(v);
-            check(-v);
-        }
-        for i in 0..300_000 {
-            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-            let v = (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5;
-            check(v * 10f64.powi(i % 12 - 4));
-            // 丸めの境目に近い値
-            check(((v * 1e6).round() + 0.5) / 1e3);
-        }
-    }
 }

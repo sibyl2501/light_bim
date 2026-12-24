@@ -25,17 +25,17 @@ impl App {
             });
             self.kind = kind;
             // 編集するまでは、前に求めた表をそのまま使う
-            if self.table.as_ref().is_none_or(|t| (t.0, t.1) != (self.edits, kind)) {
+            if self.cache.table.as_ref().is_none_or(|t| (t.0, t.1) != (self.cache.edits, kind)) {
                 let t = match kind {
                     Some(k) => k.table(&self.doc.data, &self.model),
                     None => self.quantities().0,
                 };
-                self.table = Some((self.edits, kind, t));
+                self.cache.table = Some((self.cache.edits, kind, t));
             }
             if save {
                 self.save_table(kind);
             }
-            let Some((_, _, t)) = &self.table else { return };
+            let Some((_, _, t)) = &self.cache.table else { return };
             ui.add_space(4.0);
             ui.label(muted(t.note));
             if t.rows.is_empty() {
@@ -57,7 +57,7 @@ impl App {
     fn save_table(&mut self, kind: Option<Kind>) {
         let name = kind.map_or("数量表", Kind::title);
         let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(format!("{name}.csv")).save_file() else { return };
-        let csv = if kind.is_none() { self.quantities().1 } else { self.table.as_ref().map_or(String::new(), |t| Table::csv(&t.2)) };
+        let csv = if kind.is_none() { self.quantities().1 } else { self.cache.table.as_ref().map_or(String::new(), |t| Table::csv(&t.2)) };
         self.say(match std::fs::write(&p, csv) {
             Ok(()) => format!("書き出しました：{}", p.display()),
             Err(e) => format!("書き出せません：{e}"),

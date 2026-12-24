@@ -4,10 +4,10 @@ use super::{Action, App, Layout, Options, Shape, Tool};
 use super::editor::{RAILS, fitting_rows};
 use super::gestures::Hand;
 use super::theme::{self, INK, MUTED, RED, act, choice, heading, item, line_edit, muted, option, row, strong, text_field};
-use super::viewport::number;
 use crate::build::{RoofKind, StairShape};
 use crate::doc::*;
 use crate::parts::GROUPS as PARTS;
+use crate::text::number;
 use egui::{DragValue, RichText, Ui};
 
 pub(super) const ARC_HINT: &str = "円弧の通過点をクリック、または矢高を入力して Enter";
@@ -39,7 +39,7 @@ impl App {
             Tool::Trim if self.opt.corner => &["1本目の、残す側をクリック", "2本目の、残す側をクリック"],
             Tool::Turn if self.opt.turn_points => &["回転の中心をクリック", "回す前の向きの点をクリック", "回した後の向きの点をクリック"],
             Tool::Underlay if self.under.moving => &["下図の上の点をクリック", "その点を動かす先をクリック"],
-            Tool::Select if self.hand == Hand::Trackpad => match self.layout {
+            Tool::Select if self.control.hand == Hand::Trackpad => match self.layout {
                 Layout::Space => &["クリックで選択。2本指で回転、3本指で平行移動、ピンチで拡大（Shift＋3本指で範囲選択）"],
                 _ => &["クリックで選択。選んだ部材は3本指で移動（Option で複写）、それ以外の所からは範囲選択。2本指で画面移動"],
             },
@@ -54,7 +54,7 @@ impl App {
         let arc = self.arc_ends().is_some();
         let hints = self.hints();
         for (i, h) in hints.iter().enumerate() {
-            let now = !arc && i == (self.points.len() + self.picked.is_some() as usize).min(hints.len() - 1);
+            let now = !arc && i == (self.input.points.len() + self.input.picked.is_some() as usize).min(hints.len() - 1);
             let text = if hints.len() > 1 { format!("{}　{h}", i + 1) } else { h.to_string() };
             ui.label(RichText::new(text).color(if now { INK } else { MUTED }));
         }
@@ -152,7 +152,7 @@ impl App {
                 }
                 if item(ui, current == Some(id), &t.name, &t.section.label()).clicked() {
                     self.set_type(self.tool, id);
-                    self.points.clear();
+                    self.input.points.clear();
                 }
             }
             if let Some(id) = self.current_type(self.tool) {

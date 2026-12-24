@@ -75,7 +75,7 @@ impl App {
         let o = &self.opt;
         let step = |f: Box<dyn Fn(DVec2) -> DVec2>, dz: f64| -> Step { (f, dz) };
         let slide = |d: DVec3| step(Box::new(move |q| q + d.truncate()), d.z);
-        Some(match (self.tool, &self.points[..]) {
+        Some(match (self.tool, &self.input.points[..]) {
             (Tool::Move, [a]) => ("移動", vec![slide(p - *a)], false),
             (Tool::Copy, [a]) => {
                 let n = o.copies.max(1);

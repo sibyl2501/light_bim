@@ -1270,7 +1270,7 @@ fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.hold(a, b)?;
     ui.text("2730")?;
     ui.release()?;
-    ensure!(ends(ui, wall) == up(&home, DVec2::new(0.0, 2730.0)) && ui.app().typed.is_empty(), "動かしている間に打った距離にならない: {:?}", ends(ui, wall));
+    ensure!(ends(ui, wall) == up(&home, DVec2::new(0.0, 2730.0)) && ui.app().input.typed.is_empty(), "動かしている間に打った距離にならない: {:?}", ends(ui, wall));
     ui.app().run(Action::Undo);
     // Esc で元の位置に戻る
     ui.app().selected = [wall].into();
@@ -1306,7 +1306,7 @@ fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     // ほかの部材を選んだ後は、数字を距離として受け取らない
     click(ui, a)?;
     ui.text("9")?;
-    ensure!(ui.app().typed.is_empty(), "選び直した後も数字を受け取る");
+    ensure!(ui.app().input.typed.is_empty(), "選び直した後も数字を受け取る");
     ui.app().run(Action::Undo);
     ensure!(ui.app().doc.data.elements.len() == 2, "複写を1回で取り消せない");
 
@@ -1372,17 +1372,17 @@ fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.drag(a, b, PointerButton::Primary)?;
     ensure!(ends(ui, wall) == home, "マウス用で、壁の途中からのドラッグが移動になる");
     // 設定は次に開いたときも残る
-    ui.app().hand = Hand::Trackpad;
+    ui.app().control.hand = Hand::Trackpad;
     ui.app().remember(Some(file));
-    ensure!(ui.app().hand == Hand::Mouse, "操作の設定が残らない");
+    ensure!(ui.app().control.hand == Hand::Mouse, "操作の設定が残らない");
     // 画面の動きの設定を変えても、操作の設定は消えない。逆も同じ。
     let file = dir.join("settings/settings.txt");
     ui.app().run(Action::Pace(Pace::Half));
     ui.app().remember(Some(file.clone()));
-    ensure!((ui.app().hand, ui.app().pace) == (Hand::Mouse, Pace::Half), "画面の動きの設定が残らない");
+    ensure!((ui.app().control.hand, ui.app().control.pace) == (Hand::Mouse, Pace::Half), "画面の動きの設定が残らない");
     ui.app().run(Action::Hand(Hand::Trackpad));
     ui.app().remember(Some(file));
-    ensure!((ui.app().hand, ui.app().pace) == (Hand::Trackpad, Pace::Half), "操作を変えると、画面の動きの設定が消える");
+    ensure!((ui.app().control.hand, ui.app().control.pace) == (Hand::Trackpad, Pace::Half), "操作を変えると、画面の動きの設定が消える");
     ui.app().run(Action::Pace(Pace::Auto));
     ui.app().remember(None);
     batched(ui, wall)?;
@@ -1398,7 +1398,7 @@ fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     let p = low.find("常に省電力", 0)?.center();
     ensure!(p.y < 500.0, "メニューの下の項目が画面の外にある: {p:?}");
     low.click(p.x, p.y)?;
-    ensure!(low.app().pace == Pace::Half, "低いウィンドウで、画面の動きを選べない");
+    ensure!(low.app().control.pace == Pace::Half, "低いウィンドウで、画面の動きを選べない");
     println!("トラックパッドの試験: 成功");
     Ok(())
 }
@@ -1748,7 +1748,7 @@ fn exchange(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     // 部屋の側には幅木の線があるので、壁の側から近づける。
     let p = plan(ui, 6420.0, 75.0);
     ui.hover(p[0] - 1.0, p[1] + 1.0)?;
-    let s = ui.app().snap.clone().ok_or_else(|| anyhow::anyhow!("スナップしない"))?;
+    let s = ui.app().input.snap.clone().ok_or_else(|| anyhow::anyhow!("スナップしない"))?;
     ensure!(s.label.contains("下図") && s.p.distance(DVec3::new(6420.0, 75.0, 0.0)) < 1.0, "下図の線に合わない: {} {}", s.label, s.p);
     ui.save(&out.join("24-dxf.png"))?;
     ui.key(Key::Escape)?;
