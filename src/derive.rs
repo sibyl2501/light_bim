@@ -1002,6 +1002,12 @@ impl Model {
         Joiner::new(data, &self.plan).solid(id, data.elements.get(&id)?)
     }
 
+    /// 複数の部材の立体。形のない部材は省く。
+    pub fn solids(&self, data: &Data, ids: &[Id]) -> Vec<(Id, Solid)> {
+        let joiner = Joiner::prepared(data, &self.plan);
+        ids.par_iter().filter_map(|i| Some((*i, joiner.solid(*i, data.elements.get(i)?)?))).collect()
+    }
+
     /// 層ごとの立体。層のない部材や、分けられない形では空。
     pub fn layers(&self, data: &Data, id: Id) -> Vec<(Layer, Solid)> {
         let Some((e, t)) = data.elements.get(&id).and_then(|e| Some((e, data.types.get(&e.ty)?))) else { return vec![] };

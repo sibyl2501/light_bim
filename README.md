@@ -106,7 +106,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 - **手すり（H）**：縦格子、ガラス、横桟。円弧にもなる
 - **部屋（Z）**：壁に囲まれた範囲をクリックすると、部屋になる。壁を動かすと範囲と面積も変わる。仕上げも入力できる
 - **層構成**：壁・床・屋根・天井の符号で、材料と厚さを層ごとに決める
-- **表**：面積表、建具表、仕上表、層構成表、部材表、数量表。CSV に書き出せる。数量表のほかは図面にも載せられる
+- **表**：面積表、建具表、仕上表、層構成表、部材表、数量表。CSV に書き出せる。数量表のほかは図面にも載せられる。数量表の床の体積は、RCの柱や梁と重なる部分を差し引く
 
 ## 仕上げと材料
 
@@ -154,7 +154,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 
 - **図面（⌘3）**：平面図、伏図（梁と柱の符号入り）、断面図、立面図、表を、PDF か DXF にする。通り芯と階高の寸法は自動で入る
 - **寸法ツール（M）**：2点と寸法線の位置をクリックすると、平面に寸法を書き込める。図面にも載る
-- **IFC**：「ファイル」から IFC4 で書き出す。読み込みは IFC2X3 と IFC4 に対応し、新しい建物のファイルを作る
+- **IFC**：「ファイル」から IFC4 で書き出す。読み込みは IFC2X3 と IFC4 に対応し（立体どうしの引き算を含む）、新しい建物のファイルを作る
 
 ![図面の下見](docs/images/ui-sheets.jpg)
 
@@ -188,6 +188,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 | `engine.rs`、`occlusion.rs`、`pool.rs`、`streamer.rs`、`shader.wgsl` | 描画、隠れた部材の判定、上限付きの形状キャッシュ |
 | `drawing.rs`、`sheet.rs`、`pdf.rs` | 切り口と隠線処理、図面の割り付け、PDFの書き出し |
 | `ifc.rs`、`export.rs` | IFC4 の書き出し、書き出しの共通処理 |
+| `carve.rs`、`crates/kernel` | 立体どうしの引き算と、それを計算する幾何カーネル（[計画](docs/kernel-plan.md)、[検証](docs/kernel-verification.md)） |
 | `step.rs`、`ifc_geom.rs`、`ifc_read.rs` | IFC の読み込み：ファイルの解析、形状の計算、部材への変換 |
 | `dxf.rs`、`underlay.rs`、`asset.rs` | DXF の読み書き、下図の読み込み、取り込んだ画像や立体の保存 |
 | `app/gestures.rs` | 2本指の視点操作、選んだ部材をつかんで動かす処理、距離の打ち直し |

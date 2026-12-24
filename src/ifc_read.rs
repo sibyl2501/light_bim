@@ -112,7 +112,7 @@ struct Made {
 /// 座標は建物全体での mm
 enum Raw {
     Member { a: DVec3, b: DVec3, roll: f64, section: Section },
-    Wall { a: DVec2, b: DVec2, bulge: f64, z: (f64, f64), t: f64, openings: Vec<Opening>, attach: bool, spare: Option<Tris> },
+    Wall { a: DVec2, b: DVec2, bulge: f64, z: (f64, f64), t: f64, openings: Vec<Opening>, attach: bool },
     /// at は上面の点
     Slab { at: DVec3, outline: Ring, holes: Vec<Ring>, slope: DVec2, t: f64 },
     Mesh { at: DVec3, shape: Shape3 },
@@ -184,8 +184,8 @@ pub fn read(file: File) -> Result<Imported> {
 
     let mut products: Vec<(Ref, usize)> = CLASSES.iter().enumerate().flat_map(|(k, c)| file.of(c.0).iter().map(move |i| (*i, k))).collect();
     products.sort_unstable();
-    let ops = Tools { file: &file, g: &g, openings: &openings, fills: &fills };
     let roofed = file.of("IFCSLAB").iter().chain(file.of("IFCROOF")).any(|i| file.row(*i).is_some_and(|r| r.name == "IFCROOF" || r.text(8) == Some("ROOF")));
+    let ops = Tools { file: &file, g: &g, openings: &openings, fills: &fills, roofed };
     let made: Vec<(Ref, usize, Row, Made)> = products
         .par_iter()
         .filter_map(|(id, k)| {
@@ -250,11 +250,6 @@ pub fn read(file: File) -> Result<Imported> {
         let move_ring = |r: Ring| -> Ring { r.into_iter().map(|p| [0, 1].map(|k| ((p[k] - shift[k]) * 100.0).round() / 100.0)).collect() };
         for raw in m.bodies {
             let mut role = role;
-            let raw = match raw {
-                Raw::Wall { spare: Some(t), attach: true, .. } if !roofed => mesh(vec![(t, None)]),
-                r => Some(r),
-            };
-            let Some(raw) = raw else { continue };
             let c = count.entry(label).or_default();
             if matches!(raw, Raw::Mesh { .. }) { c.1 += 1 } else { c.0 += 1 }
             let (section, body) = match raw {
@@ -417,6 +412,8 @@ struct Tools<'a> {
     g: &'a Reader<'a>,
     openings: &'a HashMap<Ref, Vec<Ref>>,
     fills: &'a HashMap<Ref, Ref>,
+    /// 屋根があるか
+    roofed: bool,
 }
 
 impl Tools<'_> {
@@ -426,7 +423,7 @@ impl Tools<'_> {
         let place = self.g.placement(row.link(5));
         let list = self.g.body(shape, &mut m.miss);
         let holes = self.openings.get(&id).map_or(&[][..], Vec::as_slice);
-        let world: Vec<Piece> = list.into_iter().map(|p| Piece { geo: p.geo.moved(&place), ..p }).collect();
+        let world: Vec<Piece> = list.iter().map(|p| Piece { geo: p.geo.moved(&place), ..p.clone() }).collect();
         if world.is_empty() {
             return m;
         }
@@ -453,8 +450,10 @@ impl Tools<'_> {
                 None => break,
             }
         }
+        // 上端を屋根に合わせる壁は、屋根がなければ形が決まらない
+        let loose = !self.roofed && done.iter().any(|r| matches!(r, Raw::Wall { attach: true, .. }));
         // 一部でも読み取れない形があれば、全体を立体のまま取り込む
-        if done.len() == world.len() {
+        if done.len() == world.len() && !loose {
             for o in holes {
                 if !self.open(*o, &mut done, &mut m.hosted) {
                     m.solid_openings += 1;
@@ -463,8 +462,21 @@ impl Tools<'_> {
             m.bodies = done;
             return m;
         }
-        m.solid_openings += holes.len().min(1);
-        m.bodies.extend(mesh(world.iter().map(|p| (p.geo.tris(), p.color)).collect()));
+        // 開口は、部材の座標のまま引く。斜めに置いた部材でも、丸めの誤差が増えない。
+        let mut list = list;
+        let back = place.inverse();
+        let mut blocked = false;
+        for o in holes.iter().filter_map(|o| self.file.row(*o)) {
+            let to = back * self.g.placement(o.link(5));
+            let mut miss = vec![];
+            let tools: Vec<Tris> = o.link(6).map_or(vec![], |s| self.g.body(s, &mut miss)).iter().map(|p| p.geo.moved(&to).tris()).collect();
+            blocked |= tools.is_empty() || !miss.is_empty();
+            for p in &mut list {
+                blocked |= !p.cut(&tools, false, &mut m.miss);
+            }
+        }
+        m.solid_openings += blocked as usize;
+        m.bodies.extend(mesh(list.iter().map(|p| (p.geo.moved(&place).tris(), if loose { None } else { p.color })).collect()));
         m
     }
 
@@ -601,11 +613,15 @@ fn wall(p: &Piece) -> Option<Raw> {
         (a, b, bulge) = (b, a, -bulge);
     }
     let z = (z.min(z + dir.z), z.max(z + dir.z));
-    (t <= 1500.0).then(|| Raw::Wall { a, b, bulge, z, t: (t * 100.0).round() / 100.0, openings: vec![], attach: false, spare: None })
+    (t <= 1500.0).then(|| Raw::Wall { a, b, bulge, z, t: (t * 100.0).round() / 100.0, openings: vec![], attach: false })
 }
 
 /// 両面が平らで、上端の形だけが違う壁（妻壁など）。上端は屋根に合わせる。
 fn panel(p: &Piece, place: &DAffine3) -> Option<Raw> {
+    // 立体どうしの引き算でできた穴や欠きは、上端の形だけでは表せない
+    if p.carved {
+        return None;
+    }
     let t = p.geo.tris();
     let x = place.matrix3.x_axis.truncate().try_normalize()?;
     if place.matrix3.z_axis.z < 0.999 || t.pos.is_empty() {
@@ -637,7 +653,7 @@ fn panel(p: &Piece, place: &DAffine3) -> Option<Raw> {
     let (right, left) = (span(&|q| q.y - lo.y < 1.0), span(&|q| hi.y - q.y < 1.0));
     let (s0, s1) = ((right.0 + left.0) / 2.0, (right.1 + left.1) / 2.0);
     let t0 = (size.y * 100.0).round() / 100.0;
-    Some(Raw::Wall { a: at(s0), b: at(s1), bulge: 0.0, z: (lo.z, hi.z), t: t0, openings: vec![], attach: !whole, spare: (!whole).then_some(t) })
+    Some(Raw::Wall { a: at(s0), b: at(s1), bulge: 0.0, z: (lo.z, hi.z), t: t0, openings: vec![], attach: !whole })
 }
 
 fn member(p: &Piece) -> Option<Raw> {
@@ -860,6 +876,92 @@ mod tests {
             let _ = File::parse(b).and_then(read);
         }
         assert!(start.elapsed().as_secs() < 60, "終わるまでに時間がかかりすぎる");
+    }
+
+    /// 部材1つだけの IFC を読む。shape は形の行、place は部材の配置の (z軸, x軸)。単位は m。
+    /// 戻り値は、編集できる部材の数、立体のままの部材の体積（m³）、報告。
+    fn one(kind: &str, shape: &str, item: u32, place: [&str; 2], more: &str) -> (usize, f64, String) {
+        let text = format!("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n\
+            #1=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n#2=IFCUNITASSIGNMENT((#1));\n#3=IFCPROJECT('p',$,'p',$,$,$,$,(),#2);\n\
+            #4=IFCCARTESIANPOINT((0.,0.,0.));\n#5=IFCAXIS2PLACEMENT3D(#4,$,$);\n#6=IFCAXIS2PLACEMENT2D(#4,$);\n\
+            #7=IFCCARTESIANPOINT((12.3456,-7.891,0.4567));\n#8=IFCDIRECTION({});\n#9=IFCDIRECTION({});\n#10=IFCAXIS2PLACEMENT3D(#7,#8,#9);\n#11=IFCLOCALPLACEMENT($,#10);\n\
+            {shape}\n#12=IFCSHAPEREPRESENTATION($,'Body','CSG',(#{item}));\n#13=IFCPRODUCTDEFINITIONSHAPE($,$,(#12));\n\
+            #14={kind}('e',$,'e',$,$,#11,#13,$,$);\n{more}\nENDSEC;\nEND-ISO-10303-21;\n", place[0], place[1]);
+        let i = read(File::parse(text.into_bytes()).unwrap()).unwrap();
+        let lumps = i.elements.iter().filter_map(|e| if let Body::Mesh { shape, .. } = &e.1 { Some(&i.shapes[*shape as usize]) } else { None });
+        let volume = lumps.map(|s| Tris { pos: s.pos.iter().map(|p| Vec3::from(*p).as_dvec3()).collect(), idx: s.idx.clone() }.volume()).sum();
+        (i.elements.iter().filter(|e| !matches!(e.1, Body::Mesh { .. })).count(), volume, i.report.join("\n"))
+    }
+
+    /// 角の点 o、大きさ d の直方体。番号は id から3つ使う。
+    fn block(id: u32, o: [f64; 3], d: [f64; 3]) -> String {
+        format!("#{}=IFCCARTESIANPOINT(({:?},{:?},{:?}));\n#{}=IFCAXIS2PLACEMENT3D(#{},$,$);\n#{id}=IFCBLOCK(#{},{:?},{:?},{:?});\n", id + 1, o[0], o[1], o[2], id + 2, id + 1, id + 2, d[0], d[1], d[2])
+    }
+
+    const FLAT: [&str; 2] = ["(0.,0.,1.)", "(1.,0.,0.)"];
+    const TILTED: [&str; 2] = ["(0.1,-0.3,0.9)", "(0.8,0.5,0.1)"];
+
+    #[test]
+    fn solids_are_cut_from_solids() {
+        let wall = block(20, [0.0; 3], [4.0, 0.2, 3.0]);
+        let near = |a: f64, b: f64, w: &str| assert!((a - b).abs() < 1e-4, "{w}: {a} {b}");
+        let op = |id: u32, how: &str, a: u32, b: u32| format!("#{id}=IFCBOOLEANRESULT(.{how}.,#{a},#{b});\n");
+        // 半径 r の32角形の面積
+        let round = |r: f64| 16.0 * r * r * (std::f64::consts::PI / 16.0).sin();
+        for place in [FLAT, TILTED] {
+            // 両面にそろう窓。面は、平行な6面と開口の内側だけになる。
+            let window = block(30, [1.0, 0.0, 0.9], [1.6, 0.2, 1.1]);
+            let (n, v, r) = one("IFCWALL", &(wall.clone() + &window + &op(40, "DIFFERENCE", 20, 30)), 40, place, "");
+            assert_eq!(n, 0, "穴のある形は、壁の寸法では表せない");
+            near(v, 2.4 - 1.6 * 0.2 * 1.1, "窓");
+            assert!(!r.contains("読めなかった"), "{r}");
+            // 重なる部分だけを残す
+            let (_, v, _) = one("IFCWALL", &(wall.clone() + &block(30, [3.0, -1.0, 1.0], [5.0, 5.0, 5.0]) + &op(40, "INTERSECTION", 20, 30)), 40, place, "");
+            near(v, 1.0 * 0.2 * 2.0, "積");
+            // 引いた形をさらに引く：壁 −（箱 − 円柱）。壁の厚さの途中までの掘り込みになる。
+            let pin = "#50=IFCRIGHTCIRCULARCYLINDER(#52,2.,0.3);\n#51=IFCCARTESIANPOINT((2.,-1.,1.5));\n#52=IFCAXIS2PLACEMENT3D(#51,#53,$);\n#53=IFCDIRECTION((0.,1.,0.));\n";
+            let nest = wall.clone() + &block(30, [1.0, 0.1, 1.0], [2.0, 0.4, 1.0]) + pin + &op(41, "DIFFERENCE", 30, 50) + &op(42, "DIFFERENCE", 20, 41) + "#43=IFCCSGSOLID(#42);\n";
+            let (_, v, _) = one("IFCWALL", &nest, 43, place, "");
+            near(v, 2.4 - (2.0 * 1.0 - round(0.3)) * 0.1, "入れ子");
+            // 範囲付きの半空間：壁の右側だけ、高さ2mより上を切る
+            let bound = "#60=IFCCARTESIANPOINT((0.,0.,2.));\n#61=IFCAXIS2PLACEMENT3D(#60,$,$);\n#62=IFCPLANE(#61);\n\
+                #63=IFCCARTESIANPOINT((3.,-1.));\n#64=IFCCARTESIANPOINT((9000.,-1.));\n#65=IFCCARTESIANPOINT((9000.,1.));\n#66=IFCCARTESIANPOINT((3.,1.));\n#67=IFCPOLYLINE((#63,#64,#65,#66,#63));\n\
+                #68=IFCPOLYGONALBOUNDEDHALFSPACE(#62,.F.,#5,#67);\n#69=IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#20,#68);\n";
+            let (_, v, r) = one("IFCWALL", &(wall.clone() + bound), 69, place, "");
+            near(v, 2.4 - 1.0 * 0.2 * 1.0, &format!("範囲付きの半空間 {r}"));
+        }
+        // 離れた立体を引いても形は変わらないので、編集できる壁のまま
+        let (n, v, r) = one("IFCWALL", &(wall.clone() + &block(30, [9.0, 0.0, 0.0], [1.0; 3]) + &op(40, "DIFFERENCE", 20, 30)), 40, FLAT, "");
+        assert_eq!((n, v), (1, 0.0), "{r}");
+        // 閉じていない立体は引けない。理由を報告して、切る前の形で読む。
+        let open = "#70=IFCCARTESIANPOINT((1.,-1.,1.));\n#71=IFCCARTESIANPOINT((2.,-1.,1.));\n#72=IFCCARTESIANPOINT((2.,1.,1.));\n#73=IFCPOLYLOOP((#70,#71,#72));\n#74=IFCFACEOUTERBOUND(#73,.T.);\n#75=IFCFACE((#74));\n#76=IFCOPENSHELL((#75));\n";
+        let (n, _, r) = one("IFCWALL", &(wall.clone() + open + &op(40, "DIFFERENCE", 20, 76)), 40, FLAT, "");
+        assert!(n == 1 && r.contains("立体どうしの引き算（閉じた立体になりません）"), "{n} {r}");
+        // 自分自身を引くような、参照の循環したファイルでも終わる
+        let t = std::time::Instant::now();
+        one("IFCWALL", &(wall + &op(40, "DIFFERENCE", 41, 41) + &op(41, "INTERSECTION", 40, 20)), 40, FLAT, "#90=IFCGRID('g',$,$,$,$,$,$,(#91),$,$);\n#91=IFCGRIDAXIS('A',#92,.T.);\n#92=IFCPOLYLINE((#4,#93));\n#93=IFCCARTESIANPOINT((0.,9.,0.));");
+        assert!(t.elapsed().as_secs() < 5);
+    }
+
+    /// 寸法を読み取れない壁にも、開口があく
+    #[test]
+    fn openings_are_cut_from_lumps() {
+        let slab = "#80=IFCCARTESIANPOINT((0.5,-0.1,0.9));\n#81=IFCAXIS2PLACEMENT3D(#80,$,$);\n#82=IFCLOCALPLACEMENT(#11,#81);\n";
+        // 上端が山形の、厚さの変わる壁。断面を x 方向へ押し出す。
+        let shape = "#20=IFCEXTRUDEDAREASOLID(#21,#22,#23,4.);\n#22=IFCAXIS2PLACEMENT3D(#4,#24,#25);\n#23=IFCDIRECTION((0.,0.,1.));\n#24=IFCDIRECTION((1.,0.,0.));\n#25=IFCDIRECTION((0.,1.,0.));\n\
+            #21=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#26);\n#26=IFCPOLYLINE((#27,#28,#29,#30,#27));\n\
+            #27=IFCCARTESIANPOINT((0.,0.));\n#28=IFCCARTESIANPOINT((0.4,0.));\n#29=IFCCARTESIANPOINT((0.2,3.));\n#30=IFCCARTESIANPOINT((0.,3.));\n";
+        let hole = slab.to_owned() + &block(83, [0.0; 3], [1.6, 0.8, 1.1])
+            + "#86=IFCSHAPEREPRESENTATION($,'Body','CSG',(#83));\n#87=IFCPRODUCTDEFINITIONSHAPE($,$,(#86));\n#88=IFCOPENINGELEMENT('o',$,'o',$,$,#82,#87,$,$);\n#89=IFCRELVOIDSELEMENT('v',$,$,$,#14,#88);\n";
+        for place in [FLAT, TILTED] {
+            let (n, whole, _) = one("IFCWALL", shape, 20, place, "");
+            assert!(n == 0 && (whole - 0.3 * 3.0 * 4.0).abs() < 1e-4, "{n} {whole}");
+            let (_, v, r) = one("IFCWALL", shape, 20, place, &hole);
+            // 高さ z での厚さは 0.4 − 0.2 z / 3。高さ 0.9〜2.0 の平均の厚さを掛ける。
+            let gone = 1.6 * 1.1 * (0.4 - 0.2 * 1.45 / 3.0);
+            assert!((whole - v - gone).abs() < 1e-4, "{whole} {v} {gone}");
+            assert!(!r.contains("開口をあけられなかった"), "{r}");
+        }
     }
 
     #[test]

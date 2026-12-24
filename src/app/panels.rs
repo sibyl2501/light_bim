@@ -1048,10 +1048,13 @@ impl App {
                 }
                 s.volume += self.model.net.get(i).map_or(0.0, |n| n.volume);
             }
+            if let (1, Some(id)) = (self.selected.len(), self.selected.iter().next()) {
+                s.overlap = crate::carve::overlaps(&self.doc.data, &self.model, Some(*id)).volume.get(id).copied().unwrap_or(0.0);
+            }
             s.roof = self.doc.data.roofs.iter().find(|(_, r)| r.members.iter().any(|m| self.selected.contains(m))).map(|r| *r.0);
             self.summary = Some((key, s));
         }
-        let Some((_, Summary { counts, volume, roof })) = self.summary.clone() else { return };
+        let Some((_, Summary { counts, volume, roof, .. })) = self.summary.clone() else { return };
         title(ui, &format!("{} 個を選択中", number(self.selected.len() as f64)), "");
         for (t, n) in counts.iter().take(6) {
             if let Some(t) = self.doc.data.types.get(t) {
@@ -1389,6 +1392,10 @@ impl App {
             let len = if len > 0.0 { format!("正味の長さ {} mm　", number(len * 1000.0)) } else { String::new() };
             let area = if net.area > 0.0 { format!("面積 {:.2} m²　", net.area) } else { String::new() };
             ui.label(RichText::new(format!("{len}{area}体積 {vol:.3} m³")).color(MUTED));
+            let over = self.summary.as_ref().map_or(0.0, |s| s.1.overlap);
+            if over > 0.0 {
+                ui.label(RichText::new(format!("うちRCの柱・梁・基礎と重なる部分 {over:.3} m³")).color(MUTED));
+            }
         }
         if turn {
             next = crate::edit::reverse(&next);
@@ -1583,12 +1590,13 @@ impl App {
     /// 符号ごとの数量。画面に出す表と、CSV の内容を返す。
     pub(super) fn quantities(&self) -> (crate::tables::Table, String) {
         let mut rows: BTreeMap<(Material, Role, String), (usize, f64, crate::derive::Net, String)> = BTreeMap::new();
+        let over = crate::carve::overlaps(&self.doc.data, &self.model, None);
         for (id, e) in &self.doc.data.elements {
             let (Some(t), Some(net)) = (self.doc.data.types.get(&e.ty), self.model.net.get(id)) else { continue };
             let r = rows.entry((t.material, t.role, t.name.clone())).or_insert((0, 0.0, Default::default(), t.section.label()));
             r.0 += 1;
             r.1 += net.length;
-            r.2.volume += net.volume;
+            r.2.volume += net.volume - over.volume.get(id).copied().unwrap_or(0.0);
             r.2.area += net.area;
         }
         let mut csv = String::from("\u{feff}材料,役割,符号,断面,個数,長さm,面積m2,体積m3,重量t\n");
@@ -1605,7 +1613,11 @@ impl App {
             head: vec!["材料", "役割", "符号", "断面", "個数", "長さ m", "面積 m²", "体積 m³", "鉄骨 t"],
             widths: vec![1.3, 1.1, 1.9, 2.3, 0.8, 1.0, 1.0, 1.0, 0.8],
             rows: out,
-            note: "仕口で切り詰めた後の値です。RCの梁と床の重なりは差し引いていません。",
+            note: if over.failed == 0 {
+                "仕口で切り詰めた後の値です。RCの柱・梁・基礎と床が重なる部分は、床の体積から差し引いています。面積には含みます。"
+            } else {
+                "仕口で切り詰めた後の値です。RCの柱・梁・基礎と床が重なる部分は、床の体積から差し引いていますが、計算できずに残した床があります。"
+            },
         };
         (table, csv)
     }

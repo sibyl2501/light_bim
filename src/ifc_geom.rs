@@ -36,6 +36,8 @@ pub struct Piece {
     pub color: Option<([f64; 3], f64)>,
     /// 屋根などで切り取られた形か
     pub clipped: bool,
+    /// 立体どうしの引き算で切り取られた形か。壁や床の寸法には直せない。
+    pub carved: bool,
 }
 
 pub struct Reader<'a> {
@@ -91,7 +93,7 @@ impl Tris {
     }
 
     /// 平面 (点 o、向き n) の n 側を切り落とし、切り口をふさぐ
-    fn clip(&self, o: DVec3, n: DVec3) -> Tris {
+    pub fn clip(&self, o: DVec3, n: DVec3) -> Tris {
         let mut out = Tris::default();
         let side = |p: DVec3| (p - o).dot(n);
         let mut cut: Vec<(DVec3, DVec3)> = vec![];
@@ -173,6 +175,10 @@ impl Geo {
         }
     }
 
+    pub fn volume(&self) -> f64 {
+        self.tris().volume()
+    }
+
     pub fn tris(&self) -> Tris {
         let Geo::Extrude { at, profile, dir } = self else {
             let Geo::Mesh(t) = self else { unreachable!() };
@@ -206,6 +212,25 @@ impl Geo {
             out.idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
         }
         out
+    }
+}
+
+impl Piece {
+    /// tools を引く。keep なら、tools と重なる部分だけを残す。計算できなければ、理由を miss に加えて元の形のままにする。
+    pub fn cut(&mut self, tools: &[Tris], keep: bool, miss: &mut Vec<String>) -> bool {
+        let whole = self.geo.tris();
+        match crate::carve::cut(&whole, tools, keep) {
+            Ok(None) => true,
+            Ok(Some(t)) => {
+                self.geo = Geo::Mesh(t);
+                self.carved = true;
+                true
+            }
+            Err(e) => {
+                miss.push(format!("立体どうしの引き算（{e}）"));
+                false
+            }
+        }
     }
 }
 
@@ -516,7 +541,7 @@ impl<'a> Reader<'a> {
     fn item(&self, id: Ref, depth: usize, miss: &mut Vec<String>) -> Vec<Piece> {
         let Some(r) = self.file.row(id).filter(|_| depth < DEEP) else { return vec![] };
         let color = self.colors.get(&id).copied();
-        let mesh = |t: Tris| vec![Piece { geo: Geo::Mesh(t), color, clipped: false }];
+        let mesh = |t: Tris| vec![Piece { geo: Geo::Mesh(t), color, clipped: false, carved: false }];
         let mut out = match r.name.as_str() {
             "IFCEXTRUDEDAREASOLID" | "IFCEXTRUDEDAREASOLIDTAPERED" => {
                 let at = self.axes(r.link(1));
@@ -526,7 +551,7 @@ impl<'a> Reader<'a> {
                     miss.push(r.link(0).and_then(|p| self.file.row(p)).map_or(r.name.clone(), |p| p.name));
                     return vec![];
                 }
-                list.into_iter().map(|profile| Piece { geo: Geo::Extrude { at, profile, dir }, color, clipped: false }).collect()
+                list.into_iter().map(|profile| Piece { geo: Geo::Extrude { at, profile, dir }, color, clipped: false, carved: false }).collect()
             }
             "IFCREVOLVEDAREASOLID" => {
                 let at = self.axes(r.link(1));
@@ -568,23 +593,38 @@ impl<'a> Reader<'a> {
             }
             "IFCBOOLEANCLIPPINGRESULT" | "IFCBOOLEANRESULT" => {
                 let mut list = r.link(1).map_or(vec![], |a| self.item(a, depth + 1, miss));
-                match (r.text(0), r.link(2).and_then(|b| self.file.row(b))) {
-                    (Some("DIFFERENCE"), Some(h)) if h.name.contains("HALFSPACE") => {
-                        let plane = h.link(0).and_then(|s| self.file.row(s)).map(|s| self.axes(s.link(0)));
-                        if let Some(p) = plane {
-                            // AgreementFlag が真なら、面の法線の反対側が取り除かれる
-                            let n = p.matrix3.z_axis * if h.text(1) == Some("F") { 1.0 } else { -1.0 };
-                            for x in &mut list {
-                                x.geo = Geo::Mesh(x.geo.tris().clip(p.translation.into(), n.into()));
-                                x.clipped = true;
-                            }
-                        }
+                let (Some(op), Some(id)) = (r.text(0), r.link(2)) else { return list };
+                let Some(h) = self.file.row(id) else { return list };
+                if op == "UNION" {
+                    list.extend(self.item(id, depth + 1, miss));
+                } else if h.name.contains("HALFSPACE") {
+                    if let Some(s) = h.link(0).and_then(|s| self.file.row(s)) {
+                        self.halve(&mut list, &h, self.axes(s.link(0)), op == "INTERSECTION", miss);
                     }
-                    (Some("UNION"), Some(_)) => list.extend(self.item(r.link(2).unwrap_or(0), depth + 1, miss)),
-                    // 立体どうしの引き算は計算しない
-                    _ => miss.push("立体どうしの引き算".into()),
+                } else {
+                    // 引く側は深さを早く使い、参照が循環したファイルで呼び出しが増え続けるのを防ぐ
+                    let tools: Vec<Tris> = self.item(id, depth + 4, miss).iter().map(|p| p.geo.tris()).collect();
+                    for x in &mut list {
+                        x.cut(&tools, op == "INTERSECTION", miss);
+                    }
                 }
                 list
+            }
+            "IFCCSGSOLID" => r.link(0).map_or(vec![], |t| self.item(t, depth + 1, miss)),
+            "IFCBLOCK" | "IFCRIGHTCIRCULARCYLINDER" => {
+                let n = |i: usize| r.num(i).unwrap_or(0.0) * self.unit;
+                // 直方体は角を、円柱は底の中心を原点とする
+                let (section, ring, place, h) = if r.name == "IFCBLOCK" {
+                    (Section::Rect { b: n(1), h: n(2) }, rect(n(1), n(2)), DVec2::new(n(1), n(2)) / 2.0, n(3))
+                } else {
+                    (Section::Round { d: n(2) * 2.0, t: 0.0 }, circle(n(2)), DVec2::ZERO, n(1))
+                };
+                if !section.valid() || h < 0.01 {
+                    return vec![];
+                }
+                let at = self.axes(r.link(0));
+                let profile = Profile { section: Some(section), rings: vec![ring], place: DAffine2::from_translation(place) };
+                vec![Piece { geo: Geo::Extrude { at, profile, dir: at.transform_vector3(DVec3::Z) * h }, color, clipped: false, carved: false }]
             }
             "IFCSWEPTDISKSOLID" => {
                 let p = r.link(0).map_or(vec![], |c| self.curve(c, 0));
@@ -611,6 +651,41 @@ impl<'a> Reader<'a> {
         }
         out.retain(|p| !matches!(&p.geo, Geo::Mesh(t) if t.idx.is_empty()));
         out
+    }
+
+    /// 平面 plane の片側（h が範囲付きなら、その範囲の中だけ）を切り落とす。keep なら、そこだけを残す。
+    fn halve(&self, list: &mut [Piece], h: &Row, plane: DAffine3, keep: bool, miss: &mut Vec<String>) {
+        let o = plane.translation;
+        // AgreementFlag が真なら、面の法線の反対側が取り除かれる
+        let n = plane.matrix3.z_axis * if h.text(1) == Some("F") { 1.0 } else { -1.0 };
+        let bound = (h.name == "IFCPOLYGONALBOUNDEDHALFSPACE").then(|| (self.axes(h.link(2)), h.link(3).map_or(vec![], |c| self.ring(c)))).filter(|b| b.1.len() >= 3);
+        for x in list {
+            let whole = x.geo.tris();
+            let plain = whole.clip(o, if keep { -n } else { n });
+            if let Some((at, ring)) = &bound {
+                // 範囲を、部材より少し大きい柱にする
+                let back = at.inverse();
+                let (lo, hi) = whole.pos.iter().map(|p| back.transform_point3(*p)).fold((DVec3::MAX, DVec3::MIN), |(l, h), p| (l.min(p), h.max(p)));
+                let (lo, hi) = (lo - 100.0, hi + 100.0);
+                let profile = Profile { section: None, rings: vec![ring.clone()], place: DAffine2::IDENTITY };
+                let mut tool = Geo::Extrude { at: DAffine3::from_translation(DVec3::Z * lo.z), profile, dir: DVec3::Z * (hi.z - lo.z) }.tris();
+                for (p, d) in [(lo, -DVec3::X), (lo, -DVec3::Y), (hi, DVec3::X), (hi, DVec3::Y)] {
+                    if tool.pos.iter().any(|q| (*q - p).dot(d) > 0.0) {
+                        tool = tool.clip(p, d);
+                    }
+                }
+                let tool = tool.moved(at).clip(o, -n);
+                let mut cut = x.clone();
+                cut.cut(&[tool], keep, miss);
+                // 範囲が部材をすべて覆うなら、範囲のないときと同じ
+                if (cut.geo.volume() - plain.volume()).abs() > 1e-6 * whole.volume().abs() {
+                    *x = cut;
+                    continue;
+                }
+            }
+            x.geo = Geo::Mesh(plain);
+            x.clipped = true;
+        }
     }
 
     fn shell(&self, ids: &[Ref]) -> Tris {

@@ -3,6 +3,7 @@ mod asset;
 mod bench;
 mod build;
 mod camera;
+mod carve;
 mod cover;
 mod derive;
 mod doc;

@@ -407,6 +407,8 @@ pub struct Summary {
     /// 符号ごとの数
     counts: BTreeMap<Id, usize>,
     volume: f64,
+    /// 1つだけ選んだ床の、柱や梁と重なる部分の体積
+    overlap: f64,
     /// 選択した部材が属する小屋組
     roof: Option<Id>,
 }
