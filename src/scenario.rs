@@ -48,23 +48,49 @@ pub fn run(out: &Path) -> Result<()> {
     ui.app().run(Action::Layout(Layout::Split));
     ui.settle()?;
 
+    let before = frame(&mut ui, out)?;
+    // 開き直しても同じ内容で、続けて元に戻せる
+    let saved = ui.app().doc.data.elements.clone();
+    drop(ui);
+    let mut ui = Headless::new(&dir.join("edit.lbim"), 1320.0, 820.0, 2.0)?;
+    ensure!(ui.app().doc.data.elements == saved, "保存した内容と違う");
+    ui.app().run(Action::Undo);
+    ensure!(ui.app().doc.data.elements.len() == before, "開き直した後に元へ戻せない");
+
+    curves(&mut ui, &dir, out)?;
+    sheets(&mut ui, &dir, out)?;
+    parts(&mut ui, out)?;
+    quick_render(&mut ui, out)?;
+    tabs(&mut ui, &dir, out)?;
+    finishing(&mut ui, &dir, out)?;
+    editing(&mut ui, &dir, out)?;
+    background(&mut ui, &dir, out)?;
+    trackpad(&mut ui, &dir, out)?;
+    grouping(&mut ui, &dir, out)?;
+    exchange(&mut ui, &dir, out)?;
+    println!("操作の確認はすべて成功  画像: {}", out.display());
+    Ok(())
+}
+
+/// 柱、梁、壁、床を描き、複写、元に戻す操作、3Dでの操作、符号の変更を試す。戻り値は、最後の操作の前の部材の数。
+fn frame(ui: &mut Headless, out: &Path) -> Result<usize> {
     // 柱：通り芯の交点の近くをクリックすると、交点に立つ
     ui.key(Key::C)?;
-    let p = plan(&mut ui, 0.0, 0.0);
+    let p = plan(ui, 0.0, 0.0);
     ui.click(p[0] + 5.0, p[1] - 4.0)?;
-    ensure!(count(&mut ui, Role::Column) == 1, "柱が置かれない");
+    ensure!(count(ui, Role::Column) == 1, "柱が置かれない");
     let e = ui.app().doc.data.elements.values().next().unwrap().clone();
     ensure!(e.points()[0].xy() == glam::DVec2::ZERO, "通り芯に吸着しない: {:?}", e.points()[0]);
 
     // 一括配置：すでにある1本は重ならない
     ui.app().run(Action::GridColumns);
-    ensure!(count(&mut ui, Role::Column) == 12, "柱の一括配置: {}", count(&mut ui, Role::Column));
+    ensure!(count(ui, Role::Column) == 12, "柱の一括配置: {}", count(ui, Role::Column));
 
     // 梁：始点をクリックし、右へ向けて数値を打つ
     ui.key(Key::B)?;
     ui.app().opt.upper = true;
-    let (a, b) = (plan(&mut ui, 0.0, 0.0), plan(&mut ui, 4000.0, 100.0));
-    click(&mut ui, a)?;
+    let (a, b) = (plan(ui, 0.0, 0.0), plan(ui, 4000.0, 100.0));
+    click(ui, a)?;
     ui.hover(b[0], b[1])?;
     ui.text("6000")?;
     ui.save(&out.join("02-beam.png"))?;
@@ -74,43 +100,43 @@ pub fn run(out: &Path) -> Result<()> {
     let Some(Body::Member { a, b, .. }) = beam.map(|b| b.body) else { anyhow::bail!("梁が置かれない") };
     ensure!((b.x - a.x, b.y - a.y, d.z(&b)) == (6000.0, 0.0, 3500.0), "梁の位置: {a:?} {b:?}");
     // 続けて次の梁を描ける。Esc で終える。
-    let c = plan(&mut ui, 6000.0, 6000.0);
-    click(&mut ui, c)?;
+    let c = plan(ui, 6000.0, 6000.0);
+    click(ui, c)?;
     ui.key(Key::Escape)?;
-    ensure!(count(&mut ui, Role::Girder) == 2, "続けて描けない");
+    ensure!(count(ui, Role::Girder) == 2, "続けて描けない");
     ui.app().run(Action::GridBeams);
-    ensure!(count(&mut ui, Role::Girder) == 17, "梁の一括配置: {}", count(&mut ui, Role::Girder));
+    ensure!(count(ui, Role::Girder) == 17, "梁の一括配置: {}", count(ui, Role::Girder));
 
     // 壁と開口
     ui.key(Key::K)?;
-    let (a, b) = (plan(&mut ui, 0.0, 0.0), plan(&mut ui, 0.0, 6000.0));
-    click(&mut ui, a)?;
-    click(&mut ui, b)?;
+    let (a, b) = (plan(ui, 0.0, 0.0), plan(ui, 0.0, 6000.0));
+    click(ui, a)?;
+    click(ui, b)?;
     ui.key(Key::Escape)?;
     ui.key(Key::O)?;
-    let p = plan(&mut ui, 0.0, 3000.0);
-    click(&mut ui, p)?;
+    let p = plan(ui, 0.0, 3000.0);
+    click(ui, p)?;
     let d = &ui.app().doc.data;
     let holes: usize = d.elements.values().map(|e| if let Body::Wall { openings, .. } = &e.body { openings.len() } else { 0 }).sum();
     ensure!(holes == 1, "開口があかない");
 
     // 床：長方形
     ui.key(Key::F)?;
-    let (a, b) = (plan(&mut ui, 0.0, 0.0), plan(&mut ui, 18000.0, 12000.0));
-    click(&mut ui, a)?;
+    let (a, b) = (plan(ui, 0.0, 0.0), plan(ui, 18000.0, 12000.0));
+    click(ui, a)?;
     ui.hover(b[0], b[1])?;
     ui.save(&out.join("03-slab.png"))?;
-    click(&mut ui, b)?;
-    ensure!(count(&mut ui, Role::Floor) == 1, "床が張れない");
+    click(ui, b)?;
+    ensure!(count(ui, Role::Floor) == 1, "床が張れない");
 
     // 多角形の床。最初の点に戻って閉じる。
     ui.app().run(Action::LevelUp);
     ui.app().opt.shape = crate::app::Shape::Polygon;
     for (x, y) in [(0.0, 0.0), (12000.0, 0.0), (18000.0, 6000.0), (0.0, 12000.0), (0.0, 0.0)] {
-        let p = plan(&mut ui, x, y);
-        click(&mut ui, p)?;
+        let p = plan(ui, x, y);
+        click(ui, p)?;
     }
-    ensure!(count(&mut ui, Role::Floor) == 2, "多角形の床が閉じない");
+    ensure!(count(ui, Role::Floor) == 2, "多角形の床が閉じない");
     ui.app().run(Action::LevelDown);
 
     // 範囲選択 → 上の階へ複写 → 元に戻す → やり直す
@@ -118,7 +144,7 @@ pub fn run(out: &Path) -> Result<()> {
     ui.key(Key::V)?;
     ui.app().run(Action::Layout(Layout::Plan));
     ui.settle()?;
-    let (a, b) = (plan(&mut ui, -2500.0, 14500.0), plan(&mut ui, 20500.0, -2500.0));
+    let (a, b) = (plan(ui, -2500.0, 14500.0), plan(ui, 20500.0, -2500.0));
     ui.drag(a, b, PointerButton::Primary)?;
     ensure!(ui.app().selected.len() >= 13, "範囲選択: {}", ui.app().selected.len());
     ui.app().run(Action::Layout(Layout::Split));
@@ -144,11 +170,11 @@ pub fn run(out: &Path) -> Result<()> {
     ui.app().run(Action::Layout(Layout::Space));
     ui.settle()?;
     ui.key(Key::X)?;
-    let (a, b) = (space(&mut ui, DVec3::new(18000.0, 0.0, 0.0)), space(&mut ui, DVec3::new(18000.0, 6000.0, 7000.0)));
-    click(&mut ui, a)?;
+    let (a, b) = (space(ui, DVec3::new(18000.0, 0.0, 0.0)), space(ui, DVec3::new(18000.0, 6000.0, 7000.0)));
+    click(ui, a)?;
     ui.hover(b[0], b[1])?;
     ui.save(&out.join("05-brace.png"))?;
-    click(&mut ui, b)?;
+    click(ui, b)?;
     let d = &ui.app().doc.data;
     let brace = d.elements.values().find(|e| d.types[&e.ty].role == Role::Brace).cloned();
     let Some(Body::Member { a, b, .. }) = brace.map(|b| b.body) else { anyhow::bail!("斜材が置かれない") };
@@ -157,8 +183,8 @@ pub fn run(out: &Path) -> Result<()> {
     // 3D：部材をクリックして選び、削除する
     ui.key(Key::V)?;
     let before = ui.app().doc.data.elements.len();
-    let p = space(&mut ui, DVec3::new(0.0, 0.0, 5000.0));
-    click(&mut ui, p)?;
+    let p = space(ui, DVec3::new(0.0, 0.0, 5000.0));
+    click(ui, p)?;
     ensure!(ui.app().selected.len() == 1, "3Dで選べない");
     ui.save(&out.join("06-selected.png"))?;
 
@@ -175,10 +201,10 @@ pub fn run(out: &Path) -> Result<()> {
     ensure!(ui.app().selected.len() == 1, "欄に打った文字が図面の操作になった");
     ui.key(Key::Enter)?;
     ui.step(vec![])?;
-    ensure!(height(&mut ui) == 1000.0, "断面を変えられない: {}", height(&mut ui));
+    ensure!(height(ui) == 1000.0, "断面を変えられない: {}", height(ui));
     ui.save(&out.join("06b-section.png"))?;
     ui.app().run(Action::Undo);
-    ensure!(height(&mut ui) == 800.0, "断面の変更を1回で戻せない");
+    ensure!(height(ui) == 800.0, "断面の変更を1回で戻せない");
     ui.key(Key::Backspace)?;
     ensure!(ui.app().doc.data.elements.len() == before - 1, "削除できない");
 
@@ -199,15 +225,11 @@ pub fn run(out: &Path) -> Result<()> {
     ui.save(&out.join("07-palette.png"))?;
     ui.key(Key::Enter)?;
     ui.save(&out.join("08-check.png"))?;
+    Ok(before)
+}
 
-    // 開き直しても同じ内容で、続けて元に戻せる
-    let saved = ui.app().doc.data.elements.clone();
-    drop(ui);
-    let mut ui = Headless::new(&dir.join("edit.lbim"), 1320.0, 820.0, 2.0)?;
-    ensure!(ui.app().doc.data.elements == saved, "保存した内容と違う");
-    ui.app().run(Action::Undo);
-    ensure!(ui.app().doc.data.elements.len() == before, "開き直した後に元へ戻せない");
-
+/// 割付、小屋組、円弧、多角形の床、寄棟、ヴォールト
+fn curves(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     // 空の建物に、割付・移動・小屋組を試す
     ui.app().open(&dir.join("tools.lbim"), Some(Template::Empty))?;
     ui.app().run(Action::Layout(Layout::Plan));
@@ -215,15 +237,15 @@ pub fn run(out: &Path) -> Result<()> {
     ui.key(Key::R)?;
     ui.app().opt.pitch = 1000.0;
     for (x, y) in [(0.0, 0.0), (6000.0, 0.0), (0.0, 6000.0), (6000.0, 6000.0)] {
-        let p = plan(&mut ui, x, y);
-        click(&mut ui, p)?;
+        let p = plan(ui, x, y);
+        click(ui, p)?;
     }
-    ensure!(count(&mut ui, Role::Beam) == 7, "割付: {}", count(&mut ui, Role::Beam));
+    ensure!(count(ui, Role::Beam) == 7, "割付: {}", count(ui, Role::Beam));
     ui.key(Key::V)?;
     ui.app().run(Action::SelectAll);
     ui.key(Key::G)?;
-    let (a, b) = (plan(&mut ui, 0.0, 0.0), plan(&mut ui, 3000.0, 0.0));
-    click(&mut ui, a)?;
+    let (a, b) = (plan(ui, 0.0, 0.0), plan(ui, 3000.0, 0.0));
+    click(ui, a)?;
     ui.hover(b[0], b[1])?;
     ui.text("１２０００")?;
     ui.key(Key::Enter)?;
@@ -232,10 +254,10 @@ pub fn run(out: &Path) -> Result<()> {
     ui.key(Key::Y)?;
     ui.app().opt.roof = RoofKind::Shed;
     for (x, y) in [(0.0, 0.0), (6000.0, 6000.0)] {
-        let p = plan(&mut ui, x, y);
-        click(&mut ui, p)?;
+        let p = plan(ui, x, y);
+        click(ui, p)?;
     }
-    ensure!(count(&mut ui, Role::Rafter) > 10 && count(&mut ui, Role::Roof) == 1, "小屋組ができない");
+    ensure!(count(ui, Role::Rafter) > 10 && count(ui, Role::Roof) == 1, "小屋組ができない");
     ui.app().run(Action::Layout(Layout::Split));
     ui.app().run(Action::Fit);
     ui.save(&out.join("09-roof.png"))?;
@@ -247,10 +269,10 @@ pub fn run(out: &Path) -> Result<()> {
     ui.app().opt.arc = true;
     ui.key(Key::K)?;
     for (x, y) in [(0.0, 0.0), (12000.0, 0.0)] {
-        let p = plan(&mut ui, x, y);
-        click(&mut ui, p)?;
+        let p = plan(ui, x, y);
+        click(ui, p)?;
     }
-    let p = plan(&mut ui, 6000.0, -2500.0);
+    let p = plan(ui, 6000.0, -2500.0);
     ui.hover(p[0], p[1])?;
     ui.text("3000")?;
     ui.save(&out.join("11-arc.png"))?;
@@ -259,40 +281,40 @@ pub fn run(out: &Path) -> Result<()> {
     let wall = ui.app().doc.data.elements.values().find_map(|e| if let Body::Wall { bulge, .. } = e.body { Some(bulge) } else { None });
     ensure!(wall.is_some_and(|b| (b - 0.5).abs() < 1e-9), "矢高3mの円弧にならない: {wall:?}");
     ui.key(Key::O)?;
-    let p = plan(&mut ui, 6000.0, -3000.0);
-    click(&mut ui, p)?;
+    let p = plan(ui, 6000.0, -3000.0);
+    click(ui, p)?;
     let hole = ui.app().doc.data.elements.values().find_map(|e| if let Body::Wall { openings, .. } = &e.body { openings.first().copied() } else { None });
     ensure!(hole.is_some_and(|o| o.fill == crate::doc::Fill::Sliding), "円弧の壁に窓が入らない");
     ui.key(Key::L)?;
     for (x, y) in [(0.0, 12000.0), (12000.0, 12000.0), (6000.0, 15000.0)] {
-        let p = plan(&mut ui, x, y);
-        click(&mut ui, p)?;
+        let p = plan(ui, x, y);
+        click(ui, p)?;
     }
     ui.key(Key::Escape)?;
-    ensure!(count(&mut ui, Role::Curtain) == 1, "カーテンウォールが置けない");
+    ensure!(count(ui, Role::Curtain) == 1, "カーテンウォールが置けない");
     ui.app().opt.arc = false;
     ui.key(Key::F)?;
     ui.app().opt.shape = crate::app::Shape::Circle;
     for (x, y) in [(6000.0, 6000.0), (12000.0, 6000.0)] {
-        let p = plan(&mut ui, x, y);
-        click(&mut ui, p)?;
+        let p = plan(ui, x, y);
+        click(ui, p)?;
     }
     // 多角形の床の1辺を円弧にする
     ui.app().run(Action::LevelUp);
     ui.app().opt.shape = crate::app::Shape::Polygon;
     for (x, y) in [(0.0, 0.0), (0.0, 12000.0)] {
-        let p = plan(&mut ui, x, y);
-        click(&mut ui, p)?;
+        let p = plan(ui, x, y);
+        click(ui, p)?;
     }
     ui.app().opt.arc = true;
     for (x, y) in [(12000.0, 12000.0), (6000.0, 15000.0)] {
-        let p = plan(&mut ui, x, y);
-        click(&mut ui, p)?;
+        let p = plan(ui, x, y);
+        click(ui, p)?;
     }
     ui.app().opt.arc = false;
     for (x, y) in [(12000.0, 0.0), (0.0, 0.0)] {
-        let p = plan(&mut ui, x, y);
-        click(&mut ui, p)?;
+        let p = plan(ui, x, y);
+        click(ui, p)?;
     }
     let corners = ui.app().doc.data.elements.values().filter_map(|e| if let Body::Slab { outline, .. } = &e.body { Some(outline.len()) } else { None }).collect::<Vec<_>>();
     ensure!(corners.len() == 2 && corners.iter().all(|n| *n > 12), "曲線の床: {corners:?}");
@@ -301,12 +323,12 @@ pub fn run(out: &Path) -> Result<()> {
     ui.key(Key::Y)?;
     (ui.app().opt.roof, ui.app().opt.roof_polygon) = (RoofKind::Hip, true);
     for (x, y) in [(0.0, 0.0), (12000.0, 0.0), (12000.0, 6000.0), (6000.0, 6000.0), (6000.0, 12000.0), (0.0, 12000.0)] {
-        let p = plan(&mut ui, x, y);
-        click(&mut ui, p)?;
+        let p = plan(ui, x, y);
+        click(ui, p)?;
     }
     ui.save(&out.join("12-hip-draft.png"))?;
     ui.key(Key::Enter)?;
-    ensure!(count(&mut ui, Role::Roof) == 6, "L字の寄棟: {}面", count(&mut ui, Role::Roof));
+    ensure!(count(ui, Role::Roof) == 6, "L字の寄棟: {}面", count(ui, Role::Roof));
     ui.app().run(Action::Layout(Layout::Split));
     ui.settle()?;
     ui.app().run(Action::Fit);
@@ -320,21 +342,25 @@ pub fn run(out: &Path) -> Result<()> {
     ui.app().opt.roof = RoofKind::Vault;
     ui.app().opt.vault_rise = 3500.0;
     for (x, y) in [(0.0, 0.0), (18000.0, 12000.0)] {
-        let p = plan(&mut ui, x, y);
-        click(&mut ui, p)?;
+        let p = plan(ui, x, y);
+        click(ui, p)?;
     }
-    ensure!(count(&mut ui, Role::Girder) == 11, "ヴォールトの梁: {}", count(&mut ui, Role::Girder));
+    ensure!(count(ui, Role::Girder) == 11, "ヴォールトの梁: {}", count(ui, Role::Girder));
     ui.key(Key::Escape)?;
     ui.save(&out.join("14-vault.png"))?;
+    Ok(())
+}
 
+/// 寸法の書き込みと図面。躯体だけの見本も開いてみる。
+fn sheets(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     // 寸法を書き込み、図面を下見してPDFに書き出す
     ui.app().open(&dir.join("sheet.lbim"), Some(Template::Concrete))?;
     ui.settle()?;
     ui.key(Key::M)?;
     // X1・Y1 から X2・Y2 を、下に引き出して測ると横の長さになる
     for (x, y) in [(0.0, 0.0), (6500.0, 7500.0), (3000.0, -3000.0)] {
-        let p = plan(&mut ui, x, y);
-        click(&mut ui, p)?;
+        let p = plan(ui, x, y);
+        click(ui, p)?;
     }
     ui.save(&out.join("15-dimension.png"))?;
     let dims: Vec<_> = ui.app().doc.data.dims.values().copied().collect();
@@ -366,6 +392,11 @@ pub fn run(out: &Path) -> Result<()> {
         let w = app.model.check(&app.doc.data).len();
         println!("{name}: {} 部材  形状 {}  点検 {w}件", ui.app().doc.data.elements.len(), ui.app().model.shape_count());
     }
+    Ok(())
+}
+
+/// 部品と部屋：壁に付ける、つかんで動かす、別の階に貼り付ける
+fn parts(ui: &mut Headless, out: &Path) -> Result<()> {
     // 部品：壁の近くに置くと、背面が壁に付く
     ui.app().run(Action::Layout(Layout::Plan));
     ui.settle()?;
@@ -373,8 +404,8 @@ pub fn run(out: &Path) -> Result<()> {
     let ty = crate::build::type_ids(&ui.app().doc.data);
     ui.app().set_type(crate::app::Tool::Object, ty["本棚"]);
     let before: std::collections::HashSet<_> = ui.app().doc.data.elements.keys().copied().collect();
-    let p = plan(&mut ui, 9400.0, 2900.0);
-    click(&mut ui, p)?;
+    let p = plan(ui, 9400.0, 2900.0);
+    click(ui, p)?;
     let placed = ui.app().doc.data.elements.iter().find(|e| !before.contains(e.0)).map(|e| (*e.0, e.1.body.clone()));
     let Some((shelf, Body::Object { at, angle, .. })) = placed else { anyhow::bail!("部品が置けない") };
     // 東の外壁（芯 x = 10010、厚さ150）の内側の面に、奥行き300の本棚の背面が付く
@@ -384,7 +415,7 @@ pub fn run(out: &Path) -> Result<()> {
     ui.key(Key::V)?;
     ui.app().selected = [shelf].into();
     ui.step(vec![])?;
-    let (a, b) = (plan(&mut ui, at.x, at.y), plan(&mut ui, 8000.0, 2000.0));
+    let (a, b) = (plan(ui, at.x, at.y), plan(ui, 8000.0, 2000.0));
     ui.drag(a, b, PointerButton::Primary)?;
     let moved = ui.app().doc.data.elements[&shelf].points()[0].xy();
     ensure!(moved.distance(glam::DVec2::new(8000.0, 2000.0)) < 60.0, "点を動かせない: {moved}");
@@ -404,8 +435,8 @@ pub fn run(out: &Path) -> Result<()> {
     ui.app().opt.shape = crate::app::Shape::Rect;
     ui.app().opt.room_auto = false;
     for (x, y) in [(0.0, 0.0), (3640.0, 3640.0)] {
-        let p = plan(&mut ui, x, y);
-        click(&mut ui, p)?;
+        let p = plan(ui, x, y);
+        click(ui, p)?;
     }
     let area = ui.app().doc.data.rooms.values().last().map_or(0.0, |r| r.area());
     ensure!(ui.app().doc.data.rooms.len() == rooms + 1 && (area - 13.2496).abs() < 1e-6, "部屋: {area}");
@@ -415,18 +446,27 @@ pub fn run(out: &Path) -> Result<()> {
     ui.app().run(Action::Layout(Layout::Split));
     ui.settle()?;
     ui.save(&out.join("17-parts.png"))?;
+    Ok(())
+}
+
+/// 下書きの品質のレンダリングが、最後まで進む
+fn quick_render(ui: &mut Headless, out: &Path) -> Result<()> {
     // レンダリング：下書きの品質で最後まで進める
     ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(12.5, -11.0, 1.6), yaw: 118f32.to_radians(), pitch: 0.07, ortho: 0.0 };
     ui.app().run(Action::Render);
     if let Some(s) = &mut ui.app().windows.studio {
         s.settings.samples = 32;
     }
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut times = vec![];
-    while !ui.app().windows.studio.as_ref().is_some_and(|s| s.finished()) && std::time::Instant::now() < limit {
+    // 画面が消えているときなど、GPUが遅い状態では時間がかかる。長さではなく、進まなくなったかどうかで判定する。
+    let (mut times, mut last) = (vec![], (0.0, std::time::Instant::now()));
+    while !ui.app().windows.studio.as_ref().is_some_and(|s| s.finished()) && last.1.elapsed().as_secs() < 20 {
         let t = std::time::Instant::now();
         ui.step(vec![])?;
         times.push(t.elapsed().as_secs_f32() * 1e3);
+        let now = ui.app().windows.studio.as_ref().and_then(|s| s.render.as_ref()).map_or(0.0, |r| r.progress());
+        if now > last.0 {
+            last = (now, t);
+        }
     }
     times.sort_by(f32::total_cmp);
     if let Some(last) = times.len().checked_sub(1) {
@@ -434,15 +474,6 @@ pub fn run(out: &Path) -> Result<()> {
     }
     ensure!(ui.app().windows.studio.as_ref().is_some_and(|s| s.finished()), "レンダリングが終わらない");
     ui.save(&out.join("18-render.png"))?;
-
-    tabs(&mut ui, &dir, out)?;
-    finishing(&mut ui, &dir, out)?;
-    editing(&mut ui, &dir, out)?;
-    background(&mut ui, &dir, out)?;
-    trackpad(&mut ui, &dir, out)?;
-    grouping(&mut ui, &dir, out)?;
-    exchange(&mut ui, &dir, out)?;
-    println!("操作の確認はすべて成功  画像: {}", out.display());
     Ok(())
 }
 

@@ -139,8 +139,8 @@ pub fn is_leaf(mat: u8) -> bool {
 }
 
 /// 建具とカーテンウォールで選べる、枠の色とガラスの種類。並びは doc::FRAMES、GLASSES と同じ。
-const FRAME_MATS: [u8; 5] = [FRAME, FRAME_WHITE, FRAME_SILVER, FRAME_BRONZE, WOOD];
-const GLASS_MATS: [u8; 4] = [GLASS, FROST, TINT, LOWE];
+pub const FRAME_MATS: [u8; 5] = [FRAME, FRAME_WHITE, FRAME_SILVER, FRAME_BRONZE, WOOD];
+pub const GLASS_MATS: [u8; 4] = [GLASS, FROST, TINT, LOWE];
 
 /// 向こう側が透けて見える素材か
 pub fn is_clear(mat: u8) -> bool {
@@ -158,7 +158,7 @@ pub fn area2(p: &[P2]) -> f32 {
         .sum()
 }
 
-fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<P2> {
+pub fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<P2> {
     vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 }
 
@@ -176,7 +176,7 @@ impl Mesh {
     }
 
     /// 穴のある2D断面を w0 から w1 まで押し出す。map は向きを保つ座標変換。
-    fn extrude(
+    pub fn extrude(
         &mut self,
         outer: &[P2],
         holes: &[Vec<P2>],
@@ -241,7 +241,7 @@ impl Mesh {
     }
 
     /// 立面（xz）の断面を厚さ y 方向に押し出す
-    fn panel(&mut self, outer: &[P2], holes: &[Vec<P2>], y0: f32, y1: f32) {
+    pub fn panel(&mut self, outer: &[P2], holes: &[Vec<P2>], y0: f32, y1: f32) {
         self.extrude(outer, holes, -y1, -y0, |u, v, w| [u, -w, v]);
     }
 
@@ -251,7 +251,7 @@ impl Mesh {
 
     /// 半径の変化を (半径, z) の折れ線で与え、z 軸まわりに回転させる。
     /// 折れ線の両端の半径は 0 とし、下端から外側を通って上端へ向かう。
-    fn revolve(&mut self, profile: &[P2], seg: u32, cx: f32, cy: f32) {
+    pub fn revolve(&mut self, profile: &[P2], seg: u32, cx: f32, cy: f32) {
         let base = self.pos.len() as u32;
         let last = profile.len() - 1;
         self.pos.push([cx, cy, profile[0][1]]);
@@ -543,137 +543,8 @@ impl Mesh {
         if tops.is_empty() {
             self.mat = (0..self.pos.len()).map(|i| if i % 2 == 1 { INNER } else { BASE }).collect();
         }
-        for h in holes {
-            let (s0, z0, s1, z1) = (h[0], h[1], h[2], h[3]);
-            let (code, flip) = (h[4] as u32 % 16, h[4] as u32 / 16);
-            // 枠の色とガラスの種類（doc::Opening::flip）
-            let frame = FRAME_MATS[(flip >> 2 & 7).min(4) as usize];
-            let glass = GLASS_MATS[(flip >> 5 & 3) as usize];
-            if code == 0 {
-                continue;
-            }
-            let (w, y) = (0.05f32.min((s1 - s0) / 8.0), (thick / 2.0).min(0.06));
-            let mut put = |s: [f32; 2], y: [f32; 2], z: [f32; 2], mat: u8| self.block(&at, &stops, s, y, z, mat);
-            let window = matches!(code, 1 | 3 | 4 | 9 | 10 | 12);
-            // 枠。窓には下枠もある。
-            for s in [s0, s1 - w] {
-                put([s, s + w], [-y, y], [z0, z1], frame);
-            }
-            put([s0 + w, s1 - w], [-y, y], [z1 - w, z1], frame);
-            if window {
-                put([s0 + w, s1 - w], [-y, y], [z0, z0 + w], frame);
-            }
-            let (a, b, bottom, top) = (s0 + w, s1 - w, if window { z0 + w } else { z0 }, z1 - w);
-            // 框の付いたガラス戸1枚
-            type Put<'a> = &'a mut dyn FnMut([f32; 2], [f32; 2], [f32; 2], u8);
-            let sash = |put: Put, s: [f32; 2], y: f32, e: f32, kick: f32| {
-                let t = 0.016;
-                put([s[0], s[0] + e], [y - t, y + t], [bottom, top], frame);
-                put([s[1] - e, s[1]], [y - t, y + t], [bottom, top], frame);
-                put([s[0] + e, s[1] - e], [y - t, y + t], [bottom, bottom + e + kick], frame);
-                put([s[0] + e, s[1] - e], [y - t, y + t], [top - e, top], frame);
-                put([s[0] + e, s[1] - e], [y - 0.004, y + 0.004], [bottom + e + kick, top - e], glass);
-            };
-            let grip = |hinge_end: bool, s: [f32; 2]| if hinge_end { [s[0] + 0.05, s[0] + 0.15] } else { [s[1] - 0.15, s[1] - 0.05] };
-            let mid = (a + b) / 2.0;
-            match code {
-                1 => {
-                    let panes = ((s1 - s0) / 1.0).round().max(1.0);
-                    for i in 1..panes as i32 {
-                        let s = s0 + (s1 - s0) * i as f32 / panes;
-                        put([s - w / 2.0, s + w / 2.0], [-y * 0.7, y * 0.7], [bottom, top], frame);
-                    }
-                    put([a, b], [-0.004, 0.004], [bottom, top], glass);
-                }
-                3 => {
-                    sash(&mut put, [a, mid + 0.02], 0.018, 0.035, 0.0);
-                    sash(&mut put, [mid - 0.02, b], -0.018, 0.035, 0.0);
-                }
-                9 => {
-                    // すべり出し窓：上を軸に、下端を少し外へ押し出した姿
-                    let n = ((b - a) / 0.9).round().max(1.0);
-                    for i in 0..n as i32 {
-                        let s = [a + (b - a) * i as f32 / n + 0.002, a + (b - a) * (i + 1) as f32 / n - 0.002];
-                        sash(&mut put, s, -0.012, 0.045, 0.0);
-                        let m = (s[0] + s[1]) / 2.0;
-                        put([m - 0.05, m + 0.05], [0.012, 0.04], [bottom + 0.01, bottom + 0.025], CHROME);
-                    }
-                }
-                10 => {
-                    // 上げ下げ窓：上の障子を外、下の障子を内に置く
-                    let half = (bottom + top) / 2.0;
-                    let mut pane = |y: f32, z0: f32, z1: f32| {
-                        let (t, e) = (0.014, 0.035);
-                        put([a, a + e], [y - t, y + t], [z0, z1], frame);
-                        put([b - e, b], [y - t, y + t], [z0, z1], frame);
-                        put([a + e, b - e], [y - t, y + t], [z0, z0 + e], frame);
-                        put([a + e, b - e], [y - t, y + t], [z1 - e, z1], frame);
-                        put([a + e, b - e], [y - 0.004, y + 0.004], [z0 + e, z1 - e], glass);
-                    };
-                    pane(-0.018, half - 0.02, top);
-                    pane(0.018, bottom, half + 0.02);
-                }
-                11 => {
-                    // 折れ戸：2枚ずつ蝶番でつないだガラス戸
-                    let n = (((b - a) / 0.75 / 2.0).round().max(1.0) * 2.0) as i32;
-                    for i in 0..n {
-                        let s = [a + (b - a) * i as f32 / n as f32 + 0.002, a + (b - a) * (i + 1) as f32 / n as f32 - 0.002];
-                        sash(&mut put, s, 0.0, 0.05, 0.05);
-                        if i % 2 == 0 {
-                            put([s[1] - 0.012, s[1] + 0.014], [-0.03, -0.017], [z0 + 0.3, z0 + 0.42], CHROME);
-                            put([s[1] - 0.012, s[1] + 0.014], [-0.03, -0.017], [top - 0.42, top - 0.3], CHROME);
-                        } else {
-                            put([s[0] + 0.03, s[0] + 0.05], [-0.05, 0.05], [z0 + 0.85, z0 + 1.1], CHROME);
-                        }
-                    }
-                }
-                12 => {
-                    // ガラリ：重なり合う羽根
-                    let rows = ((top - bottom) / 0.06).ceil().max(1.0);
-                    for i in 0..rows as i32 {
-                        let z = bottom + (top - bottom) * i as f32 / rows;
-                        put([a, b], [-0.03, 0.0], [z, z + 0.012], frame);
-                        put([a, b], [-0.008, 0.03], [z + 0.012, z + 0.024], frame);
-                    }
-                }
-                4 => {
-                    if b - a > 0.8 {
-                        sash(&mut put, [a, mid - 0.002], 0.0, 0.045, 0.0);
-                        sash(&mut put, [mid + 0.002, b], 0.0, 0.045, 0.0);
-                    } else {
-                        sash(&mut put, [a, b], 0.0, 0.045, 0.0);
-                    }
-                }
-                7 => {
-                    let leaves = if b - a > 1.2 { vec![[a, mid - 0.002], [mid + 0.002, b]] } else { vec![[a, b]] };
-                    for (i, s) in leaves.into_iter().enumerate() {
-                        sash(&mut put, s, 0.0, 0.06, 0.08);
-                        let g = grip(flip & 1 == 1 || i == 1, s);
-                        put([g[0], g[0] + 0.02], [-0.06, 0.06], [z0 + 0.8, z0 + 1.2], CHROME);
-                    }
-                }
-                8 => {
-                    let rows = ((top - z0) / 0.09).ceil().max(1.0);
-                    for i in 0..rows as i32 {
-                        let (p, q) = (z0 + (top - z0) * i as f32 / rows, z0 + (top - z0) * (i as f32 + 0.86) / rows);
-                        put([a, b], [-0.012, 0.012], [p, q], CHROME);
-                    }
-                    put([a, b], [-0.004, 0.004], [z0, top], frame);
-                }
-                _ => {
-                    let leaves = if code == 5 { vec![[a, mid - 0.002], [mid + 0.002, b]] } else { vec![[a, b]] };
-                    for (i, s) in leaves.into_iter().enumerate() {
-                        put(s, [-0.02, 0.02], [z0 + 0.004, top], DOOR);
-                        let g = grip(flip & 1 == 1 || i == 1, s);
-                        if code == 6 {
-                            // 引き戸は、表と裏に縦の引手を付ける
-                            put([g[0] + 0.02, g[0] + 0.045], [-0.035, 0.035], [z0 + 0.8, z0 + 1.15], CHROME);
-                        } else {
-                            put(g, [-0.07, 0.07], [z0 + 0.98, z0 + 1.0], CHROME);
-                        }
-                    }
-                }
-            }
+        for h in holes.iter().filter(|h| h[4] as u32 % 16 != 0) {
+            crate::sash::fill(h, thick, &mut |s, y, z, mat| self.block(&at, &stops, s, y, z, mat));
         }
     }
 
@@ -812,130 +683,7 @@ pub fn build(kind: Kind, p: &[f32]) -> Mesh {
     let mut m = Mesh::default();
     match kind {
         Kind::Column | Kind::Light => m.cuboid([-hx, -hy, -hz], [hx, hy, hz]),
-        Kind::Wall => {
-            // p[3..] は開口 (左端, 下端, 幅, 高さ) の並び。左から順に、重ならないこと。
-            let mut outer = vec![[-hx, -hz]];
-            let mut holes = vec![];
-            for o in p[3..].chunks_exact(4) {
-                let (x0, z0) = (o[0] - hx, o[1] - hz);
-                let (x1, z1) = (x0 + o[2], z0 + o[3]);
-                if o[1] <= 0.0 {
-                    // 床まで開く開口は穴ではなく、外周の切り欠きにする
-                    outer.extend([[x0, -hz], [x0, z1], [x1, z1], [x1, -hz]]);
-                } else {
-                    holes.push(rect(x0, z0, x1, z1));
-                }
-            }
-            outer.extend([[hx, -hz], [hx, hz], [-hx, hz]]);
-            m.panel(&outer, &holes, -hy, hy);
-        }
-        Kind::Slab => {
-            // p[3..7] は階段などの吹き抜け (左端, 手前端, 幅, 奥行)
-            let (x, y) = (p[3] - hx, p[4] - hy);
-            let hole = rect(x, y, x + p[5], y + p[6]);
-            m.prism(&rect(-hx, -hy, hx, hy), &[hole], -hz, hz);
-        }
-        Kind::Beam => {
-            // H形鋼。p[3] はウェブ厚、p[4] はフランジ厚
-            let (w, f) = (p[3] / 2.0, hz - p[4]);
-            let section = [
-                [-hy, -hz], [hy, -hz], [hy, -f], [w, -f], [w, f], [hy, f],
-                [hy, hz], [-hy, hz], [-hy, f], [-w, f], [-w, -f], [-hy, -f],
-            ];
-            m.extrude(&section, &[], -hx, hx, |u, v, w| [w, u, v]);
-        }
-        Kind::Window => {
-            let panes = p[3].max(1.0) as usize;
-            let t = 0.05;
-            let w = (sx - t * (panes + 1) as f32) / panes as f32;
-            let holes: Vec<_> = (0..panes)
-                .map(|i| {
-                    let x = -hx + t + i as f32 * (w + t);
-                    rect(x, -hz + t, x + w, hz - t)
-                })
-                .collect();
-            m.panel(&rect(-hx, -hz, hx, hz), &holes, -hy, hy);
-            for h in &holes {
-                m.cuboid([h[0][0], -0.006, h[0][1]], [h[2][0], 0.006, h[2][1]]);
-            }
-        }
-        Kind::Door => {
-            let t = 0.04;
-            let frame = [
-                [-hx, -hz], [-hx + t, -hz], [-hx + t, hz - t], [hx - t, hz - t],
-                [hx - t, -hz], [hx, -hz], [hx, hz], [-hx, hz],
-            ];
-            m.panel(&frame, &[], -hy * 0.6, hy * 0.6);
-            m.cuboid([-hx + t, -0.02, -hz + 0.005], [hx - t, 0.02, hz - t]);
-            for (y0, y1) in [(-hy, -0.02), (0.02, hy)] {
-                m.cuboid([hx - 0.16, y0, -0.01], [hx - 0.08, y1, 0.01]);
-                m.cylinder(hx - 0.12, (y0 + y1) / 2.0, 0.012, -0.12, 0.12, 12);
-            }
-        }
-        Kind::Desk => {
-            m.cuboid([-hx, -hy, hz - 0.03], [hx, hy, hz]);
-            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                let (cx, cy) = (x * (hx - 0.05), y * (hy - 0.05));
-                m.cylinder(cx, cy, 0.025, -hz, hz - 0.03, 16);
-            }
-            for i in 0..3 {
-                let z = hz - 0.05 - 0.15 * i as f32;
-                m.cuboid([hx - 0.5, -hy + 0.02, z - 0.14], [hx - 0.1, hy - 0.05, z]);
-            }
-        }
-        Kind::Chair => {
-            m.cuboid([-hx, -hy, -0.04], [hx, hy, 0.02]);
-            m.cuboid([-hx * 0.9, hy - 0.05, 0.02], [hx * 0.9, hy, hz]);
-            m.cylinder(0.0, 0.0, 0.03, -hz + 0.08, -0.04, 16);
-            m.cuboid([-hx, -0.025, -hz + 0.05], [hx, 0.025, -hz + 0.08]);
-            m.cuboid([-0.025, -hy, -hz + 0.05], [0.025, hy, -hz + 0.08]);
-            for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-                let (cx, cy) = (x * (hx - 0.03), y * (hy - 0.03));
-                m.cylinder(cx, cy, 0.025, -hz, -hz + 0.05, 12);
-            }
-        }
-        Kind::Basin => {
-            let r = hx.min(hy);
-            let mut prof = vec![[0.0, -hz], [r * 0.35, -hz], [r * 0.3, -hz * 0.2]];
-            for i in 0..=8 {
-                let a = i as f32 / 8.0 * std::f32::consts::FRAC_PI_2;
-                prof.push([r * (0.3 + 0.7 * a.sin()), hz - hz * 0.9 * a.cos()]);
-            }
-            for i in 0..=6 {
-                let a = i as f32 / 6.0 * std::f32::consts::FRAC_PI_2;
-                prof.push([r * 0.9 * a.cos(), hz - hz * 0.6 * a.sin()]);
-            }
-            let n = prof.len() - 1;
-            prof[n][0] = 0.0;
-            m.revolve(&prof, 48, 0.0, 0.0);
-        }
-        Kind::Railing => {
-            m.cuboid([-hx, -hy, hz - 0.04], [hx, hy, hz]);
-            m.cuboid([-hx, -hy, -hz], [hx, hy, -hz + 0.02]);
-            let n = (sx / 0.11).floor().max(1.0) as u32;
-            for i in 0..n {
-                let x = -hx + sx * (i as f32 + 0.5) / n as f32;
-                m.cylinder(x, 0.0, hy * 0.5, -hz + 0.02, hz - 0.04, 10);
-            }
-        }
-        Kind::Pipe => {
-            // 縦管。両端と中央に継手が付く
-            let r = hx.min(hy);
-            let thin = r * 0.8;
-            let prof = [
-                [0.0, -hz], [r, -hz], [r, -hz + 0.1], [thin, -hz + 0.1], [thin, -0.05], [r, -0.05],
-                [r, 0.05], [thin, 0.05], [thin, hz - 0.1], [r, hz - 0.1], [r, hz], [0.0, hz],
-            ];
-            m.revolve(&prof, 24, 0.0, 0.0);
-        }
-        Kind::Sprinkler => {
-            let r = hx.min(hy);
-            let prof = [
-                [0.0, -hz], [r * 0.5, -hz], [r * 0.5, -hz * 0.8], [r * 0.2, -hz * 0.8],
-                [r * 0.2, hz * 0.5], [r, hz * 0.5], [r, hz], [0.0, hz],
-            ];
-            m.revolve(&prof, 16, 0.0, 0.0);
-        }
+        Kind::Wall | Kind::Slab | Kind::Beam | Kind::Window | Kind::Door | Kind::Desk | Kind::Chair | Kind::Basin | Kind::Railing | Kind::Pipe | Kind::Sprinkler => crate::model::shape(&mut m, kind, p),
         Kind::Solid => {
             let (axis, h, s0, s1) = (p[3], p[4], p[5], p[6]);
             let rings = read_rings(&p[7..]);

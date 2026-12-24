@@ -32,6 +32,7 @@ mod region;
 mod render;
 mod roof;
 mod samples;
+mod sash;
 mod save;
 mod scenario;
 mod scene;

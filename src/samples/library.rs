@@ -10,16 +10,62 @@ use glam::DVec3;
 const BAY: f64 = 7200.0;
 const BAYS: usize = 6;
 
+/// i 番目の柱間の中央の x
+fn mid(i: usize) -> f64 {
+    BAY * (i as f64 + 0.5)
+}
+
 /// 室内は y 0〜30m。南に吹き放ちの柱廊と水盤、北に書庫。
 pub fn library(k: &mut Kit, z: &[f64]) {
     let f = z[1];
     let (depth, porch) = (30_000.0, -6600.0);
     let spring = f + 3500.0;
     let w = BAY * BAYS as f64;
-    let mid = |i: usize| BAY * (i as f64 + 0.5);
-    let v = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
 
-    // ---- ヴォールト：断面は (z, x)。x は柱間の中央から測る ----
+    vaults(k, f, depth, porch, spring);
+
+    // ---- 柱と側壁 ----
+    for i in 0..=BAYS {
+        for y in [porch + 350.0, 0.0, 10_000.0, 20_000.0, depth] {
+            k.bar("打放し柱", DVec3::new(BAY * i as f64, y, f - 300.0), DVec3::new(BAY * i as f64, y, spring));
+        }
+    }
+    for (x, s) in [(0.0, 1.0), (w, -1.0)] {
+        for y in [0.0, 10_000.0, 20_000.0] {
+            let (a, b) = (p(x, y + 300.0), p(x, y + 9700.0));
+            let (a, b) = if s > 0.0 { (b, a) } else { (a, b) };
+            k.free("石の壁", a, b, (f, spring - 260.0), vec![]);
+            k.glass("CW 店先", a, b, (spring - 260.0, spring), 4700.0, 260.0);
+        }
+    }
+
+    // ---- 床 ----
+    k.flat("FS べた基礎", p(-600.0, porch - 100.0), p(w + 600.0, depth + 700.0), f - 40.0);
+    k.flat("石の床", p(-600.0, porch - 100.0), p(w + 600.0, 0.0), f);
+    for i in 0..BAYS {
+        let x = BAY * i as f64;
+        k.flat("フロア オーク", p(x + 420.0, 100.0), p(x + BAY - 420.0, depth - 100.0), f + 14.0);
+        k.flat("石の床", p(x + if i == 0 { 100.0 } else { -420.0 }, 100.0), p(x + 420.0, depth - 100.0), f + 14.0);
+    }
+    k.flat("石の床", p(w - 420.0, 100.0), p(w - 100.0, depth - 100.0), f + 14.0);
+    let g = f + 14.0;
+
+    shelves(k, g);
+
+    lounge(k, f, g, spring);
+
+    garden(k, depth, porch, w);
+
+    // ---- 構図 ----
+    k.shot("水盤ごしの正面", [21.6, -41.0, 1.7], 90.0, 4.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds) = (4, 5, 17.3, 27.0, 0.5));
+    k.shot("桜並木と柱廊", [-5.2, -31.0, 1.6], 66.0, 6.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds) = (4, 5, 9.2, 24.0, 0.4));
+    k.shot("閲覧室", [18.0, 1.6, 1.65], 90.0, 9.0, |s| (s.month, s.day, s.hour, s.lens) = (4, 12, 11.6, 20.0));
+    k.shot("書架とランプ", [15.2, 6.4, 1.4], 38.0, 0.5, |s| (s.month, s.day, s.hour, s.lens, s.blur, s.focus) = (4, 12, 17.7, 40.0, 0.35, 4.6));
+    k.shot("日暮れの水盤", [8.0, -35.0, 1.4], 66.0, 5.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds, s.exposure, s.glow) = (4, 5, 18.35, 24.0, 0.5, -0.75, 0.4));
+}
+
+/// ヴォールトの屋根、日光を跳ね返す板、妻側の壁とガラス
+fn vaults(k: &mut Kit, f: f64, depth: f64, porch: f64, spring: f64) {
     let half = BAY / 2.0;
     let vault = |rx: f64, rz: f64| -> Vec<P2> { arc([0.0, 0.0], [rx, rz], 0.0, 180.0, 40).into_iter().map(|q| [spring + 300.0 + q[1], q[0]]).collect() };
     let outer = {
@@ -52,7 +98,7 @@ pub fn library(k: &mut Kit, z: &[f64]) {
     let ring = k.form(&lunette(half - 322.0, 2298.0, (depth + 100.0, depth + 114.0)), |_| GLASS);
     let front = k.form(&lunette(half - 322.0, 2298.0, (60.0, 74.0)), |_| GLASS);
     for i in 0..BAYS {
-        let by = v(mid(i), 0.0, 0.0);
+        let by = DVec3::new(mid(i), 0.0, 0.0);
         k.set("ヴォールト", form, by);
         k.set("ヴォールトの妻壁", stone, by);
         k.set("彫り込み窓のガラス", ring, by);
@@ -64,36 +110,12 @@ pub fn library(k: &mut Kit, z: &[f64]) {
         k.glass("CW 店先", p(BAY * i as f64 + 300.0, 67.0), p(BAY * (i + 1) as f64 - 300.0, 67.0), (f, spring + 300.0), 2200.0, 3800.0);
         k.wall("石の壁", p(BAY * (i + 1) as f64 - 300.0, depth + 110.0), p(BAY * i as f64 + 300.0, depth + 110.0), (f, spring + 300.0), vec![]);
         // 妻の下枠
-        k.bar("白い見切り 細", v(BAY * i as f64 + 300.0, 67.0, spring + 330.0), v(BAY * (i + 1) as f64 - 300.0, 67.0, spring + 330.0));
+        k.bar("白い見切り 細", DVec3::new(BAY * i as f64 + 300.0, 67.0, spring + 330.0), DVec3::new(BAY * (i + 1) as f64 - 300.0, 67.0, spring + 330.0));
     }
+}
 
-    // ---- 柱と側壁 ----
-    for i in 0..=BAYS {
-        for y in [porch + 350.0, 0.0, 10_000.0, 20_000.0, depth] {
-            k.bar("打放し柱", v(BAY * i as f64, y, f - 300.0), v(BAY * i as f64, y, spring));
-        }
-    }
-    for (x, s) in [(0.0, 1.0), (w, -1.0)] {
-        for y in [0.0, 10_000.0, 20_000.0] {
-            let (a, b) = (p(x, y + 300.0), p(x, y + 9700.0));
-            let (a, b) = if s > 0.0 { (b, a) } else { (a, b) };
-            k.free("石の壁", a, b, (f, spring - 260.0), vec![]);
-            k.glass("CW 店先", a, b, (spring - 260.0, spring), 4700.0, 260.0);
-        }
-    }
-
-    // ---- 床 ----
-    k.flat("FS べた基礎", p(-600.0, porch - 100.0), p(w + 600.0, depth + 700.0), f - 40.0);
-    k.flat("石の床", p(-600.0, porch - 100.0), p(w + 600.0, 0.0), f);
-    for i in 0..BAYS {
-        let x = BAY * i as f64;
-        k.flat("フロア オーク", p(x + 420.0, 100.0), p(x + BAY - 420.0, depth - 100.0), f + 14.0);
-        k.flat("石の床", p(x + if i == 0 { 100.0 } else { -420.0 }, 100.0), p(x + 420.0, depth - 100.0), f + 14.0);
-    }
-    k.flat("石の床", p(w - 420.0, 100.0), p(w - 100.0, depth - 100.0), f + 14.0);
-    let g = f + 14.0;
-
-    // ---- 書架 ----
+/// 書架と読書机
+fn shelves(k: &mut Kit, g: f64) {
     for i in [0, 1, 4, 5] {
         for r in 0..9 {
             for c in 0..3 {
@@ -119,7 +141,10 @@ pub fn library(k: &mut Kit, z: &[f64]) {
             }
         }
     }
-    // ---- 南の窓ぎわ：くつろぐ場所、受付、ピアノ ----
+}
+
+/// 南の窓ぎわ：くつろぐ場所、受付、ピアノ
+fn lounge(k: &mut Kit, f: f64, g: f64, spring: f64) {
     for (i, tint) in [(0, 0.0), (1, 25.0)] {
         k.flat("ラグ", p(mid(i) - 2300.0, 2200.0), p(mid(i) + 2300.0, 7200.0), g + 12.0);
         for (x, y, a) in [(-1500.0, 3300.0, 60.0), (1500.0, 3300.0, -60.0), (-1500.0, 6000.0, 120.0), (1500.0, 6000.0, -120.0)] {
@@ -141,8 +166,10 @@ pub fn library(k: &mut Kit, z: &[f64]) {
     }
     town::walkers(k, &[(mid(2) + 2600.0, 3400.0, 20.0), (mid(3) - 2500.0, 11_500.0, 180.0), (mid(1) + 3000.0, 9900.0, 90.0), (mid(4) - 1000.0, 5200.0, 180.0)], g);
     town::walkers(k, &[(mid(1), -3200.0, 90.0), (mid(4) + 800.0, -4100.0, -80.0), (mid(3), -2000.0, 10.0)], f);
+}
 
-    // ---- 庭：柱廊の前の水盤、桜並木、砂利 ----
+/// 庭：柱廊の前の水盤、桜並木、砂利
+fn garden(k: &mut Kit, depth: f64, porch: f64, w: f64) {
     k.flat("芝生", p(-52_000.0, -62_000.0), p(w + 52_000.0, depth + 45_000.0), 0.0);
     for (i, s) in [200.0, 100.0].into_iter().enumerate() {
         let y = porch - 100.0 - 420.0 * i as f64;
@@ -181,11 +208,4 @@ pub fn library(k: &mut Kit, z: &[f64]) {
         k.put(if i % 3 == 1 { "草花" } else { "穂のある草" }, x, -38_300.0 + (i as f64 * 1.3).sin() * 500.0, 0.0, i as f64 * 41.0);
     }
     town::walkers(k, &[(BAY * 3.0 + 300.0, -16_500.0, 170.0), (BAY * 3.0 - 500.0, -17_200.0, 175.0), (-3300.0, -20_000.0, 0.0), (w + 3300.0, -27_000.0, 180.0)], 47.0);
-
-    // ---- 構図 ----
-    k.shot("水盤ごしの正面", [21.6, -41.0, 1.7], 90.0, 4.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds) = (4, 5, 17.3, 27.0, 0.5));
-    k.shot("桜並木と柱廊", [-5.2, -31.0, 1.6], 66.0, 6.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds) = (4, 5, 9.2, 24.0, 0.4));
-    k.shot("閲覧室", [18.0, 1.6, 1.65], 90.0, 9.0, |s| (s.month, s.day, s.hour, s.lens) = (4, 12, 11.6, 20.0));
-    k.shot("書架とランプ", [15.2, 6.4, 1.4], 38.0, 0.5, |s| (s.month, s.day, s.hour, s.lens, s.blur, s.focus) = (4, 12, 17.7, 40.0, 0.35, 4.6));
-    k.shot("日暮れの水盤", [8.0, -35.0, 1.4], 66.0, 5.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds, s.exposure, s.glow) = (4, 5, 18.35, 24.0, 0.5, -0.75, 0.4));
 }

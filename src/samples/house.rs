@@ -300,7 +300,23 @@ pub fn villa(k: &mut Kit, z: &[f64]) {
         }
     }
 
-    // ---- 1階の家具 ----
+    villa_downstairs(k, d, f1, y1, x2, x3);
+
+    villa_upstairs(k, d, f2, y2);
+
+    villa_rooms(k, w, d, y1, y2, x1, x2, x3);
+
+    villa_garden(k, w, d, f1);
+
+    // ---- 構図 ----
+    k.shot("庭から", [-5.2, -10.2, 1.5], 55.0, 7.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds) = (11, 12, 15.6, 24.0, 0.5));
+    k.shot("日暮れの庭", [-6.4, -9.4, 1.4], 50.0, 6.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds, s.exposure, s.glow) = (11, 12, 16.9, 24.0, 0.55, -0.75, 0.4));
+    k.shot("居間と食堂", [6.95, 0.55, 2.0], 146.0, -4.0, |s| (s.month, s.day, s.hour, s.lens) = (11, 12, 10.2, 18.0));
+    k.shot("通りから", [-2.6, 20.4, 1.6], -50.0, 6.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds) = (6, 20, 17.2, 24.0, 0.4));
+}
+
+/// 1階の家具と照明
+fn villa_downstairs(k: &mut Kit, d: f64, f1: f64, y1: f64, x2: f64, x3: f64) {
     k.put("システムキッチン", 90.0 + 325.0, 3080.0, f1, 90.0);
     k.put("冷蔵庫", 90.0 + 350.0, 1400.0, f1, 90.0);
     k.put("食器棚", 90.0 + 225.0, 620.0, f1, 90.0);
@@ -334,8 +350,10 @@ pub fn villa(k: &mut Kit, z: &[f64]) {
     k.put("洗濯機", 90.0 + 300.0, 5900.0, f1, 90.0);
     k.put("浴槽", 1300.0, d - 90.0 - 400.0, f1, 0.0);
     k.put("棚 収納", 8600.0, d - 90.0 - 300.0, f1, 0.0);
+}
 
-    // ---- 2階の家具 ----
+/// 2階の家具と照明
+fn villa_upstairs(k: &mut Kit, d: f64, f2: f64, y2: f64) {
     let g = f2 + 39.0;
     k.put("ベッド 青灰", 1400.0, 1400.0, g, 90.0);
     k.put("棚 収納", 1400.0, y2 - 65.0 - 300.0, g, 0.0);
@@ -356,8 +374,10 @@ pub fn villa(k: &mut Kit, z: &[f64]) {
     for (x, y) in [(2300.0, 1900.0), (5900.0, 1900.0), (8650.0, 1900.0), (5900.0, 5900.0)] {
         k.put("シーリングライト", x, y, g + 2290.0, 0.0);
     }
+}
 
-    // ---- 部屋 ----
+/// 部屋の名前と範囲
+fn villa_rooms(k: &mut Kit, w: f64, d: f64, y1: f64, y2: f64, x1: f64, x2: f64, x3: f64) {
     let level = |k: &Kit, n: usize| k.b.doc.data.sorted_levels()[n].0;
     let (l1, l2) = (level(k, 1), level(k, 2));
     for (n, a, b) in [
@@ -372,8 +392,10 @@ pub fn villa(k: &mut Kit, z: &[f64]) {
     ] {
         k.room(l2, n, a, b, 2400.0);
     }
+}
 
-    // ---- 庭と道路 ----
+/// 庭と、前の道路
+fn villa_garden(k: &mut Kit, w: f64, d: f64, f1: f64) {
     k.flat("芝生", p(-13_000.0, -14_000.0), p(w + 13_000.0, d + 5000.0), 0.0);
     k.plate("砂利 白", &corners(p(-700.0, -800.0), p(w + 700.0, d + 700.0)), &[corners(p(-90.0, -90.0), p(w + 90.0, d + 90.0))], 25.0);
     k.flat("ウッドデッキ", p(500.0, -2100.0), p(4550.0, -110.0), f1 - 60.0);
@@ -419,11 +441,6 @@ pub fn villa(k: &mut Kit, z: &[f64]) {
         let t = i as f64;
         k.put("飛石", 2300.0 + (t * 1.4).sin() * 250.0, -2700.0 - t * 700.0, 0.0, t * 41.0);
     }
-    // ---- 構図 ----
-    k.shot("庭から", [-5.2, -10.2, 1.5], 55.0, 7.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds) = (11, 12, 15.6, 24.0, 0.5));
-    k.shot("日暮れの庭", [-6.4, -9.4, 1.4], 50.0, 6.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds, s.exposure, s.glow) = (11, 12, 16.9, 24.0, 0.55, -0.75, 0.4));
-    k.shot("居間と食堂", [6.95, 0.55, 2.0], 146.0, -4.0, |s| (s.month, s.day, s.hour, s.lens) = (11, 12, 10.2, 18.0));
-    k.shot("通りから", [-2.6, 20.4, 1.6], -50.0, 6.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds) = (6, 20, 17.2, 24.0, 0.4));
 }
 
 /// いちばん近い通りの位置

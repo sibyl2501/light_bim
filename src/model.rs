@@ -3,7 +3,7 @@
 //! 後半は、作った建物群を保存するファイル（SQLite）の読み書き。部材の属性と形状のパラメータはファイルにだけ置き、
 //! メモリには索引（Instance）と階ごとの範囲（Chunk）だけを読み込む。
 
-use crate::geometry::Kind;
+use crate::geometry::{Kind, Mesh, rect};
 use crate::scene::{BOX, Instance, Scene};
 use anyhow::{Context, Result, ensure};
 use glam::{Quat, Vec3};
@@ -145,6 +145,139 @@ impl Iterator for Generator {
 
 pub fn building_origin(b: u32) -> Vec3 {
     PITCH * Vec3::new((b % COLUMNS) as f32, (b / COLUMNS) as f32, 0.0)
+}
+
+/// 検証用の部材の形。寸法の並びは Generator が決める。
+pub fn shape(m: &mut Mesh, kind: Kind, p: &[f32]) {
+    let (sx, sy, sz) = (p[0], p[1], p[2]);
+    let (hx, hy, hz) = (sx / 2.0, sy / 2.0, sz / 2.0);
+    match kind {
+        Kind::Wall => {
+            // p[3..] は開口 (左端, 下端, 幅, 高さ) の並び。左から順に、重ならないこと。
+            let mut outer = vec![[-hx, -hz]];
+            let mut holes = vec![];
+            for o in p[3..].chunks_exact(4) {
+                let (x0, z0) = (o[0] - hx, o[1] - hz);
+                let (x1, z1) = (x0 + o[2], z0 + o[3]);
+                if o[1] <= 0.0 {
+                    // 床まで開く開口は穴ではなく、外周の切り欠きにする
+                    outer.extend([[x0, -hz], [x0, z1], [x1, z1], [x1, -hz]]);
+                } else {
+                    holes.push(rect(x0, z0, x1, z1));
+                }
+            }
+            outer.extend([[hx, -hz], [hx, hz], [-hx, hz]]);
+            m.panel(&outer, &holes, -hy, hy);
+        }
+        Kind::Slab => {
+            // p[3..7] は階段などの吹き抜け (左端, 手前端, 幅, 奥行)
+            let (x, y) = (p[3] - hx, p[4] - hy);
+            let hole = rect(x, y, x + p[5], y + p[6]);
+            m.prism(&rect(-hx, -hy, hx, hy), &[hole], -hz, hz);
+        }
+        Kind::Beam => {
+            // H形鋼。p[3] はウェブ厚、p[4] はフランジ厚
+            let (w, f) = (p[3] / 2.0, hz - p[4]);
+            let section = [
+                [-hy, -hz], [hy, -hz], [hy, -f], [w, -f], [w, f], [hy, f],
+                [hy, hz], [-hy, hz], [-hy, f], [-w, f], [-w, -f], [-hy, -f],
+            ];
+            m.extrude(&section, &[], -hx, hx, |u, v, w| [w, u, v]);
+        }
+        Kind::Window => {
+            let panes = p[3].max(1.0) as usize;
+            let t = 0.05;
+            let w = (sx - t * (panes + 1) as f32) / panes as f32;
+            let holes: Vec<_> = (0..panes)
+                .map(|i| {
+                    let x = -hx + t + i as f32 * (w + t);
+                    rect(x, -hz + t, x + w, hz - t)
+                })
+                .collect();
+            m.panel(&rect(-hx, -hz, hx, hz), &holes, -hy, hy);
+            for h in &holes {
+                m.cuboid([h[0][0], -0.006, h[0][1]], [h[2][0], 0.006, h[2][1]]);
+            }
+        }
+        Kind::Door => {
+            let t = 0.04;
+            let frame = [
+                [-hx, -hz], [-hx + t, -hz], [-hx + t, hz - t], [hx - t, hz - t],
+                [hx - t, -hz], [hx, -hz], [hx, hz], [-hx, hz],
+            ];
+            m.panel(&frame, &[], -hy * 0.6, hy * 0.6);
+            m.cuboid([-hx + t, -0.02, -hz + 0.005], [hx - t, 0.02, hz - t]);
+            for (y0, y1) in [(-hy, -0.02), (0.02, hy)] {
+                m.cuboid([hx - 0.16, y0, -0.01], [hx - 0.08, y1, 0.01]);
+                m.cylinder(hx - 0.12, (y0 + y1) / 2.0, 0.012, -0.12, 0.12, 12);
+            }
+        }
+        Kind::Desk => {
+            m.cuboid([-hx, -hy, hz - 0.03], [hx, hy, hz]);
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let (cx, cy) = (x * (hx - 0.05), y * (hy - 0.05));
+                m.cylinder(cx, cy, 0.025, -hz, hz - 0.03, 16);
+            }
+            for i in 0..3 {
+                let z = hz - 0.05 - 0.15 * i as f32;
+                m.cuboid([hx - 0.5, -hy + 0.02, z - 0.14], [hx - 0.1, hy - 0.05, z]);
+            }
+        }
+        Kind::Chair => {
+            m.cuboid([-hx, -hy, -0.04], [hx, hy, 0.02]);
+            m.cuboid([-hx * 0.9, hy - 0.05, 0.02], [hx * 0.9, hy, hz]);
+            m.cylinder(0.0, 0.0, 0.03, -hz + 0.08, -0.04, 16);
+            m.cuboid([-hx, -0.025, -hz + 0.05], [hx, 0.025, -hz + 0.08]);
+            m.cuboid([-0.025, -hy, -hz + 0.05], [0.025, hy, -hz + 0.08]);
+            for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                let (cx, cy) = (x * (hx - 0.03), y * (hy - 0.03));
+                m.cylinder(cx, cy, 0.025, -hz, -hz + 0.05, 12);
+            }
+        }
+        Kind::Basin => {
+            let r = hx.min(hy);
+            let mut prof = vec![[0.0, -hz], [r * 0.35, -hz], [r * 0.3, -hz * 0.2]];
+            for i in 0..=8 {
+                let a = i as f32 / 8.0 * std::f32::consts::FRAC_PI_2;
+                prof.push([r * (0.3 + 0.7 * a.sin()), hz - hz * 0.9 * a.cos()]);
+            }
+            for i in 0..=6 {
+                let a = i as f32 / 6.0 * std::f32::consts::FRAC_PI_2;
+                prof.push([r * 0.9 * a.cos(), hz - hz * 0.6 * a.sin()]);
+            }
+            let n = prof.len() - 1;
+            prof[n][0] = 0.0;
+            m.revolve(&prof, 48, 0.0, 0.0);
+        }
+        Kind::Railing => {
+            m.cuboid([-hx, -hy, hz - 0.04], [hx, hy, hz]);
+            m.cuboid([-hx, -hy, -hz], [hx, hy, -hz + 0.02]);
+            let n = (sx / 0.11).floor().max(1.0) as u32;
+            for i in 0..n {
+                let x = -hx + sx * (i as f32 + 0.5) / n as f32;
+                m.cylinder(x, 0.0, hy * 0.5, -hz + 0.02, hz - 0.04, 10);
+            }
+        }
+        Kind::Pipe => {
+            // 縦管。両端と中央に継手が付く
+            let r = hx.min(hy);
+            let thin = r * 0.8;
+            let prof = [
+                [0.0, -hz], [r, -hz], [r, -hz + 0.1], [thin, -hz + 0.1], [thin, -0.05], [r, -0.05],
+                [r, 0.05], [thin, 0.05], [thin, hz - 0.1], [r, hz - 0.1], [r, hz], [0.0, hz],
+            ];
+            m.revolve(&prof, 24, 0.0, 0.0);
+        }
+        Kind::Sprinkler => {
+            let r = hx.min(hy);
+            let prof = [
+                [0.0, -hz], [r * 0.5, -hz], [r * 0.5, -hz * 0.8], [r * 0.2, -hz * 0.8],
+                [r * 0.2, hz * 0.5], [r, hz * 0.5], [r, hz], [0.0, hz],
+            ];
+            m.revolve(&prof, 16, 0.0, 0.0);
+        }
+        _ => {}
+    }
 }
 
 // ---- ファイルの読み書き ----
