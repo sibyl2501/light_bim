@@ -1,14 +1,16 @@
-//! 立体の足し引き。2つ目の立体（相手）は凸に限る。
+//! 立体の足し引き。
 //!
-//! 1. 元の立体の面を、相手の面で順に切り、相手の内側と外側に分ける
-//! 2. 相手の内側に入った面だけで BSP木を作り、相手の面が元の立体の内側か外側かを調べる
+//! 1. 元の立体の面を、相手の内側、外側、重なりに分ける
+//! 2. 相手の面を、元の立体の内側と外側に分ける
 //! 3. 演算の種類に応じて残す。重なった面は、向きが同じか逆かで扱いを決める
 //!
-//! 相手が凸なので、木を作る範囲は相手の内側だけでよい。壁に窓をいくつあけても、
-//! 1つあたりの手間は、その窓に掛かる面の数で決まる。
+//! どちらも BSP木（tree.rs）で調べる。相手が面の少ない凸の立体なら、1 は相手の面で順に切るだけで済み、
+//! 2 の木を作る範囲も相手の内側だけでよい。壁に窓をいくつあけても、1つあたりの手間は、
+//! その窓に掛かる面の数で決まる。
 
-use crate::body::{Body, Facing, Poly, apart};
-use crate::{Error, Result};
+use crate::Result;
+use crate::body::{Body, Cut, Facing, Poly, apart};
+use crate::tree::{FEW, Found, Place, Tree};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Op {
@@ -20,33 +22,40 @@ pub enum Op {
     Union,
 }
 
-const INSIDE: usize = usize::MAX;
-const OUTSIDE: usize = usize::MAX - 1;
-
-struct Node {
-    plane: u32,
-    /// 平面の表側と裏側。節の番号か、INSIDE、OUTSIDE。
-    front: usize,
-    back: usize,
-    /// この平面の上にある面
-    polys: Vec<Poly>,
+impl Op {
+    /// 元の立体の面のうち、相手から見てこの位置にあるものを残すか
+    fn keeps(self, p: Place) -> bool {
+        match self {
+            Op::Subtract => matches!(p, Place::Outside | Place::Flush(false)),
+            Op::Intersect => matches!(p, Place::Inside | Place::Flush(true)),
+            Op::Union => matches!(p, Place::Outside | Place::Flush(true)),
+        }
+    }
 }
+
+/// 相手の面がこれより多ければ、凸でも木で調べる
+const SIMPLE: usize = 64;
 
 impl Body {
     /// tools をすべて引く
     pub fn subtract(&self, tools: &[Body]) -> Result<Body> {
         let mut b = self.clone();
         for t in tools {
-            b.apply(t, Op::Subtract)?;
+            b.apply(t, Op::Subtract, true)?;
         }
         b.compact();
         Ok(b)
     }
 
-    /// 凸の立体 tool との演算
+    /// 立体 tool との演算。面が重なる部分では、元の立体の面の由来を残す。
     pub fn combine(&self, tool: &Body, op: Op) -> Result<Body> {
+        self.combine_by(tool, op, true)
+    }
+
+    /// clip が偽なら、相手が凸でも一般の方法で計算する（テストで照らし合わせるため）
+    pub(crate) fn combine_by(&self, tool: &Body, op: Op, clip: bool) -> Result<Body> {
         let mut b = self.clone();
-        b.apply(tool, op)?;
+        b.apply(tool, op, clip)?;
         b.compact();
         Ok(b)
     }
@@ -67,181 +76,100 @@ impl Body {
         }).collect()
     }
 
-    fn apply(&mut self, tool: &Body, op: Op) -> Result<()> {
-        if !tool.convex {
-            return Err(Error::NotConvex);
-        }
+    fn apply(&mut self, tool: &Body, op: Op, clip: bool) -> Result<()> {
         let (lo, hi) = tool.extent();
         let (slo, shi) = self.extent();
-        let far = self.is_empty() || apart((&lo, &hi), (&slo, &shi));
+        let far = self.is_empty() || tool.is_empty() || apart((&lo, &hi), (&slo, &shi));
         if far && op == Op::Subtract {
             return Ok(());
         }
+        let clip = clip && tool.convex && tool.polys.len() <= SIMPLE;
+        let convex = op == Op::Intersect && self.convex && tool.convex;
         let tool = self.import(tool);
-        let mut sides: Vec<Facing> = tool.iter().map(|p| p.on).collect();
-        sides.sort_unstable();
-        sides.dedup();
-
-        // 1. 元の立体の面を、相手の内側と外側に分ける
         let old = std::mem::take(&mut self.polys);
         let mut keep = vec![];
+
+        // 1. 元の立体の面。範囲が離れている面は、調べるまでもなく外側にある。
+        let (near, away): (Vec<Poly>, Vec<Poly>) = old.into_iter().partition(|p| !far && !apart((&p.lo, &p.hi), (&lo, &hi)));
         let mut within = vec![];
-        for p in &old {
-            if apart((&p.lo, &p.hi), (&lo, &hi)) {
-                if op != Op::Intersect {
-                    keep.push(p.clone());
+        if clip {
+            within = self.clip(&near, &tool, op, &mut keep)?;
+        } else if !near.is_empty() {
+            let mut tree = Tree::new(tool.clone());
+            for p in &near {
+                match tree.find(self, p)? {
+                    Found::Whole(w) => keep.extend(op.keeps(w).then(|| p.clone())),
+                    Found::Parts(v) => keep.extend(v.into_iter().filter(|q| op.keeps(q.1)).map(|q| q.0)),
                 }
-                continue;
             }
-            let mut out = vec![];
-            let mut rest = Some(p.clone());
-            // 相手の面と重なるとき、向きが同じなら Some(true)
-            let mut flush = None;
-            for f in &sides {
-                let Some(q) = rest.take() else { break };
-                if q.on.plane == f.plane {
-                    flush = Some(q.on.flip == f.flip);
-                    rest = Some(q);
+        }
+
+        // 2. 相手の面。重なる部分は、元の立体の面の方を残してあるので捨てる。
+        let want = if op == Op::Union { Place::Outside } else { Place::Inside };
+        let mut add = vec![];
+        if far {
+            add = if op == Op::Union { tool } else { vec![] };
+        } else {
+            // 相手の内側に面が少しだけあれば、それだけで調べられる。1つもないか多いときは、立体全体の木を使う。
+            let few = (1..=FEW).contains(&within.len());
+            let mut tree = Tree::new(if few { within } else { near.iter().chain(&away).cloned().collect() });
+            for p in tool {
+                if apart((&p.lo, &p.hi), (&slo, &shi)) {
+                    add.extend((want == Place::Outside).then_some(p));
                     continue;
                 }
-                let (a, b) = self.split(&q, *f)?;
-                rest = a;
-                out.extend(b);
-            }
-            let whole = match (op, flush) {
-                (Op::Subtract, Some(false)) | (Op::Union, Some(true)) => true,
-                (Op::Subtract | Op::Union, _) => rest.is_none(),
-                _ => false,
-            };
-            match op {
-                _ if whole => keep.push(p.clone()),
-                Op::Intersect if flush != Some(false) => keep.extend(rest.clone()),
-                Op::Intersect => {}
-                _ => keep.extend(out),
-            }
-            within.extend(rest);
-        }
-
-        // 2. 相手の面を、元の立体の内側と外側に分ける
-        let (mut inner, mut outer) = (vec![], vec![]);
-        if far {
-            outer = tool;
-        } else {
-            // 相手の内側に面が1つもなければ、全体が内側か外側のどちらか。元の立体全体の木で調べる。
-            let tree = self.tree(if within.is_empty() { old } else { within })?;
-            for p in tool {
-                let (i, o) = self.locate(p, &tree)?;
-                inner.extend(i);
-                outer.extend(o);
+                match tree.find(self, &p)? {
+                    Found::Whole(w) => add.extend((w == want).then_some(p)),
+                    Found::Parts(v) => add.extend(v.into_iter().filter(|q| q.1 == want).map(|q| q.0)),
+                }
             }
         }
 
-        // 3. 演算の種類に応じて残す
-        match op {
-            Op::Subtract => keep.extend(inner.into_iter().map(Poly::reversed)),
-            Op::Intersect => keep.extend(inner),
-            Op::Union => keep.extend(outer),
+        // 3. 残した面を合わせる
+        if op != Op::Intersect {
+            keep.extend(away);
         }
-        self.convex &= op == Op::Intersect;
+        keep.extend(add.into_iter().map(|p| if op == Op::Subtract { p.reversed() } else { p }));
+        self.convex = convex;
         self.polys = keep;
         Ok(())
     }
 
-    fn tree(&mut self, polys: Vec<Poly>) -> Result<Vec<Node>> {
-        let mut nodes: Vec<Node> = vec![];
-        // 面の一覧と、つなぐ先（親の番号と、表側か）
-        let mut todo = vec![(polys, None::<(usize, bool)>)];
-        while let Some((list, parent)) = todo.pop() {
-            // 大きな面から使うと、切り分ける回数が減る
-            let size = |p: &Poly| (0..3).map(|k| (p.hi[k] - p.lo[k]).powi(2)).sum::<f64>();
-            let Some(first) = list.iter().max_by(|a, b| size(a).total_cmp(&size(b))) else { continue };
-            let plane = first.on.plane;
-            let me = nodes.len();
-            if let Some((p, front)) = parent {
-                if front { nodes[p].front = me } else { nodes[p].back = me }
-            }
-            let (front, back) = if first.on.flip { (INSIDE, OUTSIDE) } else { (OUTSIDE, INSIDE) };
-            nodes.push(Node { plane, front, back, polys: vec![] });
-            let (mut fore, mut rear) = (vec![], vec![]);
-            for p in list {
-                if p.on.plane == plane {
-                    nodes[me].polys.push(p);
-                } else {
-                    let (b, f) = self.split(&p, Facing { plane, flip: false })?;
-                    rear.extend(b);
-                    fore.extend(f);
-                }
-            }
-            todo.push((fore, Some((me, true))));
-            todo.push((rear, Some((me, false))));
-        }
-        Ok(nodes)
-    }
-
-    /// 相手の面を、元の立体の内側と外側に分ける。元の立体の面と重なる部分は、どちらにも入れない。
-    fn locate(&mut self, p: Poly, tree: &[Node]) -> Result<(Vec<Poly>, Vec<Poly>)> {
-        let (mut inner, mut outer) = (vec![], vec![]);
-        let mut lost = false;
-        let mut todo = vec![(p.clone(), 0)];
-        while let Some((q, at)) = todo.pop() {
-            let node = match at {
-                INSIDE => {
-                    inner.push(q);
+    /// 凸の相手の面で順に切り、残す部分を keep に入れる。相手の内側に入った部分を返す。
+    fn clip(&mut self, near: &[Poly], tool: &[Poly], op: Op, keep: &mut Vec<Poly>) -> Result<Vec<Poly>> {
+        let mut sides: Vec<Facing> = tool.iter().map(|p| p.on).collect();
+        sides.sort_unstable();
+        sides.dedup();
+        let mut within = vec![];
+        'next: for p in near {
+            let mut out = vec![];
+            let mut rest = p.clone();
+            let mut place = Place::Inside;
+            for f in &sides {
+                if rest.on.plane == f.plane {
+                    place = Place::Flush(rest.on.flip == f.flip);
                     continue;
                 }
-                OUTSIDE => {
-                    outer.push(q);
-                    continue;
+                match self.split(&rest, *f)? {
+                    Cut::Inside => {}
+                    Cut::Outside => {
+                        keep.extend(op.keeps(Place::Outside).then(|| p.clone()));
+                        continue 'next;
+                    }
+                    Cut::Both(i, o) => {
+                        rest = i;
+                        out.push(o);
+                    }
                 }
-                i => &tree[i],
-            };
-            if q.on.plane != node.plane {
-                let (b, f) = self.split(&q, Facing { plane: node.plane, flip: false })?;
-                todo.extend(b.map(|b| (b, node.back)));
-                todo.extend(f.map(|f| (f, node.front)));
-                continue;
             }
-            let mut left = vec![q];
-            for o in &node.polys {
-                let mut next = vec![];
-                for q in left {
-                    let (out, hit) = self.carve(&q, o)?;
-                    lost |= hit;
-                    next.extend(out);
-                }
-                left = next;
+            match (op.keeps(Place::Outside), op.keeps(place)) {
+                (true, true) => keep.push(p.clone()),
+                (true, false) => keep.extend(out),
+                (false, true) => keep.push(rest.clone()),
+                _ => {}
             }
-            // 重ならなかった部分は、相手の内側にあたる側（面の裏）で調べる
-            todo.extend(left.into_iter().map(|q| {
-                let side = if q.on.flip { node.front } else { node.back };
-                (q, side)
-            }));
+            within.push(rest);
         }
-        // 全体がどちらか一方なら、切り分ける前の形に戻す
-        if !lost && outer.is_empty() {
-            inner = vec![p];
-        } else if !lost && inner.is_empty() {
-            outer = vec![p];
-        }
-        Ok((inner, outer))
-    }
-
-    /// 同じ平面にある q から、o と重なる部分を取り除く。2つ目の値は、重なりがあったか。
-    fn carve(&mut self, q: &Poly, o: &Poly) -> Result<(Vec<Poly>, bool)> {
-        if apart((&q.lo, &q.hi), (&o.lo, &o.hi)) {
-            return Ok((vec![q.clone()], false));
-        }
-        let mut out = vec![];
-        let mut rest = q.clone();
-        for e in &o.edges {
-            // o のある側を内側とする
-            let mut f = Facing { plane: *e, flip: false };
-            f.flip = o.verts.iter().any(|v| self.side(f, *v) > 0);
-            let (a, b) = self.split(&rest, f)?;
-            out.extend(b);
-            let Some(a) = a else { return Ok((vec![q.clone()], false)) };
-            rest = a;
-        }
-        Ok((out, true))
+        Ok(within)
     }
 }

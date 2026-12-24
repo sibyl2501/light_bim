@@ -1,6 +1,7 @@
 //! 整数の係数で表した平面と、平面3枚の交点。表裏の判定に誤差がない。
 
-use crate::int::{I256, inverse, mul_mod};
+use crate::int::{I256, I576, inverse, mul_mod};
+use std::cmp::Ordering;
 
 /// 0.01mm を1とする整数の座標
 pub type Point = [i64; 3];
@@ -62,7 +63,7 @@ impl Plane {
 
     /// 向き dir に進むと、平面の表側へ向かうか
     pub fn slope(&self, dir: [i128; 3]) -> i32 {
-        (0..3).fold(I256::default(), |s, i| s + I256::from(self.n[i] as i128) * I256::from(dir[i])).sign()
+        (0..3).fold(I256::from(0), |s, i| s + I256::from(self.n[i] as i128) * I256::from(dir[i])).sign()
     }
 }
 
@@ -98,6 +99,25 @@ impl Meet {
     pub fn to_f64(&self) -> [f64; 3] {
         let w = self.w.to_f64();
         self.x.map(|v| v.to_f64() / w)
+    }
+
+    /// 3点の回る向き。座標軸 k の正の側から見て、a→b→c が反時計回りなら 1、一直線なら 0。
+    pub fn turn(a: &Meet, b: &Meet, c: &Meet, k: usize) -> i32 {
+        let [a, b, c] = [a, b, c].map(|p| [p.x[(k + 1) % 3], p.x[(k + 2) % 3], p.w].map(|v| v.wide::<9>()));
+        let m = |i: usize, j: usize| b[i] * c[j] + -(b[j] * c[i]);
+        (a[0] * m(1, 2) + a[1] * m(2, 0) + a[2] * m(0, 1)).sign()
+    }
+
+    /// ちょうど整数の座標にある点なら、その座標
+    pub fn whole(&self) -> Option<Point> {
+        let p = self.to_f64().map(|v| v.round() as i128);
+        (0..3).all(|k| I256::from(p[k]) * self.w == self.x[k]).then(|| p.map(|v| v as i64))
+    }
+
+    /// 座標軸 k の座標の大小
+    pub fn compare(&self, o: &Meet, k: usize) -> Ordering {
+        let m = |a: I256, b: I256| -> I576 { a.wide::<9>() * b.wide() };
+        (m(self.x[k], o.w) + -m(o.x[k], self.w)).sign().cmp(&0)
     }
 
     /// 同じ点なら、どの平面から求めても同じ値になる鍵。

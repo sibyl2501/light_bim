@@ -1,74 +1,86 @@
-//! 符号付き256bit整数。平面と点の判定に必要な演算だけを持つ。
+//! 桁数の多い符号付き整数。平面と点の判定に必要な演算だけを持つ。
 //!
-//! 桁あふれは検査しない。plane.rs の座標の範囲を守れば、値は244bitに収まる。
+//! 桁あふれは検査しない。plane.rs の座標の範囲を守れば、平面と点の判定は244bit、
+//! 点どうしの判定は543bitに収まる。
 
-/// 2の補数。下の桁から並べる。
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct I256([u64; 4]);
+/// 64bit を N 個並べた整数。2の補数で、下の桁から並べる。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Int<const N: usize>([u64; N]);
+
+/// 平面と点の判定に使う
+pub type I256 = Int<4>;
+/// 平面の交点どうしの判定に使う
+pub type I576 = Int<9>;
 
 /// 交点が同じかを比べるときに使う素数（2^61 − 1）
 pub const PRIME: u64 = (1 << 61) - 1;
 
-impl From<i128> for I256 {
+impl<const N: usize> From<i128> for Int<N> {
     fn from(v: i128) -> Self {
-        let s = (v >> 127) as u64;
-        I256([v as u64, (v >> 64) as u64, s, s])
+        let mut r = [(v >> 127) as u64; N];
+        (r[0], r[1]) = (v as u64, (v >> 64) as u64);
+        Int(r)
     }
 }
 
-impl std::ops::Add for I256 {
-    type Output = I256;
+impl<const N: usize> std::ops::Add for Int<N> {
+    type Output = Self;
     #[inline]
-    fn add(self, o: I256) -> I256 {
-        let mut r = [0; 4];
+    fn add(self, o: Self) -> Self {
+        let mut r = [0; N];
         let mut c = 0u128;
         for (i, r) in r.iter_mut().enumerate() {
             c += self.0[i] as u128 + o.0[i] as u128;
             *r = c as u64;
             c >>= 64;
         }
-        I256(r)
+        Int(r)
     }
 }
 
-impl std::ops::Mul for I256 {
-    type Output = I256;
+impl<const N: usize> std::ops::Mul for Int<N> {
+    type Output = Self;
     #[inline]
-    fn mul(self, o: I256) -> I256 {
-        let mut r = [0u64; 4];
-        for i in 0..4 {
+    fn mul(self, o: Self) -> Self {
+        let mut r = [0u64; N];
+        for i in 0..N {
             let mut c = 0u128;
-            for j in 0..4 - i {
+            for j in 0..N - i {
                 c += self.0[i] as u128 * o.0[j] as u128 + r[i + j] as u128;
                 r[i + j] = c as u64;
                 c >>= 64;
             }
         }
-        I256(r)
+        Int(r)
     }
 }
 
-impl std::ops::Neg for I256 {
-    type Output = I256;
+impl<const N: usize> std::ops::Neg for Int<N> {
+    type Output = Self;
     #[inline]
-    fn neg(self) -> I256 {
-        I256(self.0.map(|v| !v)) + I256([1, 0, 0, 0])
+    fn neg(self) -> Self {
+        Int(self.0.map(|v| !v)) + Self::from(1)
     }
 }
 
-impl I256 {
+impl<const N: usize> Int<N> {
     #[inline]
     pub fn sign(self) -> i32 {
-        if (self.0[3] as i64) < 0 { -1 } else { (self.0 != [0; 4]) as i32 }
+        if (self.0[N - 1] as i64) < 0 { -1 } else { (self.0 != [0; N]) as i32 }
     }
 
-    fn abs(self) -> [u64; 4] {
+    fn abs(self) -> [u64; N] {
         if self.sign() < 0 { (-self).0 } else { self.0 }
     }
 
     pub fn to_f64(self) -> f64 {
         let v = self.abs().iter().rev().fold(0.0, |a, v| a * 18446744073709551616.0 + *v as f64);
         if self.sign() < 0 { -v } else { v }
+    }
+
+    /// 桁数を増やす
+    pub fn wide<const M: usize>(self) -> Int<M> {
+        Int(std::array::from_fn(|i| if i < N { self.0[i] } else { ((self.0[N - 1] as i64) >> 63) as u64 }))
     }
 
     /// PRIME で割った余り（0 以上）
@@ -117,9 +129,13 @@ mod tests {
         }
         // (2^120 + 1)^2 = 2^240 + 2^121 + 1
         let x = I256::from((1i128 << 120) + 1);
-        assert_eq!(x * x, I256([1, 1 << 57, 0, 1 << 48]));
+        assert_eq!(x * x, Int([1, 1 << 57, 0, 1 << 48]));
         assert_eq!((-x * x).sign(), -1);
         assert_eq!((x * x + -x * x).sign(), 0);
+        // 桁を増やしても値が変わらない。(2^240)^2 = 2^480 も収まる。
+        let y: I576 = (-x * x).wide();
+        assert_eq!((y.sign(), y.to_f64()), (-1, (-x * x).to_f64()));
+        assert_eq!((y * y).to_f64(), (x * x).to_f64().powi(2));
     }
 
     #[test]

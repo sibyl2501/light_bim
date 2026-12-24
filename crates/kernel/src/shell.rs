@@ -4,8 +4,9 @@
 //! 残った辺が面の輪郭になる。閉じた立体なら、どの区間でも、向きが逆の辺と同じ数だけある。
 
 use crate::body::{Body, Facing, Origin, Vert};
-use crate::plane::{Plane, line_key};
-use crate::triangulate::triangulate;
+use crate::int::I256;
+use crate::plane::{Meet, Plane, Point, line_key};
+use crate::triangulate::{middle, triangulate};
 use crate::{Error, Result, UNIT};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -26,6 +27,43 @@ pub struct Shell {
     /// 頂点（m）
     pub verts: Vec<[f64; 3]>,
     pub faces: Vec<Face>,
+    /// 頂点の誤差のない座標。ごく近い頂点があっても、三角形に正しく分けるために使う。
+    pub(crate) exact: Vec<Exact>,
+}
+
+/// 頂点の誤差のない座標
+#[derive(Clone, Debug)]
+pub(crate) struct Exact {
+    at: Meet,
+    /// ちょうど整数の座標にあるとき
+    whole: Option<Point>,
+    planes: [u32; 3],
+}
+
+impl Exact {
+    fn new(v: &Vert) -> Exact {
+        Exact { at: v.at, whole: v.at.whole(), planes: v.planes }
+    }
+
+    /// Meet::turn と同じ。桁数の多い計算は、ほかで決まらないときだけ使う。
+    fn turn(a: &Exact, b: &Exact, c: &Exact, k: usize) -> i32 {
+        if let (Some(a), Some(b), Some(c)) = (a.whole, b.whole, c.whole) {
+            let [u, v] = [(k + 1) % 3, (k + 2) % 3].map(|k| [(b[k] - a[k]) as i128, (c[k] - a[k]) as i128]);
+            return (u[0] * v[1] - u[1] * v[0]).signum() as i32;
+        }
+        // 3点とも同じ2枚の平面に載っていれば、一直線に並ぶ
+        if a.planes.iter().filter(|p| b.planes.contains(p) && c.planes.contains(p)).count() >= 2 {
+            return 0;
+        }
+        Meet::turn(&a.at, &b.at, &c.at, k)
+    }
+
+    fn compare(&self, o: &Exact, k: usize) -> Ordering {
+        match (self.whole, o.whole) {
+            (Some(a), Some(b)) => a[k].cmp(&b[k]),
+            _ => self.at.compare(&o.at, k),
+        }
+    }
 }
 
 /// 三角形の集まり。頂点は隣の面と共有していて、隙間がない。
@@ -38,9 +76,22 @@ pub struct Mesh {
     pub face: Vec<u32>,
 }
 
+/// 面をまとめた結果と、元のデータとの対応
+pub(crate) struct Gathered {
+    pub shell: Shell,
+    /// shell.verts の、元の頂点の番号
+    pub source: Vec<u32>,
+    /// shell.faces の、平面と向き
+    pub on: Vec<Facing>,
+    /// 3枚以上の面が集まる辺がある（別の部分が辺で触れている）
+    pub crowded: bool,
+}
+
 /// 直線と、その上の辺
-struct Line {
-    dir: [i128; 3],
+pub(crate) struct Line {
+    pub dir: [i128; 3],
+    /// 直線を通る平面2枚の番号。足し引きの途中でだけ使う。
+    planes: [u32; 2],
     unit: [f64; 3],
     /// 面の番号と、両端の頂点
     edges: Vec<(u32, u32, u32)>,
@@ -48,29 +99,29 @@ struct Line {
 
 const NONE: u32 = u32::MAX;
 
-/// 輪郭の辺。始点、終点、直線の番号。
-type Half = (u32, u32, u32);
+/// 輪郭の辺。始点、終点、直線の番号、直線の向きに進むか。
+type Half = (u32, u32, u32, bool);
 
-/// 面の上での輪郭の座標
-type Ring = Vec<[f64; 2]>;
+/// 外周と、その中の穴
+type Rings = Vec<Vec<Half>>;
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 impl Line {
-    fn new(a: &Plane, b: &Plane) -> Line {
+    pub fn new(a: &Plane, b: &Plane) -> Line {
         let mut dir = a.meet_direction(b);
         if dir.iter().find(|v| **v != 0).is_some_and(|v| *v < 0) {
             dir = dir.map(|v| -v);
         }
         let d = dir.map(|v| v as f64);
         let len = dot(d, d).sqrt();
-        Line { dir, unit: d.map(|v| v / len), edges: vec![] }
+        Line { dir, planes: [NONE; 2], unit: d.map(|v| v / len), edges: vec![] }
     }
 
     /// 直線の上の2点の順序
-    fn order(&self, planes: &[Plane], a: &Vert, b: &Vert) -> Ordering {
+    pub fn order(&self, planes: &[Plane], a: &Vert, b: &Vert) -> Ordering {
         let gap = dot(self.unit, std::array::from_fn(|k| a.pos[k] - b.pos[k]));
         // 離れていれば f64 で決まる。近ければ、b を決めている平面のどちら側に a があるかを調べる。
         if gap.abs() > 1e-3 {
@@ -84,11 +135,11 @@ impl Line {
 impl Body {
     /// 面をまとめる。閉じた立体でなければエラーを返す。
     pub fn shell(&self) -> Result<Shell> {
-        Ok(self.gather(|o| o)?.0)
+        Ok(self.gather(|o| o)?.shell)
     }
 
-    /// 由来 by が同じで、同じ平面にある面をまとめる。2つ目の値は、頂点の、元の番号。
-    pub(crate) fn gather(&self, by: impl Fn(Origin) -> Origin) -> Result<(Shell, Vec<u32>)> {
+    /// 由来 by が同じで、同じ平面にある面をまとめる
+    pub(crate) fn gather(&self, by: impl Fn(Origin) -> Origin) -> Result<Gathered> {
         // 別々に求めた同じ点を、1つの番号にそろえる
         let mut seen: HashMap<[u64; 3], u32> = HashMap::new();
         let mut same: Vec<u32> = Vec::with_capacity(self.verts.len());
@@ -120,7 +171,7 @@ impl Body {
                     None => {
                         let (a, b) = (&self.planes[pair.0 as usize], &self.planes[pair.1 as usize]);
                         let l = *on.entry(line_key(a, b).ok_or(Error::Open)?).or_insert_with(|| {
-                            lines.push(Line::new(a, b));
+                            lines.push(Line { planes: [pair.0, pair.1], ..Line::new(a, b) });
                             lines.len() - 1
                         });
                         known.insert(pair, l);
@@ -136,6 +187,7 @@ impl Body {
         let mut rank = vec![0u32; self.verts.len()];
         // 頂点と直線の組のうち、前後の区間で、接する面が変わらないもの。輪郭から省ける。
         let mut plain: HashSet<(u32, u32)> = HashSet::new();
+        let mut crowded = false;
         for (l, line) in lines.iter().enumerate() {
             let mut ends: Vec<u32> = line.edges.iter().flat_map(|e| [e.1, e.2]).collect();
             ends.sort_unstable();
@@ -162,10 +214,11 @@ impl Body {
                 if list.iter().map(|s| s.1).sum::<i32>() != 0 {
                     return Err(Error::Open);
                 }
+                crowded |= list.len() > 2;
                 let (i, l) = (span[0].0, l as u32);
                 let (a, b) = (ends[i as usize], ends[i as usize + 1]);
                 for (f, d) in &list {
-                    half[*f as usize].push(if *d > 0 { (a, b, l) } else { (b, a, l) });
+                    half[*f as usize].push(if *d > 0 { (a, b, l, true) } else { (b, a, l, false) });
                 }
                 if last.0 == i && last.1 == list {
                     plain.insert((a, l));
@@ -177,7 +230,7 @@ impl Body {
         let mut rings = Vec::with_capacity(faces.len());
         for ((on, _), half) in faces.iter().zip(half) {
             let normal = self.planes[on.plane as usize].normal().map(|v| if on.flip { -v } else { v });
-            let loops = self.chain(half, normal)?;
+            let loops = self.chain(half, &Around::new(self, *on, &lines))?;
             for r in &loops {
                 for (i, h) in r.iter().enumerate() {
                     let before = r[(i + r.len() - 1) % r.len()].2;
@@ -192,38 +245,32 @@ impl Body {
 
         // まっすぐ通り過ぎるだけの頂点を除き、外周と穴に分ける
         let mut out = Shell::default();
-        let mut source = vec![];
+        let (mut source, mut facing) = (vec![], vec![]);
         let mut number = vec![NONE; self.verts.len()];
-        for ((_, origin), (normal, loops)) in faces.iter().zip(rings) {
-            let loops = loops.into_iter().map(|r| {
-                r.into_iter().filter(|h| !plain.contains(&(h.0, h.2))).map(|h| h.0).collect()
-            }).collect();
-            for r in self.nest(loops, normal)? {
-                let loops = r.into_iter().map(|r| r.into_iter().map(|v| {
+        for ((on, origin), (normal, loops)) in faces.iter().zip(rings) {
+            for r in self.nest(loops, normal, &Around::new(self, *on, &lines))? {
+                let loops = r.into_iter().map(|r| r.into_iter().filter(|h| !plain.contains(&(h.0, h.2))).map(|(v, ..)| {
                     if number[v as usize] == NONE {
                         number[v as usize] = source.len() as u32;
                         source.push(v);
                         out.verts.push(self.verts[v as usize].pos.map(|v| v * UNIT));
+                        out.exact.push(Exact::new(&self.verts[v as usize]));
                     }
                     number[v as usize]
                 }).collect()).collect();
                 out.faces.push(Face { origin: *origin, normal, loops });
+                facing.push(*on);
             }
         }
-        Ok((out, source))
+        Ok(Gathered { shell: out, source, on: facing, crowded })
     }
 
     /// 辺を輪郭につなぐ。1点で触れ合う部分は、別の輪郭に分ける。
-    fn chain(&self, half: Vec<Half>, normal: [f64; 3]) -> Result<Vec<Vec<Half>>> {
+    fn chain(&self, half: Vec<Half>, around: &Around) -> Result<Vec<Vec<Half>>> {
         let mut from: HashMap<u32, Vec<usize>> = HashMap::with_capacity(half.len());
         for (i, h) in half.iter().enumerate() {
             from.entry(h.0).or_default().push(i);
         }
-        let (u, v) = frame(normal);
-        let angle = |a: u32, b: u32| {
-            let d: [f64; 3] = std::array::from_fn(|k| self.verts[b as usize].pos[k] - self.verts[a as usize].pos[k]);
-            dot(d, v).atan2(dot(d, u))
-        };
         let mut used = vec![false; half.len()];
         let mut out = vec![];
         for start in 0..half.len() {
@@ -234,14 +281,14 @@ impl Body {
             let mut i = start;
             loop {
                 used[i] = true;
-                let (a, b, _) = half[i];
+                let b = half[i].1;
                 ring.push(half[i]);
                 // 面の内側は進む向きの左なので、来た向きから時計回りに見て最初の辺へ進む
                 let list = from.get(&b).ok_or(Error::Open)?;
                 let next = if let [one] = list[..] { Some(one) } else {
-                    let back = angle(b, a);
-                    let turn = |j: usize| (back - angle(b, half[j].1)).rem_euclid(std::f64::consts::TAU);
-                    list.iter().copied().filter(|j| *j == start || !used[*j]).min_by(|x, y| turn(*x).total_cmp(&turn(*y)))
+                    let back = around.dir(&half[i]).map(|v| -v);
+                    // 時計回りに測った角度が最も小さいものは、反時計回りでは最も大きい
+                    list.iter().copied().filter(|j| *j == start || !used[*j]).max_by(|x, y| around.angle(back, around.dir(&half[*x]), around.dir(&half[*y])))
                 };
                 match next {
                     Some(j) if j == start => break,
@@ -255,26 +302,105 @@ impl Body {
     }
 
     /// 輪郭を外周と穴に分け、穴を、それを囲む外周に付ける
-    fn nest(&self, loops: Vec<Vec<u32>>, normal: [f64; 3]) -> Result<Vec<Vec<Vec<u32>>>> {
+    fn nest(&self, loops: Vec<Vec<Half>>, normal: [f64; 3], around: &Around) -> Result<Vec<Rings>> {
+        let (mut outer, holes): (Vec<Rings>, Vec<Rings>) = loops.into_iter().map(|r| vec![r]).partition(|r| around.ccw(&r[0]));
         let (u, v) = frame(normal);
-        let flat = |r: &[u32]| -> Ring { r.iter().map(|i| self.verts[*i as usize].pos).map(|p| [dot(p, u), dot(p, v)]).collect() };
-        // 面積、面の上での座標、輪郭
-        let mut outer: Vec<(f64, Ring, Vec<Vec<u32>>)> = vec![];
-        let mut holes = vec![];
-        for r in loops {
-            let p = flat(&r);
-            match area(&p) {
-                a if a > 0.0 => outer.push((a, p, vec![r])),
-                _ => holes.push((p, r)),
+        let size: Vec<f64> = outer.iter().map(|r| area(&r[0].iter().map(|h| self.verts[h.0 as usize].pos).map(|p| [dot(p, u), dot(p, v)]).collect::<Vec<_>>())).collect();
+        for r in holes.into_iter().flatten() {
+            let mut home = (outer.len() == 1).then_some(0);
+            if home.is_none() {
+                for i in 0..outer.len() {
+                    if home.is_none_or(|h: usize| size[i] < size[h]) && around.surrounds(&outer[i][0], &r[0])? {
+                        home = Some(i);
+                    }
+                }
             }
+            outer[home.ok_or(Error::Open)?].push(r);
         }
-        for (p, r) in holes {
-            let home = if outer.len() == 1 { outer.first_mut() } else {
-                outer.iter_mut().filter(|o| surrounds(&o.1, &p)).min_by(|a, b| a.0.total_cmp(&b.0))
+        Ok(outer)
+    }
+}
+
+/// 1枚の面の上での向きと位置の判定。すべて整数で決めるので、ごく短い辺でも誤らない。
+struct Around<'a> {
+    body: &'a Body,
+    lines: &'a [Line],
+    on: u32,
+    /// 法線の最も長い成分の軸と、外向きの法線でのその符号
+    axis: usize,
+    sign: i32,
+}
+
+type Dir = [i128; 3];
+
+impl Around<'_> {
+    fn new<'a>(body: &'a Body, on: Facing, lines: &'a [Line]) -> Around<'a> {
+        let n = body.planes[on.plane as usize].n;
+        let axis = (0..3).max_by_key(|k| n[*k].abs()).unwrap_or(0);
+        Around { body, lines, on: on.plane, axis, sign: if (n[axis] > 0) != on.flip { 1 } else { -1 } }
+    }
+
+    fn dir(&self, h: &Half) -> Dir {
+        let d = self.lines[h.2 as usize].dir;
+        if h.3 { d } else { d.map(|v| -v) }
+    }
+
+    /// 外から見て、向き a から b へ左に曲がるなら 1、右なら −1、平行なら 0
+    fn turn(&self, a: Dir, b: Dir) -> i32 {
+        let (u, v) = ((self.axis + 1) % 3, (self.axis + 2) % 3);
+        (I256::from(a[u]) * I256::from(b[v]) + -(I256::from(a[v]) * I256::from(b[u]))).sign() * self.sign
+    }
+
+    /// 向き base から反時計回りに測った、a と b の角度（0以上、1周未満）の大小
+    fn angle(&self, base: Dir, a: Dir, b: Dir) -> Ordering {
+        let part = |d: Dir| match self.turn(base, d) {
+            1 => 1,
+            -1 => 3,
+            _ => if (0..3).any(|k| base[k].signum() * d[k].signum() < 0) { 2 } else { 0 },
+        };
+        part(a).cmp(&part(b)).then_with(|| 0.cmp(&self.turn(a, b)))
+    }
+
+    /// 輪郭が反時計回りか。辺の向きが、全体で左に1周するか、右に1周するかで決める。
+    fn ccw(&self, r: &[Half]) -> bool {
+        let base = self.dir(&r[0]);
+        (0..r.len()).map(|i| {
+            let (a, b) = (self.dir(&r[i]), self.dir(&r[(i + 1) % r.len()]));
+            // 1周の始まりの向きを、左回りに越えたら 1、右回りに越えたら −1
+            match (self.turn(a, b), self.angle(base, a, b)) {
+                (1, Ordering::Greater) => 1,
+                (-1, Ordering::Less) => -1,
+                _ => 0,
+            }
+        }).sum::<i32>() > 0
+    }
+
+    /// 直線を通る平面のうち、この面でない方
+    fn cross(&self, h: &Half) -> u32 {
+        let [a, b] = self.lines[h.2 as usize].planes;
+        if a == self.on { b } else { a }
+    }
+
+    /// 輪郭 r が、別の輪郭の辺 h を囲むか。h を延ばした直線が、その先で r を横切る回数で決める。
+    fn surrounds(&self, r: &[Half], h: &Half) -> Result<bool> {
+        let (body, line) = (self.body, &self.lines[h.2 as usize]);
+        let cut = self.cross(h);
+        let above = |v: u32| body.side(Facing { plane: cut, flip: false }, v);
+        let tip = &body.verts[if h.3 { h.1 } else { h.0 } as usize];
+        let mut inside = false;
+        for e in r {
+            let (s, t) = (above(e.0), above(e.1));
+            if (s > 0) == (t > 0) {
+                continue;
+            }
+            let at = match (s, t) {
+                (0, _) => body.verts[e.0 as usize].clone(),
+                (_, 0) => body.verts[e.1 as usize].clone(),
+                _ => body.vert([self.on, self.cross(e), cut])?,
             };
-            home.ok_or(Error::Open)?.2.push(r);
+            inside ^= line.order(&body.planes, &at, tip) != Ordering::Less;
         }
-        Ok(outer.into_iter().map(|o| o.2).collect())
+        Ok(inside)
     }
 }
 
@@ -295,24 +421,14 @@ fn area(p: &[[f64; 2]]) -> f64 {
     (0..p.len()).map(|i| (p[i], p[(i + 1) % p.len()])).map(|(a, b)| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])).sum::<f64>() / 2.0
 }
 
-/// 輪郭 r が p を囲むか。触れ合う点は判断に使わず、縁から最も離れた点で決める。
-fn surrounds(r: &[[f64; 2]], p: &[[f64; 2]]) -> bool {
-    let edge = |i: usize| (r[i], r[(i + 1) % r.len()]);
-    let gap = |q: [f64; 2]| (0..r.len()).map(|i| {
-        let (a, b) = edge(i);
-        let (d, e) = ([b[0] - a[0], b[1] - a[1]], [q[0] - a[0], q[1] - a[1]]);
-        let t = ((d[0] * e[0] + d[1] * e[1]) / (d[0] * d[0] + d[1] * d[1])).clamp(0.0, 1.0);
-        (e[0] - d[0] * t).hypot(e[1] - d[1] * t)
-    }).fold(f64::MAX, f64::min);
-    let mid = |i: usize| -> [f64; 2] { std::array::from_fn(|k| (p[i][k] + p[(i + 1) % p.len()][k]) / 2.0) };
-    let Some(q) = (0..p.len()).flat_map(|i| [p[i], mid(i)]).max_by(|a, b| gap(*a).total_cmp(&gap(*b))) else { return false };
-    (0..r.len()).fold(false, |c, i| {
-        let (a, b) = edge(i);
-        c ^ ((a[1] > q[1]) != (b[1] > q[1]) && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0])
-    })
-}
-
 impl Shell {
+    /// 面の面積（m²）
+    pub fn area(&self, face: usize) -> f64 {
+        let f = &self.faces[face];
+        let (u, v) = frame(f.normal);
+        f.loops.iter().map(|r| area(&r.iter().map(|i| self.verts[*i as usize]).map(|p| [dot(p, u), dot(p, v)]).collect::<Vec<_>>())).sum()
+    }
+
     /// 表示用の三角形に分ける
     pub fn mesh(&self) -> Result<Mesh> {
         let mut m = Mesh { pos: self.verts.clone(), ..Mesh::default() };
@@ -325,14 +441,27 @@ impl Shell {
                 flat[*k as usize] = [dot(p, u), dot(p, v)];
             }
             let at = |i: u32| flat[i as usize];
-            let orient = |a: u32, b: u32, c: u32| {
+            let clear = |a: u32, b: u32, c: u32| {
                 let (a, b, c) = (at(a), at(b), at(c));
                 let (d, e) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
                 let t = d[0] * e[1] - d[1] * e[0];
-                // 頂点の丸めの誤差（約 1e-13m）より内側のずれは、一直線とみなす
-                if t.abs() <= 1e-11 * (d[0].abs() + d[1].abs() + e[0].abs() + e[1].abs()) { 0 } else { t.signum() as i32 }
+                (t.abs() > 1e-11 * (d[0].abs() + d[1].abs() + e[0].abs() + e[1].abs())).then_some(t.signum() as i32)
             };
-            let tris = triangulate(&f.loops, at, orient).ok_or(Error::Open)?;
+            // 頂点の丸めの誤差（約 1e-13m）では向きが決まらないときは、誤差のない座標で決める
+            let axis = (0..3).max_by(|a, b| f.normal[*a].abs().total_cmp(&f.normal[*b].abs())).unwrap_or(0);
+            let exact = |i: u32| self.exact.get(i as usize);
+            let orient = |a: u32, b: u32, c: u32| clear(a, b, c).unwrap_or_else(|| match (exact(a), exact(b), exact(c)) {
+                (Some(a), Some(b), Some(c)) => Exact::turn(a, b, c, axis) * f.normal[axis].signum() as i32,
+                _ => 0,
+            });
+            let between = |a: u32, b: u32, x: u32| match (exact(a), exact(b), exact(x)) {
+                (Some(a), Some(b), Some(x)) => (0..3).any(|k| {
+                    let (s, t) = (a.compare(x, k), x.compare(b, k));
+                    s == t && s != Ordering::Equal
+                }),
+                _ => middle(at(a), at(b), at(x)),
+            };
+            let tris = triangulate(&f.loops, at, orient, between).ok_or(Error::Open)?;
             let sum: f64 = tris.iter().map(|t| area(&t.map(at)).abs()).sum();
             let want: f64 = f.loops.iter().map(|r| area(&r.iter().map(|i| at(*i)).collect::<Vec<_>>())).sum();
             if (sum - want).abs() > want * 1e-9 + 1e-10 {

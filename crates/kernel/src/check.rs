@@ -55,7 +55,7 @@ fn winding(m: &Mesh, p: [f64; 3]) -> f64 {
 
 /// 形を表す値。面の由来と、求めた順序にはよらない。
 fn signature(b: &Body) -> Vec<Vec<Vec<[u64; 3]>>> {
-    let (s, source) = b.gather(|_| Origin { part: 0, face: 0 }).unwrap();
+    let crate::shell::Gathered { shell: s, source, .. } = b.gather(|_| Origin { part: 0, face: 0 }).unwrap();
     let mut out: Vec<Vec<Vec<[u64; 3]>>> = s.faces.iter().map(|f| {
         let mut loops: Vec<Vec<[u64; 3]>> = f.loops.iter().map(|r| {
             let mut r: Vec<[u64; 3]> = r.iter().map(|v| b.verts[source[*v as usize] as usize].at.key()).collect();
@@ -76,7 +76,7 @@ fn sound(b: &Body) -> f64 {
     let s = b.shell().unwrap();
     let m = s.mesh().unwrap_or_else(|e| {
         // どの面で失敗したかを示す
-        let bad = s.faces.iter().filter(|f| crate::Shell { verts: s.verts.clone(), faces: vec![(*f).clone()] }.mesh().is_err());
+        let bad = s.faces.iter().filter(|f| crate::Shell { faces: vec![(*f).clone()], ..s.clone() }.mesh().is_err());
         let at = |v: &u32| s.verts[*v as usize].map(|v| v / UNIT);
         let list: Vec<_> = bad.map(|f| (f.normal, f.loops.iter().map(|r| r.iter().map(|v| (*v, at(v))).collect::<Vec<_>>()).collect::<Vec<_>>())).collect();
         panic!("{e}: {list:?}")
@@ -211,7 +211,6 @@ fn bad_input_is_refused() {
     assert_eq!(e(Body::prism(0, 2, &holed, Cap::At(0), Cap::At(10))), Error::Crossing);
     let l = up(&[[0, 0], [30, 0], [30, 10], [10, 10], [10, 30], [0, 30]]).unwrap();
     assert!(!l.is_convex());
-    assert_eq!(e(wall().subtract(&[l])), Error::NotConvex);
 }
 
 // ---- 無作為な立体 ----
@@ -295,6 +294,14 @@ impl Spec {
         };
         let to = [[0, 0], [n, 0], [0, n]].map(|p| Spec::lift(axis, p, 2 + d.roll(n - 1)));
         Spec::Prism { axis, rings: ring, from: 0, to }
+    }
+    /// へこみや穴のある立体を、ずらして置いたもの
+    fn rough(d: &mut Dice, n: i64) -> Spec {
+        let by = d.point(n);
+        let Spec::Prism { axis, rings, from, to } = Spec::base(d, n) else { unreachable!() };
+        let (u, v) = (by[(axis + 1) % 3], by[(axis + 2) % 3]);
+        let rings = rings.into_iter().map(|r| r.into_iter().map(|p| [p[0] + u, p[1] + v]).collect()).collect();
+        Spec::Prism { axis, rings, from: from + by[axis], to: to.map(|p| std::array::from_fn(|k| p[k] + by[k])) }
     }
     fn build(&self, part: u32) -> crate::Result<Body> {
         let s = |p: &Point| p.map(|v| v * STEP);
@@ -403,10 +410,318 @@ fn random_solids(seeds: std::ops::Range<u64>) -> (usize, usize) {
     (done, hit)
 }
 
+/// 2つの立体の足し引きについて、体積の等式と、別の求め方との一致を確かめる。差・積・和を返す。
+fn pair(name: &str, a: &Body, b: &Body) -> [Body; 3] {
+    let run = |x: &Body, y: &Body, op| x.combine(y, op).unwrap_or_else(|e| panic!("{name} {op:?}: {e}"));
+    let r = [Op::Subtract, Op::Intersect, Op::Union].map(|op| run(a, b, op));
+    let [cut, both, sum] = &r;
+    let [va, vb, vc, vi, vs] = [a, b, cut, both, sum].map(sound);
+    let slack = 1e-13 + (va + vb) * 1e-12;
+    assert!((vc + vi - va).abs() <= slack, "{name}: 差 {vc} ＋ 積 {vi} ≠ {va}");
+    assert!((vs + vi - va - vb).abs() <= slack, "{name}: 和 {vs} ＋ 積 {vi} ≠ {va} ＋ {vb}");
+    // 積と和は、どちらを先にしても同じ。差と積を合わせると、元に戻る。
+    assert_eq!(signature(both), signature(&run(b, a, Op::Intersect)), "{name}: 積の順序");
+    assert_eq!(signature(sum), signature(&run(b, a, Op::Union)), "{name}: 和の順序");
+    assert_eq!(signature(&run(cut, both, Op::Union)), signature(a), "{name}: 差と積の和");
+    // A−B を和から引くと B になる
+    assert_eq!(signature(&run(sum, cut, Op::Subtract)), signature(b), "{name}: 和から差を引く");
+    r
+}
+
+/// へこみや穴のある立体どうし、足し引きした結果どうしの演算。調べた組の数と、重なりのあった数を返す。
+fn random_rough(seeds: std::ops::Range<u64>) -> (usize, usize) {
+    let (mut done, mut hit) = (0, 0);
+    for seed in seeds {
+        let mut d = Dice::new(seed + 1);
+        let n = 4;
+        let any = |d: &mut Dice, part| std::iter::repeat_with(|| if d.roll(3) == 0 { Spec::tool(d, n) } else { Spec::rough(d, n) }).find_map(|s| s.build(part).ok().map(|b| (s, b))).unwrap();
+        let s: Vec<(Spec, Body)> = (0..4).map(|i| any(&mut d, i)).collect();
+        let [a, b, c, e] = [0, 1, 2, 3].map(|i| &s[i].1);
+        // 凸の相手には、面で順に切る方法と、木で調べる方法が使える。同じ結果になるか。
+        for (_, t) in s[1..].iter().filter(|t| t.1.is_convex()) {
+            for op in [Op::Subtract, Op::Intersect, Op::Union] {
+                let [x, y] = [true, false].map(|clip| a.combine_by(t, op, clip).unwrap_or_else(|e| panic!("種 {seed}: {e}")));
+                assert_eq!(signature(&x), signature(&y), "種 {seed} {op:?}: 2つの方法で結果が違う");
+            }
+        }
+        let ab = pair(&format!("種 {seed} A,B"), a, b);
+        let ce = pair(&format!("種 {seed} C,D"), c, e);
+        // 足し引きした結果どうし
+        let (i, j) = (d.roll(3) as usize, d.roll(3) as usize);
+        let both = pair(&format!("種 {seed} 結果{i},{j}"), &ab[i], &ce[j]);
+        // A−(B∪C) ＝ (A−B)−C
+        let sum = b.combine(c, Op::Union).unwrap();
+        let one = a.combine(&sum, Op::Subtract).unwrap();
+        assert_eq!(signature(&one), signature(&ab[0].combine(c, Op::Subtract).unwrap()), "種 {seed}: まとめて引く");
+        assert_eq!(signature(&one), signature(&a.subtract(&[c.clone(), b.clone()]).unwrap()), "種 {seed}: 引く順序");
+        hit += [&ab[1], &ce[1], &both[1]].iter().filter(|b| !b.is_empty()).count();
+        done += 3;
+        // 無作為な点の内外
+        let m = both.map(|b| b.shell().unwrap().mesh().unwrap());
+        for _ in 0..25 {
+            let p: [f64; 3] = std::array::from_fn(|_| d.roll(1 << 40) as f64 / (1u64 << 40) as f64 * (2.0 * n as f64 + 1.0) - 0.5);
+            let h = [0, 1, 2, 3].map(|i| s[i].0.contains(p));
+            let op = |k: usize, a: bool, b: bool| [a && !b, a && b, a || b][k];
+            let (x, y) = (op(i, h[0], h[1]), op(j, h[2], h[3]));
+            for (k, m) in m.iter().enumerate() {
+                let w = winding(m, p.map(|v| v * STEP as f64 * UNIT));
+                assert!((w - op(k, x, y) as i32 as f64).abs() < 1e-6, "種 {seed}: 点 {p:?} の内外が違う（{w}）");
+            }
+        }
+    }
+    (done, hit)
+}
+
+#[test]
+fn rough_solids_keep_identities() {
+    let (done, hit) = random_rough(0..150);
+    assert!(hit * 2 > done, "重ならない組が多すぎる: {hit}/{done}");
+}
+
+#[test]
+#[ignore]
+fn many_rough_solids() {
+    let get = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let start = get("SEED", 0);
+    let (done, hit) = random_rough(start..start + get("COUNT", 1000));
+    println!("{done}組、うち重なりあり{hit}組");
+}
+
 #[test]
 fn random_solids_keep_identities() {
     let (done, hit) = random_solids(0..400);
     assert!(hit * 2 > done, "相手が掛からない組が多すぎる: {hit}/{done}");
+}
+
+// ---- 三角形の取り込みと、面をそろえる処理 ----
+
+/// 三角形にした立体。頂点が整数の座標に載っていること。
+fn triangles(b: &Body) -> (Vec<Point>, Vec<[u32; 3]>) {
+    let m = b.shell().unwrap().mesh().unwrap();
+    (m.pos.iter().map(|p| p.map(|v| (v / UNIT).round() as i64)).collect(), m.tris)
+}
+
+#[test]
+fn meshes_come_back() {
+    let mut n = 0;
+    for seed in 0..400 {
+        let mut d = Dice::new(seed + 1);
+        let s = if d.roll(2) == 0 { Spec::rough(&mut d, 4) } else { Spec::tool(&mut d, 4) };
+        let Ok(b) = s.build(0) else { continue };
+        let whole = |b: &Body| b.verts.iter().all(|v| v.pos.iter().all(|v| (v - v.round()).abs() < 1e-6));
+        if !whole(&b) {
+            continue;
+        }
+        let (p, mut t) = triangles(&b);
+        // 裏表が逆でも、正しい向きに直る
+        if d.roll(2) == 0 {
+            t.iter_mut().for_each(|t| t.swap(0, 1));
+        }
+        let m = Body::mesh(3, &p, &t).unwrap();
+        assert_eq!(signature(&m), signature(&b), "種 {seed}");
+        assert_eq!(m.is_convex(), b.is_convex(), "種 {seed}");
+        let f = m.flatten().unwrap();
+        assert_eq!(signature(&f.body), signature(&b), "種 {seed}");
+        assert_eq!(f.body.shell().unwrap().faces.len(), signature(&b).len(), "種 {seed}");
+        assert!(f.left.is_empty());
+        n += 1;
+    }
+    assert!(n > 100, "{n}");
+}
+
+#[test]
+fn bad_meshes_are_refused() {
+    let e = |p: &[Point], t: &[[u32; 3]]| Body::mesh(0, p, t).map(|_| ()).unwrap_err();
+    let cube = |at: Point, size: i64| triangles(&Body::cuboid(0, at, at.map(|v| v + size)).unwrap());
+    let both = |a: (Vec<Point>, Vec<[u32; 3]>), b: (Vec<Point>, Vec<[u32; 3]>)| {
+        let n = a.0.len() as u32;
+        ([a.0, b.0].concat(), a.1.into_iter().chain(b.1.into_iter().map(|t| t.map(|i| i + n))).collect::<Vec<_>>())
+    };
+    let (p, t) = cube([0; 3], 100);
+    assert_eq!(e(&p, &t[1..]), Error::Open);
+    // 1枚だけ裏返っている
+    let mut one = t.clone();
+    one[0].swap(0, 1);
+    assert_eq!(e(&p, &one), Error::Open);
+    // 交わる、面で接する、辺で接する、1点が面に触れる
+    for (at, size) in [([50, 50, 50], 100), ([50, 50, 50], 10_000), ([100, 0, 0], 100), ([100, 20, 20], 50), ([100, 100, 0], 100), ([-10, 40, 40], 120)] {
+        let (p, t) = both(cube([0; 3], 100), cube(at, size));
+        assert_eq!(e(&p, &t), Error::Tangled, "{at:?} {size}");
+    }
+    // 空洞と、その中の島。向きはそろえ直される。
+    let (p, t) = both(both(cube([0; 3], 100), cube([10; 3], 50)), cube([20; 3], 10));
+    let b = Body::mesh(0, &p, &t).unwrap();
+    assert!((sound(&b) / UNIT.powi(3) - (1e6 - 125e3 + 1e3)).abs() < 1e-3);
+    // 離れた2つの部分
+    let (p, t) = both(cube([0; 3], 100), cube([200, 0, 0], 100));
+    assert!((sound(&Body::mesh(0, &p, &t).unwrap()) / UNIT.powi(3) - 2e6).abs() < 1e-3);
+}
+
+/// 原点 o に置き、水平に a、さらに傾けて b だけ回した点。0.01mm に丸める。
+fn turned(p: [f64; 3], o: [f64; 3], a: f64, b: f64) -> Point {
+    let q = [p[0], p[1] * b.cos() - p[2] * b.sin(), p[1] * b.sin() + p[2] * b.cos()];
+    [q[0] * a.cos() - q[1] * a.sin() + o[0], q[0] * a.sin() + q[1] * a.cos() + o[1], q[2] + o[2]].map(mm)
+}
+
+/// 立体の頂点を回して丸め、三角形として取り込む
+fn placed(part: u32, b: &Body, o: [f64; 3], a: f64, c: f64) -> Body {
+    let (p, t) = triangles(b);
+    let p: Vec<Point> = p.iter().map(|p| turned(p.map(|v| v as f64 / 100.0), o, a, c)).collect();
+    Body::mesh(part, &p, &t).unwrap()
+}
+
+#[test]
+fn rounded_faces_become_flat() {
+    let l = Body::prism(0, 2, &[[[0, 0], [mm(3000.0), 0], [mm(3000.0), mm(200.0)], [mm(200.0), mm(200.0)], [mm(200.0), mm(2000.0)], [0, mm(2000.0)]].to_vec()], Cap::At(0), Cap::At(mm(2700.0))).unwrap();
+    for i in 0..300 {
+        let mut d = Dice::new(i + 1);
+        let mut r = |n: f64| d.roll(1 << 30) as f64 / (1u64 << 30) as f64 * n;
+        let (o, a, c) = ([r(9000.0), r(9000.0), r(9000.0)], r(6.0), r(1.0));
+        let raw = placed(0, &l, o, a, c);
+        let f = raw.flatten().unwrap();
+        assert_eq!((f.body.shell().unwrap().faces.len(), f.left.len()), (8, 0), "{i}");
+        // 動いた量は、表面積 × 0.05mm より小さい
+        let v = sound(&f.body);
+        assert!((v - l.volume()).abs() < l.area(|_| true) * 5e-5, "{i}: {v} {}", l.volume());
+    }
+}
+
+/// 斜めの壁の両面にそろえたはずの窓が、丸めでずれても、薄い膜が残らない
+#[test]
+fn openings_align_with_a_turned_wall() {
+    let (w, h) = (cuboid(0, [0.0; 3], [4000.0, 200.0, 3000.0]), cuboid(1, [1000.0, 0.0, 900.0], [2600.0, 200.0, 2000.0]));
+    let mut films = 0;
+    for i in 0..300 {
+        let mut d = Dice::new(i + 1);
+        let mut r = |n: f64| d.roll(1 << 30) as f64 / (1u64 << 30) as f64 * n;
+        let (o, a, c) = ([r(9000.0), r(9000.0), r(9000.0)], r(6.0), r(1.0));
+        let [w, h] = [&w, &h].map(|b| placed(b.polys[0].origin.part, b, o, a, c).flatten().unwrap().body);
+        assert!(w.is_convex() && h.is_convex());
+        films += (w.subtract(std::slice::from_ref(&h)).unwrap().shell().unwrap().faces.len() != 10) as usize;
+        let t = h.align(&w).unwrap();
+        assert!(t.left.is_empty());
+        let cut = w.subtract(&[t.body]).unwrap();
+        assert_eq!(cut.shell().unwrap().faces.len(), 10, "{i}");
+        assert!((sound(&cut) - (2.4 - 1.6 * 1.1 * 0.2)).abs() < 2e-3, "{i}");
+    }
+    assert!(films > 200, "そろえなくても膜が残らない組が多く、試験にならない: {films}");
+}
+
+/// 無作為な2つの立体を同じだけ回して丸め、面をそろえてから引く。
+/// 組の数、断った数、残した面のある数、丸めないときと面の数が同じになった数を返す。
+fn random_placed(seeds: std::ops::Range<u64>) -> [usize; 4] {
+    let mut n = [0; 4];
+    for seed in seeds {
+        let mut d = Dice::new(seed + 1);
+        let mut any = |part| loop {
+            let s = if d.roll(2) == 0 { Spec::tool(&mut d, 4) } else { Spec::rough(&mut d, 4) };
+            if let Ok(b) = s.build(part)
+                && b.verts.iter().all(|v| v.pos.iter().all(|v| (v - v.round()).abs() < 1e-6))
+            {
+                break b;
+            }
+        };
+        let [a, b] = [any(0), any(1)];
+        let mut r = |n: f64| d.roll(1 << 30) as f64 / (1u64 << 30) as f64 * n;
+        let (o, t, c) = ([r(9000.0), r(9000.0), r(9000.0)], r(6.0), r(1.0));
+        // 1目盛を約0.5mにする
+        let put = |part, b: &Body| {
+            let (p, t2) = triangles(b);
+            let p: Vec<Point> = p.iter().map(|p| turned(p.map(|v| v as f64 / 100.0 * 50.0), o, t, c)).collect();
+            Body::mesh(part, &p, &t2).unwrap().flatten()
+        };
+        n[0] += 1;
+        let done = put(0, &a).and_then(|x| Ok((put(1, &b)?.body.align(&x.body)?, x)));
+        let Ok((y, x)) = done else {
+            n[1] += 1;
+            continue;
+        };
+        n[2] += (!y.left.is_empty() || !x.left.is_empty()) as usize;
+        let [cut, both, sum] = [Op::Subtract, Op::Intersect, Op::Union].map(|op| x.body.combine(&y.body, op).unwrap());
+        let [va, vb, vc, vi, vs] = [&x.body, &y.body, &cut, &both, &sum].map(sound);
+        assert!((vc + vi - va).abs() < 1e-9 && (vs + vi - va - vb).abs() < 1e-9, "種 {seed}: {va} {vb} {vc} {vi} {vs}");
+        let exact = a.combine(&b, Op::Subtract).unwrap();
+        // 面が動いた分（表面積 × 0.1mm）より大きくは違わない
+        let slack = (a.area(|_| true) + b.area(|_| true)) * 2500.0 * 1e-4;
+        assert!((vc - sound(&exact) * 125e3).abs() < slack, "種 {seed}: {vc} {}", exact.volume() * 125e3);
+        let faces = |b: &Body| b.gather(|_| Origin { part: 0, face: 0 }).unwrap().shell.faces.len();
+        n[3] += (faces(&cut) == faces(&exact)) as usize;
+    }
+    n
+}
+
+/// 面を突き抜ける針の先が、一辺 10⁻⁶目盛（10⁻¹¹m）の穴をあける。f64 では頂点を区別できない大きさ。
+#[test]
+fn needle_hole() {
+    let m = 1_000_000;
+    let base = Body::cuboid(0, [-m; 3], [m, m, 0]).unwrap();
+    for (x, y) in [(0, 0), (314_159, -271_828)] {
+        let p = [[x, y, 1], [x, y, 1 - m], [x + 1, y, 1 - m], [x, y + 1, 1 - m]];
+        let needle = Body::convex(1, &[[p[1], p[3], p[2]], [p[0], p[1], p[2]], [p[0], p[2], p[3]], [p[0], p[3], p[1]]]).unwrap();
+        let [cut, _, _] = pair("針", &base, &needle);
+        let s = cut.shell().unwrap();
+        assert_eq!((s.faces.len(), s.faces.iter().filter(|f| f.loops.len() == 2).count()), (10, 1));
+    }
+}
+
+#[test]
+fn placed_solids_align() {
+    let [all, refused, _, same] = random_placed(0..300);
+    assert!(refused * 50 < all && same * 10 > all * 7, "{all}組のうち、断った数 {refused}、面の数が同じ {same}");
+}
+
+#[test]
+#[ignore]
+fn many_placed_solids() {
+    let get = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let start = get("SEED", 0);
+    println!("[組、断った数、残した面あり、面の数が同じ] ＝ {:?}", random_placed(start..start + get("COUNT", 1000)));
+}
+
+/// 波打った輪どうし。面の数が多く、空間を分ける処理を多く通る。
+#[test]
+fn curved_meshes_keep_identities() {
+    let ring = |part, x: f64, z: f64, (n, m): (usize, usize)| {
+        let turn = |i: usize, n: usize| i as f64 / n as f64 * std::f64::consts::TAU;
+        let p: Vec<Point> = (0..n * m).map(|k| {
+            let (a, b) = (turn(k / m, n), turn(k % m, m));
+            let r = 600.0 + 60.0 * (7.0 * a).sin() * (3.0 * b).cos();
+            let d = 1500.0 + r * b.cos();
+            [x + d * a.cos(), d * a.sin(), z + r * b.sin()].map(mm)
+        }).collect();
+        let at = |i: usize, j: usize| ((i % n) * m + j % m) as u32;
+        let t: Vec<[u32; 3]> = (0..n * m).map(|k| (k / m, k % m)).flat_map(|(i, j)| [[at(i, j), at(i + 1, j), at(i + 1, j + 1)], [at(i, j), at(i + 1, j + 1), at(i, j + 1)]]).collect();
+        Body::mesh(part, &p, &t).unwrap()
+    };
+    let a = ring(0, 0.0, 0.0, (40, 20));
+    let b = ring(1, 1234.0, 321.0, (36, 18));
+    let r = pair("輪どうし", &a, &b);
+    pair("輪と箱", &r[0], &cuboid(2, [500.0, -700.0, -900.0], [2500.0, 800.0, 100.0]));
+    // 同じ立体どうし。すべての面が重なる。
+    let [cut, both, sum] = pair("同じ輪", &a, &a);
+    assert!(cut.is_empty() && signature(&both) == signature(&a) && signature(&sum) == signature(&a));
+    let f = a.flatten().unwrap();
+    assert!((sound(&f.body) - a.volume()).abs() < a.area(|_| true) * 1e-4);
+}
+
+#[test]
+fn aligning_keeps_or_refuses() {
+    let w = wall();
+    // 0.05mm までのずれはそろい、それより離れていれば変わらない
+    let hole = |y: f64| cuboid(1, [1000.0, y, 900.0], [2600.0, 200.0 - y, 2000.0]);
+    let faces = |t: &Body| w.subtract(&[t.align(&w).unwrap().body]).unwrap().shell().unwrap().faces.len();
+    assert_eq!([0.0, 0.03, 0.05, -0.05].map(|y| faces(&hole(y))), [10; 4]);
+    assert_eq!(faces(&hole(0.06)), 12);
+    // 0.04mm の板は、両面が同じ平面に載ってつぶれる
+    let thin = cuboid(1, [1000.0, 199.98, 900.0], [2600.0, 200.02, 2000.0]);
+    assert_eq!(thin.align(&w).map(|_| ()).unwrap_err(), Error::Flat);
+    // 四角錐の頂点には面が4枚集まる。側面の1枚だけを動かすと頂点が決まらないので、その面は残す。
+    let (p, t) = (vec![[0, 0, 0], [1000, 0, 0], [1000, 1000, 0], [0, 1000, 0], [0, 0, 1000]], vec![[0, 2, 1], [0, 3, 2], [0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]]);
+    let cone = Body::mesh(1, &p, &t).unwrap().flatten().unwrap().body;
+    assert_eq!(cone.shell().unwrap().faces.len(), 5);
+    let side = Body::cuboid(0, [-5000, -5000, -5000], [3, 5000, 5000]).unwrap();
+    let r = cone.align(&side).unwrap();
+    assert_eq!((r.left.len(), signature(&r.body) == signature(&cone)), (1, true));
 }
 
 /// 多くの組で試す。SEED から始めて COUNT 組。

@@ -1,7 +1,7 @@
 //! 計算の時間を測る。
 //! cargo run --release --example speed
 
-use bim_kernel::{Body, Cap, mm};
+use bim_kernel::{Body, Cap, Op, Point, mm};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -26,6 +26,24 @@ fn round(n: usize, x: f64, z: f64, r: f64) -> Body {
     Body::prism(1, 1, &[ring], Cap::At(mm(-10.0)), Cap::At(mm(210.0))).unwrap()
 }
 
+/// 表面を波打たせた輪。三角形の数は 2 × n × m。中心は (x, 0, 0)、半径は約2m。
+fn ring(n: usize, m: usize, x: f64) -> (Vec<Point>, Vec<[u32; 3]>) {
+    let turn = |i: usize, n: usize| i as f64 / n as f64 * std::f64::consts::TAU;
+    let points = (0..n * m).map(|k| {
+        let (a, b) = (turn(k / m, n), turn(k % m, m));
+        let r = 600.0 + 60.0 * (7.0 * a).sin() * (3.0 * b).cos();
+        let d = 1500.0 + r * b.cos();
+        [mm(x + d * a.cos()), mm(d * a.sin()), mm(r * b.sin())]
+    }).collect();
+    let at = |i: usize, j: usize| ((i % n) * m + j % m) as u32;
+    let tris = (0..n * m).flat_map(|k| {
+        let (i, j) = (k / m, k % m);
+        let [a, b, c, d] = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+        [[a, b, c], [a, c, d]]
+    }).collect();
+    (points, tris)
+}
+
 fn main() {
     let wall = Body::cuboid(0, [0; 3], [mm(6000.0), mm(200.0), mm(3000.0)]).unwrap();
     let one = [window(1, 1000.0, 900.0)];
@@ -45,4 +63,28 @@ fn main() {
     time("窓100個：三角形まで", 30, || drop(black_box(big.subtract(&many).unwrap().shell().unwrap().mesh().unwrap())));
     time("1000角形の柱から窓1つ：三角形まで", 30, || drop(black_box(post.subtract(&[window(1, -300.0, -450.0)]).unwrap().shell().unwrap().mesh().unwrap())));
     println!("窓100個の壁：多角形 {}、面 {}、三角形 {}", cut.pieces(), shell.faces.len(), shell.mesh().unwrap().tris.len());
+
+    for (n, m) in [(50, 20), (100, 50), (200, 100)] {
+        let (p, t) = ring(n, m, 0.0);
+        let name = format!("三角形{}", t.len());
+        time(&format!("{name}：取り込み"), 10, || drop(black_box(Body::mesh(0, &p, &t).unwrap())));
+        let a = Body::mesh(0, &p, &t).unwrap();
+        time(&format!("{name}：近い面をまとめる"), 10, || drop(black_box(a.flatten().unwrap())));
+        time(&format!("{name}：面をまとめて三角形に分ける"), 10, || drop(black_box(a.shell().unwrap().mesh().unwrap())));
+        let small = Body::cuboid(1, [mm(1000.0), mm(-400.0), mm(-1000.0)], [mm(2500.0), mm(400.0), mm(300.0)]).unwrap();
+        let large = Body::cuboid(1, [mm(-3000.0), mm(-3000.0), mm(13.0)], [mm(3000.0), mm(3000.0), mm(3000.0)]).unwrap();
+        time(&format!("{name} − 小さな直方体：引き算だけ"), 10, || drop(black_box(a.subtract(std::slice::from_ref(&small)).unwrap())));
+        time(&format!("{name} − 小さな直方体：三角形まで"), 10, || drop(black_box(a.subtract(std::slice::from_ref(&small)).unwrap().shell().unwrap().mesh().unwrap())));
+        time(&format!("{name} − 半分を覆う直方体：三角形まで"), 10, || drop(black_box(a.subtract(std::slice::from_ref(&large)).unwrap().shell().unwrap().mesh().unwrap())));
+        let (p, t) = ring(n, m, 1234.0);
+        let b = Body::mesh(1, &p, &t).unwrap();
+        time(&format!("{name} − {name}：引き算だけ"), 10, || drop(black_box(a.combine(&b, Op::Subtract).unwrap())));
+        time(&format!("{name} − {name}：三角形まで"), 10, || drop(black_box(a.combine(&b, Op::Subtract).unwrap().shell().unwrap().mesh().unwrap())));
+        // 体積の等式が成り立つか
+        let [cut, both, sum] = [Op::Subtract, Op::Intersect, Op::Union].map(|op| a.combine(&b, op).unwrap());
+        for x in [&cut, &both, &sum] {
+            x.shell().unwrap().mesh().unwrap();
+        }
+        println!("{name}：体積 {:.6}m³、等式のずれ {:.1e}、{:.1e}、引いた後の多角形 {}、面 {}", a.volume(), cut.volume() + both.volume() - a.volume(), sum.volume() + both.volume() - a.volume() - b.volume(), cut.pieces(), cut.shell().unwrap().faces.len());
+    }
 }

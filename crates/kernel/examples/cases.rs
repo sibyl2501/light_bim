@@ -41,7 +41,14 @@ fn main() {
         for v in t.iter().flatten().flatten() {
             write!(out, "{v} ").unwrap();
         }
-        writeln!(out, "{side}").unwrap();
+        // 交点どうしの判定。3つ目の点は、もう1つの点か、2点を結ぶ直線の上の別の点
+        let (Some(u), Some(v)) = (Meet::new(&a.0, &b.0, &d.0), Meet::new(&a.0, &c.0, &d.0)) else {
+            writeln!(out, "{side}").unwrap();
+            done += 1;
+            continue;
+        };
+        let k = done as usize / 5 % 3;
+        writeln!(out, "{side} {k} {} {}", Meet::turn(&m, &u, &v, k), m.compare(&u, k) as i32).unwrap();
         done += 1;
     }
 }

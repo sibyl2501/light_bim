@@ -1,8 +1,8 @@
 //! 立体を作る。
 
-use crate::body::{Body, Facing, Origin};
+use crate::body::{Body, Cut, Facing, Origin};
 use crate::plane::{LIMIT, Plane, Point};
-use crate::triangulate::triangulate;
+use crate::triangulate::{middle, triangulate};
 use crate::{Error, Result};
 
 /// 押し出しの端の切り方
@@ -100,13 +100,13 @@ fn check(rings: &[Vec<P2>]) -> Result<Vec<Vec<P2>>> {
     Ok(rings)
 }
 
-fn within(p: &Point) -> bool {
+pub(crate) fn within(p: &Point) -> bool {
     p.iter().all(|v| v.abs() <= LIMIT)
 }
 
 impl Body {
     /// すべての頂点が、座標の範囲に収まるか
-    fn fits(&self) -> Result<()> {
+    pub(crate) fn fits(&self) -> Result<()> {
         let out = self.verts.iter().any(|v| v.pos.iter().any(|v| v.abs() > LIMIT as f64));
         if out { Err(Error::TooLarge) } else { Ok(()) }
     }
@@ -196,7 +196,7 @@ impl Body {
                 (start - r.len() as u32..start).collect()
             }).collect();
             let at = |i: u32| flat[i as usize].map(|v| v as f64);
-            let tris = triangulate(&ids, at, |i, j, k| turn(flat[i as usize], flat[j as usize], flat[k as usize]).signum() as i32).ok_or(Error::Crossing)?;
+            let tris = triangulate(&ids, at, |i, j, k| turn(flat[i as usize], flat[j as usize], flat[k as usize]).signum() as i32, |a, b, x| middle(at(a), at(b), at(x))).ok_or(Error::Crossing)?;
             let sum: i128 = tris.iter().map(|t| turn(flat[t[0] as usize], flat[t[1] as usize], flat[t[2] as usize])).sum();
             if sum != rings.iter().map(|r| area2(r)).sum() {
                 return Err(Error::Crossing);
@@ -236,17 +236,20 @@ impl Body {
             let n = b.planes[f.plane as usize].n;
             let k = (0..3).max_by_key(|k| n[*k].abs()).unwrap_or(0);
             let (u, v) = (frame[(k + 1) % 3], frame[(k + 2) % 3]);
-            let verts = [[u[0], v[0]], [u[1], v[0]], [u[1], v[1]], [u[0], v[1]]].map(|[x, y]| b.meet([f.plane, x, y]));
-            let verts = verts.into_iter().collect::<Result<Vec<_>>>()?;
             let up = (n[k] > 0) != f.flip;
-            let mut p = b.poly(Facing { flip: f.flip ^ !up, ..*f }, Origin { part, face: i as u32 }, verts, vec![v[0], u[1], v[1], u[0]]);
+            let mut p = b.quad(Facing { flip: f.flip ^ !up, ..*f }, u, v)?;
+            p.origin = Origin { part, face: i as u32 };
             if !up {
                 p = p.reversed();
             }
             let mut rest = Some(p);
             for g in faces.iter().filter(|g| g.plane != f.plane) {
                 let Some(p) = rest else { break };
-                rest = b.split(&p, *g)?.0;
+                rest = match b.split(&p, *g)? {
+                    Cut::Inside => Some(p),
+                    Cut::Outside => None,
+                    Cut::Both(p, _) => Some(p),
+                };
             }
             if faces.contains(&Facing { flip: !f.flip, ..*f }) {
                 return Err(Error::Flat);

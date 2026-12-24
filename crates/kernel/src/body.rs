@@ -50,6 +50,16 @@ impl Poly {
     }
 }
 
+/// 平面で切った結果
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Cut {
+    /// 全体が内側（縁に触れる場合も含む）
+    Inside,
+    Outside,
+    /// 内側の部分と外側の部分
+    Both(Poly, Poly),
+}
+
 /// 平面だけで囲まれた立体
 #[derive(Clone, Debug, Default)]
 pub struct Body {
@@ -67,6 +77,12 @@ pub(crate) fn apart(a: (&[f64; 3], &[f64; 3]), b: (&[f64; 3], &[f64; 3])) -> boo
     (0..3).any(|k| a.0[k] > b.1[k] + MARGIN || b.0[k] > a.1[k] + MARGIN)
 }
 
+pub(crate) fn extent(polys: &[Poly]) -> ([f64; 3], [f64; 3]) {
+    polys.iter().fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| {
+        (std::array::from_fn(|k| lo[k].min(p.lo[k])), std::array::from_fn(|k| hi[k].max(p.hi[k])))
+    })
+}
+
 impl Body {
     pub(crate) fn plane(&mut self, p: Plane) -> u32 {
         *self.index.entry(p).or_insert_with(|| {
@@ -76,16 +92,30 @@ impl Body {
     }
 
     pub(crate) fn meet(&mut self, planes: [u32; 3]) -> Result<u32> {
+        let v = self.vert(planes)?;
+        self.verts.push(v);
+        Ok(self.verts.len() as u32 - 1)
+    }
+
+    /// 平面3枚の交点
+    pub(crate) fn vert(&self, planes: [u32; 3]) -> Result<Vert> {
         let [a, b, c] = planes.map(|i| &self.planes[i as usize]);
         let at = Meet::new(a, b, c).ok_or(Error::Flat)?;
-        self.verts.push(Vert { at, pos: at.to_f64(), planes });
-        Ok(self.verts.len() as u32 - 1)
+        Ok(Vert { at, pos: at.to_f64(), planes })
     }
 
     /// 頂点が、面 f の外側なら 1、内側なら −1、真上なら 0
     #[inline]
     pub(crate) fn side(&self, f: Facing, v: u32) -> i32 {
-        let s = self.verts[v as usize].at.side(&self.planes[f.plane as usize]);
+        let (v, p) = (&self.verts[v as usize], &self.planes[f.plane as usize]);
+        // f64 の誤差より明らかに離れていれば、整数で計算しなくても符号が決まる
+        let t = [v.pos[0] * p.n[0] as f64, v.pos[1] * p.n[1] as f64, v.pos[2] * p.n[2] as f64, p.d as f64];
+        let sum = t[0] + t[1] + t[2] + t[3];
+        let s = if sum.abs() > 1e-14 * (t[0].abs() + t[1].abs() + t[2].abs() + t[3].abs()) {
+            if sum > 0.0 { 1 } else { -1 }
+        } else {
+            v.at.side(p)
+        };
         if f.flip { -s } else { s }
     }
 
@@ -102,14 +132,14 @@ impl Body {
     }
 
     /// 多角形を面 h で切り、内側と外側に分ける。h は多角形と同じ平面ではないこと。
-    pub(crate) fn split(&mut self, p: &Poly, h: Facing) -> Result<(Option<Poly>, Option<Poly>)> {
+    pub(crate) fn split(&mut self, p: &Poly, h: Facing) -> Result<Cut> {
         let n = p.verts.len();
         let s: Vec<i32> = p.verts.iter().map(|v| self.side(h, *v)).collect();
         if s.iter().all(|s| *s <= 0) {
-            return Ok((Some(p.clone()), None));
+            return Ok(Cut::Inside);
         }
         if s.iter().all(|s| *s >= 0) {
-            return Ok((None, Some(p.clone())));
+            return Ok(Cut::Outside);
         }
         let mut part = [(vec![], vec![]), (vec![], vec![])];
         for i in 0..n {
@@ -128,7 +158,7 @@ impl Body {
             }
         }
         let [inside, outside] = part.map(|(v, e)| self.poly(p.on, p.origin, v, e));
-        Ok((Some(inside), Some(outside)))
+        Ok(Cut::Both(inside, outside))
     }
 
     /// 使っていない平面と頂点を捨てる
@@ -163,15 +193,13 @@ impl Body {
         self.polys.is_empty()
     }
 
-    /// へこみのない立体か。引く側に使えるのは、凸の立体だけ。
+    /// へこみのない立体と分かっているか
     pub fn is_convex(&self) -> bool {
         self.convex
     }
 
     pub(crate) fn extent(&self) -> ([f64; 3], [f64; 3]) {
-        self.polys.iter().fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| {
-            (std::array::from_fn(|k| lo[k].min(p.lo[k])), std::array::from_fn(|k| hi[k].max(p.hi[k])))
-        })
+        extent(&self.polys)
     }
 
     /// 外接直方体（m）

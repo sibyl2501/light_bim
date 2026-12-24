@@ -14,16 +14,20 @@
 //! assert_eq!(cut.shell().unwrap().faces.len(), 10);
 //! ```
 
+mod align;
 mod body;
 mod boolean;
 #[cfg(test)]
 mod check;
 pub mod int;
 mod make;
+mod mesh;
 pub mod plane;
 mod shell;
+mod tree;
 mod triangulate;
 
+pub use align::{Aligned, TOLERANCE};
 pub use body::{Body, Origin};
 pub use boolean::Op;
 pub use make::Cap;
@@ -48,9 +52,9 @@ pub enum Error {
     Crossing,
     /// 平面だけでは範囲が閉じない
     Unbounded,
-    /// 引く側の立体が凸でない
-    NotConvex,
-    /// 計算の結果が閉じた立体にならない
+    /// 表面が自分自身と交わるか、触れている
+    Tangled,
+    /// 閉じた立体にならない
     Open,
 }
 
@@ -61,8 +65,8 @@ impl std::fmt::Display for Error {
             Error::Flat => "厚さのない立体になります",
             Error::Crossing => "輪郭が交わっています",
             Error::Unbounded => "面が足りず、立体が閉じません",
-            Error::NotConvex => "引く側の立体にへこみがあります",
-            Error::Open => "計算の結果が、閉じた立体になりませんでした",
+            Error::Tangled => "立体の表面が、自分自身と交わるか触れています",
+            Error::Open => "閉じた立体になりません",
         })
     }
 }
