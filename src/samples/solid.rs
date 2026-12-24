@@ -93,7 +93,7 @@ impl Kit<'_, '_> {
     pub fn set(&mut self, name: &str, f: Form, by: DVec3) {
         let id = self.id(name);
         let at = self.b.point(((f.center + by) * 10.0).round() / 10.0);
-        self.b.add(id, Body::Mesh { at, angle: 0.0, flip: false, shape: f.asset });
+        self.b.add(id, Body::Mesh { at, angle: 0.0, flip: false, shape: f.asset, cuts: vec![] });
     }
 
     /// 1か所だけに置く立体

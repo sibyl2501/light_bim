@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// ファイルの形式の版。前の版で読めなくなる変更（項目の種類の追加など）をしたら増やす。
-pub const FORMAT: i64 = 5;
+pub const FORMAT: i64 = 6;
 
 /// 書けないときに、やり直すまでの間隔
 const RETRY: Duration = Duration::from_millis(400);
