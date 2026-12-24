@@ -1096,9 +1096,69 @@ fn grouping(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 部材の両端（mm）
+fn ends(ui: &mut Headless, id: Id) -> Vec<glam::DVec2> {
+    ui.app().doc.data.elements[&id].points()[..2].iter().map(|p| p.xy()).collect()
+}
+
+/// 1秒30コマに抑えると、続けて起きた操作が1コマにまとまって届く。まとまっても、結果が変わらないこと。
+fn batched(ui: &mut Headless, wall: Id) -> Result<()> {
+    use egui::{Event, MouseWheelSource, MouseWheelUnit, TouchPhase, pos2, vec2};
+    ui.app().run(Action::Layout(Layout::Plan));
+    ui.app().run(Action::Fit);
+    ui.settle()?;
+    let at = |p: [f32; 2]| Event::PointerMoved(pos2(p[0], p[1]));
+    let button = |p: [f32; 2], pressed| Event::PointerButton { pos: pos2(p[0], p[1]), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let (a, b) = (plan(ui, 3000.0, 0.0), plan(ui, 3000.0, 3000.0));
+    // 押して離すまでが1コマに収まるクリック
+    ui.app().selected.clear();
+    ui.step(vec![at(a), button(a, true), button(a, false)])?;
+    ui.step(vec![])?;
+    ensure!(ui.app().selected.contains(&wall), "短いクリックで選べない");
+    // 2回のクリックが1コマに収まっても、ダブルクリックとしてグループの中に入る
+    ui.app().run(Action::Group);
+    let group = *ui.app().doc.data.groups.keys().next().unwrap();
+    ui.step(vec![at(a), button(a, true), button(a, false), button(a, true), button(a, false)])?;
+    ui.step(vec![])?;
+    ensure!(ui.app().inside.is_some_and(|i| i.0 == group), "短いダブルクリックでグループの中に入らない");
+    ui.app().inside = None;
+    ui.app().run(Action::Undo);
+    ui.click(b[0] + 5.0, b[1])?;
+    // つまむ操作と2本指の移動は、まとまった分だけ進む
+    let cam = ui.app().panes[0].cam;
+    ui.step(vec![at(b), Event::Zoom(1.1), Event::Zoom(1.2)])?;
+    ensure!((cam.ortho / ui.app().panes[0].cam.ortho - 1.32).abs() < 0.01, "まとまったピンチが抜ける");
+    ui.app().panes[0].cam = cam;
+    ui.settle()?;
+    let far = DVec3::new(3000.0, 3000.0, 0.0);
+    let from = ui.app().screen(0).at(far).map(|p| p.0).unwrap();
+    let wheel = |phase, delta| Event::MouseWheel { unit: MouseWheelUnit::Point, delta, phase, source: MouseWheelSource::Trackpad, modifiers: Modifiers::NONE };
+    ui.step(vec![wheel(TouchPhase::Start, vec2(0.0, 0.0)), wheel(TouchPhase::Move, vec2(20.0, 5.0)), wheel(TouchPhase::Move, vec2(10.0, 7.0)), wheel(TouchPhase::End, vec2(0.0, 0.0))])?;
+    let by = ui.app().screen(0).at(far).map(|p| p.0).unwrap() - from;
+    ensure!((by - vec2(30.0, 12.0)).length() < 0.5, "まとまった2本指の動きが抜ける: {by:?}");
+    ui.app().panes[0].cam = cam;
+    ui.settle()?;
+    // つかんで動かす操作。動きと、指を離したことが同じコマに届いても、離した位置に置く。
+    let home = ends(ui, wall);
+    ui.app().selected = [wall].into();
+    ui.drag(a, b, PointerButton::Primary)?;
+    let want = ends(ui, wall);
+    ensure!(want != home, "つかんで動かせない");
+    ui.app().run(Action::Undo);
+    ui.app().selected = [wall].into();
+    ui.settle()?;
+    ui.step(vec![at(a), button(a, true)])?;
+    ui.step(vec![at([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0])])?;
+    ui.step(vec![at(b), button(b, false)])?;
+    ui.step(vec![])?;
+    ensure!(ends(ui, wall) == want, "動きと離したことが同じコマに届くと、置く位置が変わる: {:?} と {want:?}", ends(ui, wall));
+    ui.app().run(Action::Undo);
+    Ok(())
+}
+
 /// トラックパッドの指の操作
 fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
-    use crate::app::{Hand, Tool};
+    use crate::app::{Hand, Pace, Tool};
     use glam::DVec2;
     ui.app().open(&dir.join("trackpad.lbim"), Some(Template::Empty))?;
     ui.app().run(Action::Layout(Layout::Plan));
@@ -1132,7 +1192,6 @@ fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
         ui.key(Key::Escape)?;
     }
     ui.key(Key::V)?;
-    let ends = |ui: &mut Headless, id: Id| ui.app().doc.data.elements[&id].points()[..2].iter().map(|p| p.xy()).collect::<Vec<_>>();
     let all: Vec<Id> = ui.app().doc.data.elements.keys().copied().collect();
     ensure!(all.len() == 2, "壁が2枚にならない: {}", all.len());
     let level = |ui: &mut Headless| *all.iter().find(|i| (ends(ui, **i)[0].y - ends(ui, **i)[1].y).abs() < 1.0).unwrap();
@@ -1283,8 +1342,30 @@ fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.app().hand = Hand::Trackpad;
     ui.app().remember(Some(file));
     ensure!(ui.app().hand == Hand::Mouse, "操作の設定が残らない");
+    // 画面の動きの設定を変えても、操作の設定は消えない。逆も同じ。
+    let file = dir.join("settings/settings.txt");
+    ui.app().run(Action::Pace(Pace::Half));
+    ui.app().remember(Some(file.clone()));
+    ensure!((ui.app().hand, ui.app().pace) == (Hand::Mouse, Pace::Half), "画面の動きの設定が残らない");
     ui.app().run(Action::Hand(Hand::Trackpad));
+    ui.app().remember(Some(file));
+    ensure!((ui.app().hand, ui.app().pace) == (Hand::Trackpad, Pace::Half), "操作を変えると、画面の動きの設定が消える");
+    ui.app().run(Action::Pace(Pace::Auto));
     ui.app().remember(None);
+    batched(ui, wall)?;
+    // 低いウィンドウでも、「表示」のメニューを送って、いちばん下の設定を選べる
+    let mut low = Headless::new(&dir.join("low.lbim"), 1100.0, 500.0, 1.0)?;
+    low.settle()?;
+    let p = low.find("表示", 0)?.center();
+    low.click(p.x, p.y)?;
+    low.hover(p.x + 40.0, 300.0)?;
+    low.swipe(0.0, -900.0)?;
+    low.settle()?;
+    low.save(&out.join("32-low-menu.png"))?;
+    let p = low.find("常に省電力", 0)?.center();
+    ensure!(p.y < 500.0, "メニューの下の項目が画面の外にある: {p:?}");
+    low.click(p.x, p.y)?;
+    ensure!(low.app().pace == Pace::Half, "低いウィンドウで、画面の動きを選べない");
     println!("トラックパッドの試験: 成功");
     Ok(())
 }

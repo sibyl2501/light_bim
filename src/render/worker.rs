@@ -15,6 +15,8 @@ const IDLE: f32 = 8.0;
 const AWAY: f32 = 6.0;
 /// ほかのタブで操作している間
 const BUSY: f32 = 3.0;
+/// ほかのタブで操作していて、画面を1秒30コマに抑えている間。コマの間が空くので、長めに計算できる。
+const SLOW: f32 = 8.0;
 
 /// 画面の側からの指示
 struct Order {
@@ -38,6 +40,8 @@ struct Share {
     away: AtomicBool,
     /// 操作中とみなす時刻の終わり（始めてからのマイクロ秒）
     busy: AtomicU64,
+    /// 操作中に、画面を1秒30コマに抑えているか
+    slow: AtomicBool,
     /// 画像にし終えた明るさ
     shown: AtomicU32,
 }
@@ -62,6 +66,7 @@ impl Worker {
             seconds: AtomicU32::new(0),
             away: AtomicBool::new(false),
             busy: AtomicU64::new(0),
+            slow: AtomicBool::new(false),
             shown: AtomicU32::new(render.settings.exposure.to_bits()),
         });
         let (texture, view, started) = (render.texture.clone(), render.view.clone(), render.started);
@@ -102,8 +107,9 @@ impl Worker {
         self.share.away.store(on, Relaxed);
     }
 
-    /// 今から for_ の間は、画面の動きを優先する
-    pub fn yield_for(&self, for_: Duration) {
+    /// 今から for_ の間は、画面の動きを優先する。slow は、画面を1秒30コマに抑えているか。
+    pub fn yield_for(&self, for_: Duration, slow: bool) {
+        self.share.slow.store(slow, Relaxed);
         self.share.busy.store((self.started.elapsed() + for_).as_micros() as u64, Relaxed);
     }
 
@@ -198,7 +204,7 @@ fn work(gpu: &Gpu, mut r: Render, s: &Share) {
             ended = Instant::now();
             last = (ended - from).as_secs_f32() * 1e3;
             if q.plain {
-                r.adapt(last, if busy { BUSY } else if s.away.load(Relaxed) { AWAY } else { IDLE });
+                r.adapt(last, if busy { if s.slow.load(Relaxed) { SLOW } else { BUSY } } else if s.away.load(Relaxed) { AWAY } else { IDLE });
             }
             s.progress.store(q.progress.to_bits(), Relaxed);
             s.done.store(q.progress as u32, Relaxed);
