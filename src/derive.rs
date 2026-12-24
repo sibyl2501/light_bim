@@ -445,13 +445,25 @@ impl<'a> Joiner<'a> {
         (lo, hi.max(lo + EPS))
     }
 
-    /// 壁の端の処理：(詰める長さ, 留めの傾き)。dir は壁の内側へ向かう向き、left は壁の左向き。
-    fn wall_end(&self, id: Id, p: DVec2, dir: DVec2, left: DVec2, z: (f64, f64)) -> (f64, f64) {
+    /// 壁の端の処理。dir は壁の内側へ向かう向き、left は壁の左向き。
+    /// k は高さあたりの左へのずれ、thick は水平に測った厚さ。
+    fn wall_end(&self, id: Id, p: DVec2, dir: DVec2, left: DVec2, z: (f64, f64), k: f64, thick: f64) -> WallEnd {
+        let end = |cut: f64, shear: f64| WallEnd { cut, shear, slant: 0.0 };
+        let ahead = DVec2::new(left.y, -left.x);
         for o in self.bars(p, id, z).filter(|o| o.post && o.role == Role::Column && overlap(z, (o.a.z, o.b.z))) {
             if let Some(d) = o.exit(p, dir, z.0) {
-                return (d, 0.0);
+                return end(d, 0.0);
             }
         }
+        // 傾いた壁が関わる端。高さごとに、2枚の芯（相手の側面で止まるなら、その面）の線の交点へ寄せる。
+        // d は相手の進む向き、m は相手の高さあたりのずれ、base は相手の下端、
+        // slide は、この壁の左へ1進むとき、相手の線も左へいくつ進むか。
+        let lean = |cut: f64, d: DVec2, m: f64, base: f64, slide: f64| {
+            let det = ahead.perp_dot(d);
+            let meet = |own: f64, other: f64| (d.perp() * other - left * own).perp_dot(d) / det;
+            let shift = meet(0.0, m * (z.0 - base));
+            WallEnd { cut: cut + shift * ahead.dot(dir), shear: meet(1.0, slide).clamp(-3.0, 3.0), slant: meet(k, m).clamp(-5.0, 5.0) }
+        };
         let mut corner = vec![];
         for o in self.near(p, id, z) {
             let Some(e) = self.data.elements.get(&o) else { continue };
@@ -467,35 +479,45 @@ impl<'a> Joiner<'a> {
             if sin < 0.05 {
                 continue;
             }
+            // カーテンウォールの厚さは、方立の見込み（断面のせい）
+            let size = t.section.size();
+            let m = e.lean();
+            let wide = (if t.role == Role::Curtain { size.1 } else { size.0 }) * m.hypot(1.0);
+            let base = e.points().first().map_or(z.0, |p| self.data.z(p));
             if a.distance(p) < EPS {
-                corner.push(d);
+                corner.push((d, d, m, base, wide));
             } else if b.distance(p) < EPS {
-                corner.push(-d);
+                corner.push((-d, d, m, base, wide));
             } else if off < EPS {
-                // カーテンウォールの厚さは、方立の見込み（断面のせい）
-                let size = t.section.size();
-                let thick = if t.role == Role::Curtain { size.1 } else { size.0 };
-                return (thick / 2.0 / sin, 0.0);
+                let cut = wide / 2.0 / sin;
+                return if k == 0.0 && m == 0.0 { end(cut, 0.0) } else { lean(cut, d, m, base, 0.0) };
             }
         }
         match corner[..] {
             // 2枚だけの角は、二等分線で留めにする
-            [o] => {
+            [(o, _, 0.0, ..)] if k == 0.0 => {
                 let e = (dir + o).normalize_or_zero();
-                let (along, across) = (e.dot(DVec2::new(left.y, -left.x)), e.dot(left));
-                if across.abs() < 1e-6 { (0.0, 0.0) } else { (0.0, (along / across).clamp(-3.0, 3.0)) }
+                let (along, across) = (e.dot(ahead), e.dot(left));
+                end(0.0, if across.abs() < 1e-6 { 0.0 } else { (along / across).clamp(-3.0, 3.0) })
             }
-            _ => (0.0, 0.0),
+            // 傾きが違うと水平に測った厚さも違うので、内側の面どうし、外側の面どうしが出会う向きに切る
+            [(o, d, m, base, wide)] => {
+                let same = (left.dot(o) * d.perp().dot(dir)).signum();
+                lean(0.0, d, m, base, same * wide / thick.max(1.0))
+            }
+            _ => end(0.0, 0.0),
         }
     }
 
     /// 壁の両端と上端を、柱・梁・ほかの壁に合わせる
-    fn wall_line(&self, id: Id, path: Path, (z0, mut z1): (f64, f64), under_beams: bool) -> Option<WallLine> {
+    /// k は高さあたりの左へのずれ、thick は水平に測った厚さ。
+    fn wall_line(&self, id: Id, path: Path, (z0, mut z1): (f64, f64), under_beams: bool, k: f64, thick: f64) -> Option<WallLine> {
         let len = path.len();
         if len < EPS || z1 - z0 < EPS {
             return None;
         }
-        let mid = path.point(len / 2.0);
+        // 梁の下で止めるかは、壁の上端の位置で決める
+        let mid = path.point(len / 2.0) + path.tangent(len / 2.0).perp() * k * (z1 - z0);
         for o in self.bars(mid, id, (z0, z1)).filter(|o| under_beams && o.level() && o.role != Role::Footing) {
             let (bottom, up) = (o.a.z + o.low, o.a.z + o.high);
             if o.dir_at(mid).perp_dot(path.tangent(len / 2.0)).abs() < 0.01
@@ -506,9 +528,13 @@ impl<'a> Joiner<'a> {
             }
         }
         let (d0, d1) = (path.tangent(0.0), path.tangent(len));
-        let (c0, s0) = self.wall_end(id, path.a, d0, d0.perp(), (z0, z1));
-        let (c1, s1) = self.wall_end(id, path.b, -d1, d1.perp(), (z0, z1));
-        (len - c0 - c1 > EPS).then_some(WallLine { path, l0: c0, l1: len - c1, z0, z1, shear: [s0, s1] })
+        let p = self.wall_end(id, path.a, d0, d0.perp(), (z0, z1), k, thick);
+        let q = self.wall_end(id, path.b, -d1, d1.perp(), (z0, z1), k, thick);
+        // 円弧の壁は、上へ行っても長さを変えられない
+        let slant = if path.theta == 0.0 { [p.slant, q.slant] } else { [0.0; 2] };
+        let (l0, l1) = (p.cut, len - q.cut);
+        let short = l1 - l0 + (slant[1] - slant[0]) * (z1 - z0);
+        (l1 - l0 > EPS && short > EPS).then_some(WallLine { path, l0, l1, z0, z1, shear: [p.shear, q.shear], slant })
     }
 
     pub fn solid(&self, id: Id, e: &Element) -> Option<Solid> {
@@ -525,15 +551,18 @@ impl<'a> Joiner<'a> {
                 self.member(&ready.or_else(|| Bar::new(id, e, self.data))?, &ty.section)
             },
             Body::Wall { a, top, offset, openings, attach, .. } => {
-                let full = ty.section.size().0;
-                let (offset, t) = slice.map_or((*offset, full), |(from, t)| (offset - full / 2.0 + from + t / 2.0, t));
+                // 傾いた壁の厚さと芯ずれは壁に直角に測り、水平な長さに直して使う
+                let (k, thin) = (e.lean(), ty.section.size().0);
+                let wide = k.hypot(1.0);
+                let full = thin * wide;
+                let (offset, t) = slice.map_or((offset * wide, full), |(from, t)| ((offset - thin / 2.0 + from + t / 2.0) * wide, t * wide));
                 let offset = &offset;
                 let path = e.path()?;
                 let covers = if *attach { self.plan.covers(&path, full + offset.abs(), self.data) } else { vec![] };
                 let z = (self.data.z(a), self.data.z(top));
-                let w = self.wall_line(id, path, z, covers.is_empty())?;
+                let w = self.wall_line(id, path, z, covers.is_empty(), k, full)?;
                 if !covers.is_empty() {
-                    return w.under(&covers, *offset, t, openings, slice.is_some());
+                    return WallLine { slant: [0.0; 2], ..w }.under(&covers, *offset, t, openings, slice.is_some());
                 }
                 let (l, h) = (w.l1 - w.l0, w.z1 - w.z0);
                 // 開口は壁の中に収まる分だけを切り抜く。重なる開口は後のものを無視する。
@@ -544,9 +573,12 @@ impl<'a> Joiner<'a> {
                     .collect();
                 holes.sort_by(|a, b| a.0.total_cmp(&b.0));
                 holes.dedup_by(|b, a| b.0 < a.2 + 1.0 && b.1 < a.3 + 1.0 && a.1 < b.3 + 1.0);
-                let area = (l * h - holes.iter().map(|o| (o.2 - o.0) * (o.3 - o.1)).sum::<f64>()) / 1e6;
-                let net = Net { length: l / 1000.0, volume: area * t / 1000.0, area };
-                if holes.is_empty() && w.path.theta == 0.0 && w.shear == [0.0; 2] {
+                // 長さは高さの中央で測る。面積は壁の面に沿って測る。
+                let mean = l + (w.slant[1] - w.slant[0]) * h / 2.0;
+                let face = (mean * h - holes.iter().map(|o| (o.2 - o.0) * (o.3 - o.1)).sum::<f64>()) / 1e6;
+                let net = Net { length: mean / 1000.0, volume: face * t / 1000.0, area: face * wide };
+                let upright = k == 0.0 && w.slant == [0.0; 2];
+                if upright && holes.is_empty() && w.path.theta == 0.0 && w.shear == [0.0; 2] {
                     let dir = w.path.tangent(0.0);
                     let mid = w.path.point((w.l0 + w.l1) / 2.0) + dir.perp() * *offset;
                     return Some(Solid {
@@ -559,11 +591,12 @@ impl<'a> Joiner<'a> {
                 }
                 let m = |v: f64| (v / 1000.0) as f32;
                 let holes = holes.iter().map(|o| Hole { s0: m(o.0), z0: m(o.1), s1: m(o.2), z1: m(o.3), fill: o.4 as u8, flip: o.5 }).collect();
-                Some(w.solid(*offset, t, &PanelBody::Wall(holes), net))
+                let body = if upright { PanelBody::Wall(holes) } else { PanelBody::Lean(holes, [k, w.slant[0], w.slant[1]].map(|v| v as f32)) };
+                Some(w.solid(*offset, t, &body, net))
             }
             Body::Curtain { a, top, offset, u, v, .. } => {
                 let (face, depth) = ty.section.size();
-                let w = self.wall_line(id, e.path()?, (self.data.z(a), self.data.z(top)), true)?;
+                let w = self.wall_line(id, e.path()?, (self.data.z(a), self.data.z(top)), true, 0.0, depth)?;
                 let (l, h) = ((w.l1 - w.l0) / 1000.0, (w.z1 - w.z0) / 1000.0);
                 let m = |v: f64| (v / 1000.0) as f32;
                 let body = PanelBody::Curtain { u: m(u.max(100.0)), v: m(v.max(100.0)), face: m(face), depth: m(depth), frame: ty.finish.min(4), glass: ty.inner.min(3) };
@@ -576,7 +609,7 @@ impl<'a> Joiner<'a> {
                 if len < 50.0 {
                     return None;
                 }
-                let line = WallLine { path, l0: 0.0, l1: len, z0: pa.z, z1: pa.z + height, shear: [0.0; 2] };
+                let line = WallLine { path, l0: 0.0, l1: len, z0: pa.z, z1: pa.z + height, shear: [0.0; 2], slant: [0.0; 2] };
                 let grade = ((pb.z - pa.z) / len) as f32;
                 let net = Net { length: len * (1.0 + (grade as f64).powi(2)).sqrt() / 1000.0, ..Net::default() };
                 Some(line.solid(0.0, thick, &PanelBody::Rail { style: *style, grade }, net))
@@ -887,6 +920,16 @@ fn sweep(path: &Path, z: (f64, f64), arch: f64, range: (f64, f64), offset: f64, 
     })
 }
 
+/// 壁の端の処理
+struct WallEnd {
+    /// 下端で詰める長さ
+    cut: f64,
+    /// 留めの傾き：左へ進むときの、進む向きへのずれ
+    shear: f64,
+    /// 上へ進むときの、進む向きへのずれ
+    slant: f64,
+}
+
 /// 取り合いを考慮した壁の範囲
 struct WallLine {
     path: Path,
@@ -897,6 +940,8 @@ struct WallLine {
     z1: f64,
     /// 両端の留めの傾き
     shear: [f64; 2],
+    /// 両端の、高さあたりの進む向きへのずれ
+    slant: [f64; 2],
 }
 
 impl WallLine {
@@ -907,9 +952,10 @@ impl WallLine {
         let mut stops: Vec<(f64, f64)> = (0..=n).map(|i| (self.l0 + (self.l1 - self.l0) * i as f64 / n as f64, 0.0)).collect();
         let last = stops.len() - 1;
         (stops[0].1, stops[last].1) = (self.shear[0], self.shear[1]);
-        for (end, sign) in [(stops[0], 1.0), (stops[last], -1.0)] {
-            let near = end.0 + sign * (end.1.abs() * (thick / 2.0 + offset.abs()) + 5.0);
-            if end.1 != 0.0 && near > self.l0 && near < self.l1 {
+        for (end, sign, slant) in [(stops[0], 1.0, self.slant[0]), (stops[last], -1.0, self.slant[1])] {
+            let shorter = (sign * slant).max(0.0) * (self.z1 - self.z0);
+            let near = end.0 + sign * (end.1.abs() * (thick / 2.0 + offset.abs()) + shorter + 5.0);
+            if (end.1 != 0.0 || slant != 0.0) && near > self.l0 && near < self.l1 {
                 stops.push((near, 0.0));
             }
         }
@@ -1541,7 +1587,7 @@ mod tests {
         fn wall(&mut self, ty: Id, a: [f64; 2], b: [f64; 2], openings: Vec<Opening>) -> Id {
             self.next += 1;
             let p = |v: [f64; 2], level| Point { x: v[0], y: v[1], level, dz: 0.0 };
-            let body = Body::Wall { a: p(a, 1), b: p(b, 1), top: p(a, 2), offset: 0.0, openings, bulge: 0.0, attach: false };
+            let body = Body::Wall { a: p(a, 1), b: p(b, 1), top: p(a, 2), offset: 0.0, openings, bulge: 0.0, attach: false, lean: 0.0 };
             self.data.elements.insert(self.next, Element { ty, body });
             self.next
         }
@@ -2007,4 +2053,146 @@ mod tests {
             }
         }
     }
+
+    impl Fixture {
+        /// 傾いた壁。1階の床から2階の床まで。
+        fn leaning(&mut self, ty: Id, a: [f64; 2], b: [f64; 2], lean: f64, openings: Vec<Opening>) -> Id {
+            let id = self.wall(ty, a, b, openings);
+            let Body::Wall { lean: l, .. } = &mut self.data.elements.get_mut(&id).unwrap().body else { unreachable!() };
+            *l = lean;
+            id
+        }
+        /// 壁を、幾何カーネルの立体にする
+        fn kernel(&self, id: Id) -> bim_kernel::Body {
+            let s = self.solid(id);
+            let b = crate::carve::solid(&s, DVec3::ZERO).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert!((b.volume() / s.net.volume - 1.0).abs() < 1e-4, "数量と形の体積が違う: {} {}", s.net.volume, b.volume());
+            b
+        }
+    }
+
+    #[test]
+    fn leaning_walls_have_expected_size() {
+        let mut f = Fixture::new();
+        let w = f.ty(Role::Wall, Material::Concrete, Section::Plate { t: 200.0 });
+        let window = Opening { at: 2000.0, sill: 900.0, w: 1600.0, h: 1200.0, fill: Fill::Open, flip: 0 };
+        let id = f.leaning(w, [1000.0, 2000.0], [7000.0, 2000.0], 20.0, vec![window]);
+        let (tan, cos) = (20f64.to_radians().tan(), 20f64.to_radians().cos());
+        let net = f.solid(id).net;
+        // 厚さは壁に直角に測る。面積は壁の面に沿って測る。
+        assert!((net.area - (6.0 * 3.0 - 1.6 * 1.2) / cos).abs() < 1e-9);
+        assert!((net.volume - net.area * 0.2).abs() < 1e-9);
+        let (lo, hi) = f.kernel(id).bounds().unwrap();
+        let wide = 0.1 / cos;
+        for (got, want) in lo.into_iter().chain(hi).zip([1.0, 2.0 - wide, 0.0, 7.0, 2.0 + wide + 3.0 * tan, 3.0]) {
+            assert!((got - want).abs() < 2e-5, "{lo:?} {hi:?}");
+        }
+        // 層の体積の合計は、全体と同じ
+        let e = f.data.elements[&id].clone();
+        let mut plan = Plan::default();
+        f.data.elements.iter().for_each(|(i, e)| plan.insert(*i, e, &f.data));
+        let j = Joiner::new(&f.data, &plan);
+        let parts: f64 = [(0.0, 50.0), (50.0, 120.0), (170.0, 30.0)].iter().map(|s| j.slice(id, &e, Some(*s)).unwrap().net.volume).sum();
+        assert!((parts - net.volume).abs() < 1e-9);
+    }
+
+    /// 傾きも厚さも違う壁の角と、突き当たりで、隙間も重なりもないこと
+    #[test]
+    fn leaning_corners_fit_exactly() {
+        use bim_kernel::Op;
+        let (a, b, c) = ([0.0, 0.0], [6000.0, 0.0], [6000.0, 5000.0]);
+        let slanting = [8500.0, 4000.0];
+        for (name, p, q, first, second, thick) in [
+            ("内へ", b, c, 15.0, 15.0, [200.0, 200.0]),
+            ("外へ", b, c, -15.0, -15.0, [200.0, 200.0]),
+            ("片方だけ", b, c, 0.0, 25.0, [200.0, 200.0]),
+            ("片方だけ（逆）", b, c, -25.0, 0.0, [200.0, 200.0]),
+            ("傾きと厚さが違う", b, c, 10.0, -20.0, [250.0, 150.0]),
+            ("直角でない角", b, slanting, 12.0, 20.0, [200.0, 200.0]),
+            ("向きが逆の壁", c, b, 15.0, -15.0, [200.0, 200.0]),
+        ] {
+            let mut f = Fixture::new();
+            let [t, u] = thick.map(|t| f.ty(Role::Wall, Material::Concrete, Section::Plate { t }));
+            let (i, j) = (f.leaning(t, a, b, first, vec![]), f.leaning(u, p, q, second, vec![]));
+            let (x, y) = (f.kernel(i), f.kernel(j));
+            let both = x.combine(&y, Op::Intersect).unwrap();
+            assert!(both.volume() < 1e-5, "{name}: 重なり {}", both.volume());
+            // 角の面が一致する：2つの壁の頂点のうち、相手にもあるものがちょうど4つ
+            let points = |b: &bim_kernel::Body| b.shell().unwrap().verts;
+            let near = |p: &[f64; 3], v: &[[f64; 3]]| v.iter().any(|q| DVec3::from(*p).distance(DVec3::from(*q)) < 3e-5);
+            let (v, w) = (points(&x), points(&y));
+            assert_eq!(v.iter().filter(|p| near(p, &w)).count(), 4, "{name}: {v:?} {w:?}");
+        }
+    }
+
+    /// 四方が内へ倒れた壁。外側と内側の、四角錐台の体積の差になる。
+    #[test]
+    fn four_leaning_walls_make_a_frustum() {
+        let mut f = Fixture::new();
+        let w = f.ty(Role::Wall, Material::Concrete, Section::Plate { t: 200.0 });
+        let ring = [[0.0, 0.0], [8000.0, 0.0], [8000.0, 6000.0], [0.0, 6000.0]];
+        let ids: Vec<Id> = (0..4).map(|i| f.leaning(w, ring[i], ring[(i + 1) % 4], 18.0, vec![])).collect();
+        let k = 18f64.to_radians().tan();
+        let half = 0.1 / 18f64.to_radians().cos();
+        // 高さ z での外周の面積を、0 から 3 まで積分する
+        let solid = |out: f64| {
+            let side = |l: f64, z: f64| l + 2.0 * out - 2.0 * k * z;
+            [(0.0, 1.0), (1.5, 4.0), (3.0, 1.0)].iter().map(|(z, w)| side(8.0, *z) * side(6.0, *z) * w).sum::<f64>() * 3.0 / 6.0
+        };
+        let want = solid(half) - solid(-half);
+        let sum: f64 = ids.iter().map(|i| f.solid(*i).net.volume).sum();
+        assert!((sum - want).abs() < 1e-6, "{sum} {want}");
+        let mut all = f.kernel(ids[0]);
+        for i in &ids[1..] {
+            all = all.combine(&f.kernel(*i).align(&all).unwrap().body, bim_kernel::Op::Union).unwrap();
+        }
+        assert!((all.volume() - want).abs() < 1e-3, "{} {want}", all.volume());
+        // 途中に突き当たる壁は、傾いた面で止まる
+        let t = f.wall(w, [4000.0, 0.0], [4000.0, 6000.0], vec![]);
+        for i in [ids[0], ids[2]] {
+            let both = f.kernel(t).combine(&f.kernel(i), bim_kernel::Op::Intersect).unwrap();
+            assert!(both.volume() < 1e-5, "突き当たりの重なり {}", both.volume());
+        }
+        let inner = 6.0 * 3.0 - 2.0 * (half * 3.0 + k * 4.5);
+        assert!((f.solid(t).net.volume - inner * 0.2).abs() < 1e-6, "{} {inner}", f.solid(t).net.volume);
+    }
+
+    /// 傾きを変えたとき、隣の壁も合わせて直り、全体を求め直した結果と同じになる
+    #[test]
+    fn leaning_updates_neighbours_and_survives_transforms() {
+        let mut f = Fixture::new();
+        let w = f.ty(Role::Wall, Material::Concrete, Section::Plate { t: 200.0 });
+        let door = Opening { at: 3000.0, sill: 0.0, w: 900.0, h: 2000.0, fill: Fill::Open, flip: 0 };
+        let i = f.leaning(w, [0.0, 0.0], [6000.0, 0.0], 0.0, vec![door]);
+        let j = f.wall(w, [6000.0, 0.0], [6000.0, 5000.0], vec![]);
+        let (mut m, mut scene) = (Model::default(), Scene::default());
+        m.rebuild(&f.data, &mut scene);
+        let before = f.data.elements[&i].clone();
+        let mut after = before.clone();
+        let Body::Wall { lean, .. } = &mut after.body else { unreachable!() };
+        *lean = 14.0;
+        f.data.elements.insert(i, after.clone());
+        m.update(&f.data, &mut scene, &[Change { id: i, before: Some(Item::Element(before)), after: Some(Item::Element(after.clone())) }]);
+        let mut full = Model::default();
+        full.rebuild(&f.data, &mut Scene::default());
+        assert_eq!((m.net[&i], m.net[&j]), (full.net[&i], full.net[&j]));
+        assert_ne!(m.net[&j].volume, 5.0 * 3.0 * 0.2, "鉛直な隣の壁も、角に合わせて変わる");
+        // 始点と終点の入れ替え、鏡映では、倒れる向きが建物の中で保たれる
+        let shape = |f: &Fixture| f.kernel(i).bounds().unwrap();
+        let old = shape(&f);
+        f.data.elements.insert(i, crate::edit::reverse(&after));
+        let new = shape(&f);
+        assert!((0..3).all(|k| (old.0[k] - new.0[k]).abs() < 2e-5 && (old.1[k] - new.1[k]).abs() < 2e-5), "{old:?} {new:?}");
+        f.data.elements.remove(&j);
+        f.data.elements.insert(i, after.clone());
+        let old = shape(&f);
+        f.data.elements.insert(i, crate::edit::moved(&after, |p| DVec2::new(p.x, -p.y)));
+        let new = shape(&f);
+        assert!((old.0[1] + new.1[1]).abs() < 2e-5 && (old.1[1] + new.0[1]).abs() < 2e-5, "{old:?} {new:?}");
+        // 円弧の壁と、屋根に合わせる壁では、傾きを使わない
+        let Body::Wall { bulge, .. } = &mut after.body else { unreachable!() };
+        *bulge = 0.3;
+        assert_eq!(after.lean(), 0.0);
+    }
+
 }

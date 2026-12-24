@@ -688,7 +688,8 @@ impl App {
         if matches!(e.body, Body::Mesh { .. }) {
             return self.open_solid(id, e, hit);
         }
-        let path = e.path();
+        let (path, lean) = (e.path(), e.lean());
+        let low = e.points().first().map_or(0.0, |p| self.doc.data.z(p));
         let (Body::Wall { openings, .. }, Some(path)) = (&mut e.body, path) else {
             self.say("開口は壁の上でクリックしてください");
             return;
@@ -701,7 +702,7 @@ impl App {
         }
         let t = path.nearest(hit.truncate()).1;
         // 指した側へ開くようにする
-        let right = (hit.truncate() - path.point(t)).dot(path.tangent(t).perp()) < 0.0;
+        let right = (hit.truncate() - path.point(t)).dot(path.tangent(t).perp()) < lean * (hit.z - low);
         let flip = self.opt.flip & !2 | (right as u8) << 1;
         let step = self.opt.step.max(1.0);
         let at = (((t - w / 2.0) / step).round() * step).clamp(0.0, len - w);

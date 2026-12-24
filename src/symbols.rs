@@ -58,7 +58,10 @@ pub fn openings(data: &Data, level: Id) -> Vec<Vec<DVec2>> {
             if base + o.sill > z || base + o.sill + o.h < z - 700.0 {
                 continue;
             }
-            let at = |s: f64| path.point(s) + path.tangent(s).perp() * *offset;
+            // 傾いた壁では、切断面の高さでの位置に書く
+            let k = e.lean();
+            let shift = *offset * k.hypot(1.0) + k * (z - base).clamp(o.sill, o.sill + o.h);
+            let at = |s: f64| path.point(s) + path.tangent(s).perp() * shift;
             symbol(o, at(o.at), at(o.at + o.w), &mut out);
         }
     }
@@ -88,8 +91,10 @@ pub fn marks(data: &Data, level: Id) -> Vec<(DVec2, DVec2, String)> {
             let left = path.tangent(s).perp();
             // 窓は進行方向の右（反時計回りに描いた外壁では外）に書く
             let out = if !o.fill.is_window() && o.flip & 2 == 2 { left } else { -left };
-            let half = data.types.get(&e.ty)?.section.size().0 / 2.0;
-            Some((path.point(s) + left * *offset + out * half, out, text))
+            let k = e.lean();
+            let half = data.types.get(&e.ty)?.section.size().0 / 2.0 * k.hypot(1.0);
+            let shift = *offset * k.hypot(1.0) + k * (z - base).clamp(o.sill, o.sill + o.h);
+            Some((path.point(s) + left * shift + out * half, out, text))
         })
         .collect()
 }

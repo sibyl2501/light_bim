@@ -1268,7 +1268,7 @@ impl App {
                     });
                 }
             }
-            Body::Wall { a, b, top, offset, openings, bulge, attach } => {
+            Body::Wall { a, b, top, offset, openings, bulge, attach, lean } => {
                 place(ui, "a", "始点", a);
                 place(ui, "b", "終点", b);
                 height(ui, "a", "下端", a);
@@ -1278,6 +1278,14 @@ impl App {
                 }
                 curve(ui, "円弧の矢高", bulge, a.xy().distance(b.xy()), id);
                 ui.checkbox(attach, "上端を屋根に合わせる").on_hover_text("屋根の下面まで壁を延ばすか切ります。屋根のない所は、上端の高さのままです");
+                // 円弧の壁と、屋根に合わせる壁では使えないので、欄を出さない
+                if *bulge == 0.0 && !*attach {
+                    let r = ui.scope(|ui| row(ui, "傾き", |ui| field(ui, ("lean", id), *lean, "°", -LEAN..=LEAN)));
+                    r.response.on_hover_text("鉛直が0°。正なら、始点から終点へ向かって左に倒れます。厚さは壁に直角に測ります");
+                    if let Some(v) = r.inner {
+                        *lean = v;
+                    }
+                }
                 if ui.add(act("内と外を入れ替える")).clicked() {
                     turn = true;
                 }

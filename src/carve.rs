@@ -33,6 +33,25 @@ fn body(t: &Tris, o: DVec3) -> Result<(Body, bool)> {
     Ok((h.body.flatten().map_or(h.body, |a| a.body), h.fixes != Fixes::default()))
 }
 
+/// 平らな面を1枚にまとめたときの、立体の角（mm）。計算できなければ None。
+pub fn corners(t: &Tris) -> Option<Vec<DVec3>> {
+    let o = t.pos.first()?.round();
+    let s = body(t, o).ok()?.0.shell().ok()?;
+    let mut v: Vec<DVec3> = s.verts.iter().map(|p| DVec3::from(*p) * 1000.0 + o).collect();
+    // 丸めで1枚にまとまらなかった面では、辺の途中に点が残る。ほかの2点を結ぶ線の上の点は、角に数えない。
+    let on = |p: DVec3, a: DVec3, b: DVec3| {
+        let d = b - a;
+        let t = (p - a).dot(d) / d.length_squared().max(1e-12);
+        t > 0.0 && t < 1.0 && (a + d * t).distance(p) < 0.5
+    };
+    if v.len() <= 32 {
+        while let Some(i) = (0..v.len()).find(|i| (0..v.len()).any(|j| (0..j).any(|k| j != *i && k != *i && on(v[*i], v[j], v[k])))) {
+            v.remove(i);
+        }
+    }
+    Some(v)
+}
+
 /// 引き算の結果
 pub struct Cut {
     /// 形が変わらなければ None
@@ -354,7 +373,7 @@ pub fn clash(a: &Void, b: &Void) -> bool {
 }
 
 /// 部材の立体。o（m）を原点とする。
-fn solid(s: &Solid, o: DVec3) -> Result<Body> {
+pub(crate) fn solid(s: &Solid, o: DVec3) -> Result<Body> {
     let at = |p: DVec3| (s.center - o + s.rot * p) * 1000.0;
     let Some((kind, params)) = &s.params else {
         let h = s.half.as_dvec3();

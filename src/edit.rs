@@ -171,10 +171,10 @@ pub fn reverse(e: &Element) -> Element {
     let len = e.path().map_or(0.0, |p| p.len());
     let mut out = e.clone();
     match &mut out.body {
-        Body::Wall { a, b, top, offset, openings, bulge, .. } => {
+        Body::Wall { a, b, top, offset, openings, bulge, lean, .. } => {
             (a.x, a.y, b.x, b.y) = (b.x, b.y, a.x, a.y);
             top.set_xy(a.xy());
-            (*offset, *bulge) = (-*offset, -*bulge);
+            (*offset, *bulge, *lean) = (-*offset, -*bulge, -*lean);
             for o in openings {
                 *o = Opening { at: len - o.at - o.w, flip: o.flip ^ 3, ..*o };
             }
@@ -269,7 +269,7 @@ mod tests {
     }
     fn wall(a: [f64; 2], b: [f64; 2], bulge: f64, holes: &[(f64, f64)]) -> Body {
         let openings = holes.iter().map(|(at, w)| Opening { at: *at, sill: 0.0, w: *w, h: 2000.0, fill: Fill::Door, flip: 0 }).collect();
-        Body::Wall { a: p(a[0], a[1], 0.0), b: p(b[0], b[1], 0.0), top: p(a[0], a[1], 3000.0), offset: 0.0, openings, bulge, attach: false }
+        Body::Wall { a: p(a[0], a[1], 0.0), b: p(b[0], b[1], 0.0), top: p(a[0], a[1], 3000.0), offset: 0.0, openings, bulge, attach: false, lean: 0.0 }
     }
     fn ends(e: &Element) -> [[f64; 2]; 2] {
         let q = e.path().unwrap();

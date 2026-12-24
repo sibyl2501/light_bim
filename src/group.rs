@@ -288,7 +288,7 @@ mod tests {
         let ty = *crate::build::type_ids(&d.data).get("W18").unwrap();
         let p = |q: [f64; 2], level| Point { x: q[0], y: q[1], level, dz: 0.0 };
         let id = d.new_id();
-        let body = Body::Wall { a: p(a, level), b: p(b, level), top: p(a, up), offset: 30.0, openings: vec![Opening { at: 500.0, sill: 900.0, w: 900.0, h: 1000.0, fill: crate::doc::Fill::Window, flip: 0 }], bulge: 0.0, attach: false };
+        let body = Body::Wall { a: p(a, level), b: p(b, level), top: p(a, up), offset: 30.0, openings: vec![Opening { at: 500.0, sill: 900.0, w: 900.0, h: 1000.0, fill: crate::doc::Fill::Window, flip: 0 }], bulge: 0.0, attach: false, lean: 0.0 };
         d.commit("壁", vec![(id, Some(Item::Element(Element { ty, body })))]);
         id
     }

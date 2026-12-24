@@ -325,7 +325,7 @@ impl<'a> Builder<'a> {
 
     pub fn wall(&mut self, ty: Id, a: DVec3, b: DVec2, top: f64, openings: Vec<Opening>) -> Id {
         let (pa, pb, top) = (self.point(a), self.point(b.extend(a.z)), self.point(a.truncate().extend(top)));
-        self.add(ty, Body::Wall { a: pa, b: pb, top, offset: 0.0, openings, bulge: 0.0, attach: false })
+        self.add(ty, Body::Wall { a: pa, b: pb, top, offset: 0.0, openings, bulge: 0.0, attach: false, lean: 0.0 })
     }
 
     pub fn slab(&mut self, ty: Id, at: DVec3, outline: Vec<DVec2>, slope: DVec2) -> Id {

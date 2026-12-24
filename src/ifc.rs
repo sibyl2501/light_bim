@@ -267,6 +267,8 @@ struct Wall {
     thick: f64,
     /// (始まり, 下端, 終わり, 上端, 建具)
     holes: Vec<[f64; 5]>,
+    /// 高さあたりの左へのずれと、両端の進む向きへのずれ
+    lean: [f64; 3],
 }
 
 impl Wall {
@@ -275,7 +277,7 @@ impl Wall {
         let h = s.half.as_dvec3();
         let Some((kind, p)) = &s.params else {
             let end = |x: f64| (DVec2::new(x * h.x, 0.0), DVec2::Y, x * h.x + h.x);
-            return Some(Wall { line: vec![end(-1.0), end(1.0)], height: h.z * 2.0, thick: h.y * 2.0, holes: vec![] });
+            return Some(Wall { line: vec![end(-1.0), end(1.0)], height: h.z * 2.0, thick: h.y * 2.0, holes: vec![], lean: [0.0; 3] });
         };
         if *kind != Kind::Panel {
             return None;
@@ -284,11 +286,38 @@ impl Wall {
         let v = |i: usize| p[i] as f64;
         let line = (0..n).map(|i| 7 + i * 5).map(|i| (DVec2::new(v(i), v(i + 1)), DVec2::new(v(i + 2), v(i + 3)), v(i + 4))).collect();
         let rest = 7 + n * 5;
-        if p[rest] != 0.0 {
-            return None;
+        let (lean, at) = match p[rest] {
+            0.0 => ([0.0; 3], rest + 2),
+            4.0 => ([v(rest + 2), v(rest + 3), v(rest + 4)], rest + 5),
+            _ => return None,
+        };
+        let holes = (0..p[rest + 1] as usize).map(|k| std::array::from_fn(|j| v(at + k * 5 + j))).collect();
+        Some(Wall { line, height: v(4), thick: v(5), holes, lean })
+    }
+
+    /// 輪郭を、壁の傾きに沿って高さ h（mm）だけ押し出す
+    fn raise(&self, w: &mut Writer, profile: Ref, base: DVec3, h: f64) -> Ref {
+        if self.lean[0] == 0.0 {
+            return w.extrude(profile, base, h);
         }
-        let holes = (0..p[rest + 1] as usize).map(|k| std::array::from_fn(|j| v(rest + 2 + k * 5 + j))).collect();
-        Some(Wall { line, height: v(4), thick: v(5), holes })
+        // 傾いた向きに測った長さで書く
+        let up = DVec3::new(0.0, self.lean[0], 1.0);
+        let a = w.axes(base + DVec3::Y * self.lean[0] * (base.z + self.height * 500.0), DVec3::Z, DVec3::X);
+        let d = w.direction(up.normalize());
+        w.add(format!("IFCEXTRUDEDAREASOLID(#{profile},#{a},#{d},{})", real(h * up.length())))
+    }
+
+    /// 角に合わせて斜めに切る端：(面の上の点, 切り落とす側へ向く法線)。長さは mm。
+    fn ends(&self) -> Vec<(DVec3, DVec3)> {
+        if self.lean == [0.0; 3] {
+            return vec![];
+        }
+        let last = self.line.len() - 1;
+        [(0, self.lean[1], -1.0), (last, self.lean[2], 1.0)].into_iter().filter_map(|(i, slant, sign)| {
+            let (p, n, _) = self.line[i];
+            let face = n.extend(0.0).cross(DVec3::new(slant, self.lean[0], 1.0)).normalize();
+            (n.x.abs() > 1e-6 || slant.abs() > 1e-6).then_some((p.extend(-self.height / 2.0) * 1000.0, face * sign * face.x.signum()))
+        }).collect()
     }
 
     /// 芯の線の s0〜s1 を、両側へ half ずつ広げた輪郭（mm）
@@ -519,7 +548,7 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, rgb: [f64; 3], s: &Sol
     };
     let wall = matches!(e.body, Body::Wall { .. }).then(|| Wall::read(s)).flatten();
     let look = format!("{} {}{}", t.material.label(), t.finish, t.tint.map_or(String::new(), |c| format!(" #{:02x}{:02x}{:02x}", c[0], c[1], c[2])));
-    let (mut place, kind, mut items) = (None, "SweptSolid", vec![]);
+    let (mut place, mut kind, mut items) = (None, "SweptSolid", vec![]);
     match (&e.body, &wall) {
         (Body::Member { .. }, _) if straight => {
             // 部材の軸を z、断面の幅を x に向ける
@@ -540,8 +569,24 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, rgb: [f64; 3], s: &Sol
         }
         (_, Some(wall)) => {
             let (l0, l1) = (wall.line[0].2, wall.line[wall.line.len() - 1].2);
-            let p = w.profile(&[wall.outline(l0, l1, wall.thick / 2.0)]);
-            items.push(w.extrude(p, DVec3::Z * -half.z, wall.height * 1000.0));
+            let ends = wall.ends();
+            let ring = if ends.is_empty() { wall.outline(l0, l1, wall.thick / 2.0) } else {
+                // 両端を余分に延ばした壁を、角の面で切る
+                let more = wall.thick * 3.0 + wall.lean.iter().fold(0.0, |a: f64, v| a.max(v.abs())) * wall.height + 0.1;
+                let (x0, x1) = (wall.line[0].0.x - more, wall.line[wall.line.len() - 1].0.x + more);
+                let (y, t) = (wall.line[0].0.y, wall.thick / 2.0);
+                [(x0, -t), (x1, -t), (x1, t), (x0, t)].map(|(x, d)| DVec2::new(x, y + d) * 1000.0).to_vec()
+            };
+            let p = w.profile(&[ring]);
+            let mut solid = wall.raise(w, p, DVec3::Z * -half.z, wall.height * 1000.0);
+            for (o, n) in ends {
+                let a = w.axes(o, n, n.any_orthonormal_vector());
+                let plane = w.add(format!("IFCPLANE(#{a})"));
+                let space = w.add(format!("IFCHALFSPACESOLID(#{plane},.F.)"));
+                solid = w.add(format!("IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#{solid},#{space})"));
+                kind = "Clipping";
+            }
+            items.push(solid);
         }
         (Body::Slab { outline, holes, slope: [0.0, 0.0], .. }, _) => {
             // 平面の座標をそのまま使うと、相手のソフトで輪郭を編集しやすい
@@ -579,7 +624,6 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, rgb: [f64; 3], s: &Sol
         w.paint(*i, &look, rgb, 0.0);
     }
     let mut fillings = vec![];
-    let mut kind = kind;
     let place = place.unwrap_or_else(|| w.placement(Some(storey), center, up, x));
     if items.is_empty() {
         kind = "Tessellation";
@@ -614,7 +658,7 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, rgb: [f64; 3], s: &Sol
             let key = (id as u64) << 16 | k as u64;
             // 壁より少し厚くし、面が重なって切り残しが出るのを防ぐ
             let p = w.profile(&[wall.outline(h[0], h[2], wall.thick / 2.0 + 0.02)]);
-            let solid = w.extrude(p, DVec3::Z * (h[1] * 1000.0 - half.z), (h[3] - h[1]) * 1000.0);
+            let solid = wall.raise(w, p, DVec3::Z * (h[1] * 1000.0 - half.z), (h[3] - h[1]) * 1000.0);
             let shape = w.shape(body, "SweptSolid", &[solid]);
             let at = w.placement(Some(place), DVec3::ZERO, DVec3::Z, DVec3::X);
             let g = w.guid("opening", key);
@@ -625,7 +669,7 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, rgb: [f64; 3], s: &Sol
             // 同じ壁で、この開口だけを持つ形を作り、建具の部分を取り出す
             let start = params.len() - wall.holes.len() * 5;
             let mut one = params[..start].to_vec();
-            one[start - 1] = 1.0;
+            one[if wall.lean == [0.0; 3] { start - 1 } else { start - 4 }] = 1.0;
             one.extend_from_slice(&params[start + k * 5..start + k * 5 + 5]);
             let mesh = geometry::build(Kind::Panel, &one);
             let mut parts = vec![];
