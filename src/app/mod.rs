@@ -434,6 +434,24 @@ pub struct Pane {
     rect: egui::Rect,
 }
 
+/// 3Dを何としてどこから見るか：視点、隠す分類、表示する高さの範囲
+#[derive(Clone, Copy)]
+pub struct Sight {
+    cam: Camera,
+    fitted: bool,
+    home: Option<Camera>,
+    hidden: u32,
+    range: Range,
+    level: Id,
+}
+
+impl Sight {
+    /// 同じ画像になるか。階は、高さの範囲を限るときだけ関わる。
+    fn same(&self, o: &Sight) -> bool {
+        (self.cam, self.hidden, self.range) == (o.cam, o.hidden, o.range) && (self.range == Range::All || self.level == o.level)
+    }
+}
+
 pub struct App {
     pub doc: Doc,
     pub model: Model,
@@ -497,6 +515,11 @@ pub struct App {
     fingers: bool,
     /// 2本指のダブルタップが届いた。次のフレームで処理する。
     pub smart: bool,
+    /// レンダリングのタブを開いている間だけ控えておく、3Dのタブの見え方。
+    /// 2つのタブの視点を分け、3Dを動かしても計算をやり直さないようにする。
+    parked: Option<Sight>,
+    /// 最後にキーや指の操作があった時刻
+    touched: Instant,
     nudge: Option<gestures::Nudge>,
 }
 
@@ -532,7 +555,7 @@ impl App {
             opt: Options::default(), points: vec![], arc_end: None, snap: None, picked: None, pointed: None, regions: None, edits: 0, trouble: None, lines: None, uses: None, checked: 0, under: Default::default(), table: None, snap_plan: true, typed: String::new(), clipboard: None, inside: None, filter: String::new(),
             selected: Selection::default(), summary: None, hovered: None, range: Range::All, hidden: 0, xray: true,
             windows: Windows { new: fresh, ..Default::default() }, message: None, marks: 0, edit_ms: 0.0,
-            hand: Hand::default(), settings: None, fingers: false, smart: false, nudge: None,
+            hand: Hand::default(), settings: None, fingers: false, smart: false, nudge: None, parked: None, touched: Instant::now(),
         };
         if fresh {
             app.create(Template::Empty);
@@ -554,6 +577,7 @@ impl App {
         self.range = Range::All;
         self.message = None;
         (self.windows.drawings, self.windows.checks, self.windows.studio) = (None, None, None);
+        self.parked = None;
         // 素材の番号はファイルごとに違うので、前の建物の画像は捨てる
         self.under = Default::default();
         self.picked = None;
@@ -837,9 +861,24 @@ impl App {
         self.panes[pane].home = Some(self.panes[pane].cam);
     }
 
+    fn sight(&self) -> Sight {
+        let p = &self.panes[1];
+        Sight { cam: p.cam, fitted: p.fitted, home: p.home, hidden: self.hidden, range: self.range, level: self.level }
+    }
+
+    fn see(&mut self, v: Sight) {
+        let p = &mut self.panes[1];
+        (p.cam, p.fitted, p.home, p.pivot, p.before) = (v.cam, v.fitted, v.home, None, None);
+        (self.hidden, self.range) = (v.hidden, v.range);
+        // 控えている間に、階が消されていることがある
+        if self.doc.data.levels.contains_key(&v.level) {
+            self.level = v.level;
+        }
+    }
+
     /// 中央の画面を切り替える
     fn go(&mut self, to: Layout) {
-        self.layout = to;
+        let from = std::mem::replace(&mut self.layout, to);
         if to.modeling() {
             self.model_layout = to;
         }
@@ -847,6 +886,22 @@ impl App {
             Layout::Sheets if self.windows.drawings.is_none() => self.windows.drawings = Some(drawings::Drawings::new()),
             Layout::Render if self.windows.studio.is_none() => self.windows.studio = Some(render::Studio::new()),
             _ => {}
+        }
+        if from != Layout::Render && to == Layout::Render {
+            // 初めて開いたときは3Dの視点で始め、その後は、前に開いていたときの視点に戻す
+            let own = self.windows.studio.as_mut().and_then(|s| s.sight.take());
+            self.parked = Some(self.sight());
+            if let Some(v) = own {
+                self.see(v);
+            }
+        } else if from == Layout::Render && to != Layout::Render {
+            if let Some(v) = self.parked.take() {
+                let own = self.sight();
+                if let Some(s) = &mut self.windows.studio {
+                    s.sight = Some(own);
+                }
+                self.see(v);
+            }
         }
         // 下見は開いたときに作り直せるので、見ていない間は持たない
         if let Some(d) = self.windows.drawings.as_mut().filter(|_| to != Layout::Sheets) {

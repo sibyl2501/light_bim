@@ -1,7 +1,7 @@
 //! 「レンダリング」のタブ。3Dの視点をそのまま使い、条件を変えるとすぐに計算し直す。
 
 use super::App;
-use super::theme::{CANVAS, RED, choice, heading, main_act, muted, option, right, row};
+use super::theme::{CANVAS, RED, act, choice, heading, main_act, muted, option, right, row};
 use super::viewport::Drag;
 use crate::render::{Render, Settings, World};
 use egui::{Color32, ComboBox, DragValue, Frame, Margin, Rect, RichText, Sense, Slider, Ui, pos2, vec2};
@@ -20,6 +20,8 @@ pub struct Studio {
     last: Option<(crate::camera::Camera, Settings, WorldKey)>,
     shown: Instant,
     error: Option<String>,
+    /// ほかのタブを見ている間に控えておく、この画像の視点
+    pub(super) sight: Option<super::Sight>,
 }
 
 /// 形状を作り直す必要があるかの判断に使う値：モデルの版、隠す分類、表示する高さの範囲
@@ -36,17 +38,39 @@ const CITIES: [(&str, f64, f64); 8] = [
 ];
 const SEASONS: [(&str, u32, u32); 4] = [("春分", 3, 21), ("夏至", 6, 21), ("秋分", 9, 23), ("冬至", 12, 22)];
 
+/// 1回に計算する時間の目安（ms）。BUSY は、ほかのタブで操作している間。
+const IDLE: f32 = 12.0;
+const BUSY: f32 = 3.0;
+
 impl Studio {
     pub fn new() -> Self {
         let now = Instant::now();
         Studio {
             settings: Settings { samples: 128, clouds: 0.45, ..Default::default() },
-            world: None, render: None, made: None, image: None, changed: now, last: None, shown: now, error: None,
+            world: None, render: None, made: None, image: None, changed: now, last: None, shown: now, error: None, sight: None,
         }
     }
 
     pub fn finished(&self) -> bool {
         self.render.as_ref().is_some_and(Render::finished)
+    }
+
+    /// 今の計算を少し進める。budget は1回の時間の目安（ms）。
+    fn advance(&mut self, gpu: &crate::engine::Gpu, budget: f32, ctx: &egui::Context) {
+        let Some(r) = &mut self.render else { return };
+        let exposed = r.settings.exposure != self.settings.exposure;
+        if exposed {
+            r.adjust(self.settings.exposure);
+        }
+        let more = r.advance(gpu, budget);
+        // 途中経過は、はじめのうちは標本ごとに、その後は0.4秒ごとに見せる
+        if exposed || more && (r.done <= 2 || r.finished() || self.shown.elapsed().as_millis() > 400) {
+            r.develop(gpu);
+            self.shown = Instant::now();
+        }
+        if !r.finished() {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -64,17 +88,56 @@ impl App {
         self.windows.studio = Some(s);
     }
 
-    /// ほかのタブを見ている間に建物が変わったら、古くなった画像と形状を手放す
-    pub(super) fn rest(&mut self, renderer: &mut egui_wgpu::Renderer) {
+    /// ほかのタブを見ている間の処理。計算を続け、建物が変わったら、古くなった画像と形状を手放す。
+    pub(super) fn rest(&mut self, ctx: &egui::Context, renderer: &mut egui_wgpu::Renderer) {
         if self.layout == super::Layout::Render {
             return;
         }
         let version = self.engine.scene.version;
-        let Some(s) = self.windows.studio.as_mut().filter(|s| s.world.as_ref().is_some_and(|w| w.0.0 != version)) else { return };
-        (s.world, s.render, s.made) = (None, None, None);
-        if let Some(id) = s.image.take() {
-            renderer.free_texture(&id);
+        let Some(s) = self.windows.studio.as_mut() else { return };
+        if s.world.as_ref().is_some_and(|w| w.0.0 != version) {
+            (s.world, s.render, s.made) = (None, None, None);
+            if let Some(id) = s.image.take() {
+                renderer.free_texture(&id);
+            }
+            return;
         }
+        if s.render.is_none() || s.finished() {
+            return;
+        }
+        // 操作している間は1回の計算を短くして、画面の動きを優先する
+        let busy = self.touched.elapsed() < Duration::from_millis(300);
+        s.advance(&self.engine.gpu, if busy { BUSY } else { IDLE }, ctx);
+        if s.finished() {
+            self.say("レンダリングが終わりました");
+        }
+    }
+
+    /// ほかのタブで進めている計算の、終わった標本数と全体
+    pub(super) fn rendering(&self) -> Option<(u32, u32)> {
+        let r = self.windows.studio.as_ref().filter(|_| self.layout != super::Layout::Render)?.render.as_ref()?;
+        (!r.finished()).then_some((r.done, r.settings.samples))
+    }
+
+    /// 3Dのタブと違う視点になっているときに、どちらかへそろえる操作を出す
+    fn match_view(&mut self, ui: &mut Ui) {
+        let Some(space) = self.parked else { return };
+        let now = self.sight();
+        // 3Dを一度も表示していなければ、どちらも全体表示とみなして比べる
+        let same = if space.fitted { space.same(&now) } else { now.home == Some(now.cam) };
+        if same {
+            ui.label(muted("3Dのタブと同じ視点です。"));
+            return;
+        }
+        ui.label(muted("3Dのタブとは違う視点です。"));
+        ui.horizontal(|ui| {
+            if ui.add(act("3Dの視点で作り直す")).on_hover_text("3Dのタブの視点、表示の範囲、隠した部材に合わせて、計算し直します").clicked() {
+                self.see(space);
+            }
+            if ui.add(act("3Dをこの視点にする")).on_hover_text("この画像の視点を、3Dのタブに移します").clicked() {
+                self.parked = Some(now);
+            }
+        });
     }
 
     /// 画像。その上でのドラッグと拡大で、3Dの視点を動かせる。動かしている間は3Dの表示を見せる。
@@ -153,20 +216,7 @@ impl App {
             }
             (s.render, s.made, s.error) = (Some(render), Some((look.cam, same)), None);
         }
-        let Some(r) = &mut s.render else { return };
-        let exposed = r.settings.exposure != s.settings.exposure;
-        if exposed {
-            r.adjust(s.settings.exposure);
-        }
-        let more = r.advance(&self.engine.gpu, 12.0);
-        // 途中経過は、はじめのうちは標本ごとに、その後は0.4秒ごとに見せる
-        if exposed || more && (r.done <= 2 || r.finished() || s.shown.elapsed().as_millis() > 400) {
-            r.develop(&self.engine.gpu);
-            s.shown = Instant::now();
-        }
-        if !r.finished() {
-            ctx.request_repaint();
-        }
+        s.advance(&self.engine.gpu, IDLE, ctx);
     }
 
     fn studio_panel(&mut self, ui: &mut Ui, s: &mut Studio) {
@@ -193,7 +243,8 @@ impl App {
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), Sense::hover());
         ui.painter().rect_filled(bar, 0.0, super::theme::FAINT);
         ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * done as f32 / total.max(1) as f32, 3.0)), 0.0, super::theme::INK);
-        ui.label(muted("3Dの視点、表示の範囲、隠した部材がそのまま使われます。画像の上でのドラッグと拡大でも、視点を動かせます。"));
+        ui.label(muted("画像の上でも視点を動かせます。ほかのタブを見ている間も計算は続きます。"));
+        self.match_view(ui);
         heading(ui, "保存した視点");
         self.view_list(ui, Some(&mut s.settings));
         let o = &mut s.settings;

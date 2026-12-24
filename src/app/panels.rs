@@ -49,6 +49,10 @@ fn number_field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value:
 
 impl App {
     pub fn ui(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer) {
+        // 修飾キーだけの知らせは、操作とみなさない
+        if ui.input(|i| i.pointer.any_down() || i.events.iter().any(|e| !matches!(e, egui::Event::ModifiersChanged(_)))) {
+            self.touched = std::time::Instant::now();
+        }
         self.keys(ui);
         self.nudging();
         let fill = ui.visuals().panel_fill;
@@ -75,7 +79,7 @@ impl App {
         // 作図の画面の外でのダブルタップは無視する
         self.smart = false;
         self.finish_export();
-        self.rest(renderer);
+        self.rest(ui.ctx(), renderer);
         self.dialogs(ui);
         let ctx = ui.ctx().clone();
         self.underlay_dialogs(&ctx);
@@ -1432,6 +1436,10 @@ impl App {
                     number(self.doc.data.elements.len() as f64), mb(footprint().0), self.edit_ms
                 );
                 ui.label(RichText::new(text).small().color(MUTED));
+                // ほかのタブを見ている間も計算が進んでいることを知らせる
+                if let Some((done, total)) = self.rendering() {
+                    ui.label(RichText::new(format!("レンダリング {}%", done * 100 / total.max(1))).small());
+                }
                 let name = self.doc.path.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
                 ui.label(RichText::new(name).small());
             });
