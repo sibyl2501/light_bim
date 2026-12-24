@@ -311,8 +311,8 @@ impl App {
 
     /// レンダリングの設定まで付いた最初の視点があれば、それに合わせる
     pub(super) fn first_view(&mut self) {
-        let first = self.doc.data.scenes.iter().find(|s| s.1.shot.is_some()).map(|s| *s.0);
-        if let (Some(id), Some(mut s)) = (first, self.windows.studio.take()) {
+        let Some(id) = self.doc.data.scenes.iter().find(|s| s.1.shot.is_some()).map(|s| *s.0) else { return };
+        if let Some(mut s) = self.windows.studio.take() {
             self.go_view(id, Some(&mut s.settings));
             self.windows.studio = Some(s);
         }

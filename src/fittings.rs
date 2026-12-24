@@ -206,7 +206,7 @@ pub fn shape(m: &mut Mesh, part: Part, x: f32, y: f32, h: f32) {
                     let end = x - t - 0.03 - 0.30 * pick(i + f as u32 * 9, 7).powi(2);
                     while at < end {
                         // 同じ色の本が何冊か続く
-                        let w = 0.040 + 0.044 * pick(k, 1);
+                        let w = 0.050 + 0.044 * pick(k, 1);
                         let tall = (step - t) * (0.62 + 0.28 * pick(k, 2));
                         let deep = (y - 0.05) * (0.80 + 0.18 * pick(k, 3));
                         let (a, b) = if s < 0.0 { (-y + 0.035, -y + 0.035 + deep - 0.03) } else { (y - 0.035 - deep + 0.03, y - 0.035) };

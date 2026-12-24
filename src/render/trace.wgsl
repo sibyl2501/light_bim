@@ -615,7 +615,7 @@ fn window_light(p: vec3f, item: u32) -> vec3f {
     let k = hash(c);
     if k > busy { return vec3f(0.0); }
     let warm = mix(vec3f(1.0, 0.62, 0.30), vec3f(1.0, 0.86, 0.68), step(0.6, hash(c + 7.0)));
-    return warm * (0.014 + 0.036 * hash(c + 3.0));
+    return warm * (0.008 + 0.020 * hash(c + 3.0));
 }
 
 fn basis(n: vec3f) -> mat3x3f {
