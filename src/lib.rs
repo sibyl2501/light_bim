@@ -56,7 +56,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   generate   検証用モデルを作る      --elements 1000000  --unique 5（固有形状の割合 %）
   bench      メモリと描画時間を測る  --geometry-mb 256  --samples 4  --occlusion 1  --target-clusters 40000  --out target/bench
   ui-test    画面に出さずに操作を試す  --out target/ui
-  window-test  ウィンドウを開き、最小化してもレンダリングが進むかを測る  --file <ファイル>
+  window-test  ウィンドウを開き、最小化中と3Dの回転中の、レンダリングの進み方と描き直しの回数を測る  --file <ファイル>
   export     図面のPDFとIFCを書き出す   --file <ファイル>  --out target/export
   import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png

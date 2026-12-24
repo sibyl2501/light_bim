@@ -17,7 +17,7 @@ pub(crate) enum Place {
 }
 
 /// 直方体の範囲（座標の整数）
-type Cell = (Point, Point);
+pub(crate) type Cell = (Point, Point);
 
 enum Node {
     Leaf(Place),
@@ -36,9 +36,19 @@ enum Node {
 }
 
 /// 1つの多角形を調べた結果
-pub(crate) enum Found {
-    Whole(Place),
-    Parts(Vec<(Poly, Place)>),
+pub(crate) enum Found<P> {
+    Whole(P),
+    Parts(Vec<(Poly, P)>),
+}
+
+impl<P> Found<P> {
+    /// 調べた多角形 q の、部分ごとの答え
+    pub fn parts(self, q: &Poly) -> Vec<(Poly, P)> {
+        match self {
+            Found::Whole(p) => vec![(q.clone(), p)],
+            Found::Parts(v) => v,
+        }
+    }
 }
 
 pub(crate) struct Tree {
@@ -55,17 +65,16 @@ impl Tree {
         if polys.is_empty() {
             return Tree { nodes: vec![Node::Leaf(Place::Outside)] };
         }
-        let lo = std::array::from_fn(|k| polys.iter().map(|p| p.lo[k]).fold(f64::MAX, f64::min).floor() as i64 - 1);
-        let hi = std::array::from_fn(|k| polys.iter().map(|p| p.hi[k]).fold(f64::MIN, f64::max).ceil() as i64 + 1);
-        Tree { nodes: vec![Node::Pending(polys, Some((lo, hi)))] }
+        let cell = cell_of(&polys);
+        Tree { nodes: vec![Node::Pending(polys, Some(cell))] }
     }
 
     /// 多角形 q が立体のどこにあるか。q の頂点と平面は b のもの。
-    pub fn find(&mut self, b: &mut Body, q: &Poly) -> Result<Found> {
+    pub fn find(&mut self, b: &mut Body, q: &Poly) -> Result<Found<Place>> {
         self.descend(b, q, 0)
     }
 
-    fn descend(&mut self, b: &mut Body, q: &Poly, mut at: usize) -> Result<Found> {
+    fn descend(&mut self, b: &mut Body, q: &Poly, mut at: usize) -> Result<Found<Place>> {
         loop {
             self.open(b, at)?;
             let (plane, front, back) = match &self.nodes[at] {
@@ -88,7 +97,7 @@ impl Tree {
     }
 
     /// 節の平面の上にある多角形を、重なる部分とそれ以外に分ける
-    fn along(&mut self, b: &mut Body, q: &Poly, at: usize) -> Result<Found> {
+    fn along(&mut self, b: &mut Body, q: &Poly, at: usize) -> Result<Found<Place>> {
         let Node::Split { polys, front, back, .. } = &mut self.nodes[at] else { return Err(Error::Open) };
         // 重ならない部分は、立体の表面が通らないので、平面のどちら側で調べても答えは同じ
         let side = if q.on.flip { *front } else { *back };
@@ -158,11 +167,7 @@ impl Tree {
         let cut = cell.filter(|_| list.len() > FEW).and_then(|c| halve(&list, &c).map(|(k, v)| (k, v, c)));
         let plane = match cut {
             Some((k, v, _)) => b.plane(Plane::level(k, v)),
-            None => {
-                // 大きな面から使うと、切り分ける回数が減る
-                let size = |p: &Poly| (0..3).map(|k| (p.hi[k] - p.lo[k]).powi(2)).sum::<f64>();
-                list.iter().max_by(|a, b| size(a).total_cmp(&size(b))).ok_or(Error::Open)?.on.plane
-            }
+            None => largest(&list).ok_or(Error::Open)?,
         };
         let (mut polys, mut fore, mut rear) = (vec![], vec![], vec![]);
         for p in list {
@@ -200,9 +205,9 @@ impl Tree {
 }
 
 /// 部分ごとの答えがすべて同じなら、分ける前の1枚として返す
-fn join(list: Vec<(Found, Poly)>) -> Found {
+pub(crate) fn join<P: Copy + PartialEq>(list: Vec<(Found<P>, Poly)>) -> Found<P> {
     if let Some((Found::Whole(p), _)) = list.first()
-        && list.iter().all(|f| matches!(f.0, Found::Whole(q) if q == *p))
+        && list.iter().all(|f| matches!(&f.0, Found::Whole(q) if q == p))
     {
         return Found::Whole(*p);
     }
@@ -212,8 +217,20 @@ fn join(list: Vec<(Found, Poly)>) -> Found {
     }).collect())
 }
 
+/// 面の集まりを囲む、少し大きい直方体
+pub(crate) fn cell_of(polys: &[Poly]) -> Cell {
+    let (lo, hi) = crate::body::extent(polys);
+    (lo.map(|v| v.floor() as i64 - 1), hi.map(|v| v.ceil() as i64 + 1))
+}
+
+/// 最も大きな面の平面。大きな面から使うと、切り分ける回数が減る。
+pub(crate) fn largest(list: &[Poly]) -> Option<u32> {
+    let size = |p: &Poly| (0..3).map(|k| (p.hi[k] - p.lo[k]).powi(2)).sum::<f64>();
+    list.iter().max_by(|a, b| size(a).total_cmp(&size(b))).map(|p| p.on.plane)
+}
+
 /// 面をなるべく半分ずつに分ける、座標軸とその値。どの向きでもあまり減らなければ None。
-fn halve(list: &[Poly], cell: &Cell) -> Option<(usize, i64)> {
+pub(crate) fn halve(list: &[Poly], cell: &Cell) -> Option<(usize, i64)> {
     let mut mid: Vec<f64> = Vec::with_capacity(list.len());
     let best = (0..3).filter(|k| cell.1[*k] - cell.0[*k] >= 2).map(|k| {
         mid.clear();

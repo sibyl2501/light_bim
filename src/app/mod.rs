@@ -3,6 +3,7 @@
 mod drawings;
 mod gestures;
 mod groups;
+mod pace;
 mod panels;
 mod render;
 mod shell;
@@ -32,6 +33,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 pub use gestures::Hand;
+pub use pace::Pace;
 use tools::{FLOORS, Snap};
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -324,11 +326,12 @@ pub enum Action {
     SaveCopy,
     Palette,
     Hand(gestures::Hand),
+    Pace(pace::Pace),
 }
 
 impl Action {
     /// (操作, 名前, 別名, キーの表示)
-    const ALL: [(Action, &str, &str, &str); 44] = [
+    const ALL: [(Action, &str, &str, &str); 47] = [
         (Action::Undo, "元に戻す", "undo もどす", "⌘Z"),
         (Action::Redo, "やり直す", "redo やりなおす", "⇧⌘Z"),
         (Action::Delete, "削除", "delete さくじょ けす", "⌫"),
@@ -373,6 +376,9 @@ impl Action {
         (Action::SaveCopy, "写しを保存…", "save copy ほぞん", "⇧⌘S"),
         (Action::Hand(Hand::Trackpad), "操作をトラックパッド用にする", "trackpad gesture とらっくぱっど ゆび 指 設定", ""),
         (Action::Hand(Hand::Mouse), "操作をマウス用にする", "mouse まうす ホイール 設定", ""),
+        (Action::Pace(Pace::Auto), "画面の動きを自動で調整する", "fps frame rate リフレッシュレート コマ数 設定", ""),
+        (Action::Pace(Pace::Full), "画面の動きを常に滑らかにする", "fps frame rate リフレッシュレート コマ数 設定 60", ""),
+        (Action::Pace(Pace::Half), "画面の動きを常に省電力にする", "fps frame rate リフレッシュレート コマ数 設定 30 電池 バッテリー", ""),
     ];
 }
 
@@ -491,7 +497,7 @@ pub struct App {
     pub typed: String,
     clipboard: Option<Clipboard>,
     /// 中を編集しているグループと、その何番目の写しか
-    inside: Option<(Id, usize)>,
+    pub inside: Option<(Id, usize)>,
     /// 部品の一覧を絞り込む言葉
     filter: String,
     pub selected: Selection,
@@ -511,6 +517,9 @@ pub struct App {
     /// 視点と部材を動かす操作の割り当てと、それを保存するファイル
     pub hand: Hand,
     settings: Option<PathBuf>,
+    /// 画面を描き直す頻度の決め方と、今、1秒30コマに抑えているか
+    pub pace: Pace,
+    pub slow: bool,
     /// 最後のスクロールが、トラックパッドの指によるものか
     fingers: bool,
     /// 2本指のダブルタップが届いた。次のフレームで処理する。
@@ -557,7 +566,7 @@ impl App {
             opt: Options::default(), points: vec![], arc_end: None, snap: None, picked: None, pointed: None, regions: None, edits: 0, trouble: None, lines: None, uses: None, checked: 0, under: Default::default(), table: None, snap_plan: true, typed: String::new(), clipboard: None, inside: None, filter: String::new(),
             selected: Selection::default(), summary: None, hovered: None, range: Range::All, hidden: 0, xray: true,
             windows: Windows { new: fresh, ..Default::default() }, message: None, marks: 0, edit_ms: 0.0,
-            hand: Hand::default(), settings: None, fingers: false, smart: false, nudge: None, parked: None, away: false, touched: Instant::now(),
+            hand: Hand::default(), settings: None, pace: Pace::default(), slow: false, fingers: false, smart: false, nudge: None, parked: None, away: false, touched: Instant::now(),
         };
         if fresh {
             app.create(Template::Empty);
@@ -1081,6 +1090,7 @@ impl App {
             }
             Action::Palette => self.windows.palette = Some(Default::default()),
             Action::Hand(h) => self.set_hand(h),
+            Action::Pace(p) => self.set_pace(p),
         }
     }
 

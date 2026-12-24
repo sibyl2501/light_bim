@@ -5,7 +5,7 @@ use crate::doc::{Body as Shape, Data, Element, Id, Material, Role};
 use crate::geometry;
 use crate::ids::IdMap;
 use crate::ifc_geom::Tris;
-use bim_kernel::{Body, Error, LIMIT, Op, UNIT};
+use bim_kernel::{Body, Error, Fixes, LIMIT, Op, UNIT};
 use glam::DVec3;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -22,38 +22,53 @@ fn point(p: DVec3) -> Result<[i64; 3]> {
     if q.abs().cmple(DVec3::splat(LIMIT as f64)).all() { Ok(q.to_array().map(|v| v as i64)) } else { Err(Error::TooLarge) }
 }
 
-fn body(t: &Tris, o: DVec3) -> Result<Body> {
+/// 2つ目の値は、隙間や重なりを直したか
+fn body(t: &Tris, o: DVec3) -> Result<(Body, bool)> {
     let points = t.pos.iter().map(|p| point(*p - o)).collect::<Result<Vec<_>>>()?;
     let tris: Vec<[u32; 3]> = t.idx.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
-    let b = Body::mesh(0, &points, &tris)?;
+    let h = Body::heal(0, &points, &tris)?;
     // 丸めで折れた面を1枚に戻す。戻すと凸の立体と分かることが多く、計算も速くなる。戻せなくても、立体としては正しい。
-    Ok(b.flatten().map_or(b, |a| a.body))
+    Ok((h.body.flatten().map_or(h.body, |a| a.body), h.fixes != Fixes::default()))
 }
 
-/// whole から tools を引く。keep なら、tools と重なる部分だけを残す。形が変わらなければ None。
-pub fn cut(whole: &Tris, tools: &[Tris], keep: bool) -> Result<Option<Tris>> {
+/// 引き算の結果
+pub struct Cut {
+    /// 形が変わらなければ None
+    pub tris: Option<Tris>,
+    /// 隙間や重なりを直してから計算した立体の数
+    pub healed: usize,
+}
+
+/// whole から tools を引く。keep なら、tools と重なる部分だけを残す。
+pub fn cut(whole: &Tris, tools: &[Tris], keep: bool) -> Result<Cut> {
     let (lo, hi) = whole.pos.iter().fold((DVec3::MAX, DVec3::MIN), |(l, h), p| (l.min(*p), h.max(*p)));
     if whole.idx.is_empty() {
-        return Ok(None);
+        return Ok(Cut { tris: None, healed: 0 });
     }
     let o = ((lo + hi) / 2.0).round();
-    let base = body(whole, o)?;
-    // ほとんど同じ平面にある面をそろえ、薄い膜が残らないようにする
-    let fit = |t: &Tris| body(t, o).map(|t| t.align(&base).map_or(t, |a| a.body));
+    let (base, fixed) = body(whole, o)?;
+    let mut healed = fixed as usize;
+    let mut list = vec![];
+    for t in tools {
+        let (t, fixed) = body(t, o)?;
+        healed += fixed as usize;
+        // ほとんど同じ平面にある面をそろえ、薄い膜が残らないようにする
+        list.push(t.align(&base).map_or(t, |a| a.body));
+    }
     let out = if keep {
         let mut sum = Body::default();
-        for t in tools {
-            sum = sum.combine(&fit(t)?, Op::Union)?;
+        for t in &list {
+            sum = sum.combine(t, Op::Union)?;
         }
         base.combine(&sum, Op::Intersect)?
     } else {
-        base.subtract(&tools.iter().map(fit).collect::<Result<Vec<_>>>()?)?
+        base.subtract(&list)?
     };
     if (out.volume() - base.volume()).abs() <= base.volume() * 1e-9 {
-        return Ok(None);
+        return Ok(Cut { tris: None, healed: 0 });
     }
     let m = out.shell()?.mesh()?;
-    Ok(Some(Tris { pos: m.pos.iter().map(|p| DVec3::from(*p) * 1000.0 + o).collect(), idx: m.tris.concat() }))
+    Ok(Cut { tris: Some(Tris { pos: m.pos.iter().map(|p| DVec3::from(*p) * 1000.0 + o).collect(), idx: m.tris.concat() }), healed })
 }
 
 /// 部材の立体。o（m）を原点とする。
@@ -67,7 +82,7 @@ fn solid(s: &Solid, o: DVec3) -> Result<Body> {
         return Body::brick(0, c, edge(u)?, edge(v)?, edge(w)?);
     };
     let m = geometry::build(*kind, params);
-    body(&Tris { pos: m.pos.iter().map(|p| at(glam::Vec3::from(*p).as_dvec3())).collect(), idx: m.idx }, DVec3::ZERO)
+    body(&Tris { pos: m.pos.iter().map(|p| at(glam::Vec3::from(*p).as_dvec3())).collect(), idx: m.idx }, DVec3::ZERO).map(|b| b.0)
 }
 
 /// 外接直方体（m）

@@ -20,7 +20,8 @@
 - 検証13（トラックパッドの指の操作）：[docs/verification-13.md](docs/verification-13.md)
 - 検証14（ほかのタブを見ている間のレンダリング）：[docs/verification-14.md](docs/verification-14.md)
 - 検証15（ウィンドウが隠れている間のレンダリング）：[docs/verification-15.md](docs/verification-15.md)
-- 検証16（幾何カーネルを使った見本と、レンダリングの表現）：[docs/verification-16.md](docs/verification-16.md)
+- 検証16（画面を描き直す頻度）：[docs/verification-16.md](docs/verification-16.md)
+- 検証17（幾何カーネルを使った見本と、レンダリングの表現）：[docs/verification-17.md](docs/verification-17.md)
 - 改善点の一覧：[docs/improvements.md](docs/improvements.md)
 
 ## 起動
@@ -79,6 +80,8 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 | 機能の検索 | ⌘K（ひらがなや英語でも探せる） |
 
 3本指は、macOS の「3本指のドラッグ」（システム設定 → アクセシビリティ → ポインタコントロール）をオンにしたときの操作。オフのときは、押したまま動かす（左ドラッグ）。マウスで使うときは「表示」のメニューで「マウス」を選ぶと、左ドラッグで3Dの回転、右ドラッグで平行移動、スクロールで拡大になる。
+
+画面を描き直す頻度は「表示」のメニューの「画面の動き」で選ぶ。既定の「自動」は、レンダリングの計算中と、Macの低電力モードや発熱のときだけ、1秒30コマに抑える。いつも画面に合わせて描く「常に滑らか」と、いつも抑える「常に省電力」もある。
 
 ## 編集
 

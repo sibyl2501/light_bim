@@ -3,7 +3,7 @@
 
 use super::tools::{Screen, parse_input};
 use super::viewport::{Drag, draw_solid, number, tag};
-use super::{App, Layout, Tool};
+use super::{App, Layout, Pace, Tool};
 use crate::camera::{Camera, FOV_Y};
 use crate::doc::*;
 use crate::edit::moved;
@@ -105,6 +105,8 @@ impl App {
     pub fn remember(&mut self, file: Option<PathBuf>) {
         let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         self.hand = if text.lines().any(|l| l.trim() == "hand=mouse") { Hand::Mouse } else { Hand::Trackpad };
+        let pace = text.lines().find_map(|l| l.trim().strip_prefix("pace="));
+        self.pace = Pace::ALL.iter().find(|p| Some(p.1) == pace).map_or(Pace::Auto, |p| p.0);
         self.settings = file;
     }
 
@@ -114,9 +116,27 @@ impl App {
             Hand::Trackpad => "トラックパッド用の操作にしました（2本指で画面移動と3Dの回転、3本指で部材の移動）",
             Hand::Mouse => "マウス用の操作にしました（左ドラッグで3Dの回転、スクロールで拡大）",
         });
+        self.keep("hand", if hand == Hand::Mouse { "mouse" } else { "trackpad" });
+    }
+
+    pub fn set_pace(&mut self, pace: Pace) {
+        self.pace = pace;
+        self.say(match pace {
+            Pace::Auto => "レンダリングの計算中と、省電力や発熱のときだけ、画面の動きを1秒30コマに抑えます",
+            Pace::Full => "画面の動きを、いつも滑らかにします",
+            Pace::Half => "画面の動きを、いつも1秒30コマに抑えます",
+        });
+        self.keep("pace", Pace::ALL.iter().find(|p| p.0 == pace).map_or("auto", |p| p.1));
+    }
+
+    /// 設定を1つ保存する。ほかの設定の行はそのまま残す。
+    fn keep(&mut self, key: &str, value: &str) {
         let Some(f) = &self.settings else { return };
-        let name = if hand == Hand::Mouse { "mouse" } else { "trackpad" };
-        let done = f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(f, format!("hand={name}\n")));
+        let old = std::fs::read_to_string(f).unwrap_or_default();
+        let head = format!("{key}=");
+        let mut text: String = old.lines().filter(|l| !l.trim().starts_with(&head)).map(|l| format!("{l}\n")).collect();
+        text += &format!("{head}{value}\n");
+        let done = f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(f, text));
         if let Err(e) = done {
             self.say(format!("操作の設定を保存できません：{e}"));
         }

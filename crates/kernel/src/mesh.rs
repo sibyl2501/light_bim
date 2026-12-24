@@ -15,6 +15,19 @@ impl Body {
     /// 面積のない三角形は捨てる。離れた部分や空洞が複数あってもよく、部分ごとの裏表は、入れ子の深さから決め直す。
     /// 閉じていなければ Open、表面が交わるか触れていれば Tangled を返す。
     pub fn mesh(part: u32, points: &[Point], tris: &[[u32; 3]]) -> Result<Body> {
+        let mut b = Body::facets(part, points, tris)?;
+        // 1本の辺に面が3枚以上集まると、内と外が決まらないことがある
+        if b.gather(|o| o)?.crowded {
+            return Err(Error::Tangled);
+        }
+        b.orient()?;
+        b.proper()?;
+        b.find_convex();
+        Ok(b)
+    }
+
+    /// 三角形を面に直すだけで、閉じているかなどは調べない
+    pub(crate) fn facets(part: u32, points: &[Point], tris: &[[u32; 3]]) -> Result<Body> {
         if !points.iter().all(within) {
             return Err(Error::TooLarge);
         }
@@ -48,13 +61,6 @@ impl Body {
         if b.is_empty() {
             return Err(Error::Flat);
         }
-        // 1本の辺に面が3枚以上集まると、内と外が決まらないことがある
-        if b.gather(|o| o)?.crowded {
-            return Err(Error::Tangled);
-        }
-        b.orient()?;
-        b.proper()?;
-        b.find_convex();
         Ok(b)
     }
 

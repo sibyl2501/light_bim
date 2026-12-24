@@ -713,7 +713,8 @@ mod tests {
         let rest = w.progress();
         std::thread::sleep(Duration::from_millis(60));
         assert_eq!(w.progress(), rest, "休んでいる間に進んだ");
-        w.yield_for(Duration::from_millis(20));
+        w.yield_for(Duration::from_millis(20), false);
+        w.yield_for(Duration::from_millis(20), true);
         w.away(true);
         w.order(tone(1.0), false, false);
         wait(&|| w.finished());

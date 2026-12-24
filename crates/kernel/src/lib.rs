@@ -19,6 +19,7 @@ mod body;
 mod boolean;
 #[cfg(test)]
 mod check;
+mod heal;
 pub mod int;
 mod make;
 mod mesh;
@@ -26,10 +27,12 @@ pub mod plane;
 mod shell;
 mod tree;
 mod triangulate;
+mod wind;
 
 pub use align::{Aligned, TOLERANCE};
 pub use body::{Body, Origin};
 pub use boolean::Op;
+pub use heal::{Fixes, Healed};
 pub use make::Cap;
 pub use plane::{LIMIT, Point};
 pub use shell::{Face, Mesh, Shell};
