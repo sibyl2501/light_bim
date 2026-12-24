@@ -1135,7 +1135,10 @@ impl Model {
         for k in cells_hit.into_iter().filter(|_| !most) {
             touched.extend(self.plan.cells.get(&k).into_iter().flatten());
         }
-        self.place(data, scene, &touched);
+        // 視点、寸法、部屋などの変更では立体が変わらないので、図やレンダリングを作り直させない
+        if !touched.is_empty() {
+            self.place(data, scene, &touched);
+        }
         if !paints.is_empty() {
             self.repaint(data, scene, &paints, &touched);
         }
