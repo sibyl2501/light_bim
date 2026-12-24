@@ -49,7 +49,7 @@
 
 | 結合した後 | 加えた内容 | 行数 |
 |---|---|---|
-| `roof.rs` | `cover.rs` 屋根の下面の高さ | 461 |
+| `roof.rs` | `cover.rs` 屋根の下面の高さ | 464 |
 | `region.rs` | `follow.rs` 部屋を壁に合わせる処理 | 394 |
 | `pool.rs` | `streamer.rs` 形状を別スレッドで作る処理 | 238 |
 | `model.rs` | `store.rs` 検証用モデルの保存 | 298 |
