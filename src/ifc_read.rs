@@ -124,47 +124,62 @@ pub fn load(path: &Path) -> Result<Imported> {
     read(File::parse(bytes)?)
 }
 
-/// IFC を読み、階、通り芯、符号、部材に直す。
-/// 関係（どの階にあるか、どの開口か、どの型か）を先に集め、部材を並列に直し、最後に同じものどうしで符号をまとめる。
-pub fn read(file: File) -> Result<Imported> {
-    let g = Reader::new(&file);
-    // 関係：部材 → 階、開口、建具、材料、型
-    let mut parent: HashMap<Ref, Ref> = HashMap::new();
-    for kind in ["IFCRELAGGREGATES", "IFCRELNESTS"] {
-        for r in file.of(kind).iter().filter_map(|r| file.row(*r)) {
-            if let Some(p) = r.link(4) {
-                parent.extend(r.at(5).links().into_iter().map(|c| (c, p)));
+/// 部材どうしの関係
+struct Links {
+    /// 部材 → 入っている階や組
+    parent: HashMap<Ref, Ref>,
+    /// 部材 → 開口
+    openings: HashMap<Ref, Vec<Ref>>,
+    /// 開口 → 建具
+    fills: HashMap<Ref, Ref>,
+    /// 部材 → 型
+    kinds: HashMap<Ref, Ref>,
+    /// 部材か型 → 材料の名前
+    materials: HashMap<Ref, String>,
+}
+
+impl Links {
+    fn new(file: &File) -> Links {
+        let mut parent: HashMap<Ref, Ref> = HashMap::new();
+        for kind in ["IFCRELAGGREGATES", "IFCRELNESTS"] {
+            for r in file.of(kind).iter().filter_map(|r| file.row(*r)) {
+                if let Some(p) = r.link(4) {
+                    parent.extend(r.at(5).links().into_iter().map(|c| (c, p)));
+                }
             }
         }
-    }
-    for r in file.of("IFCRELCONTAINEDINSPATIALSTRUCTURE").iter().filter_map(|r| file.row(*r)) {
-        if let Some(s) = r.link(5) {
-            parent.extend(r.at(4).links().into_iter().map(|c| (c, s)));
+        for r in file.of("IFCRELCONTAINEDINSPATIALSTRUCTURE").iter().filter_map(|r| file.row(*r)) {
+            if let Some(s) = r.link(5) {
+                parent.extend(r.at(4).links().into_iter().map(|c| (c, s)));
+            }
         }
-    }
-    let mut openings: HashMap<Ref, Vec<Ref>> = HashMap::new();
-    for r in file.of("IFCRELVOIDSELEMENT").iter().filter_map(|r| file.row(*r)) {
-        if let (Some(e), Some(o)) = (r.link(4), r.link(5)) {
-            openings.entry(e).or_default().push(o);
+        let mut openings: HashMap<Ref, Vec<Ref>> = HashMap::new();
+        for r in file.of("IFCRELVOIDSELEMENT").iter().filter_map(|r| file.row(*r)) {
+            if let (Some(e), Some(o)) = (r.link(4), r.link(5)) {
+                openings.entry(e).or_default().push(o);
+            }
         }
-    }
-    let fills: HashMap<Ref, Ref> = file.of("IFCRELFILLSELEMENT").iter().filter_map(|r| file.row(*r)).filter_map(|r| Some((r.link(4)?, r.link(5)?))).collect();
-    let mut kinds: HashMap<Ref, Ref> = HashMap::new();
-    for r in file.of("IFCRELDEFINESBYTYPE").iter().filter_map(|r| file.row(*r)) {
-        if let Some(t) = r.link(5) {
-            kinds.extend(r.at(4).links().into_iter().map(|e| (e, t)));
+        let fills: HashMap<Ref, Ref> = file.of("IFCRELFILLSELEMENT").iter().filter_map(|r| file.row(*r)).filter_map(|r| Some((r.link(4)?, r.link(5)?))).collect();
+        let mut kinds: HashMap<Ref, Ref> = HashMap::new();
+        for r in file.of("IFCRELDEFINESBYTYPE").iter().filter_map(|r| file.row(*r)) {
+            if let Some(t) = r.link(5) {
+                kinds.extend(r.at(4).links().into_iter().map(|e| (e, t)));
+            }
         }
-    }
-    let mut materials: HashMap<Ref, String> = HashMap::new();
-    for r in file.of("IFCRELASSOCIATESMATERIAL").iter().filter_map(|r| file.row(*r)) {
-        if let Some(m) = r.link(5) {
-            let name = material_name(&file, m, 0);
-            materials.extend(r.at(4).links().into_iter().map(|e| (e, name.clone())));
+        let mut materials: HashMap<Ref, String> = HashMap::new();
+        for r in file.of("IFCRELASSOCIATESMATERIAL").iter().filter_map(|r| file.row(*r)) {
+            if let Some(m) = r.link(5) {
+                let name = material_name(file, m, 0);
+                materials.extend(r.at(4).links().into_iter().map(|e| (e, name.clone())));
+            }
         }
+        Links { parent, openings, fills, kinds, materials }
     }
+}
 
-    // 階
-    let mut storeys: Vec<(Ref, String, f64)> = file
+/// 階：(番号, 名前, 高さ mm)。低い順。
+fn storeys(file: &File, g: &Reader) -> Vec<(Ref, String, f64)> {
+    let mut list: Vec<(Ref, String, f64)> = file
         .of("IFCBUILDINGSTOREY")
         .iter()
         .filter_map(|i| {
@@ -174,7 +189,53 @@ pub fn read(file: File) -> Result<Imported> {
             Some((*i, r.text(2).or(r.text(7)).unwrap_or("階").to_owned(), (z * 1000.0).round() / 1000.0))
         })
         .collect();
-    storeys.sort_by(|a, b| a.2.total_cmp(&b.2));
+    list.sort_by(|a, b| a.2.total_cmp(&b.2));
+    list
+}
+
+/// 通り芯。x か y の向きにまっすぐなものだけを読む。
+fn grids(file: &File, g: &Reader, shift: DVec2) -> Vec<Grid> {
+    let mut out: Vec<Grid> = vec![];
+    for i in file.of("IFCGRID").iter().filter_map(|i| file.row(*i)) {
+        let m = g.placement(i.link(5));
+        for a in [7, 8, 9].into_iter().flat_map(|k| i.at(k).links()).filter_map(|a| file.row(a)) {
+            let p = a.link(1).map_or(vec![], |c| g.curve(c, 0));
+            let (Some(p0), Some(p1)) = (p.first(), p.last()) else { continue };
+            let (p0, p1) = (m.transform_point3(*p0).truncate() - shift, m.transform_point3(*p1).truncate() - shift);
+            let along_y = (p0.x - p1.x).abs() < 1.0;
+            if p0.distance(p1) > 1.0 && (along_y || (p0.y - p1.y).abs() < 1.0) {
+                let pos = if along_y { p0.x } else { p0.y };
+                let grid = Grid { name: a.text(0).unwrap_or("-").into(), along_y, pos: (pos * 1000.0).round() / 1000.0 };
+                if !out.iter().any(|o| o.along_y == along_y && (o.pos - grid.pos).abs() < 1.0) {
+                    out.push(grid);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 部屋。level は、床の高さから階を求める。
+fn space(file: &File, g: &Reader, id: Ref, shift: DVec2, level: &dyn Fn(f64) -> usize) -> Option<Room> {
+    let r = file.row(id)?;
+    let m = g.placement(r.link(5));
+    let (at, outline) = g.body(r.link(6)?, &mut Log::default()).iter().filter_map(|p| plate(&p.geo.moved(&m))).find_map(|s| match s {
+        Raw::Slab { at, outline, .. } => Some((at, outline)),
+        _ => None,
+    })?;
+    // 番号と名前が分かれているファイルでは、名前を使う
+    let name = r.text(7).or(r.text(2)).unwrap_or("部屋").to_owned();
+    let outline = outline.into_iter().map(|p| [0, 1].map(|k| ((p[k] - shift[k]) * 100.0).round() / 100.0)).collect();
+    Some(Room { level: level(at.z) as Id, name, outline, ..Room::default() })
+}
+
+/// IFC を読み、階、通り芯、符号、部材に直す。
+/// 関係（どの階にあるか、どの開口か、どの型か）を先に集め、部材を並列に直し、最後に同じものどうしで符号をまとめる。
+pub fn read(file: File) -> Result<Imported> {
+    let g = Reader::new(&file);
+    let Links { parent, openings, fills, kinds, materials } = Links::new(&file);
+    // 階
+    let storeys = storeys(&file, &g);
     let storey_of = |mut id: Ref| -> Option<usize> {
         for _ in 0..12 {
             id = *parent.get(&id)?;
@@ -307,40 +368,8 @@ pub fn read(file: File) -> Result<Imported> {
         }
     }
 
-    // 通り芯
-    for i in file.of("IFCGRID").iter().filter_map(|i| file.row(*i)) {
-        let m = g.placement(i.link(5));
-        for a in [7, 8, 9].into_iter().flat_map(|k| i.at(k).links()).filter_map(|a| file.row(a)) {
-            let p = a.link(1).map_or(vec![], |c| g.curve(c, 0));
-            let (Some(p0), Some(p1)) = (p.first(), p.last()) else { continue };
-            let (p0, p1) = (m.transform_point3(*p0).truncate() - shift, m.transform_point3(*p1).truncate() - shift);
-            let along_y = (p0.x - p1.x).abs() < 1.0;
-            if p0.distance(p1) > 1.0 && (along_y || (p0.y - p1.y).abs() < 1.0) {
-                let pos = if along_y { p0.x } else { p0.y };
-                let grid = Grid { name: a.text(0).unwrap_or("-").into(), along_y, pos: (pos * 1000.0).round() / 1000.0 };
-                if !out.grids.iter().any(|o| o.along_y == along_y && (o.pos - grid.pos).abs() < 1.0) {
-                    out.grids.push(grid);
-                }
-            }
-        }
-    }
-
-    // 部屋
-    for i in file.of("IFCSPACE") {
-        let Some(r) = file.row(*i) else { continue };
-        let m = g.placement(r.link(5));
-        let mut w = Log::default();
-        let Some(shape) = r.link(6) else { continue };
-        let Some((at, outline, _)) = g.body(shape, &mut w).iter().filter_map(|p| plate(&p.geo.moved(&m))).map(|s| match s {
-            Raw::Slab { at, outline, holes, .. } => (at, outline, holes),
-            _ => unreachable!(),
-        }).next() else { continue };
-        let level = storey_of(*i).unwrap_or_else(|| zs.iter().rposition(|l| *l <= at.z).unwrap_or(0));
-        // 番号と名前が分かれているファイルでは、名前を使う
-        let name = r.text(7).or(r.text(2)).unwrap_or("部屋").to_owned();
-        let outline = outline.into_iter().map(|p| [0, 1].map(|k| ((p[k] - shift[k]) * 100.0).round() / 100.0)).collect();
-        out.rooms.push(Room { level: level as Id, name, outline, ..Room::default() });
-    }
+    out.grids = grids(&file, &g, shift);
+    out.rooms = file.of("IFCSPACE").iter().filter_map(|i| space(&file, &g, *i, shift, &|z| storey_of(*i).unwrap_or_else(|| zs.iter().rposition(|l| *l <= z).unwrap_or(0)))).collect();
 
     let native: usize = count.values().map(|c| c.0).sum();
     let lumps: usize = count.values().map(|c| c.1).sum();

@@ -539,7 +539,51 @@ fn oblique(s: &Solid, t: &Type) -> Option<(f64, f64)> {
 fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, rgb: [f64; 3], s: &Solid, body: Ref, storey: Ref, z: f64) -> Made {
     let class = class(t, &e.body);
     let center = s.center * 1000.0 - DVec3::Z * z;
-    let (x, y, up) = (s.rot * DVec3::X, s.rot * DVec3::Y, s.rot * DVec3::Z);
+    let (x, up) = (s.rot * DVec3::X, s.rot * DVec3::Z);
+    let wall = matches!(e.body, Body::Wall { .. }).then(|| Wall::read(s)).flatten();
+    let look = format!("{} {}{}", t.material.label(), t.finish, t.tint.map_or(String::new(), |c| format!(" #{:02x}{:02x}{:02x}", c[0], c[1], c[2])));
+    let (place, mut kind, mut items) = swept(w, e, t, s, wall.as_ref(), storey, center);
+    for i in &items {
+        w.paint(*i, &look, rgb, 0.0);
+    }
+    let place = place.unwrap_or_else(|| w.placement(Some(storey), center, up, x));
+    if items.is_empty() {
+        kind = "Tessellation";
+        let mesh = match &s.params {
+            Some((k, p)) => geometry::build(*k, p),
+            None => geometry::build(Kind::Column, &(s.half * 2.0).to_array()),
+        };
+        for keep in (0..geometry::MATERIALS).filter(|k| *k != geometry::INNER) {
+            if let Some(i) = w.faces(&mesh, |m| m == keep || keep == BASE && m == geometry::INNER) {
+                let rgb = if keep == BASE { rgb } else { rgb_of(crate::palette::of_material(keep)) };
+                let name = if keep == BASE { look.clone() } else { format!("素材 {keep}") };
+                w.paint(i, &name, rgb, if geometry::is_clear(keep) { 0.6 } else { 0.0 });
+                items.push(i);
+            }
+        }
+    }
+    let shape = w.shape(body, kind, &items);
+    let g = w.guid("element", id as u64);
+    let head = format!("{g},$,{},$,{},#{place},#{shape},'{id}'", text(&t.name), text(&t.section.label()));
+    let product = match (&e.body, class.0) {
+        (Body::Stair { a, b, .. }, _) => {
+            let rise = s.half.z as f64 * 2000.0;
+            let n = (rise / 200.0).ceil().max(1.0);
+            let run = a.xy().distance(b.xy());
+            w.add(format!("IFCSTAIRFLIGHT({head},{n:.0},{n:.0},{},{},.STRAIGHT.)", real(rise / n), real(run / n)))
+        }
+        (Body::Spiral { .. }, _) => w.add(format!("IFCSTAIRFLIGHT({head},$,$,$,$,.SPIRAL.)")),
+        (_, c) => w.add(format!("{c}({head},{})", class.1)),
+    };
+    let fillings = wall.as_ref().map_or(vec![], |wall| openings(w, id, s, wall, body, place, product));
+    quantities(w, id, s, class.2, product);
+    Made { product, fillings, class }
+}
+
+/// 断面と押し出しで表せる部材の形：(置く位置, 表し方, 形)。表せなければ、形は空。
+/// center は、階の床から測った部材の中心（mm）。
+fn swept(w: &mut Writer, e: &Element, t: &Type, s: &Solid, wall: Option<&Wall>, storey: Ref, center: DVec3) -> (Option<Ref>, &'static str, Vec<Ref>) {
+    let (x, y) = (s.rot * DVec3::X, s.rot * DVec3::Y);
     let half = s.half.as_dvec3() * 1000.0;
     // 両端を直角に切った、まっすぐな線材か
     let straight = match &s.params {
@@ -547,10 +591,8 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, rgb: [f64; 3], s: &Sol
         Some((Kind::Solid, p)) => p[3] == 0.0 && p[5] == 0.0 && p[6] == 0.0,
         _ => false,
     };
-    let wall = matches!(e.body, Body::Wall { .. }).then(|| Wall::read(s)).flatten();
-    let look = format!("{} {}{}", t.material.label(), t.finish, t.tint.map_or(String::new(), |c| format!(" #{:02x}{:02x}{:02x}", c[0], c[1], c[2])));
     let (mut place, mut kind, mut items) = (None, "SweptSolid", vec![]);
-    match (&e.body, &wall) {
+    match (&e.body, wall) {
         (Body::Member { .. }, _) if straight => {
             // 部材の軸を z、断面の幅を x に向ける
             place = Some(w.placement(Some(storey), center - x * half.x, x, y));
@@ -621,98 +663,69 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, rgb: [f64; 3], s: &Sol
         }
         _ => {}
     }
-    for i in &items {
-        w.paint(*i, &look, rgb, 0.0);
-    }
+    (place, kind, items)
+}
+
+/// 壁の開口と、そこに入る建具。戻り値は建具。
+fn openings(w: &mut Writer, id: Id, s: &Solid, wall: &Wall, body: Ref, place: Ref, product: Ref) -> Vec<Ref> {
+    let half = s.half.as_dvec3() * 1000.0;
     let mut fillings = vec![];
-    let place = place.unwrap_or_else(|| w.placement(Some(storey), center, up, x));
-    if items.is_empty() {
-        kind = "Tessellation";
-        let mesh = match &s.params {
-            Some((k, p)) => geometry::build(*k, p),
-            None => geometry::build(Kind::Column, &(s.half * 2.0).to_array()),
-        };
-        for keep in (0..geometry::MATERIALS).filter(|k| *k != geometry::INNER) {
-            if let Some(i) = w.faces(&mesh, |m| m == keep || keep == BASE && m == geometry::INNER) {
-                let rgb = if keep == BASE { rgb } else { rgb_of(crate::palette::of_material(keep)) };
-                let name = if keep == BASE { look.clone() } else { format!("素材 {keep}") };
-                w.paint(i, &name, rgb, if geometry::is_clear(keep) { 0.6 } else { 0.0 });
-                items.push(i);
-            }
-        }
-    }
-    let shape = w.shape(body, kind, &items);
-    let g = w.guid("element", id as u64);
-    let head = format!("{g},$,{},$,{},#{place},#{shape},'{id}'", text(&t.name), text(&t.section.label()));
-    let product = match (&e.body, class.0) {
-        (Body::Stair { a, b, .. }, _) => {
-            let rise = s.half.z as f64 * 2000.0;
-            let n = (rise / 200.0).ceil().max(1.0);
-            let run = a.xy().distance(b.xy());
-            w.add(format!("IFCSTAIRFLIGHT({head},{n:.0},{n:.0},{},{},.STRAIGHT.)", real(rise / n), real(run / n)))
-        }
-        (Body::Spiral { .. }, _) => w.add(format!("IFCSTAIRFLIGHT({head},$,$,$,$,.SPIRAL.)")),
-        (_, c) => w.add(format!("{c}({head},{})", class.1)),
-    };
-    if let Some(wall) = &wall {
-        for (k, h) in wall.holes.iter().enumerate() {
-            let key = (id as u64) << 16 | k as u64;
-            // 壁より少し厚くし、面が重なって切り残しが出るのを防ぐ
-            let p = w.profile(&[wall.outline(h[0], h[2], wall.thick / 2.0 + 0.02)]);
-            let solid = wall.raise(w, p, DVec3::Z * (h[1] * 1000.0 - half.z), (h[3] - h[1]) * 1000.0);
-            let shape = w.shape(body, "SweptSolid", &[solid]);
-            let at = w.placement(Some(place), DVec3::ZERO, DVec3::Z, DVec3::X);
-            let g = w.guid("opening", key);
-            let opening = w.add(format!("IFCOPENINGELEMENT({g},$,{},$,$,#{at},#{shape},$,.OPENING.)", text("開口")));
-            w.relate("IFCRELVOIDSELEMENT", "void", key, format!("#{product},#{opening}"));
-            let fill = Fill::ALL.iter().map(|f| f.0).find(|f| *f as u32 == h[4] as u32 % 16).unwrap_or_default();
-            let Some((_, params)) = s.params.as_ref().filter(|_| fill != Fill::Open) else { continue };
-            // 同じ壁で、この開口だけを持つ形を作り、建具の部分を取り出す
-            let start = params.len() - wall.holes.len() * 5;
-            let mut one = params[..start].to_vec();
-            one[if wall.lean == [0.0; 3] { start - 1 } else { start - 4 }] = 1.0;
-            one.extend_from_slice(&params[start + k * 5..start + k * 5 + 5]);
-            let mesh = geometry::build(Kind::Panel, &one);
-            let mut parts = vec![];
-            for mat in (1..geometry::MATERIALS).filter(|m| *m != geometry::INNER) {
-                let (rgb, clear, name) = match mat {
-                    geometry::FRAME => (FRAME_RGB, 0.0, "枠"),
-                    GLASS => (GLASS_RGB, 0.6, "ガラス"),
-                    DOOR => (DOOR_RGB, 0.0, "扉"),
-                    geometry::CHROME => (rgb_of(43), 0.0, "金物"),
-                    m => (rgb_of(crate::palette::of_material(m)), if geometry::is_clear(m) { 0.4 } else { 0.0 }, "建具"),
-                };
-                if let Some(i) = w.faces(&mesh, |m| m == mat) {
-                    w.paint(i, name, rgb, clear);
-                    parts.push(i);
-                }
-            }
-            let shape = w.shape(body, "Tessellation", &parts);
-            let at = w.placement(Some(at), DVec3::ZERO, DVec3::Z, DVec3::X);
-            let (height, width) = (real((h[3] - h[1]) * 1000.0), real((h[2] - h[0]) * 1000.0));
-            let g = w.guid("filling", key);
-            let label = text(fill.label());
-            let filling = if fill.is_window() {
-                w.add(format!("IFCWINDOW({g},$,{},$,$,#{at},#{shape},$,{height},{width},.WINDOW.,.NOTDEFINED.,$)", label))
-            } else {
-                // 吊元は、開く側から見た左右で表す
-                let left = (h[4] as u32 / 16 & 1 == 1) == (h[4] as u32 / 16 & 2 == 2);
-                let how = match fill {
-                    Fill::DoubleDoor => "DOUBLE_DOOR_SINGLE_SWING",
-                    Fill::SlideDoor => "SLIDING_TO_LEFT",
-                    Fill::Shutter => "ROLLINGUP",
-                    Fill::Folding => "FOLDING_TO_LEFT",
-                    _ if left => "SINGLE_SWING_LEFT",
-                    _ => "SINGLE_SWING_RIGHT",
-                };
-                w.add(format!("IFCDOOR({g},$,{label},$,$,#{at},#{shape},$,{height},{width},.DOOR.,.{how}.,$)"))
+    for (k, h) in wall.holes.iter().enumerate() {
+        let key = (id as u64) << 16 | k as u64;
+        // 壁より少し厚くし、面が重なって切り残しが出るのを防ぐ
+        let p = w.profile(&[wall.outline(h[0], h[2], wall.thick / 2.0 + 0.02)]);
+        let solid = wall.raise(w, p, DVec3::Z * (h[1] * 1000.0 - half.z), (h[3] - h[1]) * 1000.0);
+        let shape = w.shape(body, "SweptSolid", &[solid]);
+        let at = w.placement(Some(place), DVec3::ZERO, DVec3::Z, DVec3::X);
+        let g = w.guid("opening", key);
+        let opening = w.add(format!("IFCOPENINGELEMENT({g},$,{},$,$,#{at},#{shape},$,.OPENING.)", text("開口")));
+        w.relate("IFCRELVOIDSELEMENT", "void", key, format!("#{product},#{opening}"));
+        let fill = Fill::ALL.iter().map(|f| f.0).find(|f| *f as u32 == h[4] as u32 % 16).unwrap_or_default();
+        let Some((_, params)) = s.params.as_ref().filter(|_| fill != Fill::Open) else { continue };
+        // 同じ壁で、この開口だけを持つ形を作り、建具の部分を取り出す
+        let start = params.len() - wall.holes.len() * 5;
+        let mut one = params[..start].to_vec();
+        one[if wall.lean == [0.0; 3] { start - 1 } else { start - 4 }] = 1.0;
+        one.extend_from_slice(&params[start + k * 5..start + k * 5 + 5]);
+        let mesh = geometry::build(Kind::Panel, &one);
+        let mut parts = vec![];
+        for mat in (1..geometry::MATERIALS).filter(|m| *m != geometry::INNER) {
+            let (rgb, clear, name) = match mat {
+                geometry::FRAME => (FRAME_RGB, 0.0, "枠"),
+                GLASS => (GLASS_RGB, 0.6, "ガラス"),
+                DOOR => (DOOR_RGB, 0.0, "扉"),
+                geometry::CHROME => (rgb_of(43), 0.0, "金物"),
+                m => (rgb_of(crate::palette::of_material(m)), if geometry::is_clear(m) { 0.4 } else { 0.0 }, "建具"),
             };
-            w.relate("IFCRELFILLSELEMENT", "fill", key, format!("#{opening},#{filling}"));
-            fillings.push(filling);
+            if let Some(i) = w.faces(&mesh, |m| m == mat) {
+                w.paint(i, name, rgb, clear);
+                parts.push(i);
+            }
         }
+        let shape = w.shape(body, "Tessellation", &parts);
+        let at = w.placement(Some(at), DVec3::ZERO, DVec3::Z, DVec3::X);
+        let (height, width) = (real((h[3] - h[1]) * 1000.0), real((h[2] - h[0]) * 1000.0));
+        let g = w.guid("filling", key);
+        let label = text(fill.label());
+        let filling = if fill.is_window() {
+            w.add(format!("IFCWINDOW({g},$,{},$,$,#{at},#{shape},$,{height},{width},.WINDOW.,.NOTDEFINED.,$)", label))
+        } else {
+            // 吊元は、開く側から見た左右で表す
+            let left = (h[4] as u32 / 16 & 1 == 1) == (h[4] as u32 / 16 & 2 == 2);
+            let how = match fill {
+                Fill::DoubleDoor => "DOUBLE_DOOR_SINGLE_SWING",
+                Fill::SlideDoor => "SLIDING_TO_LEFT",
+                Fill::Shutter => "ROLLINGUP",
+                Fill::Folding => "FOLDING_TO_LEFT",
+                _ if left => "SINGLE_SWING_LEFT",
+                _ => "SINGLE_SWING_RIGHT",
+            };
+            w.add(format!("IFCDOOR({g},$,{label},$,$,#{at},#{shape},$,{height},{width},.DOOR.,.{how}.,$)"))
+        };
+        w.relate("IFCRELFILLSELEMENT", "fill", key, format!("#{opening},#{filling}"));
+        fillings.push(filling);
     }
-    quantities(w, id, s, class.2, product);
-    Made { product, fillings, class }
+    fillings
 }
 
 /// 長さ・面積・体積

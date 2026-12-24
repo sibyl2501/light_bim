@@ -226,23 +226,18 @@ fn table(data: &Data, model: &Model, kind: Kind, n: usize, set: &Settings, numbe
     Page { size: paper, title, scale: 1.0, prims: c.prims, shift: DVec2::ZERO, layers: c.layers }
 }
 
-/// 図面1枚を紙に割り付ける。
-/// 見方を決める → 図を計算する → 縮尺を選ぶ → 図、通り芯、寸法、符号、枠の順に描く。
-pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number: (usize, usize)) -> Page {
-    if let Sheet::Table(kind, n) = sheet {
-        return table(data, model, kind, n, set, number);
-    }
-    let level_z = |id: &Id| data.levels.get(id).map_or(0.0, |l| l.z);
-    let zs: Vec<f64> = data.sorted_levels().iter().map(|l| l.1.z).collect();
+/// 図面の見方と、描かない種類の部材
+fn view(data: &Data, sheet: Sheet) -> (Eye, HashSet<Role>) {
+    let level_z = |id: Id| data.levels.get(&id).map_or(0.0, |l| l.z);
     // 立面図の視点は、建物から十分に離しつつ、奥行きの精度が落ちない距離にする
     let far = 500.0;
     let mut skip: HashSet<Role> = HashSet::new();
     let eye = match sheet {
-        Sheet::Plan(l) => Eye::plan(level_z(&l) / 1000.0 + 1.2, 2.7),
+        Sheet::Plan(l) => Eye::plan(level_z(l) / 1000.0 + 1.2, 2.7),
         Sheet::Framing(l) => {
             skip.extend([Role::Floor, Role::Roof, Role::Wall, Role::Curtain, Role::Stair, Role::Stud]);
             skip.extend([Role::Railing, Role::Ceiling, Role::Object, Role::Site, Role::Trim, Role::Pipe]);
-            Eye::plan(level_z(&l) / 1000.0 + 0.03, 1.5)
+            Eye::plan(level_z(l) / 1000.0 + 0.03, 1.5)
         }
         Sheet::Section { along_y: true, at, depth } => Eye::vertical(DVec3::X * at / 1000.0, DVec3::NEG_X, depth / 1000.0),
         Sheet::Section { at, depth, .. } => Eye::vertical(DVec3::Y * at / 1000.0, DVec3::Y, depth / 1000.0),
@@ -252,6 +247,18 @@ pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number:
             Eye::vertical(-dir * far, dir, far * 2.0)
         }
     };
+    (eye, skip)
+}
+
+/// 図面1枚を紙に割り付ける。
+/// 見方を決める → 図を計算する → 縮尺を選ぶ → 図、通り芯、寸法、符号、枠の順に描く。
+pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number: (usize, usize)) -> Page {
+    if let Sheet::Table(kind, n) = sheet {
+        return table(data, model, kind, n, set, number);
+    }
+    let level_z = |id: &Id| data.levels.get(id).map_or(0.0, |l| l.z);
+    let zs: Vec<f64> = data.sorted_levels().iter().map(|l| l.1.z).collect();
+    let (eye, skip) = view(data, sheet);
     let flat = matches!(sheet, Sheet::Plan(_) | Sheet::Framing(_));
     // 最も下の階の平面図は、敷地まで描いて配置図にする
     let lowest = data.sorted_levels().first().map(|l| l.0);
@@ -300,86 +307,8 @@ pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number:
     let mut c = Canvas { prims: vec![], scale, shift, layers: vec![] };
     let (p0, p1) = (c.at(lo), c.at(hi));
 
-    c.layer("見える線");
-    for l in &d.lines {
-        let (a, b) = (c.at(l[0]), c.at(l[1]));
-        c.line(a, b, 0.13);
-    }
-    c.layer("切り口");
-    for cut in &d.cuts {
-        let place = |c: &Canvas, r: &[Vec<DVec2>]| -> Vec<Vec<DVec2>> { r.iter().map(|r| r.iter().map(|p| c.at(*p)).collect()).collect() };
-        let rings = place(&c, &cut.rings);
-        // 層の線は、つぶれずに見える縮尺でだけ描く
-        if cut.layers.is_empty() || scale > 60.0 {
-            c.prims.push(Prim::Fill { rings, gray: gray(cut.material), width: if scale > 250.0 { 0.25 } else { 0.4 } });
-            continue;
-        }
-        c.prims.push(Prim::Fill { rings: rings.clone(), gray: 1.0, width: 0.1 });
-        for (stuff, r) in &cut.layers {
-            let r = place(&c, r);
-            c.prims.push(Prim::Fill { rings: r, gray: stuff.info().gray, width: 0.08 });
-        }
-        // 外形は、層より太い線で囲む
-        for r in &rings {
-            for i in 0..r.len() {
-                c.line(r[i], r[(i + 1) % r.len()], 0.35);
-            }
-        }
-    }
-
-    // 通り芯と、その寸法（間隔と全体）
-    let bubble = |c: &mut Canvas, at: DVec2, name: &str| {
-        c.prims.push(Prim::Circle { c: at, r: 4.0, width: 0.15 });
-        c.text(at, if name.chars().count() > 2 { 2.4 } else { 3.0 }, name, 0.5, 0.0);
-    };
-    let base = DVec2::new(p0.x - 6.0, p0.y - 6.0);
-    c.layer("通り芯");
-    let mut before = (f64::MIN, 0.0);
-    // 記号が隣と重なるときは、1つ分だけ外へずらす
-    let mut dodge = |v: f64| {
-        let out = if v - before.0 < 8.6 && before.1 == 0.0 { 8.6 } else { 0.0 };
-        before = (v, out);
-        out
-    };
-    for (x, name) in &across {
-        let x = c.at(DVec2::new(*x, 0.0)).x;
-        let out = dodge(x);
-        c.prims.push(Prim::Line { a: DVec2::new(x, base.y - 18.0), b: DVec2::new(x, p1.y + 6.0), width: 0.1, dash: Dash::Chain });
-        c.line(DVec2::new(x, base.y - 18.0 - out), DVec2::new(x, base.y - 18.0), 0.1);
-        bubble(&mut c, DVec2::new(x, base.y - 22.0 - out), name);
-    }
-    let mut before = (f64::MIN, 0.0);
-    let mut dodge = |v: f64| {
-        let out = if v - before.0 < 8.6 && before.1 == 0.0 { 8.6 } else { 0.0 };
-        before = (v, out);
-        out
-    };
-    for (y, name) in &along {
-        let y = c.at(DVec2::new(0.0, *y)).y;
-        c.prims.push(Prim::Line { a: DVec2::new(base.x - 18.0, y), b: DVec2::new(p1.x + 6.0, y), width: 0.1, dash: Dash::Chain });
-        if flat {
-            let out = dodge(y);
-            c.line(DVec2::new(base.x - 18.0 - out, y), DVec2::new(base.x - 18.0, y), 0.1);
-            bubble(&mut c, DVec2::new(base.x - 22.0 - out, y), name);
-        } else {
-            c.text(DVec2::new(base.x - 19.0, y), 2.8, *name, 1.0, 0.0);
-        }
-    }
-    c.layer("寸法");
-    for (list, d, row) in [(&across, DVec2::X, DVec2::NEG_Y), (&along, DVec2::Y, DVec2::NEG_X)] {
-        let place = |c: &Canvas, v: f64| c.at(d * v) * d + base * DVec2::new(d.y, d.x);
-        for w in list.windows(2) {
-            let (a, b) = (place(&c, w[0].0), place(&c, w[1].0));
-            // 高さの近い階（GLと1Fなど）では、寸法が重なるほど狭ければ省く
-            if a.distance(b) > 3.0 {
-                c.dimension(a, b, a + row * 5.0, d, (w[1].0 - w[0].0) * 1000.0);
-            }
-        }
-        if let (Some(a), Some(b), true) = (list.first(), list.last(), list.len() > 2) {
-            let (p, q) = (place(&c, a.0), place(&c, b.0));
-            c.dimension(p, q, p + row * 12.0, d, (b.0 - a.0) * 1000.0);
-        }
-    }
+    figure(&mut c, &d);
+    axes(&mut c, &across, &along, flat, p0, p1);
 
     // 書き込んだ寸法
     if let Sheet::Plan(l) | Sheet::Framing(l) = sheet {
@@ -391,35 +320,7 @@ pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number:
         }
     }
     if let Sheet::Plan(l) = sheet {
-        c.layer("建具記号");
-        for path in crate::symbols::openings(data, l) {
-            for w in path.windows(2) {
-                let (a, b) = (c.at(w[0] / 1000.0), c.at(w[1] / 1000.0));
-                c.line(a, b, 0.13);
-            }
-        }
-        // 建具表と同じ記号
-        for (p, out, text) in crate::symbols::marks(data, l) {
-            let at = c.at(p / 1000.0) + out * 3.4;
-            c.prims.push(Prim::Circle { c: at, r: 2.4, width: 0.1 });
-            c.text(at, if text.len() > 2 { 1.6 } else { 1.9 }, text, 0.5, 0.0);
-        }
-        c.layer("部屋名");
-        for room in data.rooms.values().filter(|r| r.level == l) {
-            let at = c.at(room.center() / 1000.0);
-            // 狭い部屋では、幅に収まるまで文字を小さくする
-            let xs = room.outline.iter().map(|p| p[0] / scale);
-            let width = xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min) - 3.0;
-            for (dy, size, text) in [(1.8, 3.2f64, room.name.clone()), (-2.2, 2.4, format!("{:.2} m²", room.area()))] {
-                let units: f64 = text.chars().map(|c| if c.is_ascii() { 0.32 } else { 0.55 }).sum();
-                let size = size.min(width / units / 2.0).max(1.2);
-                let w = units * size;
-                let (p, h) = (at + DVec2::Y * dy, size * 0.65);
-                let ring = vec![p + DVec2::new(-w, -h), p + DVec2::new(w, -h), p + DVec2::new(w, h), p + DVec2::new(-w, h)];
-                c.prims.push(Prim::Fill { rings: vec![ring], gray: 1.0, width: 0.0 });
-                c.text(p, size, text, 0.5, 0.0);
-            }
-        }
+        plan_marks(&mut c, data, l);
     }
     if let Sheet::Framing(l) = sheet {
         c.layer("符号");
@@ -433,6 +334,125 @@ pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number:
     c.layer("図面枠");
     frame(&mut c, paper, set, &sheet.title(data), number);
     Page { size: paper, title: sheet.title(data), scale, prims: c.prims, shift, layers: c.layers }
+}
+
+/// 切り口と、奥に見える線
+fn figure(c: &mut Canvas, d: &Drawing) {
+    c.layer("見える線");
+    for l in &d.lines {
+        let (a, b) = (c.at(l[0]), c.at(l[1]));
+        c.line(a, b, 0.13);
+    }
+    c.layer("切り口");
+    for cut in &d.cuts {
+        let place = |c: &Canvas, r: &[Vec<DVec2>]| -> Vec<Vec<DVec2>> { r.iter().map(|r| r.iter().map(|p| c.at(*p)).collect()).collect() };
+        let rings = place(c, &cut.rings);
+        // 層の線は、つぶれずに見える縮尺でだけ描く
+        if cut.layers.is_empty() || c.scale > 60.0 {
+            c.prims.push(Prim::Fill { rings, gray: gray(cut.material), width: if c.scale > 250.0 { 0.25 } else { 0.4 } });
+            continue;
+        }
+        c.prims.push(Prim::Fill { rings: rings.clone(), gray: 1.0, width: 0.1 });
+        for (stuff, r) in &cut.layers {
+            let r = place(c, r);
+            c.prims.push(Prim::Fill { rings: r, gray: stuff.info().gray, width: 0.08 });
+        }
+        // 外形は、層より太い線で囲む
+        for r in &rings {
+            for i in 0..r.len() {
+                c.line(r[i], r[(i + 1) % r.len()], 0.35);
+            }
+        }
+    }
+}
+
+/// 通り芯（断面図と立面図では階の高さも）と、その寸法（間隔と全体）。p0、p1 は紙の上での図の範囲。
+fn axes(c: &mut Canvas, across: &[(f64, &str)], along: &[(f64, &str)], flat: bool, p0: DVec2, p1: DVec2) {
+    let bubble = |c: &mut Canvas, at: DVec2, name: &str| {
+        c.prims.push(Prim::Circle { c: at, r: 4.0, width: 0.15 });
+        c.text(at, if name.chars().count() > 2 { 2.4 } else { 3.0 }, name, 0.5, 0.0);
+    };
+    let base = DVec2::new(p0.x - 6.0, p0.y - 6.0);
+    c.layer("通り芯");
+    let mut before = (f64::MIN, 0.0);
+    // 記号が隣と重なるときは、1つ分だけ外へずらす
+    let mut dodge = |v: f64| {
+        let out = if v - before.0 < 8.6 && before.1 == 0.0 { 8.6 } else { 0.0 };
+        before = (v, out);
+        out
+    };
+    for (x, name) in across {
+        let x = c.at(DVec2::new(*x, 0.0)).x;
+        let out = dodge(x);
+        c.prims.push(Prim::Line { a: DVec2::new(x, base.y - 18.0), b: DVec2::new(x, p1.y + 6.0), width: 0.1, dash: Dash::Chain });
+        c.line(DVec2::new(x, base.y - 18.0 - out), DVec2::new(x, base.y - 18.0), 0.1);
+        bubble(c, DVec2::new(x, base.y - 22.0 - out), name);
+    }
+    let mut before = (f64::MIN, 0.0);
+    let mut dodge = |v: f64| {
+        let out = if v - before.0 < 8.6 && before.1 == 0.0 { 8.6 } else { 0.0 };
+        before = (v, out);
+        out
+    };
+    for (y, name) in along {
+        let y = c.at(DVec2::new(0.0, *y)).y;
+        c.prims.push(Prim::Line { a: DVec2::new(base.x - 18.0, y), b: DVec2::new(p1.x + 6.0, y), width: 0.1, dash: Dash::Chain });
+        if flat {
+            let out = dodge(y);
+            c.line(DVec2::new(base.x - 18.0 - out, y), DVec2::new(base.x - 18.0, y), 0.1);
+            bubble(c, DVec2::new(base.x - 22.0 - out, y), name);
+        } else {
+            c.text(DVec2::new(base.x - 19.0, y), 2.8, *name, 1.0, 0.0);
+        }
+    }
+    c.layer("寸法");
+    for (list, d, row) in [(across, DVec2::X, DVec2::NEG_Y), (along, DVec2::Y, DVec2::NEG_X)] {
+        let place = |c: &Canvas, v: f64| c.at(d * v) * d + base * DVec2::new(d.y, d.x);
+        for w in list.windows(2) {
+            let (a, b) = (place(c, w[0].0), place(c, w[1].0));
+            // 高さの近い階（GLと1Fなど）では、寸法が重なるほど狭ければ省く
+            if a.distance(b) > 3.0 {
+                c.dimension(a, b, a + row * 5.0, d, (w[1].0 - w[0].0) * 1000.0);
+            }
+        }
+        if let (Some(a), Some(b), true) = (list.first(), list.last(), list.len() > 2) {
+            let (p, q) = (place(c, a.0), place(c, b.0));
+            c.dimension(p, q, p + row * 12.0, d, (b.0 - a.0) * 1000.0);
+        }
+    }
+}
+
+/// 平面図だけに描くもの：建具の記号と、部屋の名前
+fn plan_marks(c: &mut Canvas, data: &Data, l: Id) {
+    c.layer("建具記号");
+    for path in crate::symbols::openings(data, l) {
+        for w in path.windows(2) {
+            let (a, b) = (c.at(w[0] / 1000.0), c.at(w[1] / 1000.0));
+            c.line(a, b, 0.13);
+        }
+    }
+    // 建具表と同じ記号
+    for (p, out, text) in crate::symbols::marks(data, l) {
+        let at = c.at(p / 1000.0) + out * 3.4;
+        c.prims.push(Prim::Circle { c: at, r: 2.4, width: 0.1 });
+        c.text(at, if text.len() > 2 { 1.6 } else { 1.9 }, text, 0.5, 0.0);
+    }
+    c.layer("部屋名");
+    for room in data.rooms.values().filter(|r| r.level == l) {
+        let at = c.at(room.center() / 1000.0);
+        // 狭い部屋では、幅に収まるまで文字を小さくする
+        let xs = room.outline.iter().map(|p| p[0] / c.scale);
+        let width = xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min) - 3.0;
+        for (dy, size, text) in [(1.8, 3.2f64, room.name.clone()), (-2.2, 2.4, format!("{:.2} m²", room.area()))] {
+            let units: f64 = text.chars().map(|k| if k.is_ascii() { 0.32 } else { 0.55 }).sum();
+            let size = size.min(width / units / 2.0).max(1.2);
+            let w = units * size;
+            let (p, h) = (at + DVec2::Y * dy, size * 0.65);
+            let ring = vec![p + DVec2::new(-w, -h), p + DVec2::new(w, -h), p + DVec2::new(w, h), p + DVec2::new(-w, h)];
+            c.prims.push(Prim::Fill { rings: vec![ring], gray: 1.0, width: 0.0 });
+            c.text(p, size, text, 0.5, 0.0);
+        }
+    }
 }
 
 /// 梁と柱の符号
