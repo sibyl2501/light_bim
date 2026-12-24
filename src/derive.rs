@@ -7,7 +7,6 @@
 //!
 //! 結果は保存しない。部材を変更したら、近くの部材だけを求め直す。
 
-use crate::cover::Cover;
 use crate::asset::{Content, split_key};
 use crate::doc::{Align, Body, Change, Data, Element, Fill, Id, Item, Material, Opening, Point, Role, Section, Type};
 use crate::geometry::{self, Hole, Kind, P2, PanelBody, Station, solid};
@@ -16,8 +15,9 @@ use crate::ids::{Build, CellMap, IdMap, IdSet, Selection};
 use crate::layers::Layer;
 use crate::palette::Skins;
 use crate::path::Path;
+use crate::roof::Cover;
 use crate::scene::{BOX, CATEGORY_SHIFT, HOVERED, Instance, SELECTED, Scene, group_key};
-use crate::streamer::Source;
+use crate::pool::Source;
 use glam::{DMat3, DQuat, DVec2, DVec3, Vec3};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -1080,7 +1080,8 @@ impl Model {
         self.shapes.read().unwrap()[id as usize].clone()
     }
 
-    /// 置いてある部材の、取り合いを考慮した立体
+    /// 置いてある部材1つの立体。続けて多く求めるときは joiner を使う。
+    #[cfg(test)]
     pub fn solid(&self, data: &Data, id: Id) -> Option<Solid> {
         Joiner::new(data, &self.plan).solid(id, data.elements.get(&id)?)
     }

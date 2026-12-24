@@ -897,7 +897,7 @@ impl Doc {
         let mut changes: Vec<Change> = Vec::with_capacity(items.len());
         self.apply(items, &mut changes);
         // グループの写しをそろえてから、その壁で部屋の輪郭などを求める
-        for step in [crate::group::follow, crate::follow::follow] {
+        for step in [crate::group::follow, crate::region::follow] {
             let more = step(&self.data, &changes);
             if !more.is_empty() {
                 let mut extra = vec![];

@@ -4,7 +4,6 @@ mod bench;
 mod build;
 mod camera;
 mod carve;
-mod cover;
 mod derive;
 mod doc;
 mod drawing;
@@ -14,7 +13,6 @@ mod engine;
 mod export;
 mod fittings;
 mod foliage;
-mod follow;
 mod geometry;
 mod group;
 mod ids;
@@ -22,7 +20,6 @@ mod ifc;
 mod ifc_geom;
 mod ifc_read;
 mod layers;
-mod memory;
 mod model;
 mod occlusion;
 mod palette;
@@ -40,12 +37,9 @@ mod scenario;
 mod scene;
 mod sheet;
 mod step;
-mod store;
 mod symbols;
-mod streamer;
 mod tables;
 mod trim;
-mod underlay;
 
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
@@ -94,9 +88,9 @@ pub fn main() -> Result<()> {
         Some("generate") => {
             let (n, unique) = (args.number("--elements", 1_000_000)?, args.number("--unique", 5)?);
             let t = Instant::now();
-            store::create(&db, n, unique as u32)?;
+            model::create(&db, n, unique as u32)?;
             println!("{n} 部材を {:.1}秒で作成  {}  {:.0}MB",
-                t.elapsed().as_secs_f32(), db.display(), memory::mb(std::fs::metadata(&db)?.len()));
+                t.elapsed().as_secs_f32(), db.display(), bench::mb(std::fs::metadata(&db)?.len()));
             Ok(())
         }
         Some("bench") => bench::run(&db, cfg, &PathBuf::from(args.text("--out").unwrap_or("target/bench"))),

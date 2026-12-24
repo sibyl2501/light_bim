@@ -447,7 +447,7 @@ pub fn run(out: &Path) -> Result<()> {
 /// 高さ100mの見本と、それを並べて増やしたモデルで、操作ごとの時間を測る
 pub fn bench(out: &Path, skip: usize, limit: usize) -> Result<()> {
     use crate::doc::{Item, Level};
-    use crate::memory::{footprint, mb};
+    use crate::bench::{footprint, mb};
     use std::time::Instant;
     let dir = out.join("bench");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1702,7 +1702,7 @@ pub fn import(file: &Path, out: &Path) -> Result<()> {
     crate::build::create(&mut doc, Template::Blank);
     let items = i.items(&mut doc);
     doc.commit("IFCを読み込み", items);
-    println!("{} 部材  読み込み {read:.2}秒  最大メモリ {:.0}MB", doc.data.elements.len(), crate::memory::mb(crate::memory::footprint().1));
+    println!("{} 部材  読み込み {read:.2}秒  最大メモリ {:.0}MB", doc.data.elements.len(), crate::bench::mb(crate::bench::footprint().1));
     Ok(())
 }
 
@@ -1881,6 +1881,6 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     let mut r = Render::new(&gpu, &world, &cam, &set);
     r.run(&gpu)?;
     let rays = set.width as f64 * set.height as f64 * r.done as f64 / 1e6;
-    println!("{}×{}  標本 {}  {:.2}秒  {:.1}百万経路/秒  最大メモリ {:.0}MB", set.width, set.height, r.done, r.seconds, rays / r.seconds as f64, crate::memory::mb(crate::memory::footprint().1));
+    println!("{}×{}  標本 {}  {:.2}秒  {:.1}百万経路/秒  最大メモリ {:.0}MB", set.width, set.height, r.done, r.seconds, rays / r.seconds as f64, crate::bench::mb(crate::bench::footprint().1));
     crate::bench::save(&gpu, &r.texture, out)
 }

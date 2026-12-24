@@ -1,7 +1,7 @@
 //! 複数の部材をまとめて作る処理：初期の符号、通り芯への一括配置、割付、小屋組、見本の建物。
 //! どれも Edit の材料（IDと内容の組）を返すだけで、適用と記録は呼び出し側が行う。
 
-use crate::cover::Cover;
+use crate::roof::Cover;
 use crate::derive::shift_level;
 use crate::doc::*;
 use crate::edit;

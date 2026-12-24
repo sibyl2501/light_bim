@@ -5,7 +5,7 @@ use super::{App, Tool};
 use crate::asset::{Asset, Content, Lines};
 use crate::doc::*;
 use crate::ifc_read::Imported;
-use crate::underlay::{self, Loaded, ink};
+use crate::asset::{self, Loaded, ink};
 use anyhow::Result;
 use egui::{Color32, ComboBox, Pos2, Rect, RichText, Stroke, Ui, pos2, vec2};
 use glam::DVec2;
@@ -63,7 +63,7 @@ impl App {
 
     pub fn ask_underlay(&mut self, path: &Path) {
         let pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-        match underlay::pages(path) {
+        match asset::pages(path) {
             Ok(pages) if pdf => self.under.ask = Some(Ask { path: path.into(), pages, page: 0, paper: 100.0 }),
             Ok(_) => self.load_underlay(path.into(), 0, 1.0),
             Err(e) => self.say(format!("{e:#}")),
@@ -73,7 +73,7 @@ impl App {
     pub fn load_underlay(&mut self, path: PathBuf, page: usize, paper: f64) {
         let (tx, rx) = channel();
         self.under.job = Some(("下図を読み込んでいます…".into(), rx));
-        std::thread::spawn(move || tx.send(Arrived::Underlay(underlay::load(&path, page, paper))));
+        std::thread::spawn(move || tx.send(Arrived::Underlay(asset::load(&path, page, paper))));
     }
 
     pub fn pick_ifc(&mut self) {

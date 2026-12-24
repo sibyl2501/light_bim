@@ -4,9 +4,8 @@
 use crate::camera::{Camera, FOV_Y};
 use crate::geometry::{CLUSTER_BYTES, Cluster};
 use crate::occlusion::{DepthMap, Readback};
-use crate::pool::{GLASS_SLOT, Pool};
+use crate::pool::{GLASS_SLOT, Pool, Source, Streamer};
 use crate::scene::{Instance, Scene};
-use crate::streamer::{Source, Streamer};
 use anyhow::{Context, Result};
 use glam::{Mat4, Vec2, Vec3};
 use rayon::prelude::*;

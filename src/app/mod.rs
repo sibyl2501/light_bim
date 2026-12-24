@@ -1003,7 +1003,7 @@ impl App {
                 self.say(if on { "壁の上端を屋根に合わせました" } else { "壁の上端を階の高さに戻しました" });
             }
             Action::AutoRooms => {
-                let made = crate::follow::missing_rooms(&self.doc.data, self.level);
+                let made = crate::region::missing_rooms(&self.doc.data, self.level);
                 let n = made.len();
                 let items = made.into_iter().map(|r| (self.doc.new_id(), Some(Item::Room(r)))).collect();
                 self.commit("部屋をまとめて作成", items);

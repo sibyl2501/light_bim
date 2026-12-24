@@ -4,9 +4,7 @@
 use crate::camera::Camera;
 use crate::engine::{Config, Engine, Gpu, Look};
 use crate::geometry::{build, clusters};
-use crate::memory::{footprint, mb};
-use crate::model::{BAY, BAYS, DEPTH, LEVEL_HEIGHT, LEVELS, PITCH, building_origin};
-use crate::store;
+use crate::model::{self, BAY, BAYS, DEPTH, LEVELS, LEVEL_HEIGHT, PITCH, building_origin};
 use anyhow::{Context, Result};
 use glam::Vec3;
 use std::path::Path;
@@ -82,10 +80,10 @@ fn percentile(v: &mut [f32], p: f32) -> f32 {
 pub fn run(db: &Path, cfg: Config, out: &Path) -> Result<()> {
     std::fs::create_dir_all(out)?;
     let start = Instant::now();
-    let source = store::open(db, 8)?;
-    let (scene, shapes) = (store::load_index(&source)?, store::count_shapes(&source)?);
+    let source = model::open(db, 8)?;
+    let (scene, shapes) = (model::load_index(&source)?, model::count_shapes(&source)?);
     let settings = format!("画面 {W}×{H}  MSAA {}x  形状キャッシュの上限 {}MiB  隠れた部材の除去 {}", cfg.samples, cfg.geometry_mb, cfg.occlusion);
-    let sources = vec![store::shape_source(db)?, store::shape_source(db)?];
+    let sources = vec![model::shape_source(db)?, model::shape_source(db)?];
     let mut e = Engine::new(Gpu::headless()?, FORMAT, scene, shapes, sources, cfg);
     let mut v = e.view();
     let target = e.gpu.target(W, H, FORMAT);
@@ -196,14 +194,14 @@ pub fn save(gpu: &Gpu, texture: &wgpu::Texture, path: &Path) -> Result<()> {
 /// 比較用：部材ごとに形状を持つ単純な方式のメモリを、一部の部材で実測する。
 /// 頂点は位置と法線（f32×6）、頂点番号は u32。
 pub fn naive(db: &Path, sample: usize) -> Result<()> {
-    let db = store::open(db, 8)?;
-    let index = store::load_index(&db)?;
+    let db = model::open(db, 8)?;
+    let index = model::load_index(&db)?;
     let all = index.instances.len();
     let step = (all / sample).max(1);
     let before = footprint().0;
     let (mut held, mut tris, mut packed) = (vec![], 0, 0);
     for i in index.instances.iter().step_by(step) {
-        let s = store::load_shape(&db, i.shape)?;
+        let s = model::load_shape(&db, i.shape)?;
         let m = build(s.kind, &s.params);
         tris += m.triangles();
         packed += clusters(&m, Vec3::from(i.half)).len();
@@ -219,4 +217,21 @@ pub fn naive(db: &Path, sample: usize) -> Result<()> {
     println!("クラスタ化だけして共有しない場合の換算 {:.2}GB", packed as f64 * 1024.0 / n as f64 * all as f64 / 1e9);
     std::hint::black_box(&held);
     Ok(())
+}
+
+// ---- メモリ使用量 ----
+// アクティビティモニタの「メモリ」と同じ値で、GPUバッファも含む。
+
+/// (現在, 起動後の最大) をバイトで返す
+pub fn footprint() -> (u64, u64) {
+    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    let status = unsafe {
+        libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut info).cast())
+    };
+    assert_eq!(status, 0, "メモリ使用量を取得できない");
+    (info.ri_phys_footprint, info.ri_lifetime_max_phys_footprint)
+}
+
+pub fn mb(bytes: u64) -> f64 {
+    bytes as f64 / 1e6
 }

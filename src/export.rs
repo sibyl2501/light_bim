@@ -151,11 +151,11 @@ pub fn command(file: &Path, out: &Path) -> Result<()> {
     });
     write_pdf(&out.join(format!("{name}.pdf")), &pages)?;
     write_dxf(&out.join("dxf"), &name, &pages)?;
-    println!("図面 {}枚  {:.2}秒  最大メモリ {:.0}MB", pages.len(), t.elapsed().as_secs_f32(), crate::memory::mb(crate::memory::footprint().1));
+    println!("図面 {}枚  {:.2}秒  最大メモリ {:.0}MB", pages.len(), t.elapsed().as_secs_f32(), crate::bench::mb(crate::bench::footprint().1));
     let t = std::time::Instant::now();
     let ifc = out.join(format!("{name}.ifc"));
     write_ifc(&ifc, &doc.data, &model, &name, doc.uid)?;
-    println!("IFC {:.1}MB  {:.2}秒", crate::memory::mb(std::fs::metadata(&ifc)?.len()), t.elapsed().as_secs_f32());
+    println!("IFC {:.1}MB  {:.2}秒", crate::bench::mb(std::fs::metadata(&ifc)?.len()), t.elapsed().as_secs_f32());
     for (i, p) in pages.iter().enumerate() {
         println!("  {:2} {} 1/{}", i + 1, p.title, p.scale);
     }

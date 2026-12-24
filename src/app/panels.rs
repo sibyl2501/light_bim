@@ -9,7 +9,7 @@ use crate::asset::Content;
 use crate::build::{self, RoofKind, StairShape, Template, parse_spans};
 use crate::parts::GROUPS as PARTS;
 use crate::doc::*;
-use crate::memory::{footprint, mb};
+use crate::bench::{footprint, mb};
 use egui::{Button, ComboBox, DragValue, Frame, Key, Margin, Modifiers, Panel, Rect, RichText, ScrollArea, Stroke, Ui, vec2};
 use glam::DVec2;
 use std::collections::BTreeMap;
@@ -770,8 +770,8 @@ impl App {
                     self.commit("部屋の名前を変更", vec![(id, Some(Item::Room(Room { name, ..r.clone() })))]);
                 }
                 ui.label(format!("{:.2} m²", r.area()));
-                if r.note != crate::follow::CLOSED {
-                    let (t, h) = if r.note == crate::follow::OPEN { ("壁が開いています", "壁に囲まれていないため、前の輪郭のままです") } else { ("隣とつながっています", "仕切りの壁がなくなり、ほかの部屋と同じ範囲になっています") };
+                if r.note != crate::region::CLOSED {
+                    let (t, h) = if r.note == crate::region::OPEN { ("壁が開いています", "壁に囲まれていないため、前の輪郭のままです") } else { ("隣とつながっています", "仕切りの壁がなくなり、ほかの部屋と同じ範囲になっています") };
                     ui.label(RichText::new(t).small().color(RED)).on_hover_text(h);
                 }
                 if ui.add(act("削除")).clicked() {
