@@ -7,7 +7,7 @@ use crate::asset::{Asset, Content, Shape3};
 use crate::build::Items;
 use crate::doc::*;
 use crate::geometry;
-use crate::ifc_geom::{Geo, Piece, Profile, Reader, Tris};
+use crate::ifc_geom::{Geo, Log, Piece, Profile, Reader, Tris};
 use crate::path::bulge_through;
 use crate::region::Ring;
 use crate::roof::{area, simplify};
@@ -104,7 +104,7 @@ struct Made {
     bodies: Vec<Raw>,
     /// 開口に入れて、単独では置かない建具
     hosted: Vec<Ref>,
-    miss: Vec<String>,
+    log: Log,
     /// 開口があるのに、反映できなかった数
     solid_openings: usize,
 }
@@ -219,11 +219,12 @@ pub fn read(file: File) -> Result<Imported> {
     let mut count: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut miss: BTreeMap<String, usize> = BTreeMap::new();
     let hosted: HashSet<Ref> = made.iter().flat_map(|m| m.3.hosted.iter().copied()).collect();
-    let mut blocked = 0;
+    let (mut blocked, mut healed) = (0, 0);
     for (id, k, row, m) in made {
         let (class, role, label) = CLASSES[k];
         blocked += m.solid_openings;
-        m.miss.into_iter().for_each(|w| *miss.entry(w).or_default() += 1);
+        healed += m.log.healed;
+        m.log.miss.into_iter().for_each(|w| *miss.entry(w).or_default() += 1);
         if hosted.contains(&id) || m.bodies.is_empty() {
             continue;
         }
@@ -325,7 +326,7 @@ pub fn read(file: File) -> Result<Imported> {
     for i in file.of("IFCSPACE") {
         let Some(r) = file.row(*i) else { continue };
         let m = g.placement(r.link(5));
-        let mut w = vec![];
+        let mut w = Log::default();
         let Some(shape) = r.link(6) else { continue };
         let Some((at, outline, _)) = g.body(shape, &mut w).iter().filter_map(|p| plate(&p.geo.moved(&m))).map(|s| match s {
             Raw::Slab { at, outline, holes, .. } => (at, outline, holes),
@@ -348,6 +349,9 @@ pub fn read(file: File) -> Result<Imported> {
     }
     if blocked > 0 {
         out.report.push(format!("開口をあけられなかった壁や床 {blocked}個"));
+    }
+    if healed > 0 {
+        out.report.push(format!("隙間や重なりを直してから切った立体 {healed}個"));
     }
     if !miss.is_empty() {
         out.report.push(format!("読めなかった形：{}", miss.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join("、")));
@@ -418,10 +422,10 @@ struct Tools<'a> {
 
 impl Tools<'_> {
     fn convert(&self, id: Ref, role: Role, row: &Row) -> Made {
-        let mut m = Made { bodies: vec![], hosted: vec![], miss: vec![], solid_openings: 0 };
+        let mut m = Made { bodies: vec![], hosted: vec![], log: Log::default(), solid_openings: 0 };
         let Some(shape) = row.link(6) else { return m };
         let place = self.g.placement(row.link(5));
-        let list = self.g.body(shape, &mut m.miss);
+        let list = self.g.body(shape, &mut m.log);
         let holes = self.openings.get(&id).map_or(&[][..], Vec::as_slice);
         let world: Vec<Piece> = list.iter().map(|p| Piece { geo: p.geo.moved(&place), ..p.clone() }).collect();
         if world.is_empty() {
@@ -468,11 +472,12 @@ impl Tools<'_> {
         let mut blocked = false;
         for o in holes.iter().filter_map(|o| self.file.row(*o)) {
             let to = back * self.g.placement(o.link(5));
-            let mut miss = vec![];
+            let mut miss = Log::default();
             let tools: Vec<Tris> = o.link(6).map_or(vec![], |s| self.g.body(s, &mut miss)).iter().map(|p| p.geo.moved(&to).tris()).collect();
-            blocked |= tools.is_empty() || !miss.is_empty();
+            blocked |= tools.is_empty() || !miss.miss.is_empty();
+            m.log.healed += miss.healed;
             for p in &mut list {
-                blocked |= !p.cut(&tools, false, &mut m.miss);
+                blocked |= !p.cut(&tools, false, &mut m.log);
             }
         }
         m.solid_openings += blocked as usize;
@@ -484,7 +489,7 @@ impl Tools<'_> {
     fn open(&self, id: Ref, list: &mut [Raw], hosted: &mut Vec<Ref>) -> bool {
         let Some(row) = self.file.row(id) else { return false };
         let place = self.g.placement(row.link(5));
-        let mut miss = vec![];
+        let mut miss = Log::default();
         let cut: Vec<Geo> = row.link(6).map_or(vec![], |s| self.g.body(s, &mut miss)).iter().map(|p| p.geo.moved(&place)).collect();
         let points: Vec<DVec3> = cut.iter().flat_map(|g| g.tris().pos).collect();
         if points.is_empty() {
@@ -937,6 +942,15 @@ mod tests {
         let open = "#70=IFCCARTESIANPOINT((1.,-1.,1.));\n#71=IFCCARTESIANPOINT((2.,-1.,1.));\n#72=IFCCARTESIANPOINT((2.,1.,1.));\n#73=IFCPOLYLOOP((#70,#71,#72));\n#74=IFCFACEOUTERBOUND(#73,.T.);\n#75=IFCFACE((#74));\n#76=IFCOPENSHELL((#75));\n";
         let (n, _, r) = one("IFCWALL", &(wall.clone() + open + &op(40, "DIFFERENCE", 20, 76)), 40, FLAT, "");
         assert!(n == 1 && r.contains("立体どうしの引き算（閉じた立体になりません）"), "{n} {r}");
+        // 上の面が欠け、1枚は裏返り、ほかの箱と重なった立体は、直してから引く
+        let list = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+        let at = |o: [f64; 3], d: [f64; 3]| list.map(|p| format!("({:?},{:?},{:?})", o[0] + d[0] * p[0] as f64, o[1] + d[1] * p[1] as f64, o[2] + d[2] * p[2] as f64)).join(",");
+        let open = "(1,3,2),(1,4,3),(1,2,6),(1,6,5),(2,3,7),(2,6,7),(3,4,8),(3,8,7),(4,1,5),(4,5,8)";
+        let full = "(9,11,10),(9,12,11),(9,10,14),(9,14,13),(10,11,15),(10,15,14),(11,12,16),(11,16,15),(12,9,13),(12,13,16),(13,14,15),(13,15,16)";
+        let bad = format!("#70=IFCCARTESIANPOINTLIST3D(({},{}));\n#71=IFCTRIANGULATEDFACESET(#70,$,$,({open},{full}),$);\n", at([1.0, -1.0, 1.0], [1.0, 2.0, 1.0]), at([1.5, -1.0, 1.5], [1.0, 2.0, 1.0]));
+        let (n, v, r) = one("IFCWALL", &(wall.clone() + &bad + &op(40, "DIFFERENCE", 20, 71)), 40, TILTED, "");
+        assert!(n == 0 && r.contains("隙間や重なりを直してから切った立体 1個"), "{n} {r}");
+        near(v, 2.4 - (1.0 + 1.0 - 0.25) * 0.2, "壊れた立体");
         // 自分自身を引くような、参照の循環したファイルでも終わる
         let t = std::time::Instant::now();
         one("IFCWALL", &(wall + &op(40, "DIFFERENCE", 41, 41) + &op(41, "INTERSECTION", 40, 20)), 40, FLAT, "#90=IFCGRID('g',$,$,$,$,$,$,(#91),$,$);\n#91=IFCGRIDAXIS('A',#92,.T.);\n#92=IFCPOLYLINE((#4,#93));\n#93=IFCCARTESIANPOINT((0.,9.,0.));");

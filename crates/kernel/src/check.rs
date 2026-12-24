@@ -724,6 +724,154 @@ fn aligning_keeps_or_refuses() {
     assert_eq!((r.left.len(), signature(&r.body) == signature(&cone)), (1, true));
 }
 
+// ---- 不完全なメッシュ ----
+
+type Raw = (Vec<Point>, Vec<[u32; 3]>);
+
+fn both(a: &Raw, b: &Raw) -> Raw {
+    let n = a.0.len() as u32;
+    ([&a.0[..], &b.0[..]].concat(), a.1.iter().copied().chain(b.1.iter().map(|t| t.map(|i| i + n))).collect())
+}
+
+/// 頂点を共有しない形に直し、1つずつ別の点にする
+fn loose(a: &Raw) -> Raw {
+    (a.1.iter().flatten().map(|i| a.0[*i as usize]).collect(), (0..a.1.len() as u32).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect())
+}
+
+/// 頂点が整数の座標に載る、無作為な立体
+fn whole_solid(d: &mut Dice, part: u32) -> Body {
+    loop {
+        let s = if d.roll(2) == 0 { Spec::tool(d, 4) } else { Spec::rough(d, 4) };
+        if let Ok(b) = s.build(part)
+            && b.verts.iter().all(|v| v.pos.iter().all(|v| (v - v.round()).abs() < 1e-6))
+        {
+            return b;
+        }
+    }
+}
+
+/// b が a に完全に含まれるか
+fn covered(a: &Body, b: &Body) -> bool {
+    b.combine(a, Op::Subtract).unwrap().is_empty()
+}
+
+/// 面で接することなく完全に含まれる部分は、空洞とみなされる
+fn nested(a: &Body, b: &Body) -> bool {
+    let sum = |x: &Body| x.area(|_| true);
+    covered(a, b) && (sum(&a.combine(b, Op::Subtract).unwrap()) - sum(a) - sum(b)).abs() < 1e-12
+}
+
+/// 壊し方ごとに試した数と、直せた数
+fn random_broken(seeds: std::ops::Range<u64>) -> Vec<(&'static str, usize, usize)> {
+    let mut n = vec![("重ねる", 0, 0), ("裏返す", 0, 0), ("二重にする", 0, 0), ("面を欠く", 0, 0), ("ずらす", 0, 0), ("全部", 0, 0)];
+    for seed in seeds {
+        let mut d = Dice::new(seed + 1);
+        let (a, b) = (whole_solid(&mut d, 0), whole_solid(&mut d, 0));
+        let (ra, rb) = (triangles(&a), triangles(&b));
+
+        // 2つの立体をそのまま重ねると、和になる
+        n[0].1 += 1;
+        let h = Body::heal(0, &both(&ra, &rb).0, &both(&ra, &rb).1).unwrap_or_else(|e| panic!("種 {seed}: 重ねる {e}"));
+        let want = match (nested(&a, &b), nested(&b, &a)) {
+            (true, _) => a.combine(&b, Op::Subtract).unwrap(),
+            (_, true) => b.combine(&a, Op::Subtract).unwrap(),
+            _ => a.combine(&b, Op::Union).unwrap(),
+        };
+        sound(&h.body);
+        assert_eq!(signature(&h.body), signature(&want), "種 {seed}: 重ねる {:?}", h.fixes);
+        n[0].2 += 1;
+
+        // 一部の三角形が裏返っている（半分より少なく）
+        let flip = |d: &mut Dice, r: &Raw| -> Raw {
+            let mut r = r.clone();
+            for _ in 0..1 + d.roll((r.1.len() as i64 / 3).max(1)) {
+                let k = d.roll(r.1.len() as i64) as usize;
+                r.1[k].swap(0, 1);
+            }
+            r
+        };
+        let r = flip(&mut d, &ra);
+        n[1].1 += 1;
+        if let Ok(h) = Body::heal(0, &r.0, &r.1) {
+            assert_eq!(signature(&h.body), signature(&a), "種 {seed}: 裏返す {:?}", h.fixes);
+            n[1].2 += 1;
+        }
+
+        // 同じ三角形が2枚ある
+        let mut r = ra.clone();
+        for _ in 0..1 + d.roll(5) {
+            let mut t = r.1[d.roll(ra.1.len() as i64) as usize];
+            t.rotate_left(d.roll(3) as usize);
+            r.1.push(t);
+        }
+        n[2].1 += 1;
+        let h = Body::heal(0, &r.0, &r.1).unwrap_or_else(|e| panic!("種 {seed}: 二重 {e}"));
+        assert_eq!(signature(&h.body), signature(&a), "種 {seed}: 二重 {:?}", h.fixes);
+        n[2].2 += 1;
+
+        // 面が1枚欠けている
+        let s = a.shell().unwrap();
+        let m = s.mesh().unwrap();
+        let gone = d.roll(s.faces.len() as i64) as u32;
+        let mut r = ra.clone();
+        let mut k = m.face.iter();
+        r.1.retain(|_| k.next() != Some(&gone));
+        n[3].1 += 1;
+        if let Ok(h) = Body::heal(0, &r.0, &r.1) {
+            assert_eq!(signature(&h.body), signature(&a), "種 {seed}: 欠く {:?}", h.fixes);
+            n[3].2 += 1;
+        }
+
+        // 三角形ごとに、頂点が 0.02mm までずれている。大きさは1目盛を約0.5mにする。
+        let big = |r: &Raw| -> Raw { (r.0.iter().map(|p| p.map(|v| v * 50)).collect(), r.1.clone()) };
+        let shake = |d: &mut Dice, r: &Raw| -> Raw {
+            let mut r = loose(r);
+            r.0.iter_mut().flatten().for_each(|v| *v += d.roll(3) - 1);
+            r
+        };
+        let r = shake(&mut d, &big(&ra));
+        let v = a.volume() * 125e3;
+        let slack = a.area(|_| true) * 2500.0 * 1e-4;
+        n[4].1 += 1;
+        if let Ok(h) = Body::heal(0, &r.0, &r.1) {
+            assert!((sound(&h.body) - v).abs() < slack, "種 {seed}: ずらす {} {v} {:?}", h.body.volume(), h.fixes);
+            n[4].2 += 1;
+        }
+
+        // すべてを同時に起こす。片方が含まれる組は、ずれると空洞かどうかが決まらないので除く。
+        if covered(&a, &b) || covered(&b, &a) {
+            continue;
+        }
+        let mut r = both(&big(&ra), &big(&rb));
+        r.1.push(r.1[d.roll(r.1.len() as i64) as usize]);
+        let r = shake(&mut d, &r);
+        let v = want.volume() * 125e3;
+        let slack = (a.area(|_| true) + b.area(|_| true)) * 2500.0 * 2e-4;
+        n[5].1 += 1;
+        match Body::heal(0, &r.0, &r.1) {
+            Ok(h) if (sound(&h.body) - v).abs() < slack => n[5].2 += 1,
+            Ok(h) => println!("種 {seed}: 誤り 体積 {} 正解 {v} 元 {} {} {:?}", h.body.volume(), a.volume() * 125e3, b.volume() * 125e3, h.fixes),
+            Err(e) => println!("種 {seed}: 断る {e}"),
+        }
+    }
+    n
+}
+
+#[test]
+fn broken_meshes_are_healed() {
+    let n = random_broken(0..200);
+    println!("{n:?}");
+    assert!(n.iter().all(|n| n.2 * 10 >= n.1 * 9), "{n:?}");
+}
+
+#[test]
+#[ignore]
+fn many_broken_meshes() {
+    let get = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let start = get("SEED", 0);
+    println!("{:?}", random_broken(start..start + get("COUNT", 1000)));
+}
+
 /// 多くの組で試す。SEED から始めて COUNT 組。
 /// SEED=0 COUNT=5000 cargo test --release -- --ignored many
 #[test]

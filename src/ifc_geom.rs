@@ -5,6 +5,21 @@ use crate::step::{File, Ref, Row, Val};
 use glam::{DAffine2, DAffine3, DMat2, DMat3, DVec2, DVec3};
 use std::collections::HashMap;
 
+/// 形を読むときの記録
+#[derive(Default)]
+pub struct Log {
+    /// 読めなかった形と、その理由
+    pub miss: Vec<String>,
+    /// 隙間や重なりを直してから計算した立体の数
+    pub healed: usize,
+}
+
+impl Log {
+    fn push(&mut self, s: String) {
+        self.miss.push(s);
+    }
+}
+
 /// 押し出しの断面
 #[derive(Clone)]
 pub struct Profile {
@@ -217,13 +232,15 @@ impl Geo {
 
 impl Piece {
     /// tools を引く。keep なら、tools と重なる部分だけを残す。計算できなければ、理由を miss に加えて元の形のままにする。
-    pub fn cut(&mut self, tools: &[Tris], keep: bool, miss: &mut Vec<String>) -> bool {
+    pub fn cut(&mut self, tools: &[Tris], keep: bool, miss: &mut Log) -> bool {
         let whole = self.geo.tris();
         match crate::carve::cut(&whole, tools, keep) {
-            Ok(None) => true,
-            Ok(Some(t)) => {
-                self.geo = Geo::Mesh(t);
-                self.carved = true;
+            Ok(c) => {
+                miss.healed += c.healed;
+                if let Some(t) = c.tris {
+                    self.geo = Geo::Mesh(t);
+                    self.carved = true;
+                }
                 true
             }
             Err(e) => {
@@ -528,7 +545,7 @@ impl<'a> Reader<'a> {
     }
 
     /// 部材の形。body を表す部分だけを、部材の配置を掛ける前の座標で返す。
-    pub fn body(&self, shape: Ref, miss: &mut Vec<String>) -> Vec<Piece> {
+    pub fn body(&self, shape: Ref, miss: &mut Log) -> Vec<Piece> {
         let Some(s) = self.file.row(shape) else { return vec![] };
         let reps: Vec<Row> = s.at(2).links().into_iter().filter_map(|r| self.file.row(r)).collect();
         let named = |n: &[&str]| reps.iter().find(|r| r.text(1).is_some_and(|t| n.contains(&t)));
@@ -538,7 +555,7 @@ impl<'a> Reader<'a> {
         rep.map_or(vec![], |r| r.at(3).links().into_iter().flat_map(|i| self.item(i, 0, miss)).collect())
     }
 
-    fn item(&self, id: Ref, depth: usize, miss: &mut Vec<String>) -> Vec<Piece> {
+    fn item(&self, id: Ref, depth: usize, miss: &mut Log) -> Vec<Piece> {
         let Some(r) = self.file.row(id).filter(|_| depth < DEEP) else { return vec![] };
         let color = self.colors.get(&id).copied();
         let mesh = |t: Tris| vec![Piece { geo: Geo::Mesh(t), color, clipped: false, carved: false }];
@@ -654,7 +671,7 @@ impl<'a> Reader<'a> {
     }
 
     /// 平面 plane の片側（h が範囲付きなら、その範囲の中だけ）を切り落とす。keep なら、そこだけを残す。
-    fn halve(&self, list: &mut [Piece], h: &Row, plane: DAffine3, keep: bool, miss: &mut Vec<String>) {
+    fn halve(&self, list: &mut [Piece], h: &Row, plane: DAffine3, keep: bool, miss: &mut Log) {
         let o = plane.translation;
         // AgreementFlag が真なら、面の法線の反対側が取り除かれる
         let n = plane.matrix3.z_axis * if h.text(1) == Some("F") { 1.0 } else { -1.0 };

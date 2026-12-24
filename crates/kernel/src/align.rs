@@ -3,7 +3,7 @@
 //! 面の平面を入れ替えると、頂点は「接する面の平面の交点」として決まり直す。4枚以上の面が集まる頂点では、
 //! 入れ替えた後の平面が1点で交わるとは限らない。そのときは、その頂点に接する面を元の平面に戻す。
 
-use crate::body::{Body, Cut, Facing, Origin, apart};
+use crate::body::{Body, Cut, Facing, Origin, Poly, apart};
 use crate::plane::{LIMIT, Plane};
 use crate::shell::{Gathered, Line};
 use crate::{Error, Result, UNIT};
@@ -274,15 +274,21 @@ impl Body {
         Ok(())
     }
 
-    /// 輪郭の辺で囲まれた部分を、凸の多角形に分けて加える。切り分けには、辺を通る平面だけを使う。
-    fn pave(&mut self, on: Facing, origin: Origin, edges: Vec<Edge>) -> Result<()> {
+    /// 平面 on の、座標の範囲をすべて覆う四角形
+    fn expanse(&mut self, on: Facing) -> Result<Poly> {
         let n = self.planes[on.plane as usize].n;
         let k = (0..3).max_by_key(|k| n[*k].abs()).unwrap_or(0);
         let [u, v] = [(k + 1) % 3, (k + 2) % 3].map(|k| [-LIMIT - 1, LIMIT + 1].map(|c| self.plane(Plane::level(k, c))));
         let up = (n[k] > 0) != on.flip;
-        let mut q = self.quad(Facing { flip: on.flip ^ !up, ..on }, u, v)?;
+        let q = self.quad(Facing { flip: on.flip ^ !up, ..on }, u, v)?;
+        Ok(if up { q } else { q.reversed() })
+    }
+
+    /// 輪郭の辺で囲まれた部分を、凸の多角形に分けて加える。切り分けには、辺を通る平面だけを使う。
+    fn pave(&mut self, on: Facing, origin: Origin, edges: Vec<Edge>) -> Result<()> {
+        let mut q = self.expanse(on)?;
         q.origin = origin;
-        let mut todo = vec![(if up { q } else { q.reversed() }, edges)];
+        let mut todo = vec![(q, edges)];
         while let Some((q, list)) = todo.pop() {
             let length = |e: &Edge| {
                 let [a, b] = e.ends.map(|v| self.verts[v as usize].pos);
