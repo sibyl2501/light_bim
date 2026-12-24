@@ -486,13 +486,17 @@ impl Mesh {
         let (first, len) = (stops[0], stops[n - 1]);
         let rest = &p[7 + n * 5..];
         let grade = if rest[0] == 2.0 { rest[2] } else { 0.0 };
+        // 傾いた壁：高さあたりの左へのずれと、両端の長さの変化。まっすぐな壁だけなので、x が進む向き、y が左になる。
+        let [lean, s0, s1] = if rest[0] == 4.0 { [rest[2], rest[3], rest[4]] } else { [0.0; 3] };
         // 長さ s、芯からの左へのずれ y、高さ z の位置
         let at = |s: f32, y: f32, z: f32| {
             let k = stops.partition_point(|v| *v <= s).clamp(1, n - 1);
             let (a, b) = (line[k - 1], line[k]);
             let t = ((s - a[4]) / (b[4] - a[4])).clamp(0.0, 1.0);
             let mix = |i: usize| a[i] + (b[i] - a[i]) * t;
-            [mix(0) + mix(2) * y, mix(1) + mix(3) * y, z - cz + grade * (s - first)]
+            let (u, v) = (if k == 1 { s0 } else { 0.0 }, if k == n - 1 { s1 } else { 0.0 });
+            let slant = u + (v - u) * t;
+            [mix(0) + mix(2) * y + slant * z, mix(1) + mix(3) * y + lean * z, z - cz + grade * (s - first)]
         };
         if rest[0] == 2.0 {
             return self.railing(&at, &stops, first, len, thick, height, rest[1] as u8);
@@ -513,7 +517,7 @@ impl Mesh {
             }
             return;
         }
-        let holes: Vec<&[f32]> = rest[2..].chunks_exact(5).take(rest[1] as usize).collect();
+        let holes: Vec<&[f32]> = rest[if rest[0] == 4.0 { 5 } else { 2 }..].chunks_exact(5).take(rest[1] as usize).collect();
         let empty = |s: f32, z: f32| holes.iter().any(|h| s > h[0] && s < h[2] && z > h[1] && z < h[3]);
         // 屋根に合わせた上端：(始点からの長さ, 右の面の高さ, 左の面の高さ)
         let tops: Vec<&[f32]> = if rest[0] == 3.0 { rest[3 + holes.len() * 5..].chunks_exact(3).collect() } else { vec![] };
@@ -1030,6 +1034,8 @@ pub enum PanelBody {
     Wall(Vec<Hole>),
     /// 上端の高さが変わる壁：(始点からの長さ, 右の面の高さ, 左の面の高さ)
     Sloped(Vec<Hole>, Vec<[f32; 3]>),
+    /// 傾いた壁：高さあたりの左へのずれと、始点・終点での、高さあたりの進む向きへのずれ
+    Lean(Vec<Hole>, [f32; 3]),
     /// 方立と無目の間隔、見付け、見込み
     /// frame と glass は、枠の色とガラスの種類（doc::FRAMES、GLASSES の番号）
     Curtain { u: f32, v: f32, face: f32, depth: f32, frame: u8, glass: u8 },
@@ -1041,11 +1047,15 @@ pub enum PanelBody {
 /// 両端の左向きは、留めにするときは長さを変えて斜めにしておく。
 pub fn panel(line: &[([f32; 2], [f32; 2], f32)], height: f32, thick: f32, body: &PanelBody) -> (Vec<f32>, Vec3) {
     let grade = if let PanelBody::Rail { grade, .. } = body { *grade } else { 0.0 };
-    let points = line.iter().flat_map(|(p, n, s)| {
+    let points = line.iter().enumerate().flat_map(|(i, (p, n, s))| {
         let up = grade * (s - line[0].2);
+        let shift = match body {
+            PanelBody::Lean(_, [k, s0, s1]) => [(if i == 0 { *s0 } else if i == line.len() - 1 { *s1 } else { 0.0 }) * height, k * height],
+            _ => [0.0; 2],
+        };
         [-0.5, 0.5].into_iter().flat_map(move |k| {
             let q = [p[0] + n[0] * thick * k, p[1] + n[1] * thick * k];
-            [Vec3::new(q[0], q[1], up), Vec3::new(q[0], q[1], up + height)]
+            [Vec3::new(q[0], q[1], up), Vec3::new(q[0] + shift[0], q[1] + shift[1], up + height)]
         })
     });
     centred(points, |c| {
@@ -1056,6 +1066,11 @@ pub fn panel(line: &[([f32; 2], [f32; 2], f32)], height: f32, thick: f32, body: 
         match body {
             PanelBody::Wall(holes) => {
                 p.extend([0.0, holes.len() as f32]);
+                p.extend(holes.iter().flat_map(|h| [h.s0, h.z0, h.s1, h.z1, (h.fill as u32 + h.flip as u32 * 16) as f32]));
+            }
+            PanelBody::Lean(holes, lean) => {
+                p.extend([4.0, holes.len() as f32]);
+                p.extend(lean);
                 p.extend(holes.iter().flat_map(|h| [h.s0, h.z0, h.s1, h.z1, (h.fill as u32 + h.flip as u32 * 16) as f32]));
             }
             PanelBody::Sloped(holes, tops) => {

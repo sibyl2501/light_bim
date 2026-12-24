@@ -403,6 +403,10 @@ pub enum Body {
         /// 上端を屋根の下面に合わせる。屋根のない所は top の高さになる。
         #[serde(default)]
         attach: bool,
+        /// 鉛直からの傾き（度）。正なら、上へ行くほど進行方向の左へずれる。
+        /// 円弧の壁と、上端を屋根に合わせる壁では使わない（Element::lean を参照）。
+        #[serde(default, skip_serializing_if = "upright")]
+        lean: f64,
     },
     /// カーテンウォール。u は方立の間隔、v は無目の間隔。ほかは壁と同じ。
     Curtain { a: Point, b: Point, top: Point, offset: f64, bulge: f64, u: f64, v: f64 },
@@ -436,7 +440,22 @@ pub struct Element {
     pub body: Body,
 }
 
+/// 傾きが0なら、前の版と同じ書き方で保存する
+fn upright(lean: &f64) -> bool {
+    *lean == 0.0
+}
+
+/// 壁の傾きの上限（度）
+pub const LEAN: f64 = 60.0;
+
 impl Element {
+    /// 壁の、高さあたりの左へのずれ。傾きを使わない壁では 0。
+    pub fn lean(&self) -> f64 {
+        match self.body {
+            Body::Wall { lean, bulge: 0.0, attach: false, .. } => lean.clamp(-LEAN, LEAN).to_radians().tan(),
+            _ => 0.0,
+        }
+    }
     /// 高さを決めている点（階を参照する点）
     pub fn points(&self) -> Vec<&Point> {
         match &self.body {
@@ -481,7 +500,8 @@ impl Element {
                 *roll += i.y.atan2(i.x).to_degrees();
                 *roll = (*roll * 1e6).round() / 1e6 % 360.0;
             }
-            Body::Wall { offset, .. } | Body::Curtain { offset, .. } if i.perp_dot(j) < 0.0 => *offset = -*offset,
+            Body::Wall { offset, lean, .. } if i.perp_dot(j) < 0.0 => (*offset, *lean) = (-*offset, -*lean),
+            Body::Curtain { offset, .. } if i.perp_dot(j) < 0.0 => *offset = -*offset,
             Body::Object { angle, flip, .. } | Body::Mesh { angle, flip, .. } => {
                 // 変換後の「背面の向き」から、新しい角度を求める
                 let back = DVec2::from_angle((*angle + 90.0).to_radians());
@@ -1043,7 +1063,7 @@ pub mod tests {
         assert_eq!(outline[1], [0.0, 2.0]);
         let mut wall = Element {
             ty: 0,
-            body: Body::Wall { a: p(0.0, 0.0), b: p(5.0, 0.0), top: p(0.0, 0.0), offset: 50.0, openings: vec![], bulge: 0.5, attach: false },
+            body: Body::Wall { a: p(0.0, 0.0), b: p(5.0, 0.0), top: p(0.0, 0.0), offset: 50.0, openings: vec![], bulge: 0.5, attach: false, lean: 0.0 },
         };
         wall.map_xy(|p| DVec2::new(-p.x, p.y)); // 左右反転
         let Body::Wall { offset, bulge, .. } = wall.body else { unreachable!() };

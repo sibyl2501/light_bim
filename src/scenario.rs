@@ -37,6 +37,7 @@ pub fn run(out: &Path) -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     cut_faces(&dir)?;
     solids(&dir, out)?;
+    leaning(&dir, out)?;
     let mut ui = Headless::new(&dir.join("edit.lbim"), 1320.0, 820.0, 2.0)?;
     ui.settle()?;
     ui.save(&out.join("01-new.png"))?;
@@ -1596,6 +1597,78 @@ fn solids(dir: &Path, out: &Path) -> Result<()> {
     ensure!(checks.is_empty(), "点検: {checks:?}");
     println!("取り込んだ壁の開口の試験: 成功");
     Ok(())
+}
+
+/// 壁を傾け、開口をあけ、図面と数量に反映されることを、画面の操作で確かめる
+fn leaning(dir: &Path, out: &Path) -> Result<()> {
+    use crate::doc::Fill;
+    let mut ui = Headless::new(&dir.join("lean.lbim"), 1320.0, 820.0, 2.0)?;
+    ui.key(Key::Escape)?;
+    ui.app().run(Action::Layout(Layout::Split));
+    ui.settle()?;
+    // 四方を壁で囲む。左回りに描くので、進む向きの左が内側になる。
+    ui.key(Key::K)?;
+    let ring = [(0.0, 0.0), (6000.0, 0.0), (6000.0, 6000.0), (0.0, 6000.0), (0.0, 0.0)];
+    for (x, y) in ring {
+        let p = plan(&mut ui, x, y);
+        click(&mut ui, p)?;
+    }
+    ui.key(Key::Escape)?;
+    ui.key(Key::Escape)?;
+    let ids: Vec<Id> = ui.app().doc.data.elements.iter().filter(|e| matches!(e.1.body, Body::Wall { .. })).map(|e| *e.0).collect();
+    ensure!(ids.len() == 4, "壁が4枚置かれない: {}", ids.len());
+    let volume = |ui: &mut Headless| ids.iter().map(|i| ui.app().model.net[i].volume).sum::<f64>();
+    let before = volume(&mut ui);
+    // 右の欄に傾きを入れる
+    for (x, y) in [(3000.0, 0.0), (6000.0, 3000.0), (3000.0, 6000.0), (0.0, 3000.0)] {
+        let p = plan(&mut ui, x, y);
+        click(&mut ui, p)?;
+        ui.settle()?;
+        let r = ui.find("傾き", 0)?.center();
+        let right = ui.app().screen(1).rect.right();
+        ui.double_click(right + (1320.0 - right) * 0.85, r.y)?;
+        ui.text("15")?;
+        ui.key(Key::Enter)?;
+        ui.key(Key::Escape)?;
+        ui.settle()?;
+    }
+    let leans: Vec<f64> = ids.iter().map(|i| if let Body::Wall { lean, .. } = ui.app().doc.data.elements[i].body { lean } else { 0.0 }).collect();
+    ensure!(leans == [15.0; 4], "右の欄から傾けられない: {leans:?}");
+    ensure!(volume(&mut ui) != before, "数量が変わらない");
+    // 傾いた面に、平面図と3Dから開口をあける
+    ui.key(Key::O)?;
+    ui.app().opt.fill = Fill::Sliding;
+    ui.app().opt.opening = (1600.0, 1100.0, 900.0);
+    let tan = 15f64.to_radians().tan();
+    let p = plan(&mut ui, 3000.0, 1200.0 * tan);
+    click(&mut ui, p)?;
+    ui.app().opt.fill = Fill::Door;
+    ui.app().opt.opening = (900.0, 2000.0, 0.0);
+    let q = DVec3::new(6000.0 - 1500.0 * tan + 93.0, 3000.0, 1500.0);
+    ui.app().panes[1].cam = crate::camera::Camera::look(glam::Vec3::new(16.0, -5.0, 6.0), glam::Vec3::new(3.0, 3.0, 1.2));
+    ui.settle()?;
+    let p = space(&mut ui, q);
+    click(&mut ui, p)?;
+    ui.key(Key::Escape)?;
+    ui.settle()?;
+    let fills: Vec<(Fill, u8)> = ids.iter().filter_map(|i| if let Body::Wall { openings, .. } = &ui.app().doc.data.elements[i].body { openings.first().map(|o| (o.fill, o.flip & 2)) } else { None }).collect();
+    ensure!(fills.len() == 2 && fills.contains(&(Fill::Door, 2)), "傾いた壁に開口があかないか、外側から指したドアが外へ開かない: {fills:?}");
+    let p = plan(&mut ui, 1000.0, 0.0);
+    click(&mut ui, p)?;
+    ui.settle()?;
+    ui.save(&out.join("35-lean.png"))?;
+    let checks = { let app = ui.app(); app.model.check(&app.doc.data) };
+    ensure!(checks.is_empty(), "点検: {checks:?}");
+    println!("傾いた壁の試験: 成功");
+    Ok(())
+}
+
+/// 傾いた壁の試験だけを動かす
+pub fn run_leaning(out: &Path) -> Result<()> {
+    let dir = out.join("lean-only");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    leaning(&dir, out)
 }
 
 pub fn run_solids(out: &Path) -> Result<()> {

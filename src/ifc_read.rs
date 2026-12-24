@@ -112,7 +112,8 @@ struct Made {
 /// 座標は建物全体での mm
 enum Raw {
     Member { a: DVec3, b: DVec3, roll: f64, section: Section },
-    Wall { a: DVec2, b: DVec2, bulge: f64, z: (f64, f64), t: f64, openings: Vec<Opening>, attach: bool },
+    /// lean は高さあたりの左へのずれ
+    Wall { a: DVec2, b: DVec2, bulge: f64, z: (f64, f64), t: f64, openings: Vec<Opening>, attach: bool, lean: f64 },
     /// at は上面の点
     Slab { at: DVec3, outline: Ring, holes: Vec<Ring>, slope: DVec2, t: f64 },
     Mesh { at: DVec3, shape: Shape3 },
@@ -261,9 +262,9 @@ pub fn read(file: File) -> Result<Imported> {
                     }
                     (section, Body::Member { a: base(a), b: if up { point(b, home) } else { base(b) }, roll, align: Align::Center, bulge: 0.0, arch: 0.0 })
                 }
-                Raw::Wall { a, b, bulge, z, t, openings, attach, .. } => {
+                Raw::Wall { a, b, bulge, z, t, openings, attach, lean } => {
                     let top = point(a.extend(z.1), home);
-                    (Section::Plate { t }, Body::Wall { a: base(a.extend(z.0)), b: base(b.extend(z.0)), top, offset: 0.0, openings, bulge, attach })
+                    (Section::Plate { t }, Body::Wall { a: base(a.extend(z.0)), b: base(b.extend(z.0)), top, offset: 0.0, openings, bulge, attach, lean: (lean.atan().to_degrees() * 1e4).round() / 1e4 })
                 }
                 Raw::Slab { at, outline, holes, slope, t } => {
                     if role == Role::Object {
@@ -497,13 +498,13 @@ impl Tools<'_> {
         }
         for raw in list {
             match raw {
-                Raw::Wall { a, b, bulge, z, openings, t, .. } => {
+                Raw::Wall { a, b, bulge, z, openings, t, lean, .. } => {
                     let path = crate::path::Path::new(*a, *b, *bulge);
                     let (mut s, mut h) = ((f64::MAX, f64::MIN), (f64::MAX, f64::MIN));
                     let mut off = (f64::MAX, f64::MIN);
                     for p in &points {
                         let at = path.nearest(p.truncate()).1;
-                        let n = (p.truncate() - path.point(at)).dot(path.tangent(at).perp());
+                        let n = (p.truncate() - path.point(at)).dot(path.tangent(at).perp()) - *lean * (p.z - z.0);
                         s = (s.0.min(at), s.1.max(at));
                         h = (h.0.min(p.z), h.1.max(p.z));
                         off = (off.0.min(n), off.1.max(n));
@@ -606,19 +607,31 @@ fn wall(p: &Piece) -> Option<Raw> {
     let Geo::Extrude { at, profile, dir } = &p.geo else { return None };
     let ring = lift(at, profile, &profile.rings[0]);
     let z = ring[0].z;
-    let upright = dir.truncate().length() < 1e-3 * dir.length() && ring.iter().all(|q| (q.z - z).abs() < 0.5);
-    if !upright || profile.rings.len() > 1 {
+    let upright = dir.truncate().length() < 1e-3 * dir.length();
+    if profile.rings.len() > 1 || dir.z.abs() < 0.4 * dir.length() || ring.iter().any(|q| (q.z - z).abs() > 0.5) {
         return None;
     }
-    let flat: Vec<DVec2> = ring.iter().map(|q| q.truncate()).collect();
-    let (mut a, mut b, mut bulge, t) = core(&flat)?;
+    // 傾いた壁では、下の端の輪郭を使う
+    let foot = if !upright && dir.z < 0.0 { dir.truncate() } else { DVec2::ZERO };
+    let flat: Vec<DVec2> = ring.iter().map(|q| q.truncate() + foot).collect();
+    let (mut a, mut b, mut bulge, mut t) = core(&flat)?;
     // 線の向きは、断面の座標の x 軸にそろえる
     let x = at.transform_vector3(DVec3::X).truncate();
     if (b - a).dot(x) < -1e-6 {
         (a, b, bulge) = (b, a, -bulge);
     }
+    let mut lean = 0.0;
+    if !upright {
+        let (d, shift) = ((b - a).normalize_or_zero(), dir.truncate() / dir.z);
+        // 壁の面に直角な向きにだけ倒れているものを、傾いた壁とみなす
+        if bulge != 0.0 || shift.dot(d).abs() > 1e-3 {
+            return None;
+        }
+        lean = shift.dot(d.perp());
+        t /= lean.hypot(1.0);
+    }
     let z = (z.min(z + dir.z), z.max(z + dir.z));
-    (t <= 1500.0).then(|| Raw::Wall { a, b, bulge, z, t: (t * 100.0).round() / 100.0, openings: vec![], attach: false })
+    (t <= 1500.0).then(|| Raw::Wall { a, b, bulge, z, t: (t * 100.0).round() / 100.0, openings: vec![], attach: false, lean })
 }
 
 /// 両面が平らで、上端の形だけが違う壁（妻壁など）。上端は屋根に合わせる。
@@ -640,7 +653,10 @@ fn panel(p: &Piece, place: &DAffine3) -> Option<Raw> {
     let (lo, hi) = local.iter().fold((DVec3::MAX, DVec3::MIN), |(l, h), q| (l.min(*q), h.max(*q)));
     let size = hi - lo;
     let faces = local.iter().all(|q| q.y - lo.y < 1.0 || hi.y - q.y < 1.0);
-    if !faces || size.y > 1000.0 || size.x < size.y || size.z < 100.0 {
+    if !faces {
+        return leaning(&t, o, x);
+    }
+    if size.y > 1000.0 || size.x < size.y || size.z < 100.0 {
         return None;
     }
     let mid = (lo.y + hi.y) / 2.0;
@@ -649,6 +665,10 @@ fn panel(p: &Piece, place: &DAffine3) -> Option<Raw> {
     let span = |f: &dyn Fn(&&DVec3) -> bool| local.iter().filter(f).fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q.x), a.1.max(q.x)));
     let top = span(&|q| hi.z - q.z < 1.0);
     let whole = local.iter().all(|q| q.z - lo.z < 1.0 || hi.z - q.z < 1.0) && top.0 - lo.x < size.y + 1.0 && hi.x - top.1 < size.y + 1.0;
+    // 傾いた壁に合わせて、端だけが斜めになった壁
+    if let Some(w) = Some(()).filter(|_| !whole).and_then(|_| leaning(&t, o, x)) {
+        return Some(w);
+    }
     // 下の角がそろっていなければ、上端以外の形も違う
     let feet = local.iter().filter(|q| q.z - lo.z < 1.0).fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q.x), a.1.max(q.x)));
     if feet.0 - lo.x > 1.0 || hi.x - feet.1 > 1.0 {
@@ -658,7 +678,35 @@ fn panel(p: &Piece, place: &DAffine3) -> Option<Raw> {
     let (right, left) = (span(&|q| q.y - lo.y < 1.0), span(&|q| hi.y - q.y < 1.0));
     let (s0, s1) = ((right.0 + left.0) / 2.0, (right.1 + left.1) / 2.0);
     let t0 = (size.y * 100.0).round() / 100.0;
-    Some(Raw::Wall { a: at(s0), b: at(s1), bulge: 0.0, z: (lo.z, hi.z), t: t0, openings: vec![], attach: !whole })
+    Some(Raw::Wall { a: at(s0), b: at(s1), bulge: 0.0, z: (lo.z, hi.z), t: t0, openings: vec![], attach: !whole, lean: 0.0 })
+}
+
+/// 傾いた壁か、傾いた壁に合わせて端を斜めに切った壁。上端と下端が水平で、角が8つのもの。
+fn leaning(t: &Tris, o: DVec2, x: DVec2) -> Option<Raw> {
+    let corners = crate::carve::corners(t)?;
+    let local: Vec<DVec3> = corners.iter().map(|q| {
+        let d = q.truncate() - o;
+        DVec3::new(d.dot(x), d.dot(x.perp()), q.z)
+    }).collect();
+    let (z0, z1) = local.iter().fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q.z), a.1.max(q.z)));
+    // 高さ z にある4つの角：手前の面の (左端, 右端, 位置) と、奥の面の同じもの
+    let level = |z: f64| -> Option<[[f64; 3]; 2]> {
+        let mut v: Vec<&DVec3> = local.iter().filter(|q| (q.z - z).abs() < 1.0).collect();
+        v.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let [a, b, c, d] = v[..] else { return None };
+        ((a.y - b.y).abs() < 1.0 && (c.y - d.y).abs() < 1.0).then(|| [(a, b), (c, d)].map(|(p, q)| [p.x.min(q.x), p.x.max(q.x), (p.y + q.y) / 2.0]))
+    };
+    let ([near, far], [up, back]) = (level(z0)?, level(z1)?);
+    let (wide, height) = (far[2] - near[2], z1 - z0);
+    let lean = (up[2] - near[2]) / height.max(1.0);
+    // 厚さの変わる立体は、上と下で幅が違う
+    if local.len() != 8 || (back[2] - up[2] - wide).abs() > 1.0 || wide > 1500.0 || wide < 1.0 || height < 100.0 || lean.abs() > 1.8 {
+        return None;
+    }
+    let (s0, s1, mid) = ((near[0] + far[0]) / 2.0, (near[1] + far[1]) / 2.0, (near[2] + far[2]) / 2.0);
+    let at = |s: f64| o + x * s + x.perp() * mid;
+    let t = (wide / lean.hypot(1.0) * 100.0).round() / 100.0;
+    (s1 - s0 >= wide).then(|| Raw::Wall { a: at(s0), b: at(s1), bulge: 0.0, z: (z0, z1), t, openings: vec![], attach: false, lean })
 }
 
 fn member(p: &Piece) -> Option<Raw> {
@@ -842,6 +890,72 @@ mod tests {
             let sum = |v: &BTreeMap<Role, f64>| v.iter().filter(|v| !matches!(v.0, Role::Object | Role::Site)).map(|v| v.1).sum::<f64>();
             assert!((sum(&a) / sum(&b) - 1.0).abs() < 0.01, "{name} の体積: {a:?} {b:?}");
         }
+    }
+
+    /// 傾いた壁が、角の納まり、開口、建具も含めて、編集できる壁として戻る
+    #[test]
+    fn leaning_walls_come_back() {
+        let mut d = Doc::open(&crate::doc::tests::temp("ifc-lean")).unwrap();
+        create(&mut d, Template::Blank);
+        let level = d.new_id();
+        let ty = d.new_id();
+        let mut items: Items = vec![
+            (level, Some(Item::Level(Level { name: "1F".into(), z: 200.0 }))),
+            (ty, Some(Item::Type(Type { name: "W20".into(), role: Role::Wall, material: Material::Concrete, section: Section::Plate { t: 200.0 }, ..Default::default() }))),
+        ];
+        let p = |v: [f64; 2], dz: f64| Point { x: v[0], y: v[1], level, dz };
+        let hole = |at: f64, sill: f64, h: f64, fill: Fill| Opening { at, sill, w: 1000.0, h, fill, flip: 2 };
+        let ring = [[0.0, 0.0], [7000.0, 1000.0], [6000.0, 6000.0], [500.0, 5000.0]];
+        // 4枚の角のある壁と、離れた1枚
+        let mut walls = vec![];
+        for (i, lean) in [15.0, 0.0, -10.0, 20.0].into_iter().enumerate() {
+            walls.push((ring[i], ring[(i + 1) % 4], lean, vec![hole(1500.0, 900.0, 1100.0, Fill::Window), hole(2700.0, 0.0, 2000.0, Fill::Door)]));
+        }
+        walls.push(([12_000.0, 0.0], [12_000.0, 4000.0], 30.0, vec![hole(1000.0, 500.0, 1500.0, Fill::Open)]));
+        for (a, b, lean, openings) in walls {
+            let body = Body::Wall { a: p(a, 0.0), b: p(b, 0.0), top: p(a, 3000.0), offset: 0.0, openings, bulge: 0.0, attach: false, lean };
+            items.push((d.new_id(), Some(Item::Element(Element { ty, body }))));
+        }
+        d.commit("壁", items);
+        let mut m = Model::default();
+        m.rebuild(&d.data, &mut Scene::default());
+        let text = crate::ifc::write(&d.data, &m, "lean", 1, "2026-01-01T00:00:00");
+        assert!(text.contains("IFCHALFSPACESOLID") && !text.contains("IFCTRIANGULATEDFACESET(#0"));
+        let i = read(File::parse(text.into()).unwrap()).unwrap();
+        let mut e = Doc::open(&crate::doc::tests::temp("ifc-lean-back")).unwrap();
+        create(&mut e, Template::Blank);
+        let report = i.report.join(" ");
+        let items = i.items(&mut e);
+        e.commit("読み込み", items);
+        let list = |d: &Doc| {
+            let mut v: Vec<_> = d.data.elements.values().filter_map(|e| {
+                let Body::Wall { a, b, top, openings, lean, .. } = &e.body else { return None };
+                // 向きが逆に読まれても同じ壁とみなせるよう、始点の小さい方にそろえる
+                let r = |v: f64| (v * 10.0).round() as i64;
+                let mut holes: Vec<_> = openings.iter().map(|o| (r(o.at / 10.0), r(o.sill / 10.0), r(o.w / 10.0), r(o.h / 10.0), o.fill as u8)).collect();
+                holes.sort();
+                Some(([a.x, a.y, b.x, b.y].map(|v| r(v / 10.0)), r(d.data.z(a) / 10.0), r(d.data.z(top) / 10.0), r(*lean), holes))
+            }).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(list(&d), list(&e), "{report}");
+        let (a, b) = (volumes(&d), volumes(&e));
+        assert!((a[&Role::Wall] / b[&Role::Wall] - 1.0).abs() < 1e-3, "{a:?} {b:?}");
+    }
+
+    /// 厚さの変わる立体を、傾いた壁と読み違えない
+    #[test]
+    fn wedges_are_not_leaning_walls() {
+        let shape = "#20=IFCEXTRUDEDAREASOLID(#21,#22,#23,4.);\n#22=IFCAXIS2PLACEMENT3D(#4,#24,#25);\n#23=IFCDIRECTION((0.,0.,1.));\n#24=IFCDIRECTION((1.,0.,0.));\n#25=IFCDIRECTION((0.,1.,0.));\n\
+            #21=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#26);\n#26=IFCPOLYLINE((#27,#28,#29,#30,#27));\n\
+            #27=IFCCARTESIANPOINT((0.,0.));\n#28=IFCCARTESIANPOINT((0.4,0.));\n";
+        // 上端の幅が 0.2m の台形と、同じ幅のまま 0.5m ずれた平行四辺形
+        let top = |a: f64, b: f64| format!("{shape}#29=IFCCARTESIANPOINT(({a:?},3.));\n#30=IFCCARTESIANPOINT(({b:?},3.));\n");
+        let (n, v, _) = one("IFCWALL", &top(0.2, 0.0), 20, FLAT, "");
+        assert!(n == 0 && (v - 0.3 * 3.0 * 4.0).abs() < 1e-4, "{n} {v}");
+        let (n, _, r) = one("IFCWALL", &top(0.9, 0.5), 20, FLAT, "");
+        assert_eq!(n, 1, "{r}");
     }
 
     /// 書き出した IFC の数字や記号をでたらめに変えても、必ず終わり、異常終了しないこと

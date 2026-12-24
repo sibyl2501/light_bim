@@ -76,7 +76,7 @@ impl Kit<'_, '_> {
     fn shifted(&mut self, name: &str, a: DVec2, b: DVec2, z: (f64, f64), openings: Vec<Opening>, offset: f64, bulge: f64, attach: bool) {
         let id = self.id(name);
         let (pa, pb, top) = (self.b.point(a.extend(z.0)), self.b.point(b.extend(z.0)), self.b.point(a.extend(z.1)));
-        self.b.add(id, Body::Wall { a: pa, b: pb, top, offset, openings, bulge, attach });
+        self.b.add(id, Body::Wall { a: pa, b: pb, top, offset, openings, bulge, attach, lean: 0.0 });
     }
 
     /// 輪郭（反時計回り）に沿って一周する壁。角は留めになる。開口の位置は、輪郭の角から測る。

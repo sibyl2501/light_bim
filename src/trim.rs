@@ -154,7 +154,7 @@ pub fn room_edges(doc: &mut Doc, level: Id) -> Items {
                 if s1 < 1.0 || s0 > len - 1.0 {
                     continue;
                 }
-                let thick = data.types.get(&e.ty).map_or(0.0, |t| t.section.size().0);
+                let thick = data.types.get(&e.ty).map_or(0.0, |t| t.section.size().0) * e.lean().hypot(1.0);
                 let k = thick / 2.0 + off;
                 face = Some(face.map_or(k, |f: f64| f.max(k)));
                 for o in openings {
