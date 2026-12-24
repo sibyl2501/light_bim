@@ -79,57 +79,69 @@ pub struct Mesh {
     pub mat: Vec<u8>,
 }
 
-/// 部材そのものの素材。色は部材ごとに決まる。
-pub const BASE: u8 = 0;
-pub const FRAME: u8 = 1;
-pub const GLASS: u8 = 2;
-pub const DOOR: u8 = 3;
-// 部品の素材。palette.rs の 40 番以降と同じ順。
-pub const CERAMIC: u8 = 4;
-pub const CLOTH: u8 = 5;
-pub const DARK: u8 = 6;
-pub const CHROME: u8 = 7;
-pub const LEAF: u8 = 8;
-pub const BARK: u8 = 9;
-pub const LAMP: u8 = 10;
-pub const WOOD: u8 = 11;
-pub const SCREEN: u8 = 12;
-pub const MIRROR: u8 = 13;
-#[allow(dead_code)]
-pub const FIGURE: u8 = 14;
-pub const CAR: u8 = 15;
-pub const RUBBER: u8 = 16;
-pub const WHITE: u8 = 17;
-pub const LINEN: u8 = 18;
-pub const STONE: u8 = 19;
-// 建具の枠の色とガラスの種類
-pub const FRAME_WHITE: u8 = 20;
-pub const FRAME_SILVER: u8 = 21;
-pub const FRAME_BRONZE: u8 = 22;
-/// 型板ガラスやすりガラス
-pub const FROST: u8 = 23;
-/// 熱線反射ガラス
-pub const TINT: u8 = 24;
-/// 壁の内側の面。部材の符号の、内側の仕上げで描く。
-pub const INNER: u8 = 25;
-/// 亜鉛めっき
-pub const GALV: u8 = 26;
-pub const RED: u8 = 27;
-/// Low-E などの、少し反射するガラス
-pub const LOWE: u8 = 28;
-pub const SKIN: u8 = 29;
-pub const DENIM: u8 = 30;
-pub const PAPER: u8 = 31;
-pub const CANVAS: u8 = 32;
-/// 遠くの建物の窓。夕方からは、一部に明かりがともる。
-pub const WINDOW: u8 = 33;
-/// 紅葉、桜の花、草花、草の穂
-pub const MAPLE: u8 = 34;
-pub const BLOSSOM: u8 = 35;
-pub const PETAL: u8 = 36;
-pub const PLUME: u8 = 37;
-/// 庭の石
-pub const ROCK: u8 = 38;
+/// 素材の番号を決める。同じ名前を、GPU側のコード（MAT_名前）にも渡す。
+macro_rules! materials {
+    ($($(#[$note:meta])* $name:ident = $n:literal;)*) => {
+        $($(#[$note])* pub const $name: u8 = $n;)*
+        /// 素材の名前と番号の一覧
+        pub const NAMED: &[(&str, u8)] = &[$((stringify!($name), $n)),*];
+    };
+}
+
+materials! {
+    /// 部材そのものの素材。色は部材ごとに決まる。
+    BASE = 0;
+    FRAME = 1;
+    GLASS = 2;
+    DOOR = 3;
+    /// 部品の素材。palette.rs の 40 番以降と同じ順。
+    CERAMIC = 4;
+    CLOTH = 5;
+    DARK = 6;
+    CHROME = 7;
+    LEAF = 8;
+    BARK = 9;
+    LAMP = 10;
+    WOOD = 11;
+    SCREEN = 12;
+    MIRROR = 13;
+    #[allow(dead_code)]
+    FIGURE = 14;
+    CAR = 15;
+    RUBBER = 16;
+    WHITE = 17;
+    LINEN = 18;
+    STONE = 19;
+    /// 建具の枠の色とガラスの種類
+    FRAME_WHITE = 20;
+    FRAME_SILVER = 21;
+    FRAME_BRONZE = 22;
+    /// 型板ガラスやすりガラス
+    FROST = 23;
+    /// 熱線反射ガラス
+    TINT = 24;
+    /// 壁の内側の面。部材の符号の、内側の仕上げで描く。
+    INNER = 25;
+    /// 亜鉛めっき
+    GALV = 26;
+    RED = 27;
+    /// Low-E などの、少し反射するガラス
+    LOWE = 28;
+    SKIN = 29;
+    DENIM = 30;
+    PAPER = 31;
+    CANVAS = 32;
+    /// 遠くの建物の窓。夕方からは、一部に明かりがともる。
+    WINDOW = 33;
+    /// 紅葉、桜の花、草花、草の穂
+    MAPLE = 34;
+    BLOSSOM = 35;
+    PETAL = 36;
+    PLUME = 37;
+    /// 庭の石
+    ROCK = 38;
+}
+
 /// 素材の番号の数
 pub const MATERIALS: u8 = 39;
 

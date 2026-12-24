@@ -18,7 +18,6 @@ struct Setup {
 struct Node { min: vec3f, first: u32, max: vec3f, count: u32 }
 struct Item { center: vec3f, root: u32, half: vec3f, look: u32, rot: vec4f }
 struct Triangle { v: vec3f, mat: u32, e1: vec3f, p1: u32, e2: vec3f, p2: u32 }
-struct Look { rgb: vec3f, rough: f32, metal: f32, pattern: u32, joint: vec2f, inner: u32, relief: f32, pad: vec2u }
 // normal が 0 なら球、そうでなければその向きの円板
 struct Light { at: vec3f, r: f32, normal: vec3f, glow: f32, rgb: vec3f, pad: f32 }
 
@@ -167,7 +166,7 @@ fn safe_inverse(d: vec3f) -> vec3f {
 }
 
 fn is_glass(item: u32, mat: u32) -> bool {
-    return mat == 2u || mat == 23u || mat == 24u || mat == 28u || (mat == 0u && looks[items[item].look & 0xffu].pattern == 6u);
+    return mat == MAT_GLASS || mat == MAT_FROST || mat == MAT_TINT || mat == MAT_LOWE || (mat == MAT_BASE && looks[items[item].look & 0xffu].pattern == PAT_GLASS);
 }
 
 // shadow が true なら、間に不透明なものがあるかだけを調べ、ガラスを通った割合を through に掛ける
@@ -250,7 +249,7 @@ fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>
                                 let mat = tri.mat & 255u;
                                 if shadow {
                                     if !is_glass(k, mat) { hit.item = k; return hit; }
-                                    *through *= select(select(select(0.92, 0.75, mat == 23u), 0.35, mat == 24u), 0.72, mat == 28u);
+                                    *through *= select(select(select(0.92, 0.75, mat == MAT_FROST), 0.35, mat == MAT_TINT), 0.72, mat == MAT_LOWE);
                                 } else {
                                     let n = unpack_normal(tri.mat >> 8u) * (1.0 - u - v) + unpack_normal(tri.p1) * u + unpack_normal(tri.p2) * v;
                                     hit = Hit(t, k, normalize(cross(tri.e1, tri.e2)), mat, normalize(n));
@@ -392,28 +391,28 @@ fn worn(q: vec2f) -> f32 {
 fn height(l: Look, uv: vec2f, p: vec3f) -> f32 {
     let j = max(l.joint, vec2f(0.001));
     switch l.pattern {
-        case 2u: { return 1.0 - groove(l.joint, uv, 0.008) + 0.25 * noise(p * 25.0); }
-        case 3u: {
+        case PAT_CONCRETE: { return 1.0 - groove(l.joint, uv, 0.008) + 0.25 * noise(p * 25.0); }
+        case PAT_BRICK: {
             let b = running(uv, j);
             return (1.0 - max(grid_line(uv.y, j.y, 0.012), grid_line(b.x, j.x, 0.012))) * (0.85 + 0.15 * noise(p * 120.0));
         }
-        case 4u, 20u, 21u: { return 1.0 - groove(l.joint, uv, 0.005); }
-        case 26u: { return bark(p); }
-        case 9u: { return 1.0 - groove(l.joint, uv, 0.007); }
-        case 10u: { return 1.0 - smoothstep(0.006, 0.016, abs(fract(uv.x / j.x + 0.5) - 0.5) * j.x); }
-        case 11u: { return smoothstep(0.12, 0.38, abs(fract(uv.x / j.x) - 0.5)); }
-        case 12u: {
+        case PAT_TILE, PAT_MARBLE, PAT_GRANITE: { return 1.0 - groove(l.joint, uv, 0.005); }
+        case PAT_BARK: { return bark(p); }
+        case PAT_PLANK: { return 1.0 - groove(l.joint, uv, 0.007); }
+        case PAT_SEAM: { return 1.0 - smoothstep(0.006, 0.016, abs(fract(uv.x / j.x + 0.5) - 0.5) * j.x); }
+        case PAT_CORRUGATE: { return smoothstep(0.12, 0.38, abs(fract(uv.x / j.x) - 0.5)); }
+        case PAT_KAWARA: {
             let r = fract(uv.x / j.x);
             return 0.6 * (0.5 - 0.5 * cos(r * 2.0 * PI)) + 0.4 * (1.0 - fract(uv.y / j.y));
         }
-        case 13u: { return 0.5 + 0.5 * sin(uv.y * 780.0); }
-        case 14u: { return smoothstep(0.0, 0.3, cells(uv / j.x).x) * (0.75 + 0.25 * noise(p * 22.0)); }
-        case 15u: { return smoothstep(0.0, 0.5, cells(uv / 0.028).x); }
-        case 16u: { return noise(vec3f(uv * 1.3, 0.0)) * 0.6 + noise(vec3f(uv * 4.1, 5.0)) * 0.28 + noise(vec3f(uv * 11.0, 9.0)) * 0.12; }
-        case 17u: { return noise(p * 85.0) * 0.6 + noise(p * 210.0) * 0.4; }
-        case 18u: { return noise(p * 320.0); }
-        case 19u: { return noise(p * 260.0); }
-        case 23u: {
+        case PAT_TATAMI: { return 0.5 + 0.5 * sin(uv.y * 780.0); }
+        case PAT_STONE: { return smoothstep(0.0, 0.3, cells(uv / j.x).x) * (0.75 + 0.25 * noise(p * 22.0)); }
+        case PAT_GRAVEL: { return smoothstep(0.0, 0.5, cells(uv / 0.028).x); }
+        case PAT_WATER: { return noise(vec3f(uv * 1.3, 0.0)) * 0.6 + noise(vec3f(uv * 4.1, 5.0)) * 0.28 + noise(vec3f(uv * 11.0, 9.0)) * 0.12; }
+        case PAT_STUCCO: { return noise(p * 85.0) * 0.6 + noise(p * 210.0) * 0.4; }
+        case PAT_PAPER: { return noise(p * 320.0); }
+        case PAT_CARPET: { return noise(p * 260.0); }
+        case PAT_SHINGLE: {
             let b = running(uv, j);
             return (1.0 - fract(uv.y / j.y)) * (1.0 - grid_line(b.x, j.x, 0.006));
         }
@@ -439,13 +438,13 @@ fn bump(index: u32, p: vec3f, n: vec3f, away: f32) -> vec3f {
 fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
     let l = looks[index];
     var s = Surface(l.rgb, l.rough, l.metal);
-    if setup.white != 0u && l.pattern != 7u {
+    if setup.white != 0u && l.pattern != PAT_LAMP {
         return Surface(vec3f(0.75), 0.95, 0.0);
     }
     let uv = on_face(p, n);
     let j = max(l.joint, vec2f(0.001));
     switch l.pattern {
-        case 1u: {
+        case PAT_WOOD: {
             // 木：最も長い方向に木目を通す。薄く広い面では板を並べる。
             var q = p;
             var h = half;
@@ -472,7 +471,7 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             s.rgb *= mix(vec3f(1.05, 1.03, 1.0), vec3f(0.74, 0.65, 0.56), late * 0.62) * grain;
             s.rough = clamp(s.rough + 0.12 * (g - 0.5), 0.15, 1.0);
         }
-        case 2u: {
+        case PAT_CONCRETE: {
             let g = noise(p * 1.7) * 0.6 + noise(p * 7.0) * 0.28 + noise(p * 60.0) * 0.12;
             s.rgb *= 0.84 + 0.30 * g;
             if l.joint.x > 0.0 {
@@ -483,20 +482,20 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
                 s.rgb *= 1.0 - 0.35 * m - 0.45 * (1.0 - smoothstep(0.011, 0.014, length(c)));
             }
         }
-        case 3u: {
+        case PAT_BRICK: {
             let b = running(uv, j);
             let m = max(grid_line(uv.y, j.y, 0.009), grid_line(b.x, j.x, 0.009));
             let k = hash(vec3f(floor(b.x / j.x), b.y, 2.0));
             s.rgb = mix(s.rgb * (0.72 + 0.5 * k) * (0.9 + 0.2 * noise(p * 90.0)), min(vec3f(0.45, 0.43, 0.40), s.rgb * 0.7), m);
             if n.z > 0.9 { s.rgb *= worn(p.xy) * (0.86 + 0.28 * noise(p * 260.0)); }
         }
-        case 4u: {
+        case PAT_TILE: {
             let m = max(grid_line(uv.x, j.x, 0.003), grid_line(uv.y, j.y, 0.003));
             let k = hash(vec3f(floor(uv / j), 4.0));
             s.rgb = mix(s.rgb * (0.9 + 0.2 * k), vec3f(0.30), m * 0.8);
             s.rough = mix(s.rough, 0.95, m);
         }
-        case 5u: {
+        case PAT_LEAF: {
             // 葉：木ごと、枝ごと、葉ごとに少しずつ色を変える
             let tree = hash(vec3f(f32(item % 509u), 2.0, 7.0));
             let g = noise(p * 1.6) * 0.5 + noise(p * 17.0) * 0.5;
@@ -509,8 +508,8 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
                 if l.rgb.r > l.rgb.g * 3.0 { s.rgb = mix(s.rgb, vec3f(0.42, 0.17, 0.02) * (0.6 + 0.7 * g), smoothstep(0.35, 0.85, noise(p * 0.9 + tree * 9.0))); }
             }
         }
-        case 8u: { s.rgb *= 0.85 + 0.3 * noise(p * 380.0); }
-        case 9u: {
+        case PAT_CLOTH: { s.rgb *= 0.85 + 0.3 * noise(p * 380.0); }
+        case PAT_PLANK: {
             // 板1枚ごとに色を少し変え、木の色なら木目を通す
             let id = floor(uv / select(vec2f(1e6), j, l.joint > vec2f(0.0)));
             s.rgb *= 0.88 + 0.24 * hash(vec3f(id, 6.0));
@@ -519,12 +518,12 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             }
             s.rgb *= 1.0 - 0.5 * groove(l.joint, uv, 0.0028);
         }
-        case 10u: { s.rgb *= 0.96 + 0.08 * noise(vec3f(uv * 0.7, 1.0)); }
-        case 12u: {
+        case PAT_SEAM: { s.rgb *= 0.96 + 0.08 * noise(vec3f(uv * 0.7, 1.0)); }
+        case PAT_KAWARA: {
             let id = floor(uv / j);
             s.rgb *= 0.78 + 0.44 * hash(vec3f(id, 9.0));
         }
-        case 13u: {
+        case PAT_TATAMI: {
             // 畳：い草の筋と、縁
             let edge = abs(fract(uv.x / j.x + 0.5) - 0.5) * j.x;
             let turn = floor(uv.x / j.x) + floor(uv.y / j.y);
@@ -532,15 +531,15 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             if edge < 0.028 { s.rgb = vec3f(0.035, 0.06, 0.045); }
             s.rgb *= 1.0 - 0.5 * grid_line(uv.y, j.y, 0.004);
         }
-        case 14u: {
+        case PAT_STONE: {
             let c = cells(uv / j.x);
             s.rgb = mix(s.rgb * (0.65 + 0.7 * c.y) * (0.8 + 0.4 * noise(p * 30.0)), s.rgb * 0.35, 1.0 - smoothstep(0.02, 0.07, c.x));
         }
-        case 15u: {
+        case PAT_GRAVEL: {
             let c = cells(uv / 0.028);
             s.rgb *= (0.55 + 0.8 * c.y) * (0.45 + 0.55 * smoothstep(0.0, 0.25, c.x));
         }
-        case 17u: {
+        case PAT_STUCCO: {
             if n.z > 0.9 && l.rgb.g < 0.12 {
                 // アスファルト：骨材の粒、すり減りのむら、細いひび
                 let grit = noise(p * 190.0) * 0.6 + noise(p * 420.0) * 0.4;
@@ -549,14 +548,14 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
                 s.rgb *= worn(p.xy) * (0.55 + 0.9 * grit) * (1.0 - 0.6 * crack);
             } else { s.rgb *= 0.93 + 0.10 * noise(p * 3.0) + 0.06 * noise(p * 55.0); }
         }
-        case 25u: { s.rgb = meadow(s.rgb, p.xy + p.z) * 0.86; }
-        case 26u: {
+        case PAT_GRASS: { s.rgb = meadow(s.rgb, p.xy + p.z) * 0.86; }
+        case PAT_BARK: {
             let k = bark(p);
             let moss = smoothstep(0.62, 0.8, noise(p * vec3f(6.0, 6.0, 2.5) + 4.0));
             s.rgb = mix(s.rgb * (0.30 + 0.85 * k) * (0.85 + 0.3 * noise(p * 140.0)), vec3f(0.20, 0.21, 0.13) * (0.5 + 0.6 * k), moss * 0.35);
         }
-        case 19u: { s.rgb *= 0.70 + 0.55 * noise(p * 330.0); }
-        case 20u: {
+        case PAT_CARPET: { s.rgb *= 0.70 + 0.55 * noise(p * 330.0); }
+        case PAT_MARBLE: {
             // 大理石：ゆがめた縞を脈にする
             let id = floor(uv / j);
             let q = p * 1.6 + vec3f(id * 3.7, 0.0);
@@ -565,7 +564,7 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             s.rgb *= (0.92 + 0.12 * noise(q * 2.0)) * (1.0 - 0.20 * vein);
             s.rgb *= 1.0 - 0.5 * groove(l.joint, uv, 0.0015);
         }
-        case 21u: {
+        case PAT_GRANITE: {
             let g = noise(p * 210.0) * 0.6 + noise(p * 480.0) * 0.4;
             s.rgb *= 0.45 + 1.1 * g;
             // 石1枚ごとの濃淡と、外で使うざらついた面の汚れ
@@ -573,7 +572,7 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             if n.z > 0.9 && l.rough > 0.2 { s.rgb *= mix(1.0, worn(p.xy), 0.75); }
             s.rgb *= 1.0 - 0.5 * groove(l.joint, uv, 0.003);
         }
-        case 24u: {
+        case PAT_ART: {
             // 抽象画：ゆがめた色の面と、絵の具の濃淡。絵ごとに配色を変える。
             let k = f32(item % 251u);
             let q = uv * 2.1 + vec2f(noise(vec3f(uv * 3.0, k)), noise(vec3f(uv * 3.0, k + 9.0))) * 1.3 + k;
@@ -584,12 +583,12 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             let tone = mix(vec3f(luminance(raw)) * vec3f(1.10, 1.0, 0.84), raw * vec3f(1.05, 0.95, 0.85), 0.45);
             s.rgb = mix(s.rgb, tone * tone, smoothstep(0.30, 0.42, hash(vec3f(floor(q), k)))) * (0.82 + 0.36 * noise(vec3f(uv * 60.0, k)));
         }
-        case 23u: {
+        case PAT_SHINGLE: {
             let b = running(uv, j);
             s.rgb *= (0.80 + 0.36 * hash(vec3f(floor(b.x / j.x), b.y, 5.0))) * (0.93 + 0.14 * noise(p * 60.0));
             s.rgb *= 1.0 - 0.6 * max(grid_line(uv.y, j.y, 0.006), grid_line(b.x, j.x, 0.004));
         }
-        case 27u: {
+        case PAT_WINDOW: {
             // 窓：細い枠と、ところどころに下りたブラインド
             let c = chamber(p, item);
             let drop = fract((p.z + half.z - 0.9) / 3.7);
@@ -818,11 +817,11 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             let back = dot(n, d) > 0.0;
             look = it.look & 0xffu;
             let side = it.look >> 8u;
-            if hit.mat == 0u || hit.mat == 25u {
-                let inside = hit.mat == 25u || (side == 1u && it.root == BOX && hit.normal.y > 0.5) || (side == 2u && hit.normal.z < -0.3);
+            if hit.mat == MAT_BASE || hit.mat == MAT_INNER {
+                let inside = hit.mat == MAT_INNER || (side == 1u && it.root == BOX && hit.normal.y > 0.5) || (side == 2u && hit.normal.z < -0.3);
                 if inside && looks[look].inner != 0u { look = looks[look].inner; }
-            } else { look = select(select(36u + hit.mat, 20u + hit.mat, hit.mat < 4u), 64u + hit.mat, hit.mat >= 28u); }
-            if looks[look].pattern == 22u {
+            } else { look = row_of(hit.mat); }
+            if looks[look].pattern == PAT_FROST {
                 // すりガラス：向きを散らして通す
                 weight *= vec3f(0.80, 0.83, 0.82);
                 o = p + d * 5e-4;
@@ -832,12 +831,12 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
                 sharp = false;
                 continue;
             }
-            if looks[look].pattern == 6u {
+            if looks[look].pattern == PAT_GLASS {
                 // ガラス：一部を反射し、残りはまっすぐ通す
                 let c = abs(dot(n, d));
                 // 熱線反射ガラスは、多く反射し、通す光を減らす
-                let dark = hit.mat == 24u;
-                let low = hit.mat == 28u;
+                let dark = hit.mat == MAT_TINT;
+                let low = hit.mat == MAT_LOWE;
                 let base = select(select(0.04, 0.22, dark), 0.13, low);
                 let f = base + (1.0 - base) * pow(1.0 - c, 5.0);
                 let pick = select(rand(), choice, first);
@@ -853,7 +852,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
                 }
                 continue;
             }
-            if back && hit.mat != 8u && !(hit.mat >= 34u && hit.mat <= 37u) && (setup.clip.y < 1e8 || setup.clip.x > -1e8) {
+            if back && hit.mat != MAT_LEAF && !(hit.mat >= MAT_MAPLE && hit.mat <= MAT_PLUME) && (setup.clip.y < 1e8 || setup.clip.x > -1e8) {
                 // 切断した部材の内側が見えているので、切り口として塗る
                 if first { out.rgb = vec3f(1.0); out.normal = vec3f(0.0, 0.0, 1.0); out.depth = hit.t; }
                 out.light += weight * vec3f(0.018, 0.02, 0.024) * (luminance(setup.sunlight) * 0.3 + luminance(sky(vec3f(0.0, 0.0, 1.0))) * 3.0);
@@ -867,7 +866,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             let m = turn(it.rot, bump(look, local, hit.smooth_, hit.t)) * select(1.0, -1.0, back);
             if dot(m, d) < -0.02 { n = m; }
         }
-        if looks[look].pattern == 25u && plain.z > 0.9 && setup.white == 0u {
+        if looks[look].pattern == PAT_GRASS && plain.z > 0.9 && setup.white == 0u {
             floor_ = p.z;
             // 芝：近くでは、敷いた芝の葉に当たる所を探す。遠くは平均の色にし、間は確率で混ぜる。
             let field = meadow(looks[look].rgb, p.xy);
@@ -894,13 +893,13 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
                 }
             }
         }
-        if looks[look].pattern == 7u {
+        if looks[look].pattern == PAT_LAMP {
             if first { out.rgb = vec3f(1.0); out.normal = n; out.depth = hit.t; }
             // 照明器具。直接照らす分は lamplight で数えているので、見えるときだけ加える。
             if sharp { out.light += weight * s.rgb * setup.lamp_gain * 1.2; }
             break;
         }
-        if looks[look].pattern == 27u && setup.white == 0u {
+        if looks[look].pattern == PAT_WINDOW && setup.white == 0u {
             // 日が傾いたら、部屋ごとに明かりをともす
             let dusk = 1.0 - smoothstep(0.0, 0.16, setup.sun.z);
             let lit = window_light(p, hit.item);
@@ -915,7 +914,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
         o = p + plain * 5e-4;
         var direct = sunshine(o, n, v, s) + lamplight(o, n, v, s);
         // 薄い葉は、光の一部を黄緑にして裏へ通す
-        let thin = (looks[look].pattern == 5u || blade) && setup.white == 0u;
+        let thin = (looks[look].pattern == PAT_LEAF || blade) && setup.white == 0u;
         let pale = s.rgb.b > 0.35;
         let through = s.rgb * select(vec3f(0.95, 0.95, 0.42), vec3f(0.92, 0.86, 0.90), pale);
         if blade { plain = n; }

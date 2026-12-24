@@ -5,7 +5,7 @@ use crate::ids::IdMap;
 use crate::layers::{Layer, Stuff};
 use std::collections::BTreeMap;
 
-/// 模様の種類（shader.wgsl、trace.wgsl と同じ番号）
+/// 模様の種類。GPU側のコードには、shared() が同じ番号を PAT_名前 として渡す。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum Pattern {
@@ -46,6 +46,9 @@ pub enum Pattern {
 }
 
 impl Pattern {
+    /// 番号の順
+    pub const ALL: [Pattern; 28] = [Plain, Wood, Concrete, Brick, Tile, Leaf, Glass, Lamp, Cloth, Plank, Seam, Corrugate, Kawara, Tatami, Stone, Gravel, Water, Stucco, Paper, Carpet, Marble, Granite, Frost, Shingle, Art, Grass, Bark, Window];
+
     /// 目地か間隔の寸法を変えられるか：(横, 縦)
     pub fn joints(self) -> (bool, bool) {
         match self {
@@ -91,8 +94,19 @@ use Pattern::*;
 const GRAY: Look = look(0.60, 0.60, 0.60, 0.8, 0.0, Plain);
 
 /// 形状の中で使う素材（geometry::Mesh::mat）の番号から、表の位置を求める。BASE は部材ごとの色なので含まない。
+/// shared.wgsl の row_of と同じ式。
 pub const fn of_material(mat: u8) -> u32 {
     if mat <= 3 { 20 + mat as u32 } else if mat < 28 { 36 + mat as u32 } else { 64 + mat as u32 }
+}
+
+/// GPU側のコード（shader.wgsl、trace.wgsl）の先頭に付ける、素材・模様・分類の番号と、素材の表の形。
+/// 番号を2か所に書くと、片方だけを変えたときにエラーが出ないまま見た目が変わるので、ここから作る。
+pub fn shared() -> String {
+    let mats = crate::geometry::NAMED.iter().map(|(n, v)| format!("const MAT_{n} = {v}u;\n"));
+    let patterns = Pattern::ALL.iter().map(|p| format!("const PAT_{} = {}u;\n", format!("{p:?}").to_uppercase(), *p as u32));
+    let roles = [("WALL", Role::Wall), ("FLOOR", Role::Floor), ("ROOF", Role::Roof), ("CEILING", Role::Ceiling)];
+    let roles = roles.iter().map(|(n, r)| format!("const ROLE_{n} = {}u;\n", *r as u32));
+    mats.chain(patterns).chain(roles).collect::<String>() + include_str!("shared.wgsl")
 }
 
 /// 画面と計算で使う素材の表の大きさ。後ろの半分は、色や目地を変えた符号のために使う。
@@ -244,7 +258,7 @@ fn of_stuff(s: Stuff) -> Option<u32> {
     })
 }
 
-/// 表の1行。shader.wgsl と trace.wgsl の Look と同じ並び。
+/// 表の1行。shared.wgsl の Look と同じ並び。
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 pub struct Row {
@@ -380,6 +394,12 @@ mod tests {
         // 線材は塗り分けない
         t.section = Section::Rect { b: 100.0, h: 100.0 };
         assert_eq!(of(&t).inner, 0);
+    }
+
+    #[test]
+    fn patterns_are_listed_in_order() {
+        assert!(Pattern::ALL.iter().enumerate().all(|(i, p)| *p as usize == i));
+        assert!(crate::geometry::NAMED.iter().enumerate().all(|(i, m)| m.1 as usize == i) && crate::geometry::NAMED.len() == crate::geometry::MATERIALS as usize);
     }
 
     #[test]

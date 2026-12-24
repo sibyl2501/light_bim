@@ -445,8 +445,9 @@ impl Render {
         // ノイズ除去をしないときは、作業用の領域を最小にする
         let work = [0, 1].map(|_| gpu.buffer("work", if s.denoise { pixels * 8 } else { (s.width.div_ceil(8) * s.height.div_ceil(8)) as u64 * 16 }, U::STORAGE));
         let meter = gpu.buffer("meter", 16, U::STORAGE);
-        let module = |label, source: &'static str| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
+        let source = crate::palette::shared() + include_str!("trace.wgsl");
+        let module = |label, source: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.to_owned().into()) })
         };
         let layout = |n: u32, writes: &[u32], image: bool| {
             let entries: Vec<_> = (0..n)
@@ -491,7 +492,7 @@ impl Render {
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
         };
         let first = layout(9, &[7, 8], false);
-        let trace_module = module("trace", include_str!("trace.wgsl"));
+        let trace_module = module("trace", &source);
         let trace = pipeline(&trace_module, &first, "main");
         let mut list = vec![uniform.as_entire_binding()];
         list.extend(inputs.iter().map(|b| b.as_entire_binding()));

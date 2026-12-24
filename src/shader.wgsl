@@ -4,7 +4,6 @@ struct Camera {
     dir: vec3f, edges: f32,
     clip: vec2f, pad: vec2f,
 }
-struct Look { rgb: vec3f, rough: f32, metal: f32, pattern: u32, joint: vec2f, inner: u32, relief: f32, pad: vec2u }
 struct Instance { center: vec3f, shape: u32, half: vec3f, style: u32, rot: vec4f }
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -70,7 +69,7 @@ fn vs_cluster(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) ->
     var i = instances[e.x];
     // 枠・ガラス・ドアは、部材の色ではなく素材の色で描く
     let material = clusters[at + 1u] >> 16u;
-    if material == 25u { i.style |= 0x800u; } else if material != 0u { i.style = (i.style & 0xffffff00u) | select(select(36u + material, 20u + material, material < 4u), 64u + material, material >= 28u); }
+    if material == MAT_INNER { i.style |= 0x800u; } else if material != MAT_BASE { i.style = (i.style & 0xffffff00u) | row_of(material); }
     return place(i, e.x, vec3f(xy, z), bary, lines);
 }
 
@@ -115,17 +114,17 @@ fn joints(l: Look, uv: vec2f, px: f32) -> f32 {
     let j = l.joint;
     switch l.pattern {
         // れんがと、下から重ねる板は、1段ごとに半分ずらす
-        case 3u, 23u: {
+        case PAT_BRICK, PAT_SHINGLE: {
             let row = floor(uv.y / max(j.y, 0.001));
             let shift = j.x * 0.5 * (row - 2.0 * floor(row / 2.0));
             return max(ruled(uv.y, j.y, 0.008, px), ruled(uv.x + shift, j.x, 0.008, px));
         }
-        case 10u: { return ruled(uv.x, j.x, 0.02, px); }
-        case 11u: { return ruled(uv.x, j.x, j.x * 0.3, px) * 0.8; }
-        case 12u: { return max(ruled(uv.y, j.y, 0.02, px), ruled(uv.x, j.x, 0.03, px) * 0.6); }
-        case 13u: { return ruled(uv.x, j.x, 0.05, px); }
-        case 14u: { return max(ruled(uv.y, j.x * 0.6, 0.02, px), ruled(uv.x + floor(uv.y / (j.x * 0.6)) * j.x * 0.37, j.x, 0.02, px)); }
-        case 2u, 4u, 9u, 20u, 21u: { return max(ruled(uv.x, j.x, 0.005, px), ruled(uv.y, j.y, 0.005, px)); }
+        case PAT_SEAM: { return ruled(uv.x, j.x, 0.02, px); }
+        case PAT_CORRUGATE: { return ruled(uv.x, j.x, j.x * 0.3, px) * 0.8; }
+        case PAT_KAWARA: { return max(ruled(uv.y, j.y, 0.02, px), ruled(uv.x, j.x, 0.03, px) * 0.6); }
+        case PAT_TATAMI: { return ruled(uv.x, j.x, 0.05, px); }
+        case PAT_STONE: { return max(ruled(uv.y, j.x * 0.6, 0.02, px), ruled(uv.x + floor(uv.y / (j.x * 0.6)) * j.x * 0.37, j.x, 0.02, px)); }
+        case PAT_CONCRETE, PAT_TILE, PAT_PLANK, PAT_MARBLE, PAT_GRANITE: { return max(ruled(uv.x, j.x, 0.005, px), ruled(uv.y, j.y, 0.005, px)); }
         default: { return 0.0; }
     }
 }
@@ -150,8 +149,8 @@ fn shade(in: Varying, front: bool) -> vec4f {
     if l.inner != 0u {
         // 壁では内側の面、床と屋根では下の面に、もう1つの仕上げを使う
         let kind = (in.style >> 16u) & 31u;
-        let flat = kind == 9u || kind == 10u || kind == 15u;
-        if (in.style & 0x800u) != 0u || ((in.lines & 15u) == 8u && kind == 8u && in.at.y > 0.9995) || (flat && n.z < -0.3) { l = looks[l.inner]; }
+        let flat = kind == ROLE_FLOOR || kind == ROLE_ROOF || kind == ROLE_CEILING;
+        if (in.style & 0x800u) != 0u || ((in.lines & 15u) == 8u && kind == ROLE_WALL && in.at.y > 0.9995) || (flat && n.z < -0.3) { l = looks[l.inner]; }
     }
     var base = l.rgb;
     let px = max(length(dpdx(in.rel)), length(dpdy(in.rel)));
