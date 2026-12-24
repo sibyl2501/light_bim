@@ -144,11 +144,12 @@ const BOX: u32 = u32::MAX;
 impl World {
     /// hidden は隠す分類、clip は表示する高さの範囲、ground は地面の高さ（m）
     pub fn new(scene: &Scene, model: &Model, hidden: u32, clip: Vec2, ground: f32) -> Result<World> {
-        let list: Vec<_> = (0..scene.chunks.len())
-            .flat_map(|c| &scene.instances[scene.chunk_range(c)])
-            .filter(|i| hidden >> i.category() & 1 == 0)
-            .copied()
-            .collect();
+        // 部材と、部材ごとに決まる番号
+        let (list, tags): (Vec<_>, Vec<_>) = (0..scene.chunks.len())
+            .flat_map(|c| scene.chunk_range(c))
+            .map(|k| (scene.instances[k], tag(scene.ids.get(k).copied().unwrap_or(k as u32))))
+            .filter(|(i, _)| hidden >> i.category() & 1 == 0)
+            .unzip();
         ensure!(!list.is_empty(), "描く部材がありません");
         let mut ids: Vec<u32> = list.iter().filter(|i| !i.is_box()).map(|i| i.shape).collect();
         ids.sort_unstable();
@@ -189,7 +190,7 @@ impl World {
                         }
                     }
                 }
-                Item { center: i.center, root: if i.is_box() { BOX } else { roots[&i.shape] }, half: i.half, look: look | side(i.category()) << 8, rot: i.rot }
+                Item { center: i.center, root: if i.is_box() { BOX } else { roots[&i.shape] }, half: i.half, look: look | side(i.category()) << 8 | tags[*k as usize] << 16, rot: i.rot }
             })
             .collect();
         if triangles.is_empty() {
@@ -225,6 +226,12 @@ impl World {
 pub fn center_distance(scene: &Scene, model: &Model, look: &crate::engine::Look) -> f32 {
     let (dir, _, _) = look.cam.axes();
     crate::pick::pick(scene, model, look, look.cam.eye, dir).map_or(20.0, |h| h.1.distance(look.cam.eye)).max(0.3)
+}
+
+/// 部材のIDから決まる、0〜65535 の番号。続きのIDでも、似た値にならないようにする。
+fn tag(id: u32) -> u32 {
+    let h = (id ^ id >> 15).wrapping_mul(0x2C1B_3C6D);
+    (h ^ h >> 12).wrapping_mul(0x297A_2D39) >> 16
 }
 
 /// 内側の仕上げを使う面：1 は壁の左の面、2 は床や屋根の下の面

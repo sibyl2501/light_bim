@@ -435,6 +435,12 @@ fn bump(index: u32, p: vec3f, n: vec3f, away: f32) -> vec3f {
 }
 
 // p は部材の座標での位置（m）、n は法線、half は部材の寸法の半分
+// 部材ごとに決まる番号。木目や葉の色のばらつきに使う。items の順は、ほかの部材を足すだけで変わるので使わない。
+fn tag(item: u32) -> u32 {
+    if item == BOX { return 0u; }
+    return items[item].look >> 16u;
+}
+
 fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
     let l = looks[index];
     var s = Surface(l.rgb, l.rough, l.metal);
@@ -450,7 +456,7 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             var h = half;
             if half.y > half.x && half.y >= half.z { q = p.yxz; h = half.yxz; } else if half.z > half.x { q = p.zxy; h = half.zxy; }
             var tone = 1.0;
-            var id = f32(item % 97u);
+            var id = f32(tag(item) % 97u);
             if h.y > 0.6 && h.z < 0.1 {
                 let row = floor(q.y / 0.12);
                 let shift = hash(vec3f(row, 3.0, 1.0)) * 1.8;
@@ -497,7 +503,7 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
         }
         case PAT_LEAF: {
             // 葉：木ごと、枝ごと、葉ごとに少しずつ色を変える
-            let tree = hash(vec3f(f32(item % 509u), 2.0, 7.0));
+            let tree = hash(vec3f(f32(tag(item) % 509u), 2.0, 7.0));
             let g = noise(p * 1.6) * 0.5 + noise(p * 17.0) * 0.5;
             if l.rgb.b > 0.35 {
                 // 花と穂は、色みを変えずに濃淡だけを付ける
@@ -574,7 +580,7 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
         }
         case PAT_ART: {
             // 抽象画：ゆがめた色の面と、絵の具の濃淡。絵ごとに配色を変える。
-            let k = f32(item % 251u);
+            let k = f32(tag(item) % 251u);
             let q = uv * 2.1 + vec2f(noise(vec3f(uv * 3.0, k)), noise(vec3f(uv * 3.0, k + 9.0))) * 1.3 + k;
             let c = cells(q);
             let a = c.y * 6.283 + k;
@@ -604,7 +610,7 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
 // 遠くの建物の窓の、部屋の番号。階の高さと柱の間隔は parts.rs の街の建物に合わせる。
 fn chamber(q: vec3f, item: u32) -> vec3f {
     let side = select(q.x, q.y + 500.0, abs(q.x) / items[item].half.x > abs(q.y) / items[item].half.y);
-    return vec3f(floor(side / 3.6), floor((q.z + items[item].half.z - 0.9) / 3.7), f32(item % 613u));
+    return vec3f(floor(side / 3.6), floor((q.z + items[item].half.z - 0.9) / 3.7), f32(tag(item) % 613u));
 }
 
 fn window_light(p: vec3f, item: u32) -> vec3f {
@@ -809,14 +815,14 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
         var s: Surface;
         var look = setup.ground_look;
         if on_ground {
-            s = surface(look, vec3f(p.xy, 0.0), n, vec3f(1e3, 1e3, 1.0), 0u);
+            s = surface(look, vec3f(p.xy, 0.0), n, vec3f(1e3, 1e3, 1.0), BOX);
             n = bump(look, vec3f(p.xy, 0.0), n, hit.t);
         } else {
             let it = items[hit.item];
             n = turn(it.rot, hit.normal);
             let back = dot(n, d) > 0.0;
             look = it.look & 0xffu;
-            let side = it.look >> 8u;
+            let side = (it.look >> 8u) & 255u;
             if hit.mat == MAT_BASE || hit.mat == MAT_INNER {
                 let inside = hit.mat == MAT_INNER || (side == 1u && it.root == BOX && hit.normal.y > 0.5) || (side == 2u && hit.normal.z < -0.3);
                 if inside && looks[look].inner != 0u { look = looks[look].inner; }
