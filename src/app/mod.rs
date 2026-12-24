@@ -1,6 +1,7 @@
 //! 編集画面。状態と操作をここにまとめ、画面の部品は panels.rs と viewport.rs に置く。
 
 mod drawings;
+mod gestures;
 mod groups;
 mod panels;
 mod render;
@@ -30,6 +31,7 @@ use glam::{DVec2, DVec3, Vec2, Vec3};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+pub use gestures::Hand;
 use tools::{FLOORS, Snap};
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -321,11 +323,12 @@ pub enum Action {
     Open,
     SaveCopy,
     Palette,
+    Hand(gestures::Hand),
 }
 
 impl Action {
     /// (操作, 名前, 別名, キーの表示)
-    const ALL: [(Action, &str, &str, &str); 42] = [
+    const ALL: [(Action, &str, &str, &str); 44] = [
         (Action::Undo, "元に戻す", "undo もどす", "⌘Z"),
         (Action::Redo, "やり直す", "redo やりなおす", "⇧⌘Z"),
         (Action::Delete, "削除", "delete さくじょ けす", "⌫"),
@@ -368,6 +371,8 @@ impl Action {
         (Action::Check, "躯体を点検…", "check てんけん 警告", ""),
         (Action::New, "新しい建物…", "new しんき", "⌘N"),
         (Action::SaveCopy, "写しを保存…", "save copy ほぞん", "⇧⌘S"),
+        (Action::Hand(Hand::Trackpad), "操作をトラックパッド用にする", "trackpad gesture とらっくぱっど ゆび 指 設定", ""),
+        (Action::Hand(Hand::Mouse), "操作をマウス用にする", "mouse まうす ホイール 設定", ""),
     ];
 }
 
@@ -419,6 +424,10 @@ pub struct Pane {
     home: Option<Camera>,
     pub stats: crate::engine::Stats,
     drag: Option<viewport::Drag>,
+    /// 2本指で回している間の中心と、最後に指が動いた時刻（秒）
+    pivot: Option<(Vec3, f64)>,
+    /// 2本指のダブルタップで寄った後の視点と、寄る前の視点
+    before: Option<(Camera, Camera)>,
     /// 画面上の位置
     rect: egui::Rect,
 }
@@ -479,6 +488,14 @@ pub struct App {
     marks: u64,
     /// 直近の編集にかかった時間（ms）
     pub edit_ms: f32,
+    /// 視点と部材を動かす操作の割り当てと、それを保存するファイル
+    pub hand: Hand,
+    settings: Option<PathBuf>,
+    /// 最後のスクロールが、トラックパッドの指によるものか
+    fingers: bool,
+    /// 2本指のダブルタップが届いた。次のフレームで処理する。
+    pub smart: bool,
+    nudge: Option<gestures::Nudge>,
 }
 
 impl App {
@@ -504,6 +521,8 @@ impl App {
             home: None,
             stats: Default::default(),
             drag: None,
+            pivot: None,
+            before: None,
             rect: egui::Rect::NOTHING,
         });
         let mut app = App {
@@ -511,6 +530,7 @@ impl App {
             opt: Options::default(), points: vec![], arc_end: None, snap: None, picked: None, pointed: None, regions: None, edits: 0, trouble: None, lines: None, uses: None, checked: 0, under: Default::default(), table: None, snap_plan: true, typed: String::new(), clipboard: None, inside: None, filter: String::new(),
             selected: Selection::default(), summary: None, hovered: None, range: Range::All, hidden: 0, xray: true,
             windows: Windows { new: fresh, ..Default::default() }, message: None, marks: 0, edit_ms: 0.0,
+            hand: Hand::default(), settings: None, fingers: false, smart: false, nudge: None,
         };
         if fresh {
             app.create(Template::Empty);
@@ -999,6 +1019,7 @@ impl App {
                 }
             }
             Action::Palette => self.windows.palette = Some(Default::default()),
+            Action::Hand(h) => self.set_hand(h),
         }
     }
 

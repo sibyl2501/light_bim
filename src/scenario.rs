@@ -435,6 +435,7 @@ pub fn run(out: &Path) -> Result<()> {
     tabs(&mut ui, &dir, out)?;
     finishing(&mut ui, &dir, out)?;
     editing(&mut ui, &dir, out)?;
+    trackpad(&mut ui, &dir, out)?;
     grouping(&mut ui, &dir, out)?;
     exchange(&mut ui, &dir, out)?;
     println!("操作の確認はすべて成功  画像: {}", out.display());
@@ -556,6 +557,21 @@ pub fn bench(out: &Path, skip: usize, limit: usize) -> Result<()> {
         report(&format!("柱 {picked} 本を選択してから、カーソルを動かす"), v);
         println!("| {n} | 符号の変更と大量選択の後のメモリ {:.0}MB |", mb(footprint().0));
         ui.save(&out.join(format!("20-bench-{template:?}-{copies}.png")))?;
+        // トラックパッドの操作：選んだ柱を平面でつかんで動かし、3Dを2本指で回す
+        ui.app().selected = columns.iter().map(|c| c.0).collect();
+        ui.step(vec![])?;
+        let k = columns.len();
+        let at = columns[0].1.points()[0].xy();
+        let p = plan(&mut ui, at.x, at.y);
+        ui.hold(p, [p[0] + 20.0, p[1]])?;
+        let v = (0..60).map(|i| timed(&mut ui, &mut |ui| ui.hover(p[0] + 20.0 + i as f32 * 0.7, p[1] - i as f32 * 0.4))).collect::<Result<_>>()?;
+        report(&format!("柱 {k} 本をつかんで動かす"), v);
+        let v = vec![timed(&mut ui, &mut |ui| ui.release())?];
+        report(&format!("柱 {k} 本を置く"), v);
+        let c = ui.app().screen(1).rect.center();
+        ui.hover(c.x, c.y)?;
+        let v = (0..20).map(|i| Ok(timed(&mut ui, &mut |ui| ui.swipe(if i % 2 == 0 { 90.0 } else { -90.0 }, 0.0))? / 9.0)).collect::<Result<_>>()?;
+        report("2本指で3Dを回す（1フレーム平均）", v);
     }
     Ok(())
 }
@@ -1076,6 +1092,209 @@ fn grouping(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ensure!(top(ui, 0) == top(ui, 1) && n == top(ui, 0).0 * 2, "写しから作り直せない: {:?} {:?} 全部で {n}", top(ui, 0), top(ui, 1));
     println!("グループと視点の試験: 成功");
     Ok(())
+}
+
+/// トラックパッドの指の操作
+fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
+    use crate::app::{Hand, Tool};
+    use glam::DVec2;
+    ui.app().open(&dir.join("trackpad.lbim"), Some(Template::Empty))?;
+    ui.app().run(Action::Layout(Layout::Plan));
+    ui.settle()?;
+    let c = ui.app().screen(0).rect.center();
+    let far = DVec3::new(6000.0, 6000.0, 0.0);
+    let seen = |ui: &mut Headless| ui.app().screen(0).at(far).map(|p| p.0).unwrap();
+
+    // 平面：2本指で動かした分だけ画面が動き、縮尺は変わらない
+    ui.hover(c.x, c.y)?;
+    let (from, scale) = (seen(ui), ui.app().panes[0].cam.ortho);
+    ui.swipe(60.0, -36.0)?;
+    let by = seen(ui) - from;
+    ensure!((by - egui::vec2(60.0, -36.0)).length() < 0.5 && ui.app().panes[0].cam.ortho == scale, "2本指で画面が動かない: {by:?}");
+    ui.swipe(-60.0, 36.0)?;
+    // ピンチとマウスのホイールは、カーソルの下の点を中心に拡大する
+    ui.pinch(1.25)?;
+    let pinched = ui.app().panes[0].cam.ortho;
+    ensure!((scale / pinched - 1.25).abs() < 0.01, "ピンチで拡大しない: {scale} → {pinched}");
+    ui.pinch(0.8)?;
+    ui.scroll(60.0)?;
+    ensure!(ui.app().panes[0].cam.ortho < scale * 0.95, "ホイールで拡大しない");
+    ui.app().run(Action::Fit);
+    ui.settle()?;
+
+    // 壁を2枚描く
+    (ui.app().opt.arc, ui.app().opt.offset) = (false, 0.0);
+    ui.key(Key::K)?;
+    for (a, b) in [((0.0, 0.0), (6000.0, 0.0)), ((12_000.0, 0.0), (12_000.0, 6000.0))] {
+        clicks(ui, &[a, b])?;
+        ui.key(Key::Escape)?;
+    }
+    ui.key(Key::V)?;
+    let ends = |ui: &mut Headless, id: Id| ui.app().doc.data.elements[&id].points()[..2].iter().map(|p| p.xy()).collect::<Vec<_>>();
+    let all: Vec<Id> = ui.app().doc.data.elements.keys().copied().collect();
+    ensure!(all.len() == 2, "壁が2枚にならない: {}", all.len());
+    let level = |ui: &mut Headless| *all.iter().find(|i| (ends(ui, **i)[0].y - ends(ui, **i)[1].y).abs() < 1.0).unwrap();
+    let wall = level(ui);
+    let home = ends(ui, wall);
+
+    // 選んでいない壁の上から始めると、動かさずに範囲選択になる
+    let (a, b) = (plan(ui, 3000.0, 0.0), plan(ui, 3000.0, 3000.0));
+    ui.drag(a, b, PointerButton::Primary)?;
+    ensure!(ends(ui, wall) == home, "選んでいない壁が動いた");
+    // 選んだ壁は、横へずれずに通り芯まで動く
+    click(ui, a)?;
+    ensure!(ui.app().selected.contains(&wall) && ui.app().selected.len() == 1, "壁を選べない");
+    let b = plan(ui, 3060.0, 5960.0);
+    ui.hold(a, b)?;
+    ui.save(&out.join("28-carry.png"))?;
+    ensure!(ends(ui, wall) == home, "離す前に動いた");
+    ui.release()?;
+    let up = |v: &[DVec2], d: DVec2| v.iter().map(|p| *p + d).collect::<Vec<_>>();
+    ensure!(ends(ui, wall) == up(&home, DVec2::new(0.0, 6000.0)), "壁が通り芯まで動かない: {:?}", ends(ui, wall));
+    // 離した直後に打った数字で、距離を直せる。1 から 5 も道具の切り替えにしない。
+    ui.text("15")?;
+    ui.key(Key::Num1)?;
+    ui.text("20")?;
+    ui.save(&out.join("29-nudge.png"))?;
+    ui.key(Key::Enter)?;
+    ensure!(ui.app().tool == Tool::Select && ends(ui, wall) == up(&home, DVec2::new(0.0, 1520.0)), "距離を直せない: {:?}", ends(ui, wall));
+    // 続けて直せる。消し過ぎても部材は消えない。
+    ui.text("9")?;
+    ui.key(Key::Backspace)?;
+    ui.key(Key::Backspace)?;
+    ensure!(ui.app().doc.data.elements.len() == 2, "数字を消したら部材が消えた");
+    ui.text("300,910")?;
+    ui.key(Key::Enter)?;
+    ensure!(ends(ui, wall) == up(&home, DVec2::new(300.0, 910.0)), "横と縦で直せない: {:?}", ends(ui, wall));
+    // 直した分も含めて、1回で元に戻る
+    ui.app().run(Action::Undo);
+    ensure!(ends(ui, wall) == home, "1回で元に戻らない: {:?}", ends(ui, wall));
+
+    // つかんでいる間に打った数字は、離したときの距離になる
+    ui.app().selected = [wall].into();
+    ui.step(vec![])?;
+    ui.hold(a, b)?;
+    ui.text("2730")?;
+    ui.release()?;
+    ensure!(ends(ui, wall) == up(&home, DVec2::new(0.0, 2730.0)) && ui.app().typed.is_empty(), "動かしている間に打った距離にならない: {:?}", ends(ui, wall));
+    ui.app().run(Action::Undo);
+    // Esc で元の位置に戻る
+    ui.app().selected = [wall].into();
+    ui.step(vec![])?;
+    ui.hold(a, b)?;
+    ui.key(Key::Escape)?;
+    ui.release()?;
+    ensure!(ends(ui, wall) == home && ui.app().selected.contains(&wall), "Esc で移動をやめられない");
+    // Shift を押している間は、縦か横にだけ動く
+    let slant = plan(ui, 3700.0, 2520.0);
+    ui.modifiers = Modifiers::SHIFT;
+    ui.hold(a, slant)?;
+    ui.release()?;
+    ui.modifiers = Modifiers::NONE;
+    let d = ends(ui, wall)[0] - home[0];
+    ensure!(d.x == 0.0 && d.y > 2000.0, "Shift で向きが固定されない: {d}");
+    ui.app().run(Action::Undo);
+
+    // Option を押して離すと、元を残して複写し、写しを選ぶ。複写の距離も直せる。
+    ui.app().selected = [wall].into();
+    ui.step(vec![])?;
+    ui.modifiers = Modifiers::ALT;
+    ui.hold(a, b)?;
+    ui.release()?;
+    ui.modifiers = Modifiers::NONE;
+    let copy = |ui: &mut Headless| ui.app().selected.iter().copied().collect::<Vec<Id>>();
+    let new = copy(ui);
+    ensure!(ui.app().doc.data.elements.len() == 3 && new.len() == 1 && new[0] != wall && ends(ui, wall) == home, "複写できない");
+    ui.text("1820")?;
+    ui.key(Key::Enter)?;
+    let new = copy(ui);
+    ensure!(ui.app().doc.data.elements.len() == 3 && ends(ui, new[0]) == up(&home, DVec2::new(0.0, 1820.0)), "複写の距離を直せない");
+    // ほかの部材を選んだ後は、数字を距離として受け取らない
+    click(ui, a)?;
+    ui.text("9")?;
+    ensure!(ui.app().typed.is_empty(), "選び直した後も数字を受け取る");
+    ui.app().run(Action::Undo);
+    ensure!(ui.app().doc.data.elements.len() == 2, "複写を1回で取り消せない");
+
+    // 端をつかむと、端だけが動く
+    ui.app().selected = [wall].into();
+    ui.step(vec![])?;
+    let (a, b) = (plan(ui, 6000.0, 0.0), plan(ui, 6000.0, 6000.0));
+    ui.drag(a, b, PointerButton::Primary)?;
+    ensure!(ends(ui, wall) == vec![home[0], DVec2::new(6000.0, 6000.0)], "端点だけを動かせない: {:?}", ends(ui, wall));
+    ui.app().run(Action::Undo);
+
+    // 平面で寄って、戻る
+    let a = plan(ui, 3000.0, 0.0);
+    ui.hover(a[0], a[1])?;
+    let cam = ui.app().panes[0].cam;
+    ui.smart_tap()?;
+    ensure!(ui.app().panes[0].cam.ortho < cam.ortho * 0.9, "指した部材に寄らない");
+    ui.smart_tap()?;
+    ensure!(ui.app().panes[0].cam == cam, "元の視点に戻らない");
+
+    // 3D：2本指では選んだ部材を中心に回り、3本指では平行に動く。部材は動かない。
+    ui.app().selected = [wall].into();
+    ui.app().run(Action::Layout(Layout::Space));
+    ui.settle()?;
+    let c = ui.app().screen(1).rect.center();
+    ui.hover(c.x + 80.0, c.y)?;
+    let mid = {
+        let e = &ui.app().doc.data.elements[&wall];
+        (e.points()[0].xy() + e.points()[1].xy()) / 2000.0
+    };
+    let away = |cam: &crate::camera::Camera| cam.eye.truncate().as_dvec2().distance(mid);
+    let cam = ui.app().panes[1].cam;
+    ui.swipe(120.0, 0.0)?;
+    let now = ui.app().panes[1].cam;
+    ensure!((now.yaw - cam.yaw).abs() > 0.5 && (away(&now) - away(&cam)).abs() < 0.01, "選んだ部材を中心に回らない: {} → {}", away(&cam), away(&now));
+    ui.drag([c.x, c.y], [c.x + 90.0, c.y - 40.0], PointerButton::Primary)?;
+    let slid = ui.app().panes[1].cam;
+    ensure!(slid.yaw == now.yaw && slid.pitch == now.pitch && slid.eye.distance(now.eye) > 0.5, "3本指で平行に動かない");
+    ui.modifiers = Modifiers::ALT;
+    ui.swipe(80.0, 0.0)?;
+    ui.modifiers = Modifiers::NONE;
+    let turned = ui.app().panes[1].cam;
+    ensure!(turned.eye == slid.eye && turned.yaw != slid.yaw, "Option＋2本指で見回せない");
+    let p = space(ui, DVec3::new(mid.x * 1000.0, mid.y * 1000.0, 1000.0));
+    ui.drag(p, [p[0] + 60.0, p[1]], PointerButton::Primary)?;
+    ensure!(ends(ui, wall) == home, "3Dで部材が動いた");
+
+    // マウス用にすると、前の割り当てに戻る
+    let file = dir.join("settings/settings.txt");
+    ui.app().remember(Some(file.clone()));
+    ui.app().run(Action::Hand(Hand::Mouse));
+    let cam = ui.app().panes[1].cam;
+    ui.drag([c.x, c.y], [c.x + 90.0, c.y], PointerButton::Primary)?;
+    let now = ui.app().panes[1].cam;
+    ensure!(now.yaw != cam.yaw, "マウス用の左ドラッグで回らない");
+    ui.swipe(0.0, 60.0)?;
+    let near = ui.app().panes[1].cam;
+    ensure!(near.yaw == now.yaw && near.eye.distance(now.eye) > 0.1, "マウス用のスクロールで拡大しない");
+    ui.app().run(Action::Layout(Layout::Plan));
+    ui.app().selected = [wall].into();
+    ui.settle()?;
+    let (a, b) = (plan(ui, 3000.0, 0.0), plan(ui, 3000.0, 3000.0));
+    ui.drag(a, b, PointerButton::Primary)?;
+    ensure!(ends(ui, wall) == home, "マウス用で、壁の途中からのドラッグが移動になる");
+    // 設定は次に開いたときも残る
+    ui.app().hand = Hand::Trackpad;
+    ui.app().remember(Some(file));
+    ensure!(ui.app().hand == Hand::Mouse, "操作の設定が残らない");
+    ui.app().run(Action::Hand(Hand::Trackpad));
+    ui.app().remember(None);
+    println!("トラックパッドの試験: 成功");
+    Ok(())
+}
+
+/// 指の操作の試験だけを動かす
+pub fn run_trackpad(out: &Path) -> Result<()> {
+    let dir = out.join("trackpad-only");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let mut ui = Headless::new(&dir.join("start.lbim"), 1320.0, 820.0, 2.0)?;
+    ui.key(Key::Escape)?;
+    trackpad(&mut ui, &dir, out)
 }
 
 /// グループと視点の試験だけを動かす

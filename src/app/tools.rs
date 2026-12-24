@@ -137,9 +137,14 @@ impl App {
     }
 
     pub fn snap(&self, pane: usize, screen: &Screen, cursor: Pos2, free: bool, lock: bool) -> Option<Snap> {
+        self.snap_from(pane, screen, cursor, free, lock, self.points.last().copied(), false)
+    }
+
+    /// last を前の点とみなしてスナップする。moving なら、選択中の部材は動かしている途中なので、合わせる相手から外す。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn snap_from(&self, pane: usize, screen: &Screen, cursor: Pos2, free: bool, lock: bool, last: Option<DVec3>, moving: bool) -> Option<Snap> {
         let plan = pane == 0;
         let data = &self.doc.data;
-        let last = self.points.last().copied();
         let z = if plan { self.work_z() } else { last.map_or(self.work_z(), |p| p.z) };
         let raw = screen.on_plane(cursor, z);
         let look = self.look(pane);
@@ -164,7 +169,7 @@ impl App {
             let seen = |z: f64| z / 1000.0 >= look.clip.x as f64 - 0.01 && z / 1000.0 <= look.clip.y as f64 + 0.01;
             // 平面では、カーソルの近くにある部材だけを調べる
             let near = raw.filter(|_| plan).and_then(|c| self.model.near(c.truncate(), self.reach(screen, cursor, 12.0)));
-            for e in self.listed(&near) {
+            for e in self.listed(&near, moving) {
                 let role = data.types.get(&e.ty).map_or(0, |t| t.role as u32);
                 match &e.body {
                     // 平面では床を透かして見せるので、床の角にはいつでも合わせられる
@@ -243,7 +248,7 @@ impl App {
                 push(&mut lines, p, d, format!("通り芯 {}", g.name), limit);
             }
             let near = Some(at).filter(|_| plan).and_then(|c| self.model.near(c, self.reach(screen, cursor, 9.0)));
-            for e in self.listed(&near) {
+            for e in self.listed(&near, moving) {
                 let (Body::Member { a, .. } | Body::Wall { a, .. } | Body::Curtain { a, .. }) = &e.body else { continue };
                 if (data.z(a) - z).abs() > 1.0 || near.is_none() && data.elements.len() > 200_000 {
                     continue;
@@ -289,11 +294,12 @@ impl App {
         Some(Snap { p: p.extend(z), label: format!("{step}mm 刻み"), guides: vec![] })
     }
 
-    /// 番号の一覧にある部材。一覧がなければ全部材。
-    fn listed<'a>(&'a self, ids: &'a Option<Vec<Id>>) -> Box<dyn Iterator<Item = &'a Element> + 'a> {
+    /// 番号の一覧にある部材。一覧がなければ全部材。moving なら、選択中の部材を除く。
+    fn listed<'a>(&'a self, ids: &'a Option<Vec<Id>>, moving: bool) -> Box<dyn Iterator<Item = &'a Element> + 'a> {
         let all = &self.doc.data.elements;
         match ids {
-            Some(v) => Box::new(v.iter().filter_map(|i| all.get(i))),
+            Some(v) => Box::new(v.iter().filter(move |i| !(moving && self.selected.contains(*i))).filter_map(|i| all.get(i))),
+            None if moving => Box::new(all.iter().filter(|e| !self.selected.contains(e.0)).map(|e| e.1)),
             None => Box::new(all.values()),
         }
     }

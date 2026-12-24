@@ -91,7 +91,8 @@ impl App {
         self.navigate(ui, &r, 1);
         // ここでは部材を選ばないので、範囲選択の代わりに視点を平行に動かす
         if matches!(self.panes[1].drag, Some(Drag::Box(_))) {
-            self.panes[1].drag = Some(Drag::Pan);
+            let screen = self.screen(1);
+            self.panes[1].drag = Some(Drag::Pan(self.depth(&screen, rect.center())));
         }
         if r.drag_stopped() {
             self.panes[1].drag = None;

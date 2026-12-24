@@ -1,6 +1,7 @@
 //! 平面と3Dの表示、視点の操作、クリックとドラッグの処理。
 
 use super::theme::{BLUE as GUIDE, INK, LINE, RED as ACCENT};
+use super::gestures::{Hand, look_around, orbit};
 use super::tools::Screen;
 use super::{App, Layout, Range, Tool};
 use crate::camera::Camera;
@@ -15,10 +16,13 @@ pub enum Drag {
     Orbit(Vec3),
     /// 立ち位置を変えずに、向きだけを変える
     Look,
-    Pan,
+    /// 中身は、つかんだ所までの奥行き（m）。平面では使わない。
+    Pan(f32),
     Box(Pos2),
     /// 選択した部材の点を動かす。中身は点の番号と、今の行き先。
     Grip(usize, Option<glam::DVec2>),
+    /// 選択した部材をつかんで動かす
+    Carry(super::gestures::Carry),
 }
 
 impl App {
@@ -85,6 +89,13 @@ impl App {
             if r.secondary_clicked() {
                 self.cancel();
             }
+            if pane == 0 && self.carry(&screen, c).is_some() {
+                ui.ctx().set_cursor_icon(if mods.alt { egui::CursorIcon::Copy } else { egui::CursorIcon::Grab });
+            }
+        }
+        if pane == 0 && self.carries() {
+            ui.ctx().set_cursor_icon(if mods.alt { egui::CursorIcon::Copy } else { egui::CursorIcon::Grabbing });
+            self.carrying(ui, &screen, r.drag_stopped());
         }
 
         // 端点の移動
@@ -142,8 +153,11 @@ impl App {
         }
         if pane == 0 {
             self.overlay_plan(&p, &screen);
+            self.overlay_carry(&p, &screen, mods.alt);
         }
-        self.overlay_draft(&p, &screen, pane, cursor);
+        if !self.carries() {
+            self.overlay_draft(&p, &screen, pane, cursor);
+        }
         if let (Some(Drag::Box(from)), Some(to)) = (&self.panes[pane].drag, ui.input(|i| i.pointer.latest_pos())) {
             let c = if to.x < from.x { GUIDE } else { ACCENT };
             p.rect(Rect::from_two_pos(*from, to), 0.0, c.gamma_multiply(0.12), Stroke::new(1.0, c), StrokeKind::Inside);
@@ -167,6 +181,15 @@ impl App {
 
     /// Esc や右クリック：入力中の点 → ツール → 選択 の順に取り消す
     pub fn cancel(&mut self) {
+        if self.panes[0].drag.take_if(|d| matches!(d, Drag::Carry(_) | Drag::Grip(..))).is_some() {
+            // 動かしている部材を、元の位置に戻す
+            self.typed.clear();
+            self.snap = None;
+            return;
+        }
+        if self.forget_nudge() {
+            return;
+        }
         self.typed.clear();
         if self.picked.take().is_some() {
             // 延長切断の境界だけを取り消す
@@ -190,66 +213,86 @@ impl App {
         ui.input(|i| !i.modifiers.command && [W, A, S, D, Q, E].iter().any(|k| i.key_down(*k)))
     }
 
+    /// カーソルの下にある点（m）。視点の回転と拡大の中心にする。
+    pub(super) fn focus(&self, screen: &Screen, pane: usize, cursor: Pos2) -> Vec3 {
+        let (o, d) = screen.ray(cursor);
+        pick::pick(&self.engine.scene, &self.model, &self.look(pane), o, d)
+            .map(|h| h.1)
+            .or_else(|| screen.on_plane(cursor, self.work_z()).map(|p| (p / 1000.0).as_vec3()).filter(|p| p.distance(o) < 400.0))
+            .unwrap_or(o + d * 20.0)
+    }
+
+    /// カーソルの下にある点までの、視線の向きの奥行き（m）
+    pub(super) fn depth(&self, screen: &Screen, cursor: Pos2) -> f32 {
+        (self.focus(screen, 1, cursor) - screen.cam.eye).dot(screen.cam.axes().0).clamp(1.0, 400.0)
+    }
+
     pub(super) fn navigate(&mut self, ui: &Ui, r: &egui::Response, pane: usize) {
         let rect = r.rect;
         let screen = Screen { rect, cam: self.panes[pane].cam };
         let z = self.work_z();
         let cursor = ui.input(|i| i.pointer.latest_pos()).unwrap_or(rect.center());
-        // カーソルの下にある点（m）。視点の回転と拡大の中心にする。
-        let focus = |app: &App| {
-            let (o, d) = screen.ray(cursor);
-            pick::pick(&app.engine.scene, &app.model, &app.look(pane), o, d)
-                .map(|h| h.1)
-                .or_else(|| screen.on_plane(cursor, z).map(|p| (p / 1000.0).as_vec3()).filter(|p| p.distance(o) < 400.0))
-                .unwrap_or(o + d * 20.0)
-        };
         if r.drag_started() {
             let primary = ui.input(|i| i.pointer.button_down(PointerButton::Primary));
             let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(cursor);
             let shift = ui.input(|i| i.modifiers.shift);
             let near = |g: &DVec3| screen.at(*g).is_some_and(|s| s.0.distance(from) < 10.0);
             let grip = self.grips().iter().position(near).filter(|_| pane == 0 && primary);
+            let carry = if pane == 0 && primary { self.carry(&screen, from) } else { None };
             self.panes[pane].drag = Some(match (primary, pane, self.tool) {
+                _ if carry.is_some() => carry.map_or(Drag::Pan(0.0), Drag::Carry),
                 _ if grip.is_some() => Drag::Grip(grip.unwrap_or(0), None),
                 (true, 0, Tool::Select) => Drag::Box(from),
                 (true, 1, Tool::Select) if shift => Drag::Box(from),
                 (true, 1, _) if ui.input(|i| i.modifiers.alt) => Drag::Look,
-                (true, 1, _) => Drag::Orbit(focus(self)),
-                _ => Drag::Pan,
+                (true, 1, _) if self.hand == Hand::Mouse => Drag::Orbit(self.focus(&screen, pane, cursor)),
+                (_, 0, _) => Drag::Pan(0.0),
+                _ => Drag::Pan(self.depth(&screen, from)),
             });
         }
         let delta = r.drag_delta();
         let mut cam = self.panes[pane].cam;
-        let (dir, right, up) = cam.axes();
+        let (_, right, up) = cam.axes();
         if delta != egui::Vec2::ZERO {
             match self.panes[pane].drag {
-                Some(Drag::Orbit(pivot)) => {
-                    let v = cam.eye - pivot;
-                    let local = Vec3::new(v.dot(dir), v.dot(right), v.dot(up));
-                    cam.yaw -= delta.x * 0.006;
-                    cam.pitch = (cam.pitch - delta.y * 0.006).clamp(-1.55, 1.55);
-                    let (d, r, u) = cam.axes();
-                    cam.eye = pivot + d * local.x + r * local.y + u * local.z;
-                }
-                Some(Drag::Look) => {
-                    // つかんだ所がカーソルに付いてくる向きに回す
-                    let k = crate::camera::FOV_Y / rect.height();
-                    cam.yaw += delta.x * k;
-                    cam.pitch = (cam.pitch + delta.y * k).clamp(-1.55, 1.55);
-                }
-                Some(Drag::Pan) if pane == 0 => {
+                Some(Drag::Orbit(pivot)) => orbit(&mut cam, pivot, delta),
+                Some(Drag::Look) => look_around(&mut cam, delta, rect.height()),
+                Some(Drag::Pan(_)) if pane == 0 => {
                     let k = 2.0 * cam.ortho / rect.height();
                     cam.eye += (up * delta.y - right * delta.x) * k;
                 }
-                Some(Drag::Pan) => {
-                    let depth = screen.on_plane(rect.center(), z).map_or(20.0, |p| ((p / 1000.0).as_vec3() - cam.eye).length()).clamp(3.0, 300.0);
-                    cam.eye += (up * delta.y - right * delta.x) * depth / rect.height();
-                }
+                // つかんだ所が、カーソルに付いてくる速さで動かす
+                Some(Drag::Pan(depth)) => cam.eye += (up * delta.y - right * delta.x) * depth * 2.0 * (crate::camera::FOV_Y / 2.0).tan() / rect.height(),
                 _ => {}
             }
         }
+        let swipe = self.swipe(ui).filter(|_| self.hand == Hand::Trackpad);
         if r.contains_pointer() {
-            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
+            if std::mem::take(&mut self.smart) && self.panes[pane].drag.is_none() {
+                self.smart_zoom(&screen, pane, cursor);
+                cam = self.panes[pane].cam;
+            }
+            let (mut scroll, zoom, mods, time) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta(), i.modifiers, i.time));
+            if self.hand == Hand::Trackpad && self.fingers {
+                // 指のスクロールは拡大に使わない（⌘ を押していれば、egui が zoom に入れる）
+                scroll = egui::Vec2::ZERO;
+            }
+            match swipe.filter(|_| !mods.command && self.panes[pane].drag.is_none()) {
+                Some(s) if pane == 0 => cam.eye += (up * s.by.y - right * s.by.x) * 2.0 * cam.ortho / rect.height(),
+                // 回転には惰性を付けず、指を止めた向きで止める
+                Some(s) if !s.inertia => {
+                    if mods.alt || self.walking(ui) {
+                        look_around(&mut cam, s.by, rect.height());
+                    } else {
+                        let kept = self.panes[pane].pivot.filter(|p| !s.fresh && time - p.1 < 0.5).map(|p| p.0);
+                        let pivot = kept.unwrap_or_else(|| self.pivot(&screen, cursor));
+                        self.panes[pane].pivot = Some((pivot, time));
+                        orbit(&mut cam, pivot, s.by);
+                    }
+                }
+                _ => {}
+            }
+            let (dir, right, _) = cam.axes();
             let k = (scroll.y * 0.0045).exp() * zoom;
             if pane == 0 {
                 if (k - 1.0).abs() > 1e-4 {
@@ -263,7 +306,7 @@ impl App {
                 }
                 cam.eye -= right * scroll.x * 2.0 * cam.ortho / rect.height();
             } else if (k - 1.0).abs() > 1e-4 {
-                let away = focus(self).distance(cam.eye);
+                let away = self.focus(&screen, pane, cursor).distance(cam.eye);
                 // 遠くでは距離に比例して進み、面の近くでは一定の速さにする。面の手前で止まらず、ガラスや壁を通り抜けて中に入れる。
                 let step = (away.max(1.5) * (1.0 - 1.0 / k)).max(-200.0);
                 cam.eye += screen.ray(cursor).1.normalize() * step;
@@ -635,7 +678,7 @@ pub fn number(v: f64) -> String {
     if v.round() < 0.0 { format!("-{out}") } else { out }
 }
 
-fn tag(p: &egui::Painter, at: Pos2, text: &str, color: Color32) {
+pub(super) fn tag(p: &egui::Painter, at: Pos2, text: &str, color: Color32) {
     let g = p.layout_no_wrap(text.into(), FontId::proportional(12.0), Color32::WHITE);
     let r = Rect::from_center_size(at, g.size() + vec2(10.0, 4.0));
     p.rect_filled(r, 0.0, color);
@@ -659,7 +702,7 @@ fn draw_dimension(p: &egui::Painter, s: &Screen, d: &Dim, color: Color32) {
     tag(p, a1 + (b1 - a1) / 2.0, &number((b - a).dot(dir).abs()), color);
 }
 
-fn draw_solid(p: &egui::Painter, s: &Screen, solid: &Solid, fine: bool) {
+pub(super) fn draw_solid(p: &egui::Painter, s: &Screen, solid: &Solid, fine: bool) {
     let stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.85));
     let at = |v: Vec3| (solid.center + solid.rot * v.as_dvec3()) * 1000.0;
     let line = |a: Vec3, b: Vec3| {

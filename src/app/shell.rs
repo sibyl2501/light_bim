@@ -196,6 +196,45 @@ impl Headless {
         Ok(())
     }
 
+    /// トラックパッドの2本指を動かす
+    pub fn swipe(&mut self, dx: f32, dy: f32) -> Result<()> {
+        let modifiers = self.modifiers;
+        let e = |phase, delta| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase, source: egui::MouseWheelSource::Trackpad, modifiers };
+        self.step(vec![e(egui::TouchPhase::Start, egui::Vec2::ZERO)])?;
+        for _ in 0..6 {
+            self.step(vec![e(egui::TouchPhase::Move, egui::vec2(dx, dy) / 6.0)])?;
+        }
+        self.step(vec![e(egui::TouchPhase::End, egui::Vec2::ZERO)])?;
+        self.step(vec![])
+    }
+
+    pub fn pinch(&mut self, factor: f32) -> Result<()> {
+        self.step(vec![egui::Event::Zoom(factor)])
+    }
+
+    /// 2本指のダブルタップ
+    pub fn smart_tap(&mut self) -> Result<()> {
+        self.app().smart = true;
+        self.step(vec![])
+    }
+
+    /// 押したまま動かす。離さない。
+    pub fn hold(&mut self, from: [f32; 2], to: [f32; 2]) -> Result<()> {
+        self.hover(from[0], from[1])?;
+        self.button(egui::PointerButton::Primary, true)?;
+        for i in 1..=6 {
+            let t = i as f32 / 6.0;
+            self.hover(from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t)?;
+        }
+        Ok(())
+    }
+
+    pub fn release(&mut self) -> Result<()> {
+        self.button(egui::PointerButton::Primary, false)?;
+        self.time += 0.6;
+        self.step(vec![])
+    }
+
     pub fn key(&mut self, key: egui::Key) -> Result<()> {
         for pressed in [true, false] {
             let e = egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: self.modifiers };
@@ -266,7 +305,8 @@ impl Main {
         config.desired_maximum_frame_latency = 1; // 操作から表示までの遅れを減らす
         surface.configure(&gpu.device, &config);
         let limit = gpu.device.limits().max_texture_dimension_2d as usize;
-        let shell = Shell::new(gpu, config.format, &self.path)?;
+        let mut shell = Shell::new(gpu, config.format, &self.path)?;
+        shell.app.remember(super::gestures::settings_file());
         let state = egui_winit::State::new(shell.ctx.clone(), ViewportId::ROOT, el, Some(window.scale_factor() as f32), None, Some(limit));
         Ok(Running { window, surface, config, state, shell })
     }
@@ -332,6 +372,10 @@ impl ApplicationHandler for Main {
             }
             // 隠れている間は描画を省くので、見えるようになったら描き直す
             WindowEvent::Occluded(false) => r.window.request_redraw(),
+            WindowEvent::DoubleTapGesture { .. } => {
+                r.shell.app.smart = true;
+                r.window.request_redraw();
+            }
             _ => {}
         }
         if r.state.on_window_event(&r.window, &event).repaint {

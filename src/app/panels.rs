@@ -1,6 +1,7 @@
 //! 上下左右のパネルと補助画面。
 
 use super::theme::{self, BLUE, INK, MUTED, RED, act, choice, heading, item, line_edit, main_act, muted, option, row, strong};
+use super::gestures::Hand;
 use super::viewport::number;
 use super::{Action, App, GROUPS, Layout, Range, Shape, Summary, Tool};
 use crate::build::{self, RoofKind, StairShape, Template, parse_spans};
@@ -49,6 +50,7 @@ fn number_field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value:
 impl App {
     pub fn ui(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer) {
         self.keys(ui);
+        self.nudging();
         let fill = ui.visuals().panel_fill;
         let side = |w: f32| Frame::new().fill(fill).inner_margin(Margin::symmetric(w as i8, 0));
         Panel::top("top").exact_size(40.0).frame(side(10.0)).show(ui, |ui| self.top(ui));
@@ -70,6 +72,8 @@ impl App {
                 egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.viewports(ui, renderer));
             }
         }
+        // 作図の画面の外でのダブルタップは無視する
+        self.smart = false;
         self.finish_export();
         self.rest(renderer);
         self.dialogs(ui);
@@ -137,6 +141,8 @@ impl App {
             let none = Modifiers::NONE;
             let (mut cancel, mut enter, mut back, mut text) = (false, false, false, String::new());
             let taking = !self.points.is_empty();
+            // 部材をつかんでいる間と動かした直後は、数字を距離として受け取る
+            let shifting = modeling && (self.carries() || self.nudging());
             ui.input_mut(|i| {
                 cancel = i.consume_key(none, Key::Escape);
                 enter = i.consume_key(none, Key::Enter);
@@ -164,11 +170,11 @@ impl App {
                 for t in &Tool::ALL {
                     // 長さを打ち込んでいる間は、数字のキーでツールを切り替えない
                     let digit = matches!(t.2, Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5);
-                    if i.modifiers.is_none() && i.key_pressed(t.2) && !(digit && taking) {
+                    if i.modifiers.is_none() && i.key_pressed(t.2) && !(digit && (taking || shifting)) {
                         run.push(Action::Tool(t.0));
                     }
                 }
-                if taking {
+                if taking || shifting {
                     for e in &i.events {
                         if let egui::Event::Text(t) = e {
                             // 日本語入力のままでも打てるよう、全角の数字と記号も受け付ける
@@ -178,11 +184,12 @@ impl App {
                 }
             });
             self.typed += &text;
+            self.note_typing();
             if cancel {
                 if self.windows.new && self.doc.data.levels.len() > 0 { self.windows.new = false } else { self.cancel() }
             }
             if back {
-                if self.typed.pop().is_none() && !taking {
+                if self.typed.pop().is_none() && !taking && !self.carries() && !self.nudge_typing() {
                     run.push(Action::Delete);
                 }
             }
@@ -191,8 +198,13 @@ impl App {
                     if let Some(v) = super::tools::expression(&self.typed) {
                         self.scale_underlay(v);
                     }
+                } else if self.carries() {
+                    let copy = ui.input(|i| i.modifiers.alt);
+                    self.drop_carry(copy);
                 } else if self.typed.is_empty() {
                     self.finish();
+                } else if shifting {
+                    self.redo_nudge();
                 } else if let Some(p) = self.typed_point() {
                     let plan = self.snap_plan;
                     self.click(p, plan);
@@ -315,6 +327,17 @@ impl App {
         ui.add_space(4.0);
         if ui.add(act("すべて表示")).clicked() {
             *run = Some(Action::ShowAll);
+        }
+        heading(ui, "視点と部材の動かし方");
+        ui.horizontal(|ui| {
+            for (h, n) in [(Hand::Trackpad, "トラックパッド"), (Hand::Mouse, "マウス")] {
+                if option(ui, self.hand == h, n).clicked() {
+                    *run = Some(Action::Hand(h));
+                }
+            }
+        });
+        if self.hand == Hand::Trackpad {
+            ui.label(muted("3本指は、Macの「システム設定 → アクセシビリティ → ポインタコントロール」で「3本指のドラッグ」を選ぶと使えます。"));
         }
     }
 
@@ -442,6 +465,10 @@ impl App {
             Tool::Trim if self.opt.corner => &["1本目の、残す側をクリック", "2本目の、残す側をクリック"],
             Tool::Turn if self.opt.turn_points => &["回転の中心をクリック", "回す前の向きの点をクリック", "回した後の向きの点をクリック"],
             Tool::Underlay if self.under.moving => &["下図の上の点をクリック", "その点を動かす先をクリック"],
+            Tool::Select if self.hand == Hand::Trackpad => match self.layout {
+                Layout::Space => &["クリックで選択。2本指で回転、3本指で平行移動、ピンチで拡大（Shift＋3本指で範囲選択）"],
+                _ => &["クリックで選択。選んだ部材は3本指で移動（Option で複写）、それ以外の所からは範囲選択。2本指で画面移動"],
+            },
             t => t.info().4,
         }
     }
