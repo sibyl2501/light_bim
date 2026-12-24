@@ -4,11 +4,13 @@ use super::theme::{self, BLUE, INK, MUTED, RED, act, choice, heading, item, line
 use super::gestures::Hand;
 use super::viewport::number;
 use super::{Action, App, GROUPS, Layout, Range, Shape, Summary, Tool};
+use crate::asset::Content;
 use crate::build::{self, RoofKind, StairShape, Template, parse_spans};
 use crate::parts::GROUPS as PARTS;
 use crate::doc::*;
 use crate::memory::{footprint, mb};
 use egui::{Button, ComboBox, DragValue, Frame, Key, Margin, Modifiers, Panel, Rect, RichText, ScrollArea, Stroke, Ui, vec2};
+use glam::DVec2;
 use std::collections::BTreeMap;
 
 /// 数値の入力欄。ドラッグ中や入力中は仮の値を見せ、終わったときだけ Some を返す。
@@ -1353,6 +1355,11 @@ impl App {
                     *angle = v.rem_euclid(360.0);
                 }
                 ui.checkbox(flip, "左右を反転");
+                if let Body::Mesh { shape, cuts, .. } = &mut next.body
+                    && let Some(Content::Shape(m)) = self.doc.data.assets.get(shape).map(|a| &a.content)
+                {
+                    cut_rows(ui, id, m, cuts);
+                }
             }
             Body::Spiral { at, top, radius, start, turn } => {
                 let old = *at;
@@ -1673,6 +1680,63 @@ impl App {
         } else if !close {
             self.windows.palette = Some((query, at));
         }
+    }
+}
+
+/// 取り込んだ立体にあけた開口の一覧
+fn cut_rows(ui: &mut Ui, id: Id, m: &crate::asset::Shape3, cuts: &mut Vec<Cut>) {
+    heading(ui, &format!("開口　{}か所", cuts.len()));
+    if cuts.is_empty() {
+        ui.label(RichText::new("開口ツール（O）で、立った面をクリックするとあけられます").small().color(MUTED));
+        return;
+    }
+    let mut remove = None;
+    for (n, c) in cuts.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{}", n + 1)).color(MUTED));
+            ComboBox::from_id_salt(("fill", n, id)).selected_text(c.fill.label()).width(84.0).show_ui(ui, |ui| {
+                for (v, n) in Fill::ALL {
+                    ui.selectable_value(&mut c.fill, v, n);
+                }
+            });
+            for (bit, n, h) in [(1, "吊元", "吊元を反対側にする"), (2, "開き", "反対側へ開く")] {
+                if ui.add(act(n)).on_hover_text(h).clicked() {
+                    c.flip ^= bit;
+                }
+            }
+            if ui.add(act("削除")).clicked() {
+                remove = Some(n);
+            }
+        });
+        // 位置は、立体の左端と下端からの距離で表す
+        let u = c.dir();
+        let ([lo, _], [bottom, _]) = crate::carve::span(m, u);
+        let p = DVec2::new(c.at[0], c.at[1]);
+        let r = |v: f64| (v * 100.0).round() / 100.0;
+        let mut v = [r(p.dot(u) - c.w / 2.0 - lo), r(c.at[2] - c.h / 2.0 - bottom), c.w, c.h, c.d];
+        let old = v;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.x = (ui.available_width() - 32.0) / 5.0;
+            for (k, h) in ["立体の左端からの距離", "立体の下端からの高さ", "幅", "高さ", "奥行き"].into_iter().enumerate() {
+                ui.scope(|ui| {
+                    let least = if k < 2 { -100_000.0 } else { 10.0 };
+                    if let Some(x) = field(ui, ("cut", k, n, id), v[k], "", least..=100_000.0) { v[k] = x; }
+                }).response.on_hover_text(h);
+            }
+        });
+        if v != old {
+            let q = u * (lo + v[0] + v[2] / 2.0) + u.perp() * p.dot(u.perp());
+            c.at = [r(q.x), r(q.y), r(bottom + v[1] + v[3] / 2.0)];
+            (c.w, c.h, c.d) = (v[2], v[3], v[4]);
+        }
+        fitting_rows(ui, &format!("{id} {n}"), &mut c.flip);
+    }
+    ui.label(RichText::new("左から：左端からの距離、下端からの高さ、幅、高さ、奥行き（左右は、あけた面から見た向き）").small().color(MUTED));
+    if let Err(e) = crate::carve::pierced(m, cuts) {
+        ui.label(RichText::new(format!("この開口は計算できないので、切る前の形を表示しています（{e}）")).color(RED));
+    }
+    if let Some(n) = remove {
+        cuts.remove(n);
     }
 }
 

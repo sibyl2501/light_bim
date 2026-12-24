@@ -1,13 +1,52 @@
 //! 平面に描く記号：ドアの開く範囲、引き戸の動く向き。単位は mm。
 
-use crate::doc::{Body, Data, Fill, Id, Opening};
+use crate::asset::Content;
+use crate::doc::{Body, Data, Element, Fill, Id, Opening};
 use glam::DVec2;
+
+/// 取り込んだ立体にあけた開口。a から b へ進むときの左右は、壁の開口と同じ意味になる。
+pub struct Placed {
+    pub opening: Opening,
+    pub a: DVec2,
+    pub b: DVec2,
+    /// 立体の下端の高さ。開口の sill はここから測る。
+    pub base: f64,
+    /// 立体の中を通る奥行き
+    pub depth: f64,
+}
+
+/// 取り込んだ立体の開口を、建物の座標で返す
+pub fn placed(data: &Data, e: &Element) -> Vec<Placed> {
+    let Body::Mesh { at, angle, flip, shape, cuts } = &e.body else { return vec![] };
+    let Some(Content::Shape(m)) = data.assets.get(shape).filter(|_| !cuts.is_empty()).map(|a| &a.content) else { return vec![] };
+    let o = data.at(at);
+    let low = crate::carve::span(m, DVec2::X).1[0];
+    let to = |p: DVec2| o.truncate() + DVec2::from_angle(angle.to_radians()).rotate(if *flip { DVec2::new(-p.x, p.y) } else { p });
+    cuts.iter().map(|c| {
+        let (p, u) = (DVec2::new(c.at[0], c.at[1]), c.dir() * c.w / 2.0);
+        // 反転した部材では左右が入れ替わるので、始点と終点、吊元を入れ替える
+        let (a, b) = if *flip { (p + u, p - u) } else { (p - u, p + u) };
+        Placed {
+            opening: Opening { at: 0.0, sill: c.at[2] - c.h / 2.0 - low, w: c.w, h: c.h, fill: c.fill, flip: c.flip ^ *flip as u8 },
+            a: to(a),
+            b: to(b),
+            base: o.z + low,
+            depth: c.d,
+        }
+    }).collect()
+}
 
 /// 高さ z で切った平面に現れる開口の記号（折れ線の集まり）
 pub fn openings(data: &Data, level: Id) -> Vec<Vec<DVec2>> {
     let z = data.levels.get(&level).map_or(0.0, |l| l.z) + 1200.0;
     let mut out = vec![];
     for e in data.elements.values() {
+        for p in placed(data, e) {
+            let sill = p.base + p.opening.sill;
+            if sill <= z && sill + p.opening.h >= z - 700.0 {
+                symbol(&p.opening, p.a, p.b, &mut out);
+            }
+        }
         let (Body::Wall { a, top, openings, offset, .. }, Some(path)) = (&e.body, e.path()) else { continue };
         let base = data.z(a);
         if z < base || z > data.z(top) {
@@ -33,6 +72,12 @@ pub fn marks(data: &Data, level: Id) -> Vec<(DVec2, DVec2, String)> {
         .into_iter()
         .filter_map(|((id, n), text)| {
             let e = data.elements.get(&id)?;
+            if let Some(p) = placed(data, e).get(n) {
+                let (o, sill) = (p.opening, p.base + p.opening.sill);
+                let left = (p.b - p.a).normalize_or_zero().perp();
+                let out = if !o.fill.is_window() && o.flip & 2 == 2 { left } else { -left };
+                return (sill <= z && sill + o.h >= z - 700.0).then_some(((p.a + p.b) / 2.0 + out * p.depth / 2.0, out, text));
+            }
             let (Body::Wall { a, openings, offset, .. }, path) = (&e.body, e.path()?) else { return None };
             let (o, base) = (openings.get(n)?, data.z(a));
             if base + o.sill > z || base + o.sill + o.h < z - 700.0 {

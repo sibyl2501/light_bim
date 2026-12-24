@@ -1,7 +1,9 @@
 //! 作図ツール：スナップ、点の入力、部材の配置。
 
 use super::{App, Shape, Tool};
+use crate::asset::Content;
 use crate::build::{Builder, Items, Roof, RoofKind, StairShape, Stairs, close_gables, corners, cut_floors, default_roof, new_roof, stair_void, type_ids};
+use crate::carve;
 use crate::doc::*;
 use crate::edit;
 use crate::path::{Path, bulge_through};
@@ -679,6 +681,9 @@ impl App {
     /// 指した壁に開口をあける
     pub fn open_wall(&mut self, id: Id, hit: DVec3) {
         let Some(mut e) = self.doc.data.elements.get(&id).cloned() else { return };
+        if matches!(e.body, Body::Mesh { .. }) {
+            return self.open_solid(id, e, hit);
+        }
         let path = e.path();
         let (Body::Wall { openings, .. }, Some(path)) = (&mut e.body, path) else {
             self.say("開口は壁の上でクリックしてください");
@@ -702,6 +707,31 @@ impl App {
         }
         openings.push(Opening { at, sill, w, h, fill: self.opt.fill, flip });
         self.commit("開口を追加", vec![(id, Some(Item::Element(e)))]);
+    }
+
+    /// 取り込んだ立体の、指した面に開口をあける
+    fn open_solid(&mut self, id: Id, mut e: Element, hit: DVec3) {
+        let Body::Mesh { at, angle, flip, shape, cuts } = &mut e.body else { return };
+        let Some(Content::Shape(m)) = self.doc.data.assets.get(shape).map(|a| &a.content) else { return };
+        // 指した点を、立体の中心を原点とする、動かす前の座標に直す
+        let mut p = glam::DQuat::from_rotation_z(-angle.to_radians()) * (hit - self.doc.data.at(at));
+        if *flip {
+            p.x = -p.x;
+        }
+        let result = carve::place(m, p, self.opt.opening, self.opt.step.max(1.0)).and_then(|mut c| {
+            c.fill = self.opt.fill;
+            // 指した側へ開くようにする。反転した部材では、吊元の左右が入れ替わる。
+            c.flip = (self.opt.flip & !2 | 2) ^ *flip as u8;
+            if cuts.iter().any(|o| carve::clash(o, &c)) {
+                return Err("ほかの開口と重なっています".into());
+            }
+            cuts.push(c);
+            carve::pierced(m, cuts).map(|_| ()).map_err(|e| format!("この立体には開口をあけられません（{e}）"))
+        });
+        match result {
+            Ok(()) => self.commit("開口を追加", vec![(id, Some(Item::Element(e)))]),
+            Err(e) => self.say(e),
+        }
     }
 
     /// 点 p を囲む壁の内側
