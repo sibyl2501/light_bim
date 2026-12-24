@@ -4,13 +4,11 @@ use super::{App, Shape, Tool};
 use crate::build::{Builder, Items, Roof, RoofKind, StairShape, Stairs, close_gables, corners, cut_floors, default_roof, new_roof, stair_void, type_ids};
 use crate::doc::*;
 use crate::edit;
-use crate::ids::IdSet;
 use crate::path::{Path, bulge_through};
 use crate::region::{Region, Ring};
 use crate::scene::CATEGORY_SHIFT;
 use egui::{Pos2, Rect};
 use glam::{DVec2, DVec3, Vec2, Vec3};
-use std::collections::HashMap;
 
 /// スナップした点（mm）と、その理由
 #[derive(Clone, Debug)]
@@ -422,12 +420,15 @@ impl App {
             let items = cut_floors(&mut self.doc, &[ring], z - 100.0, z);
             return (!items.is_empty()).then_some(("床に穴をあける", items));
         }
+        if matches!(self.tool, Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror) {
+            let (label, steps, copy) = self.steps(p)?;
+            return Some((label, self.transfer(steps, copy)));
+        }
         let ty = self.current_type(self.tool)?;
         let first = self.points.first().copied();
         let last = self.points.last().copied();
         let (above, opt) = (self.next_z(p.z), self.opt.clone());
         let names = type_ids(&self.doc.data);
-        let selected: Vec<Id> = self.selected.iter().copied().collect();
         let place = (self.tool == Tool::Object).then(|| self.object_place(ty, p));
         let mut b = Builder::new(&mut self.doc);
         let label = match self.tool {
@@ -534,33 +535,7 @@ impl App {
                 }
                 return Some(("小屋組を作成", items));
             }
-            Tool::Move | Tool::Copy => {
-                let d = p - first?;
-                let copies = if self.tool == Tool::Copy { opt.copies.max(1) } else { 1 };
-                for n in 1..=copies {
-                    let mut new: HashMap<Id, Id> = HashMap::new();
-                    for id in &selected {
-                        let Some(mut e) = b.doc.data.elements.get(id).cloned() else { continue };
-                        e.map_xy(|q| q + d.truncate() * n as f64);
-                        for q in e.points_mut() {
-                            q.dz += d.z * n as f64;
-                        }
-                        let to = if self.tool == Tool::Copy { b.doc.new_id() } else { *id };
-                        new.insert(*id, to);
-                        b.items.push((to, Some(Item::Element(e))));
-                    }
-                    // 小屋組をまるごと動かしたら、作り直すための情報も付いていくようにする
-                    let whole: IdSet = selected.iter().copied().collect();
-                    for (id, item) in crate::edit::carry(&b.doc.data, &whole, |q| q + d.truncate() * n as f64, d.z * n as f64) {
-                        let Some(Item::Roof(mut r)) = item else { continue };
-                        r.members = r.members.iter().filter_map(|m| new.get(m).copied()).collect();
-                        let id = if self.tool == Tool::Copy { b.doc.new_id() } else { id };
-                        b.items.push((id, Some(Item::Roof(r))));
-                    }
-                }
-                if self.tool == Tool::Copy { "複写" } else { "移動" }
-            }
-            Tool::Select | Tool::Opening | Tool::Dim | Tool::Room | Tool::Void | Tool::Trim | Tool::Parallel | Tool::Split | Tool::Underlay => return None,
+            Tool::Select | Tool::Opening | Tool::Dim | Tool::Room | Tool::Void | Tool::Trim | Tool::Parallel | Tool::Split | Tool::Underlay | Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror => return None,
         };
         Some((label, b.items))
     }
@@ -581,6 +556,7 @@ impl App {
         let need = match self.tool {
             Tool::Column | Tool::Footing | Tool::Object => 1,
             Tool::Room if self.opt.room_auto => 1,
+            Tool::Turn => if self.opt.turn_points { 3 } else { 1 },
             Tool::Spread => 4,
             Tool::Dim => {
                 let [a, b] = self.points[..] else {
@@ -659,7 +635,8 @@ impl App {
             Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing => vec![end],
             _ => vec![],
         };
-        if matches!(self.tool, Tool::Move) {
+        // 元を残さない変換は、1回で選択に戻る
+        if self.tool == Tool::Move || matches!(self.tool, Tool::Turn | Tool::Mirror) && !self.opt.keep {
             self.tool = Tool::Select;
         }
     }

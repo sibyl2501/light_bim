@@ -189,6 +189,29 @@ pub fn reverse(e: &Element) -> Element {
     out
 }
 
+/// 平面での変換（移動・回転・鏡映）をした部材。裏返す変換では、壁の内と外、建具の開く側も対応する側に保つ。
+pub fn moved(e: &Element, f: impl Fn(DVec2) -> DVec2) -> Element {
+    let mut out = e.clone();
+    let o = f(DVec2::ZERO);
+    let turned = (f(DVec2::X) - o).perp_dot(f(DVec2::Y) - o) < 0.0;
+    out.map_xy(f);
+    // 向きを正しく求めるため、座標は変換した後で丸める
+    let round = |p: DVec2| (p * 1e4).round() / 1e4;
+    for p in out.points_mut() {
+        p.set_xy(round(p.xy()));
+    }
+    if let Body::Slab { outline, holes, .. } = &mut out.body {
+        outline.iter_mut().chain(holes.iter_mut().flatten()).for_each(|p| *p = round((*p).into()).into());
+    }
+    if !turned {
+        return out;
+    }
+    if let Body::Wall { openings, .. } = &mut out.body {
+        openings.iter_mut().for_each(|o| o.flip ^= 2);
+    }
+    reverse(&out)
+}
+
 /// 高さ z にある床のうち、rings と重なるものに穴をあける。床が分かれたら、増えた分に new で番号を付ける。
 pub fn cut_slabs(data: &Data, only: impl Fn(Id, &Element) -> bool, rings: &[Ring], mut new: impl FnMut() -> Id) -> Items {
     let mut ids: Vec<&Id> = data.elements.keys().collect();

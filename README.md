@@ -16,6 +16,7 @@
 - 検証9（仕上げ、納まり、断面、部品の追加）：[docs/verification-9.md](docs/verification-9.md)
 - 検証10（見本の建物の作り直し）：[docs/verification-10.md](docs/verification-10.md)
 - 検証11（樹木、芝生、舗装、木目の作り直し）：[docs/verification-11.md](docs/verification-11.md)
+- 検証12（グループ、等間隔の複写と回転、視点の保存）：[docs/verification-12.md](docs/verification-12.md)
 - 改善点の一覧：[docs/improvements.md](docs/improvements.md)
 
 ## 起動
@@ -82,6 +83,15 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 
 ![PDF を下図にした平面](docs/images/ui-underlay.jpg)
 
+## グループと複写
+
+- **グループ（⌘G）**：選んだ部材を1組にまとめる。複写すると写しどうしがつながり、1か所を変えると全部に反映される。クリックで写しをまるごと選び、ダブルクリックで中の部材を編集する（Esc で終わる）
+- **複写（P）**：回数を決めて等間隔に並べる。距離の等分と、直角方向の列もできる
+- **回転（4）**：角度を入力するか、2点で指す。元を残せば円形に並び、1周の等分もできる
+- **反転（5）**：2点を通る軸で裏返す
+
+![グループの中を編集しているところ](docs/images/ui-group.jpg)
+
 ## 部品と部屋
 
 - **部品（N）**：家具、水まわり、設備、照明、植栽、外構、窓まわり、構造金物など74種類。壁の近くでは背面が壁に付き、スペースキーで90度回る。寸法は符号で変えられる
@@ -112,6 +122,8 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 - **杭**：独立基礎ツール（J）で杭の符号を選び、長さを決めて置く
 
 ## レンダリング（⌘5）
+
+構図は「保存した視点」に残せる。レンズ、日時、明るさなどの設定も一緒に保存され、3Dの「表示」のメニューからも呼び出せる。
 
 3Dの視点のまま、太陽と空の光、照明、素材の反射を計算した画像を作る。緯度と日時から太陽の位置を求めるので、日当たりの確認にも使える。3Dを階で切断していれば、断面の画像になる。
 
@@ -172,6 +184,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 | `ifc.rs`、`export.rs` | IFC4 の書き出し、書き出しの共通処理 |
 | `step.rs`、`ifc_geom.rs`、`ifc_read.rs` | IFC の読み込み：ファイルの解析、形状の計算、部材への変換 |
 | `dxf.rs`、`underlay.rs`、`asset.rs` | DXF の読み書き、下図の読み込み、取り込んだ画像や立体の保存 |
+| `group.rs`、`app/groups.rs` | グループの写しをそろえる処理と、移動・複写・回転・反転、視点の保存 |
 | `edit.rs`、`region.rs`、`cover.rs`、`follow.rs` | 線の編集、多角形の足し引きと部屋の認識、屋根の下面の高さ、変更に連動する内容 |
 | `layers.rs`、`tables.rs` | 層の材料、面積表などの表 |
 | `scenario.rs` | 画面に出さずに、クリックとキー入力で操作を試す自動確認と計測 |

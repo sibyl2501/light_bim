@@ -869,7 +869,7 @@ pub struct Twist {
 impl Twist {
     pub const NONE: Twist = Twist { angle: 0.0, scale: 1.0, center: DVec2::ZERO };
 
-    fn is_none(&self) -> bool {
+    pub fn is_none(&self) -> bool {
         self.angle == 0.0 && self.scale == 1.0
     }
 
@@ -887,7 +887,9 @@ pub fn copy_levels(doc: &mut Doc, ids: &[Id], from: i32, to: i32, base: Id, twis
     let round = |p: DVec2| (p * 1000.0).round() / 1000.0;
     let mut items = vec![];
     let list = (!twist.is_none() && from > 0).then_some(0).into_iter().chain((from..=to).filter(|n| *n != 0));
+    let mut links = crate::group::Links::default();
     for n in list {
+        let mut new = HashMap::new();
         for id in ids {
             let Some(mut e) = doc.data.elements.get(id).cloned() else { continue };
             let moved: Vec<bool> = e.points_mut().into_iter().map(|p| shift_level(&doc.data, p, n)).collect();
@@ -915,9 +917,16 @@ pub fn copy_levels(doc: &mut Doc, ids: &[Id], from: i32, to: i32, base: Id, twis
                     }
                 }
             }
-            items.push((if n == 0 { *id } else { doc.new_id() }, Some(Item::Element(e))));
+            let to = if n == 0 { *id } else { doc.new_id() };
+            new.insert(*id, to);
+            items.push((to, Some(Item::Element(e))));
+        }
+        // 変形しない複写なら、グループの写しとしてつなげる
+        if twist.is_none() {
+            links.add(&doc.data, &new, |p| p, n, 0.0);
         }
     }
+    items.extend(links.items());
     items
 }
 

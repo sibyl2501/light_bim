@@ -1,0 +1,14 @@
+[package]
+name = "bim-kernel"
+version = "0.1.0"
+edition = "2024"
+description = "平面だけで囲まれた立体を、誤差なしで足し引きする幾何カーネル"
+publish = false
+
+[dependencies]
+
+[profile.dev]
+opt-level = 1
+
+# light-bim のワークスペースには、まだ含めない
+[workspace]

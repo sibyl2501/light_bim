@@ -15,7 +15,7 @@ use anyhow::{Context, Result, anyhow};
 use glam::{DVec2, DVec3};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
@@ -475,6 +475,21 @@ impl Element {
     }
 }
 
+/// 後から決まった変更をまとめる。同じ項目が2回変わったら、1つの変更にする。
+fn merge(changes: &mut Vec<Change>, extra: Vec<Change>) {
+    let mut at: HashMap<Id, usize> = changes.iter().enumerate().map(|(n, c)| (c.id, n)).collect();
+    for c in extra {
+        match at.get(&c.id) {
+            Some(n) => changes[*n].after = c.after,
+            None => {
+                at.insert(c.id, changes.len());
+                changes.push(c);
+            }
+        }
+    }
+    changes.retain(|c| c.before != c.after);
+}
+
 /// 角度の計算誤差を丸め、0〜360度にそろえる
 fn tidy(a: f64) -> f64 {
     ((a * 1e6).round() / 1e6).rem_euclid(360.0)
@@ -569,6 +584,42 @@ impl Room {
     }
 }
 
+/// 同じ部材の組を、複数の場所に置いたもの（group.rs）
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub name: String,
+    pub copies: Vec<Place>,
+}
+
+/// グループの写しの1つ。members の並びは、どの写しでも対応する。
+/// 平面では、組の座標を flip なら左右反転し、angle 度回してから at へ移した位置にある。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub level: Id,
+    pub at: [f64; 2],
+    pub angle: f64,
+    pub flip: bool,
+    /// 階からの高さのずれ
+    pub dz: f64,
+    pub members: Vec<Id>,
+}
+
+/// 保存した視点
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Scenery {
+    pub name: String,
+    pub eye: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    /// 隠している分類、3Dの範囲（0 全体、1 切断、2 この階だけ）と、その階
+    pub hidden: u32,
+    pub range: u8,
+    pub level: Id,
+    /// レンズや日時など。3Dの画面で保存した視点では None。
+    #[serde(default)]
+    pub shot: Option<crate::render::Settings>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Item {
     Level(Level),
@@ -580,6 +631,8 @@ pub enum Item {
     Roof(Assembly),
     Asset(Asset),
     Underlay(Underlay),
+    Group(Group),
+    Scenery(Scenery),
 }
 
 impl Item {
@@ -606,6 +659,8 @@ pub struct Data {
     pub roofs: BTreeMap<Id, Assembly>,
     pub assets: BTreeMap<Id, Asset>,
     pub underlays: BTreeMap<Id, Underlay>,
+    pub groups: BTreeMap<Id, Group>,
+    pub scenes: BTreeMap<Id, Scenery>,
 }
 
 impl Data {
@@ -619,6 +674,8 @@ impl Data {
             .or_else(|| self.roofs.get(&id).cloned().map(Item::Roof))
             .or_else(|| self.assets.get(&id).cloned().map(Item::Asset))
             .or_else(|| self.underlays.get(&id).cloned().map(Item::Underlay))
+            .or_else(|| self.groups.get(&id).cloned().map(Item::Group))
+            .or_else(|| self.scenes.get(&id).cloned().map(Item::Scenery))
     }
 
     fn set(&mut self, id: Id, item: Option<Item>) {
@@ -635,6 +692,8 @@ impl Data {
                 self.assets.insert(id, v);
             }
             Some(Item::Underlay(v)) => drop(self.underlays.insert(id, v)),
+            Some(Item::Group(v)) => drop(self.groups.insert(id, v)),
+            Some(Item::Scenery(v)) => drop(self.scenes.insert(id, v)),
             None => {
                 self.levels.remove(&id);
                 self.grids.remove(&id);
@@ -645,6 +704,8 @@ impl Data {
                 self.roofs.remove(&id);
                 self.assets.remove(&id);
                 self.underlays.remove(&id);
+                self.groups.remove(&id);
+                self.scenes.remove(&id);
             }
         }
     }
@@ -801,8 +862,15 @@ impl Doc {
     pub fn commit(&mut self, label: &str, items: Vec<(Id, Option<Item>)>) -> Arc<Vec<Change>> {
         let mut changes: Vec<Change> = Vec::with_capacity(items.len());
         self.apply(items, &mut changes);
-        let more = crate::follow::follow(&self.data, &changes);
-        self.apply(more, &mut changes);
+        // グループの写しをそろえてから、その壁で部屋の輪郭などを求める
+        for step in [crate::group::follow, crate::follow::follow] {
+            let more = step(&self.data, &changes);
+            if !more.is_empty() {
+                let mut extra = vec![];
+                self.apply(more, &mut extra);
+                merge(&mut changes, extra);
+            }
+        }
         let changes = Arc::new(changes);
         if changes.is_empty() {
             return changes;

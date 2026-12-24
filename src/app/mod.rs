@@ -1,6 +1,7 @@
 //! 編集画面。状態と操作をここにまとめ、画面の部品は panels.rs と viewport.rs に置く。
 
 mod drawings;
+mod groups;
 mod panels;
 mod render;
 mod shell;
@@ -58,11 +59,13 @@ pub enum Tool {
     Parallel,
     Split,
     Underlay,
+    Turn,
+    Mirror,
 }
 
 /// 道具の並べ方
 const GROUPS: [(&str, &[Tool]); 4] = [
-    ("編集", &[Tool::Select, Tool::Move, Tool::Copy, Tool::Parallel, Tool::Trim, Tool::Split]),
+    ("編集", &[Tool::Select, Tool::Move, Tool::Copy, Tool::Turn, Tool::Mirror, Tool::Parallel, Tool::Trim, Tool::Split]),
     ("躯体", &[Tool::Column, Tool::Beam, Tool::Wall, Tool::Slab, Tool::Slant, Tool::Footing, Tool::Stair, Tool::Roof, Tool::Spread, Tool::Void]),
     ("建具と部品", &[Tool::Opening, Tool::Curtain, Tool::Railing, Tool::Object]),
     ("記入", &[Tool::Room, Tool::Dim, Tool::Underlay]),
@@ -70,7 +73,7 @@ const GROUPS: [(&str, &[Tool]); 4] = [
 
 impl Tool {
     /// (ツール, 名前, キー, 別名, 点ごとの案内)
-    const ALL: [(Tool, &str, egui::Key, &str, &[&str]); 23] = {
+    const ALL: [(Tool, &str, egui::Key, &str, &[&str]); 25] = {
         use egui::Key::*;
         [
             (Tool::Select, "選択", V, "select せんたく", &["クリックで選択、ドラッグで範囲選択（左から右：完全に入るもの／右から左：掛かるもの）"]),
@@ -96,6 +99,8 @@ impl Tool {
             (Tool::Parallel, "平行", Num1, "offset parallel へいこう オフセット 平行複写", &["部材の、写したい側をクリック"]),
             (Tool::Split, "分割", Num2, "split ぶんかつ 分ける", &["部材を分ける位置をクリック"]),
             (Tool::Underlay, "下図", Num3, "underlay したず 画像 PDF DXF なぞる 縮尺", &["下図の上で、長さの分かる線の端をクリック", "反対側の端をクリックし、実際の長さを入力して Enter"]),
+            (Tool::Turn, "回転", Num4, "rotate turn かいてん 角度 円形 配列 回す", &["回転の中心をクリック"]),
+            (Tool::Mirror, "反転", Num5, "mirror flip はんてん 鏡 対称", &["対称の軸の1点目をクリック", "軸の2点目をクリック"]),
         ]
     };
 
@@ -184,6 +189,18 @@ pub struct Options {
     pub pitch: f64,
     pub ends: bool,
     pub copies: usize,
+    /// 複写で、クリックした距離を回数で等分する
+    pub divide: bool,
+    /// 複写で並べる列の数と、列の間隔
+    pub rows: usize,
+    pub row_gap: f64,
+    /// 回転の角度（度）。turn_points なら、2点を指して決める。
+    pub turn_angle: f64,
+    pub turn_points: bool,
+    /// 回転と反転で、元を残して複写する
+    pub keep: bool,
+    /// 回転の複写で、1周を等分する
+    pub circle: bool,
     pub roof: RoofKind,
     /// 寄棟の輪郭を多角形で描く
     pub roof_polygon: bool,
@@ -218,7 +235,7 @@ impl Default for Options {
         Options {
             step: 10.0, upper: false, shape: Shape::Rect, arc: false, rise: 0.0, curtain: (1500.0, 1500.0), depth: 800.0, offset: 0.0, stair: 1200.0, stair_shape: StairShape::Straight, stair_left: true, stair_rail: true, turn: 300.0,
             rail_style: 0, angle: 0.0, mirror: false, lift: 0.0, hug: true, slab_dz: 0.0,
-            opening: (1600.0, 1200.0, 900.0), fill: Fill::Sliding, flip: 0, pitch: 455.0, ends: true, copies: 1,
+            opening: (1600.0, 1200.0, 900.0), fill: Fill::Sliding, flip: 0, pitch: 455.0, ends: true, copies: 1, divide: false, rows: 1, row_gap: 5000.0, turn_angle: 90.0, turn_points: false, keep: false, circle: false,
             roof: RoofKind::Gable, roof_polygon: false, vault_rise: 2000.0, rib_pitch: 1820.0, ridge_x: true, slope: 4.0, eaves: 600.0, verge: 455.0,
             gable: true, shed_flip: false, attach: false, stair_void: true, corner: false, distance: 910.0, room_auto: true, skylight: false, edges: [true; 3],
         }
@@ -274,6 +291,9 @@ pub enum Action {
     MirrorX,
     MirrorY,
     CopyUp,
+    Group,
+    Ungroup,
+    SaveView,
     Attach,
     Reverse,
     AutoRooms,
@@ -305,7 +325,7 @@ pub enum Action {
 
 impl Action {
     /// (操作, 名前, 別名, キーの表示)
-    const ALL: [(Action, &str, &str, &str); 39] = [
+    const ALL: [(Action, &str, &str, &str); 42] = [
         (Action::Undo, "元に戻す", "undo もどす", "⌘Z"),
         (Action::Redo, "やり直す", "redo やりなおす", "⇧⌘Z"),
         (Action::Delete, "削除", "delete さくじょ けす", "⌫"),
@@ -316,6 +336,9 @@ impl Action {
         (Action::MirrorX, "選択を左右反転", "mirror はんてん 鏡", ""),
         (Action::MirrorY, "選択を上下反転", "mirror はんてん 鏡", ""),
         (Action::CopyUp, "選択を上の階へ複写…", "copy level かい ふくしゃ", ""),
+        (Action::Group, "選択をグループにする", "group ぐるーぷ まとめる 連動 部品化", "⌘G"),
+        (Action::Ungroup, "グループを解除", "ungroup かいじょ ばらす", "⇧⌘G"),
+        (Action::SaveView, "今の3Dの視点を保存", "view camera してん カメラ 構図", ""),
         (Action::Attach, "選択した壁の上端を屋根に合わせる／戻す", "attach roof つまかべ 妻壁 やね", ""),
         (Action::Reverse, "選択した壁の内と外を入れ替える", "reverse flip うちそと 反転 層", ""),
         (Action::AutoRooms, "この階の部屋をまとめて作る", "room へや 自動", ""),
@@ -362,6 +385,15 @@ pub struct Windows {
     levels: bool,
     /// IFC を読み込んだ結果の説明
     pub report: Option<Vec<String>>,
+}
+
+/// コピーした部材
+#[derive(Clone)]
+struct Clipboard {
+    /// 元の建物と階
+    doc: u64,
+    level: Id,
+    list: Vec<(Id, Element)>,
 }
 
 /// 選択した部材の集計
@@ -428,8 +460,9 @@ pub struct App {
     table: Option<(u64, Option<crate::tables::Kind>, crate::tables::Table)>,
     snap_plan: bool,
     pub typed: String,
-    /// コピーした部材と、その元の階
-    clipboard: Option<(Id, Vec<Element>)>,
+    clipboard: Option<Clipboard>,
+    /// 中を編集しているグループと、その何番目の写しか
+    inside: Option<(Id, usize)>,
     /// 部品の一覧を絞り込む言葉
     filter: String,
     pub selected: Selection,
@@ -475,7 +508,7 @@ impl App {
         });
         let mut app = App {
             doc, model, engine, panes, layout: Layout::Plan, model_layout: Layout::Plan, kind: Some(crate::tables::Kind::Area), level: 0, tool: Tool::Select, types: HashMap::new(),
-            opt: Options::default(), points: vec![], arc_end: None, snap: None, picked: None, pointed: None, regions: None, edits: 0, trouble: None, lines: None, uses: None, checked: 0, under: Default::default(), table: None, snap_plan: true, typed: String::new(), clipboard: None, filter: String::new(),
+            opt: Options::default(), points: vec![], arc_end: None, snap: None, picked: None, pointed: None, regions: None, edits: 0, trouble: None, lines: None, uses: None, checked: 0, under: Default::default(), table: None, snap_plan: true, typed: String::new(), clipboard: None, inside: None, filter: String::new(),
             selected: Selection::default(), summary: None, hovered: None, range: Range::All, hidden: 0, xray: true,
             windows: Windows { new: fresh, ..Default::default() }, message: None, marks: 0, edit_ms: 0.0,
         };
@@ -492,6 +525,7 @@ impl App {
         self.tool = Tool::Select;
         self.types.clear();
         self.selected.clear();
+        self.inside = None;
         self.points.clear();
         self.hovered = None;
         self.hidden = 0;
@@ -556,6 +590,7 @@ impl App {
     /// 変更を適用し、影響する部材だけを描き直す
     pub fn commit(&mut self, label: &str, items: Items) {
         let t = Instant::now();
+        let items = self.grouped(items);
         let changes = self.doc.commit(label, items);
         self.applied(&changes);
         self.edit_ms = t.elapsed().as_secs_f32() * 1e3;
@@ -573,6 +608,7 @@ impl App {
             self.level = self.doc.data.sorted_levels().first().map_or(0, |l| l.0);
         }
         self.types.retain(|_, t| self.doc.data.types.contains_key(t));
+        self.inside = self.inside.filter(|(g, n)| self.doc.data.groups.get(g).is_some_and(|g| *n < g.copies.len()));
     }
 
     fn travel(&mut self, forward: bool) {
@@ -629,7 +665,7 @@ impl App {
     }
 
     fn set_tool(&mut self, tool: Tool) {
-        if matches!(tool, Tool::Move | Tool::Copy) && self.selected.is_empty() {
+        if matches!(tool, Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror) && self.selected.is_empty() {
             return self.say("先に部材を選択してください");
         }
         self.tool = tool;
@@ -637,24 +673,24 @@ impl App {
         self.points.clear();
         self.typed.clear();
         self.hovered = None;
-        if !matches!(tool, Tool::Move | Tool::Copy | Tool::Select) {
+        if !matches!(tool, Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror | Tool::Select) {
             self.selected.clear();
         }
     }
 
     /// 選択した部材を控える
     pub fn copy(&mut self) {
-        let list: Vec<Element> = self.selected.iter().filter_map(|i| self.doc.data.elements.get(i).cloned()).collect();
+        let list: Vec<(Id, Element)> = self.selected.iter().filter_map(|i| Some((*i, self.doc.data.elements.get(i)?.clone()))).collect();
         if list.is_empty() {
             return self.say("先に部材を選択してください");
         }
         self.say(format!("{}個をコピーしました（別の階で貼り付けると、同じ位置に入ります）", list.len()));
-        self.clipboard = Some((self.level, list));
+        self.clipboard = Some(Clipboard { doc: self.doc.uid, level: self.level, list });
     }
 
     /// 控えた部材を作業中の階に貼り付ける。同じ階なら、複写先を選ぶ状態にする。
     pub fn paste(&mut self) {
-        let Some((from, list)) = self.clipboard.clone() else { return self.say("コピーした部材がありません") };
+        let Some(Clipboard { doc, level: from, list }) = self.clipboard.clone() else { return self.say("コピーした部材がありません") };
         if from == self.level {
             return self.set_tool(Tool::Copy);
         }
@@ -663,21 +699,26 @@ impl App {
         let n = at(self.level) - at(from);
         let total = list.len();
         let mut items: Items = vec![];
-        for mut e in list {
+        let mut new = HashMap::new();
+        for (old, mut e) in list {
             if !self.doc.data.types.contains_key(&e.ty) {
                 continue;
             }
             // 上に階が足りなければ、いちばん上の階からの高さで表す
             for p in e.points_mut() {
-                let z = self.doc.data.z(p);
-                if !crate::derive::shift_level(&self.doc.data, p, n) {
-                    let shift = self.doc.data.levels.get(&self.level).map_or(0.0, |l| l.z) - self.doc.data.levels.get(&from).map_or(0.0, |l| l.z);
-                    *p = self.doc.data.point_at(DVec3::new(p.x, p.y, z + shift));
-                }
+                let rise = self.doc.data.levels.get(&self.level).map_or(0.0, |l| l.z) - self.doc.data.levels.get(&from).map_or(0.0, |l| l.z);
+                crate::group::shift(&self.doc.data, p, n, rise);
             }
-            items.push((self.doc.new_id(), Some(Item::Element(e))));
+            let id = self.doc.new_id();
+            new.insert(old, id);
+            items.push((id, Some(Item::Element(e))));
         }
         let ids: Vec<Id> = items.iter().map(|i| i.0).collect();
+        if doc == self.doc.uid {
+            let mut links = crate::group::Links::default();
+            links.add(&self.doc.data, &new, |p| p, n, 0.0);
+            items.extend(links.items());
+        }
         self.commit("貼り付け", items);
         self.tool = Tool::Select;
         self.say(format!("{} / {total}個を貼り付けました", ids.len()));
@@ -774,28 +815,6 @@ impl App {
         self.panes[pane].home = Some(self.panes[pane].cam);
     }
 
-    fn transform(&mut self, label: &str, f: impl Fn(DVec2) -> DVec2) {
-        let pts: Vec<DVec2> = self.selected.iter().filter_map(|i| self.doc.data.elements.get(i)).flat_map(|e| {
-            let mut v: Vec<DVec2> = e.points().iter().map(|p| p.xy()).collect();
-            if let Body::Slab { outline, .. } = &e.body { v.extend(outline.iter().map(|p| DVec2::from(*p))); }
-            v
-        }).collect();
-        if pts.is_empty() {
-            return self.say("先に部材を選択してください");
-        }
-        let (lo, hi) = pts.iter().fold((DVec2::MAX, DVec2::MIN), |(l, h), p| (l.min(*p), h.max(*p)));
-        let c = (lo + hi) / 2.0;
-        let round = |p: DVec2| (p * 100.0).round() / 100.0;
-        let f = |p| round(c + f(p - c));
-        let mut items: Items = self.selected.iter().filter_map(|i| {
-            let mut e = self.doc.data.elements.get(i)?.clone();
-            e.map_xy(f);
-            Some((*i, Some(Item::Element(e))))
-        }).collect();
-        items.extend(edit::carry(&self.doc.data, &self.selected, f, 0.0));
-        self.commit(label, items);
-    }
-
     /// 中央の画面を切り替える
     fn go(&mut self, to: Layout) {
         self.layout = to;
@@ -834,7 +853,11 @@ impl App {
                 let s = &self.engine.scene;
                 self.selected = (0..s.chunks.len()).flat_map(|c| s.chunk_range(c)).filter(|k| {
                     let i = &s.instances[*k];
-                    look.hidden >> i.category() & 1 == 0 && i.center[2] >= look.clip.x && i.center[2] <= look.clip.y
+                    {
+                        // 中央か下端が範囲に入っていれば選ぶ。平面では、下の階の柱や壁を除き、この階に立つものを選ぶ。
+                        let inside = |z: f32| z >= look.clip.x && z <= look.clip.y;
+                        look.hidden >> i.category() & 1 == 0 && (inside(i.center[2]) || inside(i.center[2] - i.world_half().z))
+                    }
                 }).map(|k| s.ids[k]).collect();
             }
             Action::SelectSame => {
@@ -845,9 +868,12 @@ impl App {
             Action::Invert => {
                 self.selected = self.doc.data.elements.keys().filter(|i| !self.selected.contains(i)).copied().collect();
             }
-            Action::Rotate => self.transform("90度回転", |p| DVec2::new(-p.y, p.x)),
-            Action::MirrorX => self.transform("左右反転", |p| DVec2::new(-p.x, p.y)),
-            Action::MirrorY => self.transform("上下反転", |p| DVec2::new(p.x, -p.y)),
+            Action::Rotate => self.transform("90度回転", |c| (Box::new(groups::turn(c, 90.0)), 0.0)),
+            Action::MirrorX => self.transform("左右反転", |c| (Box::new(groups::mirror(c, c + DVec2::Y)), 0.0)),
+            Action::MirrorY => self.transform("上下反転", |c| (Box::new(groups::mirror(c, c + DVec2::X)), 0.0)),
+            Action::Group => self.make_group(),
+            Action::Ungroup => self.ungroup(true),
+            Action::SaveView => self.save_view(None),
             Action::CopyUp if self.selected.is_empty() => self.say("先に部材を選択してください"),
             Action::CopyUp => {
                 // ねじりの中心は、床や通り芯の中央を初めの値にする

@@ -193,6 +193,8 @@ impl App {
         ui.painter().rect_filled(bar, 0.0, super::theme::FAINT);
         ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * done as f32 / total.max(1) as f32, 3.0)), 0.0, super::theme::INK);
         ui.label(muted("3Dの視点、表示の範囲、隠した部材がそのまま使われます。画像の上でのドラッグと拡大でも、視点を動かせます。"));
+        heading(ui, "保存した視点");
+        self.view_list(ui, Some(&mut s.settings));
         let o = &mut s.settings;
         heading(ui, "画像");
         let size = SIZES.iter().find(|v| (v.1, v.2) == (o.width, o.height)).map_or("", |v| v.0);

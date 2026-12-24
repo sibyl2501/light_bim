@@ -66,11 +66,11 @@ impl App {
                     match (self.tool, hit) {
                         (Tool::Opening, Some((id, p))) => self.open_wall(id, p.as_dvec3() * 1000.0),
                         (Tool::Opening, None) => self.say("開口は壁の上でクリックしてください"),
-                        (_, hit) => self.select(hit.map(|h| h.0).into_iter().collect(), mods.shift || mods.command),
+                        (_, hit) => self.click_select(hit.map(|h| h.0), mods.shift || mods.command),
                     }
                 }
                 if r.double_clicked() && self.tool == Tool::Select {
-                    self.run(super::Action::SelectSame);
+                    self.double_click();
                 }
             } else {
                 self.hovered = None;
@@ -105,6 +105,7 @@ impl App {
                 self.panes[pane].drag = None;
                 let to = ui.input(|i| i.pointer.latest_pos()).unwrap_or(from);
                 let ids = pick::pick_rect(&self.engine.scene, &self.look(pane), screen.aspect(), screen.ndc(from), screen.ndc(to), to.x < from.x);
+                let ids = crate::group::expand(&self.doc.data, ids, self.inside);
                 self.select(ids, mods.shift || mods.command);
             }
         } else if r.drag_stopped() {
@@ -154,7 +155,7 @@ impl App {
         }
     }
 
-    fn select(&mut self, ids: Vec<Id>, add: bool) {
+    pub(super) fn select(&mut self, ids: Vec<Id>, add: bool) {
         if !add {
             self.selected = ids.into_iter().collect();
         } else if ids.len() == 1 && self.selected.contains(&ids[0]) {
@@ -177,8 +178,10 @@ impl App {
             self.points.clear();
         } else if self.tool != Tool::Select {
             self.tool = Tool::Select;
-        } else {
+        } else if !self.selected.is_empty() {
             self.selected.clear();
+        } else {
+            self.inside = None;
         }
     }
 
@@ -540,6 +543,9 @@ impl App {
         let mut text = vec![];
         if pane == 0 && self.tool == Tool::Beam && self.opt.upper {
             text.push("上の階の梁を表示中".to_owned());
+        }
+        if let Some(name) = self.inside_name() {
+            text.push(format!("「{name}」の中を編集中（ほかの写しにも反映）　Esc で終わる"));
         }
         match self.range {
             Range::Cut if pane == 1 => text.push(format!("{level} の床上1.5mで切断中")),

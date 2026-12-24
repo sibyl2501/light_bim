@@ -159,6 +159,15 @@ impl Headless {
         self.step(vec![])
     }
 
+    pub fn double_click(&mut self, x: f32, y: f32) -> Result<()> {
+        self.hover(x, y)?;
+        for pressed in [true, false, true, false] {
+            self.button(egui::PointerButton::Primary, pressed)?;
+        }
+        self.time += 0.6;
+        self.step(vec![])
+    }
+
     /// 画面に出ている文字の位置。同じ文字がいくつもあるときは、上から n 番目（0から数える）。
     pub fn find(&self, text: &str, n: usize) -> Result<egui::Rect> {
         let mut list: Vec<egui::Rect> = self.shell.texts.iter().flatten().filter(|t| t.0 == text).map(|t| t.1).collect();

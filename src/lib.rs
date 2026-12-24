@@ -14,6 +14,7 @@ mod export;
 mod foliage;
 mod follow;
 mod geometry;
+mod group;
 mod ids;
 mod ifc;
 mod ifc_geom;
@@ -96,6 +97,7 @@ pub fn main() -> Result<()> {
             Ok(())
         }
         Some("bench") => bench::run(&db, cfg, &PathBuf::from(args.text("--out").unwrap_or("target/bench"))),
+        Some("ui-test") if args.text("--only") == Some("group") => scenario::run_grouping(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("ui-test") => scenario::run(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("export") => {
             let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;

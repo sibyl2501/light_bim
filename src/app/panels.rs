@@ -112,7 +112,7 @@ impl App {
             for (m, k, a) in [
                 (shift, Key::Z, Action::Redo), (cmd, Key::Z, Action::Undo), (cmd, Key::K, Action::Palette),
                 (cmd, Key::A, Action::SelectAll), (cmd, Key::Num0, Action::Fit), (cmd, Key::N, Action::New),
-                (cmd, Key::O, Action::Open), (shift, Key::S, Action::SaveCopy), (cmd, Key::P, Action::Drawings), (cmd, Key::R, Action::Render),
+                (cmd, Key::O, Action::Open), (shift, Key::G, Action::Ungroup), (cmd, Key::G, Action::Group), (shift, Key::S, Action::SaveCopy), (cmd, Key::P, Action::Drawings), (cmd, Key::R, Action::Render),
                 (cmd, Key::Num1, Action::Layout(Layout::Plan)), (cmd, Key::Num2, Action::Layout(Layout::Space)), (cmd, Key::Num3, Action::Drawings),
                 (cmd, Key::Num4, Action::Tables), (cmd, Key::Num5, Action::Render),
             ] {
@@ -163,7 +163,7 @@ impl App {
                 }
                 for t in &Tool::ALL {
                     // 長さを打ち込んでいる間は、数字のキーでツールを切り替えない
-                    let digit = matches!(t.2, Key::Num1 | Key::Num2 | Key::Num3);
+                    let digit = matches!(t.2, Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5);
                     if i.modifiers.is_none() && i.key_pressed(t.2) && !(digit && taking) {
                         run.push(Action::Tool(t.0));
                     }
@@ -232,7 +232,7 @@ impl App {
                 ui.label(muted("変更は自動で保存されます"));
             });
             ui.menu_button("一括", |ui| {
-                for a in [Action::GridColumns, Action::GridBeams, Action::GridSlabs, Action::AutoRooms, Action::RoomTrims, Action::FloorPosts, Action::CopyUp, Action::Rotate, Action::MirrorX, Action::MirrorY, Action::Attach, Action::Reverse] {
+                for a in [Action::GridColumns, Action::GridBeams, Action::GridSlabs, Action::AutoRooms, Action::RoomTrims, Action::FloorPosts, Action::CopyUp, Action::Rotate, Action::MirrorX, Action::MirrorY, Action::Group, Action::Ungroup, Action::Attach, Action::Reverse] {
                     entry(ui, &mut run, a, label(a));
                 }
             });
@@ -295,6 +295,8 @@ impl App {
         });
         heading(ui, "3Dの範囲");
         self.ranges(ui, run);
+        heading(ui, "保存した視点");
+        self.view_list(ui, None);
         heading(ui, "平面");
         ui.checkbox(&mut self.xray, "床を透かして、下の部材を見せる");
         heading(ui, "表示する分類");
@@ -426,7 +428,7 @@ impl App {
     }
 
     fn right(&mut self, ui: &mut Ui) {
-        if self.selected.is_empty() || !matches!(self.tool, Tool::Select | Tool::Move | Tool::Copy) {
+        if self.selected.is_empty() || self.tool != Tool::Select {
             self.tool_panel(ui);
         } else {
             self.properties(ui);
@@ -438,6 +440,7 @@ impl App {
         match self.tool {
             Tool::Room if self.opt.room_auto => &["部屋にする範囲の内側をクリック（壁の芯で測ります）"],
             Tool::Trim if self.opt.corner => &["1本目の、残す側をクリック", "2本目の、残す側をクリック"],
+            Tool::Turn if self.opt.turn_points => &["回転の中心をクリック", "回す前の向きの点をクリック", "回した後の向きの点をクリック"],
             Tool::Underlay if self.under.moving => &["下図の上の点をクリック", "その点を動かす先をクリック"],
             t => t.info().4,
         }
@@ -598,14 +601,47 @@ impl App {
                     ui.checkbox(&mut o.gable, "妻側の壁の上端を屋根に合わせる");
                 }
             }
-            Tool::Copy => drop(row(ui, "回数", |ui| theme::right(ui, DragValue::new(&mut o.copies).range(1..=200)))),
+            Tool::Copy => {
+                row(ui, "回数", |ui| theme::right(ui, DragValue::new(&mut o.copies).range(1..=200)));
+                if o.copies > 1 {
+                    ui.horizontal(|ui| {
+                        choice(ui, &mut o.divide, false, "同じ間隔で続ける");
+                        choice(ui, &mut o.divide, true, "距離を等分する");
+                    });
+                }
+                row(ui, "列の数", |ui| theme::right(ui, DragValue::new(&mut o.rows).range(1..=100))).on_hover_text("複写する向きと直角に、同じ並びを増やします");
+                if o.rows > 1 {
+                    num(ui, "列の間隔", &mut o.row_gap, " mm", -200_000.0..=200_000.0);
+                    ui.label(muted("正の値なら、進む向きの左側に並びます"));
+                }
+            }
+            Tool::Turn => {
+                ui.horizontal(|ui| {
+                    choice(ui, &mut o.turn_points, false, "角度を入力");
+                    choice(ui, &mut o.turn_points, true, "2点で指示");
+                });
+                ui.checkbox(&mut o.keep, "元を残して複写する");
+                if o.keep {
+                    row(ui, "回数", |ui| theme::right(ui, DragValue::new(&mut o.copies).range(1..=200)));
+                    ui.checkbox(&mut o.circle, "1周を等分する");
+                }
+                if !o.turn_points && !(o.keep && o.circle) {
+                    num(ui, "角度", &mut o.turn_angle, "°", -360.0..=360.0);
+                    ui.label(muted("正の値なら、左回り"));
+                }
+                if !o.turn_points && ui.add(act("選択の中央を中心にして回す")).clicked() {
+                    self.turn_here();
+                    return;
+                }
+            }
+            Tool::Mirror => drop(ui.checkbox(&mut o.keep, "元を残して複写する")),
             _ => {}
         }
         if !matches!(self.tool, Tool::Select | Tool::Opening | Tool::Trim | Tool::Parallel) {
             num(ui, "刻み", &mut o.step, " mm", 1.0..=10_000.0);
             ui.label(RichText::new("Shift：向きを固定　Alt：スナップなし").small().color(MUTED));
         }
-        let picks = !matches!(self.tool, Tool::Select | Tool::Opening | Tool::Roof | Tool::Move | Tool::Copy | Tool::Dim | Tool::Room | Tool::Void | Tool::Trim | Tool::Parallel | Tool::Split | Tool::Underlay);
+        let picks = !matches!(self.tool, Tool::Select | Tool::Opening | Tool::Roof | Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror | Tool::Dim | Tool::Room | Tool::Void | Tool::Trim | Tool::Parallel | Tool::Split | Tool::Underlay);
         if picks {
             heading(ui, "符号");
             let current = self.current_type(self.tool);
@@ -1000,13 +1036,18 @@ impl App {
         }
         ui.label(RichText::new(format!("体積 {volume:.3} m³")).color(MUTED));
         ui.horizontal_wrapped(|ui| {
-            for a in [Action::Tool(Tool::Move), Action::Tool(Tool::Copy), Action::CopyUp, Action::Rotate, Action::MirrorX, Action::MirrorY, Action::Delete] {
-                let n = match a { Action::Tool(t) => t.info().1, Action::CopyUp => "上の階へ", Action::Rotate => "90°回転", Action::MirrorX => "左右反転", Action::MirrorY => "上下反転", _ => "削除" };
+            let tied = self.selected.iter().next().is_some_and(|i| crate::group::owner(&self.doc.data, *i).is_some());
+            for a in [Action::Tool(Tool::Move), Action::Tool(Tool::Copy), Action::Tool(Tool::Turn), Action::Tool(Tool::Mirror), Action::CopyUp, Action::Rotate, Action::MirrorX, Action::MirrorY, Action::Group, Action::Delete] {
+                let n = match a { Action::Tool(t) => t.info().1, Action::CopyUp => "上の階へ", Action::Rotate => "90°回転", Action::MirrorX => "左右反転", Action::MirrorY => "上下反転", Action::Group => "グループにする", _ => "削除" };
+                if tied && a == Action::Group {
+                    continue;
+                }
                 if ui.add(act(n)).clicked() {
                     self.run(a);
                 }
             }
         });
+        self.group_editor(ui);
         let Some((&first, _)) = counts.iter().next() else { return };
         // 同じ種類の部材だけなら、符号をまとめて付け替えられる
         let class = |t: &Type| {
@@ -1449,10 +1490,15 @@ impl App {
                 if twist.angle != 0.0 || twist.scale != 1.0 {
                     ui.label(RichText::new("作業中の階を起点に変形します。選択した部材も、上端が次の階の形に合うように変わります。").small().color(MUTED));
                 }
-                if ui.add(main_act("複写する")).clicked() {
+                // 変形すると写しどうしの形が合わなくなるので、グループのままでは行わない
+                let tied = !twist.is_none() && self.selected.iter().any(|i| crate::group::owner(&self.doc.data, *i).is_some());
+                if tied {
+                    ui.label(RichText::new("グループの部材は、ねじれや絞りを付けて複写できません。先にグループを解除してください。").small().color(RED));
+                }
+                if ui.add_enabled(!tied, main_act("複写する")).clicked() {
                     let ids: Vec<Id> = self.selected.iter().copied().collect();
                     let items = build::copy_levels(&mut self.doc, &ids, from, to, self.level, twist);
-                    let n = items.len();
+                    let n = items.iter().filter(|i| matches!(i.1, Some(Item::Element(_)))).count();
                     self.commit("上の階へ複写", items);
                     self.say(if n == 0 { "複写先の階がありません。先に階を追加してください".into() } else { format!("{n}個を複写しました") });
                     done = true;
@@ -1625,7 +1671,7 @@ fn curve(ui: &mut Ui, label: &str, bulge: &mut f64, chord: f64, id: Id) {
     }
 }
 
-fn label(a: Action) -> &'static str {
+pub(super) fn label(a: Action) -> &'static str {
     Action::ALL.iter().find(|x| x.0 == a).map_or("", |x| x.1)
 }
 
@@ -1641,7 +1687,7 @@ fn half_width(c: char) -> char {
 }
 
 /// 文字の入力欄。入力が終わったときだけ、変わった文字列を返す。
-fn text_field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: &str) -> Option<String> {
+pub(super) fn text_field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: &str) -> Option<String> {
     let id = ui.scope_id().with(("text", key));
     let mut v = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_owned());
     let r = line_edit(ui, &mut v, "", 110.0);
