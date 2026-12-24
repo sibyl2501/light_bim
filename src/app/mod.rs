@@ -518,6 +518,8 @@ pub struct App {
     /// レンダリングのタブを開いている間だけ控えておく、3Dのタブの見え方。
     /// 2つのタブの視点を分け、3Dを動かしても計算をやり直さないようにする。
     parked: Option<Sight>,
+    /// ほかのアプリを使っているか
+    away: bool,
     /// 最後にキーや指の操作があった時刻
     touched: Instant,
     nudge: Option<gestures::Nudge>,
@@ -555,7 +557,7 @@ impl App {
             opt: Options::default(), points: vec![], arc_end: None, snap: None, picked: None, pointed: None, regions: None, edits: 0, trouble: None, lines: None, uses: None, checked: 0, under: Default::default(), table: None, snap_plan: true, typed: String::new(), clipboard: None, inside: None, filter: String::new(),
             selected: Selection::default(), summary: None, hovered: None, range: Range::All, hidden: 0, xray: true,
             windows: Windows { new: fresh, ..Default::default() }, message: None, marks: 0, edit_ms: 0.0,
-            hand: Hand::default(), settings: None, fingers: false, smart: false, nudge: None, parked: None, touched: Instant::now(),
+            hand: Hand::default(), settings: None, fingers: false, smart: false, nudge: None, parked: None, away: false, touched: Instant::now(),
         };
         if fresh {
             app.create(Template::Empty);

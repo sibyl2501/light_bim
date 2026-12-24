@@ -1292,7 +1292,7 @@ fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
 fn background(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     use std::time::{Duration, Instant};
     type State = Option<(Instant, u32)>;
-    let state = |ui: &mut Headless| -> State { ui.app().windows.studio.as_ref()?.render.as_ref().map(|r| (r.started, r.done)) };
+    let state = |ui: &mut Headless| -> State { ui.app().windows.studio.as_ref()?.render.as_ref().map(|r| (r.started, r.done())) };
     let run = |ui: &mut Headless, ms: u64| -> Result<()> {
         let t = Instant::now();
         while t.elapsed() < Duration::from_millis(ms) {
@@ -1393,7 +1393,7 @@ fn background(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     };
     let with = frames(ui)?;
     // 標本を減らすと計算し終わる。離れている間に終わっても、画像は最後の状態になる。
-    ui.app().windows.studio.as_mut().unwrap().render.as_mut().unwrap().settings.samples = 1;
+    ui.app().windows.studio.as_mut().unwrap().render.as_ref().unwrap().limit(1);
     run(ui, 300)?;
     ensure!(ui.app().windows.studio.as_ref().is_some_and(|s| s.finished()), "離れている間に終わらない");
     let without = frames(ui)?;

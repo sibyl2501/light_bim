@@ -3,7 +3,7 @@
 use super::App;
 use super::theme::{CANVAS, RED, act, choice, heading, main_act, muted, option, right, row};
 use super::viewport::Drag;
-use crate::render::{Render, Settings, World};
+use crate::render::{Render, Settings, Worker, World};
 use egui::{Color32, ComboBox, DragValue, Frame, Margin, Rect, RichText, Sense, Slider, Ui, pos2, vec2};
 use glam::Vec2;
 use std::time::{Duration, Instant};
@@ -11,14 +11,15 @@ use std::time::{Duration, Instant};
 pub struct Studio {
     pub settings: Settings,
     world: Option<(WorldKey, World)>,
-    pub render: Option<Render>,
+    pub render: Option<Worker>,
     /// 今の計算の元になった視点と条件
     made: Option<(crate::camera::Camera, Settings)>,
     image: Option<egui::TextureId>,
     /// 条件が最後に変わった時刻。操作が落ち着いてから計算を始める。
     changed: Instant,
     last: Option<(crate::camera::Camera, Settings, WorldKey)>,
-    shown: Instant,
+    /// 計算が終わったことを、画面の側で確かめたか
+    told: bool,
     error: Option<String>,
     /// ほかのタブを見ている間に控えておく、この画像の視点
     pub(super) sight: Option<super::Sight>,
@@ -38,38 +39,27 @@ const CITIES: [(&str, f64, f64); 8] = [
 ];
 const SEASONS: [(&str, u32, u32); 4] = [("春分", 3, 21), ("夏至", 6, 21), ("秋分", 9, 23), ("冬至", 12, 22)];
 
-/// 1回に計算する時間の目安（ms）。BUSY は、ほかのタブで操作している間。
-const IDLE: f32 = 12.0;
-const BUSY: f32 = 3.0;
-
 impl Studio {
     pub fn new() -> Self {
         let now = Instant::now();
         Studio {
             settings: Settings { samples: 128, clouds: 0.45, ..Default::default() },
-            world: None, render: None, made: None, image: None, changed: now, last: None, shown: now, error: None, sight: None,
+            world: None, render: None, made: None, image: None, changed: now, last: None, told: false, error: None, sight: None,
         }
     }
 
     pub fn finished(&self) -> bool {
-        self.render.as_ref().is_some_and(Render::finished)
+        self.render.as_ref().is_some_and(Worker::finished)
     }
 
-    /// 今の計算を少し進める。budget は1回の時間の目安（ms）。
-    fn advance(&mut self, gpu: &crate::engine::Gpu, budget: f32, ctx: &egui::Context) {
-        let Some(r) = &mut self.render else { return };
-        let exposed = r.settings.exposure != self.settings.exposure;
-        if exposed {
-            r.adjust(self.settings.exposure);
-        }
-        let more = r.advance(gpu, budget);
-        // 途中経過は、はじめのうちは標本ごとに、その後は0.4秒ごとに見せる
-        if exposed || more && (r.done <= 2 || r.finished() || self.shown.elapsed().as_millis() > 400) {
-            r.develop(gpu);
-            self.shown = Instant::now();
-        }
-        if !r.finished() {
-            ctx.request_repaint();
+    /// 計算の側に、明るさと、途中経過を見せるかを伝える。計算は別のスレッドで進むので、進み具合を見に来る時刻も決める。
+    fn follow(&mut self, ctx: &egui::Context, watched: bool) {
+        let Some(r) = &self.render else { return };
+        let waiting = r.order(self.settings.exposure, false, watched);
+        if waiting {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else if !r.finished() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 }
@@ -102,21 +92,28 @@ impl App {
             }
             return;
         }
-        if s.render.is_none() || s.finished() {
-            return;
-        }
         // 操作している間は1回の計算を短くして、画面の動きを優先する
-        let busy = self.touched.elapsed() < Duration::from_millis(300);
-        s.advance(&self.engine.gpu, if busy { BUSY } else { IDLE }, ctx);
-        if s.finished() {
+        if let Some(r) = s.render.as_ref().filter(|_| self.touched.elapsed() < Duration::from_millis(50)) {
+            r.yield_for(Duration::from_millis(300));
+        }
+        s.follow(ctx, false);
+        if s.finished() && !std::mem::replace(&mut s.told, true) {
             self.say("レンダリングが終わりました");
+        }
+    }
+
+    /// ほかのアプリに移ったか、戻ってきた
+    pub fn front(&mut self, on: bool) {
+        self.away = !on;
+        if let Some(r) = self.windows.studio.as_ref().and_then(|s| s.render.as_ref()) {
+            r.away(!on);
         }
     }
 
     /// ほかのタブで進めている計算の、終わった標本数と全体
     pub(super) fn rendering(&self) -> Option<(u32, u32)> {
         let r = self.windows.studio.as_ref().filter(|_| self.layout != super::Layout::Render)?.render.as_ref()?;
-        (!r.finished()).then_some((r.done, r.settings.samples))
+        (!r.finished()).then_some((r.done(), r.samples()))
     }
 
     /// 3Dのタブと違う視点になっているときに、どちらかへそろえる操作を出す
@@ -168,7 +165,7 @@ impl App {
         p.rect_filled(rect, 0.0, Color32::from_gray(200));
         let current = s.made.as_ref().is_some_and(|m| m.0 == self.panes[1].cam);
         match (s.image, &s.render) {
-            (Some(id), Some(r)) if r.done > 0 && current => {
+            (Some(id), Some(r)) if r.done() > 0 && current => {
                 p.image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             _ => {
@@ -194,6 +191,10 @@ impl App {
             // 視点を動かしている間は待ち、止まってから始める
             let wait = Duration::from_millis(if s.render.is_none() { 0 } else { 250 });
             if s.changed.elapsed() < wait {
+                // どうせ作り直すので、その間は前の計算を休む
+                if let Some(r) = &s.render {
+                    r.order(s.settings.exposure, true, true);
+                }
                 ctx.request_repaint_after(Duration::from_millis(60));
                 return;
             }
@@ -208,15 +209,23 @@ impl App {
                 }
             }
             let Some((_, world)) = &s.world else { return };
-            let render = Render::new(&self.engine.gpu, world, &look.cam, &s.settings);
+            let render = match Worker::new(&self.engine.gpu, Render::new(&self.engine.gpu, world, &look.cam, &s.settings)) {
+                Ok(r) => r,
+                Err(e) => {
+                    s.error = Some(format!("計算を始められません：{e}"));
+                    return;
+                }
+            };
+            render.away(self.away);
             let (device, filter) = (&self.engine.gpu.device, wgpu::FilterMode::Linear);
             match s.image {
                 Some(id) => renderer.update_egui_texture_from_wgpu_texture(device, &render.view, filter, id),
                 None => s.image = Some(renderer.register_native_texture(device, &render.view, filter)),
             }
-            (s.render, s.made, s.error) = (Some(render), Some((look.cam, same)), None);
+            (s.render, s.made, s.error, s.told) = (Some(render), Some((look.cam, same)), None, false);
         }
-        s.advance(&self.engine.gpu, IDLE, ctx);
+        s.follow(ctx, true);
+        s.told = s.finished();
     }
 
     fn studio_panel(&mut self, ui: &mut Ui, s: &mut Studio) {
@@ -224,7 +233,7 @@ impl App {
         if let Some(e) = &s.error {
             ui.label(RichText::new(e).color(RED));
         }
-        let (done, total, time) = s.render.as_ref().map_or((0, s.settings.samples, 0.0), |r| (r.done, r.settings.samples, r.seconds));
+        let (done, total, time) = s.render.as_ref().map_or((0, s.settings.samples, 0.0), |r| (r.done(), r.samples(), r.seconds()));
         let finished = s.finished();
         ui.horizontal(|ui| {
             if ui.add_enabled(done > 0, main_act("画像を保存…")).clicked() {

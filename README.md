@@ -19,6 +19,7 @@
 - 検証12（グループ、等間隔の複写と回転、視点の保存）：[docs/verification-12.md](docs/verification-12.md)
 - 検証13（トラックパッドの指の操作）：[docs/verification-13.md](docs/verification-13.md)
 - 検証14（ほかのタブを見ている間のレンダリング）：[docs/verification-14.md](docs/verification-14.md)
+- 検証15（ウィンドウが隠れている間のレンダリング）：[docs/verification-15.md](docs/verification-15.md)
 - 改善点の一覧：[docs/improvements.md](docs/improvements.md)
 
 ## 起動
@@ -130,7 +131,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 
 ## レンダリング（⌘5）
 
-ほかのタブを見ている間も計算は続き、進み具合を画面の右下に示す。初めて開いたときは3Dの視点で始まり、その後は3Dを動かしても画像の視点は変わらない。3Dに合わせるときは「3Dの視点で作り直す」を押す。部材を編集すると、画像を作り直す。
+ほかのタブを見ている間も、ほかのアプリを使っている間や最小化している間も計算は続き、進み具合を画面の右下に示す。初めて開いたときは3Dの視点で始まり、その後は3Dを動かしても画像の視点は変わらない。3Dに合わせるときは「3Dの視点で作り直す」を押す。部材を編集すると、画像を作り直す。
 
 構図は「保存した視点」に残せる。レンズ、日時、明るさなどの設定も一緒に保存され、3Dの「表示」のメニューからも呼び出せる。
 

@@ -3,6 +3,7 @@
 
 pub mod bvh;
 pub mod sun;
+mod worker;
 
 use crate::camera::Camera;
 use crate::derive::Model;
@@ -16,9 +17,8 @@ use bvh::Node;
 use glam::{Vec2, Vec3};
 use rayon::prelude::*;
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
+pub use worker::Worker;
 
 /// 作る画像と光の条件
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -336,7 +336,6 @@ pub struct Render {
     row: u32,
     /// 1回に計算する行数。かかった時間に合わせて変える。
     rows: u32,
-    sent: Option<(Instant, Arc<AtomicBool>)>,
     pub started: Instant,
     pub seconds: f32,
 }
@@ -498,30 +497,21 @@ impl Render {
             #[cfg(test)]
             guide,
             settings: s.clone(), setup, uniform, trace, trace_bind, finish, finish_bind, steps, texture, view,
-            done: 0, row: 0, rows: 32.min(s.height), sent: None, started: Instant::now(), seconds: 0.0,
+            done: 0, row: 0, rows: 32.min(s.height), started: Instant::now(), seconds: 0.0,
         }
+    }
+
+    /// 終わった標本の数。計算の途中の標本は、終わった行の割合で数える。
+    pub fn progress(&self) -> f32 {
+        self.done as f32 + self.row as f32 / self.settings.height as f32
     }
 
     pub fn finished(&self) -> bool {
         self.done >= self.settings.samples
     }
 
-    /// 前に送った計算が終わっていれば、次の分を送る。budget は1回にかける時間の目安（ms）。
-    /// 標本が1つ増えたら true。
-    pub fn advance(&mut self, gpu: &Gpu, budget: f32) -> bool {
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
-        if let Some((at, done)) = &self.sent {
-            if !done.load(Ordering::Acquire) {
-                return false;
-            }
-            let ms = at.elapsed().as_secs_f32() * 1e3;
-            let next = self.rows as f32 * (budget / ms.max(0.1)).clamp(0.5, 2.0);
-            self.rows = (next as u32).clamp(4, self.settings.height);
-            self.sent = None;
-        }
-        if self.finished() {
-            return false;
-        }
+    /// 次の行を計算に送る。標本が1つ増えたら true。
+    fn send(&mut self, gpu: &Gpu) -> bool {
         let rows = self.rows.min(self.settings.height - self.row);
         (self.setup.frame, self.setup.row, self.setup.rows) = (self.done, self.row, rows);
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&self.setup));
@@ -533,18 +523,19 @@ impl Render {
             pass.dispatch_workgroups(self.settings.width.div_ceil(8), rows.div_ceil(4), 1);
         }
         gpu.queue.submit([encoder.finish()]);
-        let done = Arc::new(AtomicBool::new(false));
-        let flag = done.clone();
-        gpu.queue.on_submitted_work_done(move || flag.store(true, Ordering::Release));
-        self.sent = Some((Instant::now(), done));
         self.row += rows;
         if self.row < self.settings.height {
             return false;
         }
         self.row = 0;
         self.done += 1;
-        self.seconds = self.started.elapsed().as_secs_f32();
         true
+    }
+
+    /// 1回に計算する行数を、かかった時間 ms が目安の budget に近づくように変える
+    fn adapt(&mut self, ms: f32, budget: f32) {
+        let next = self.rows as f32 * (budget / ms.max(0.1)).clamp(0.5, 2.0);
+        self.rows = (next as u32).clamp(4, self.settings.height);
     }
 
     /// 露出とノイズ除去の設定だけを変える（計算し直さない）
@@ -586,8 +577,10 @@ impl Render {
     /// 最後まで計算する（画面を使わないとき）
     pub fn run(&mut self, gpu: &Gpu) -> Result<()> {
         while !self.finished() {
-            self.advance(gpu, 60.0);
+            let t = Instant::now();
+            self.send(gpu);
             gpu.wait()?;
+            self.adapt(t.elapsed().as_secs_f32() * 1e3, 60.0);
         }
         self.develop(gpu);
         gpu.wait()?;
@@ -645,6 +638,50 @@ mod tests {
         let want = albedo / std::f64::consts::PI * (sky + sun);
         println!("計算値 {want:.3}  画像 {got:.3}  比 {:.3}", got / want);
         assert!((got / want - 1.0).abs() < 0.06, "{got} と {want} が合わない");
+    }
+
+    #[test]
+    fn background_thread_makes_the_same_image() {
+        use std::time::Duration;
+        let mut scene = Scene::default();
+        let i = Instance { center: [0.0, 0.0, -0.5], shape: 0, half: [500.0, 500.0, 0.5], style: BOXED, rot: [0.0, 0.0, 0.0, 1.0] };
+        scene.set_chunk(0, vec![(i, 1)]);
+        let world = World::new(&scene, &Model::default(), 0, NO_CLIP, -5.0).unwrap();
+        let set = Settings { samples: 40, ..settings() };
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -0.8, ortho: 0.0 };
+        let gpu = Gpu::headless().unwrap();
+        let mut a = Render::new(&gpu, &world, &cam, &set);
+        let b = Render::new(&gpu, &world, &cam, &set);
+        let total = b.total.clone();
+        let w = Worker::new(&gpu, b).unwrap();
+        // 休む、短く区切る、明るさを変える、のどれをしても、光の計算の結果は変わらない
+        let wait = |f: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !f() {
+                assert!(t.elapsed() < Duration::from_secs(20), "計算が進まない");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        wait(&|| w.done() > 3);
+        w.order(0.0, true, true);
+        std::thread::sleep(Duration::from_millis(60));
+        let rest = w.progress();
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(w.progress(), rest, "休んでいる間に進んだ");
+        w.yield_for(Duration::from_millis(20));
+        w.away(true);
+        w.order(1.0, false, false);
+        wait(&|| w.finished());
+        wait(&|| !w.order(1.0, false, false));
+        // 終わった後でも、明るさを変えられる
+        assert!(w.order(-1.0, false, true));
+        wait(&|| !w.order(-1.0, false, true));
+        drop(w);
+        a.total = total.clone();
+        let got = read(&gpu, &a, true);
+        let mut c = Render::new(&gpu, &world, &cam, &set);
+        c.run(&gpu).unwrap();
+        assert!(got == read(&gpu, &c, true), "画面とは別に進めると結果が変わる");
     }
 
     #[test]

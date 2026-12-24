@@ -69,6 +69,7 @@ pub struct Stats {
     pub cpu_ms: f32,
 }
 
+#[derive(Clone)]
 pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,

@@ -55,6 +55,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   generate   検証用モデルを作る      --elements 1000000  --unique 5（固有形状の割合 %）
   bench      メモリと描画時間を測る  --geometry-mb 256  --samples 4  --occlusion 1  --target-clusters 40000  --out target/bench
   ui-test    画面に出さずに操作を試す  --out target/ui
+  window-test  ウィンドウを開き、最小化してもレンダリングが進むかを測る  --file <ファイル>
   export     図面のPDFとIFCを書き出す   --file <ファイル>  --out target/export
   import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
@@ -122,11 +123,12 @@ pub fn main() -> Result<()> {
             let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
             scenario::render(&file, &args.text("--out").map_or(PathBuf::from("target/render.png"), PathBuf::from), &args.0)
         }
+        Some("window-test") => app::run(args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?, true),
         Some("ui-bench") => scenario::bench(&PathBuf::from(args.text("--out").unwrap_or("target/ui")), args.number("--skip", 0)?, args.number("--limit", 3)?),
         Some("naive") => bench::naive(&db, args.number("--sample", 50_000)?),
         None | Some("--file") => {
             let file = args.text("--file").map(PathBuf::from).unwrap_or_else(latest);
-            app::run(file)
+            app::run(file, false)
         }
         _ => bail!("{USAGE}"),
     }

@@ -276,14 +276,70 @@ struct Running {
 
 struct Main {
     path: PathBuf,
+    /// 動作の確認で、次に行う操作
+    trial: Option<Trial>,
     run: Option<Running>,
     error: Option<anyhow::Error>,
 }
 
-pub fn run(path: PathBuf) -> Result<()> {
-    let events = EventLoop::new()?;
+/// 実際のウィンドウを開き、見えている間と最小化している間の、レンダリングの進み方を測る
+struct Trial {
+    start: Instant,
+    step: usize,
+    /// 測り始めた時刻と、そのときの標本の数
+    mark: (Instant, f32),
+}
+
+impl Trial {
+    /// (始まる時刻（秒）, 測る区間の名前)
+    const STEPS: [(f32, &str); 6] = [(1.0, ""), (3.0, ""), (7.0, "表示中"), (9.0, ""), (15.0, "最小化中"), (18.0, "戻した後")];
+
+    fn tick(&mut self, r: &mut Running, el: &ActiveEventLoop) {
+        let Some(&(at, name)) = Self::STEPS.get(self.step) else { return el.exit() };
+        if self.start.elapsed().as_secs_f32() < at {
+            return;
+        }
+        let app = &mut r.shell.app;
+        let now = app.windows.studio.as_ref().and_then(|s| s.render.as_ref()).map_or(0.0, |r| r.progress());
+        if !name.is_empty() {
+            let time = self.mark.0.elapsed().as_secs_f32();
+            println!("{name}: {:.1}秒で {:.1} 標本（1秒に {:.1}）", time, now - self.mark.1, (now - self.mark.1) / time);
+        }
+        match self.step {
+            0 => {
+                app.run(super::Action::Render);
+                if let Some(s) = &mut app.windows.studio {
+                    s.settings.samples = 1_000_000;
+                }
+                r.window.request_redraw();
+            }
+            2 => r.window.set_minimized(true),
+            4 => r.window.set_minimized(false),
+            _ => {}
+        }
+        self.mark = (Instant::now(), now);
+        self.step += 1;
+    }
+}
+
+/// 編集画面を開く。trial なら、レンダリングの進み方を測って閉じる。
+pub fn run(path: PathBuf, trial: bool) -> Result<()> {
+    let mut builder = EventLoop::builder();
+    #[cfg(target_os = "macos")]
+    if trial {
+        // 使っているアプリの前に出ないようにする
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        builder.with_activate_ignoring_other_apps(false);
+    }
+    let events = builder.build()?;
     events.set_control_flow(ControlFlow::Wait);
-    let mut main = Main { path, run: None, error: None };
+    let now = Instant::now();
+    if trial {
+        // 画面の描き直しに頼らず、一定の間隔で確かめに来る
+        let wake = events.create_proxy();
+        std::thread::spawn(move || while wake.send_event(()).is_ok() { std::thread::sleep(Duration::from_millis(250)) });
+    }
+    let mut main = Main { path, trial: trial.then_some(Trial { start: now, step: 0, mark: (now, 0.0) }), run: None, error: None };
     events.run_app(&mut main)?;
     if let Some(e) = &main.error {
         // 画面を出せないまま終わると理由が分からないので、知らせてから終わる
@@ -295,6 +351,8 @@ pub fn run(path: PathBuf) -> Result<()> {
 impl Main {
     fn start(&self, el: &ActiveEventLoop) -> Result<Running> {
         let attributes = Window::default_attributes().with_title("LightBIM").with_inner_size(winit::dpi::LogicalSize::new(1320.0, 820.0));
+        // 確認のときは、使っているアプリからフォーカスを奪わずに、見える所に出す
+        let attributes = if self.trial.is_some() { attributes.with_active(false).with_window_level(winit::window::WindowLevel::AlwaysOnTop) } else { attributes };
         let window = Arc::new(el.create_window(attributes)?);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window.clone())?;
@@ -360,6 +418,12 @@ impl ApplicationHandler for Main {
         }
     }
 
+    fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
+        if let (Some(t), Some(r)) = (&mut self.trial, &mut self.run) {
+            t.tick(r, el);
+        }
+    }
+
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(r) = &mut self.run else { return };
         match event {
@@ -372,6 +436,7 @@ impl ApplicationHandler for Main {
             }
             // 隠れている間は描画を省くので、見えるようになったら描き直す
             WindowEvent::Occluded(false) => r.window.request_redraw(),
+            WindowEvent::Focused(on) => r.shell.app.front(on),
             WindowEvent::DoubleTapGesture { .. } => {
                 r.shell.app.smart = true;
                 r.window.request_redraw();
