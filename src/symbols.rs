@@ -47,7 +47,8 @@ pub fn openings(data: &Data, level: Id) -> Vec<Vec<DVec2>> {
                 symbol(&p.opening, p.a, p.b, &mut out);
             }
         }
-        let (Body::Wall { a, top, openings, offset, .. }, Some(path)) = (&e.body, e.path()) else { continue };
+        let Body::Wall { a, top, openings, offset, .. } = &e.body else { continue };
+        let Some(path) = e.path().filter(|_| !openings.is_empty()) else { continue };
         let base = data.z(a);
         if z < base || z > data.z(top) {
             continue;

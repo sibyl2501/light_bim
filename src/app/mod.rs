@@ -480,9 +480,12 @@ pub struct App {
     pointed: Option<DVec3>,
     /// 延長切断で最初に選んだ部材（通り芯なら番号なし）と、クリックした位置、その線
     picked: Option<(Option<Id>, DVec2, Curve)>,
-    /// 壁に囲まれた範囲。編集の回数と階が変わったら求め直す。
+    /// 壁に囲まれた範囲。panels_changed と階が変わったら求め直す。
     regions: Option<(u64, Id, Vec<Region>)>,
+    /// 編集した回数。前に求めた結果を使い回せるかの判定に使う。
     edits: u64,
+    /// edits のうち、床や壁、階、符号が変わった回数
+    panels_changed: u64,
     /// 保存できていない理由と、それを最後に確かめたときの編集の回数
     trouble: Option<String>,
     /// 平面に重ねる床の輪郭と建具の記号、それを求めたときの条件
@@ -563,7 +566,7 @@ impl App {
         });
         let mut app = App {
             doc, model, engine, panes, layout: Layout::Plan, model_layout: Layout::Plan, kind: Some(crate::tables::Kind::Area), level: 0, tool: Tool::Select, types: HashMap::new(),
-            opt: Options::default(), points: vec![], arc_end: None, snap: None, picked: None, pointed: None, regions: None, edits: 0, trouble: None, lines: None, uses: None, checked: 0, under: Default::default(), table: None, snap_plan: true, typed: String::new(), clipboard: None, inside: None, filter: String::new(),
+            opt: Options::default(), points: vec![], arc_end: None, snap: None, picked: None, pointed: None, regions: None, edits: 0, panels_changed: 0, trouble: None, lines: None, uses: None, checked: 0, under: Default::default(), table: None, snap_plan: true, typed: String::new(), clipboard: None, inside: None, filter: String::new(),
             selected: Selection::default(), summary: None, hovered: None, range: Range::All, hidden: 0, xray: true,
             windows: Windows { new: fresh, ..Default::default() }, message: None, marks: 0, edit_ms: 0.0,
             hand: Hand::default(), settings: None, pace: Pace::default(), slow: false, fingers: false, smart: false, nudge: None, parked: None, away: false, touched: Instant::now(),
@@ -604,7 +607,7 @@ impl App {
     }
 
     fn reload(&mut self) {
-        self.edits += 1;
+        (self.edits, self.panels_changed) = (self.edits + 1, self.panels_changed + 1);
         self.model.rebuild(&self.doc.data, &mut self.engine.scene);
         self.engine.pool.grow(self.model.shape_count());
     }
@@ -658,6 +661,13 @@ impl App {
             return;
         }
         self.edits += 1;
+        // 床、壁、階、符号のどれかが変わったか。柱や家具だけの変更では、床の輪郭や部屋の範囲は変わらない。
+        let panel = |i: &Option<Item>| match i {
+            Some(Item::Element(e)) => matches!(e.body, Body::Slab { .. } | Body::Wall { .. } | Body::Curtain { .. } | Body::Mesh { .. }),
+            Some(Item::Level(_) | Item::Type(_) | Item::Asset(_)) => true,
+            _ => false,
+        };
+        self.panels_changed += changes.iter().any(|c| panel(&c.before) || panel(&c.after)) as u64;
         self.model.update(&self.doc.data, &mut self.engine.scene, changes);
         self.engine.pool.grow(self.model.shape_count());
         self.selected.retain(|i| self.doc.data.elements.contains_key(i));

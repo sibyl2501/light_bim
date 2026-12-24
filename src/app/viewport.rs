@@ -406,7 +406,7 @@ impl App {
     /// 床の輪郭と建具の記号を用意する。編集や表示の条件が変わるまでは、前に求めたものを使う。
     fn plan_lines(&mut self) {
         let clip = self.look(0).clip;
-        let key = (self.edits, self.level, self.hidden, clip.to_array().map(f32::to_bits));
+        let key = (self.panels_changed, self.level, self.hidden, clip.to_array().map(f32::to_bits));
         if self.lines.as_ref().is_none_or(|l| l.0 != key) {
             self.lines = Some((key, self.floor_outlines(), crate::symbols::openings(&self.doc.data, self.level)));
         }

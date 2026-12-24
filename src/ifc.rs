@@ -5,9 +5,11 @@
 //! 壁の開口は「開口」として書き出し、窓とドアをそこに入れる。
 
 use crate::derive::{Model, Solid};
+use crate::export::Fixed;
 use crate::doc::{Body, Data, Element, FINISHES, Fill, Id, Role, Section, Type};
 use crate::geometry::{self, BASE, DOOR, GLASS, Kind, Mesh};
 use glam::{DVec2, DVec3};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
@@ -25,7 +27,7 @@ struct Writer {
 /// STEP の実数。必ず小数点を含める。
 fn real(v: f64) -> String {
     let v = if v.abs() < 5e-7 { 0.0 } else { v };
-    let mut s = format!("{v:.6}");
+    let mut s = Fixed::<6>(v).to_string();
     s.truncate(s.trim_end_matches('0').len());
     s
 }
@@ -350,9 +352,12 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> S
     let mut by_type: BTreeMap<(Id, &str, &str), Vec<Ref>> = BTreeMap::new();
     let mut ids: Vec<Id> = data.elements.keys().copied().collect();
     ids.sort_unstable();
-    for id in ids {
+    // 立体は並列に求め、書き出しは番号の順に進める。少しずつ求めて、一時的に使うメモリを抑える。
+    let joiner = model.joiner(data);
+    let solids = ids.chunks(1 << 13).flat_map(|part| part.par_iter().map(|id| (*id, joiner.solid(*id, &data.elements[id]))).collect::<Vec<_>>());
+    for (id, solid) in solids {
         let e = &data.elements[&id];
-        let (Some(t), Some(s)) = (data.types.get(&e.ty), model.solid(data, id)) else { continue };
+        let (Some(t), Some(s)) = (data.types.get(&e.ty), solid) else { continue };
         let level = e.points()[0].level;
         let Some((_, storey, z, _)) = storeys.get(&level).or(storeys.get(&ground)) else { continue };
         let (storey, z) = (*storey, *z);

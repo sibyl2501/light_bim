@@ -84,6 +84,23 @@ fn cells(e: &Element, (w, h): (f64, f64)) -> HashSet<(i32, i32), Build> {
     out
 }
 
+/// 部材が占める高さの範囲（mm）。取り合う相手を絞るためのもので、実際より広いことはあっても、狭いことはない。
+/// h は断面のせい。
+fn span(e: &Element, h: f64, data: &Data) -> (f64, f64) {
+    let (a, b, slack) = match &e.body {
+        Body::Member { a, b, .. } => {
+            let d = data.at(b) - data.at(a);
+            let flat = d.truncate().length();
+            // 勾配のある部材では、断面を鉛直に測った高さになる（Bar::new と同じ）
+            (a, b, if flat < EPS { 0.0 } else { h / (flat / d.length()).max(0.1) })
+        }
+        Body::Wall { a, top, .. } | Body::Curtain { a, top, .. } => (a, top, 0.0),
+        _ => return (f64::MIN, f64::MAX),
+    };
+    let (a, b) = (data.z(a), data.z(b));
+    (a.min(b) - slack - EPS, a.max(b) + slack + EPS)
+}
+
 /// 吸着先になる点のある区画
 fn spots(e: &Element) -> HashSet<(i32, i32), Build> {
     let mut out: HashSet<(i32, i32), Build> = HashSet::default();
@@ -216,7 +233,9 @@ fn overlap(a: (f64, f64), b: (f64, f64)) -> bool {
     a.0 < b.1 - EPS && b.0 < a.1 - EPS
 }
 
-struct Joiner<'a> {
+/// 部材どうしの取り合いを計算する。
+/// 多くの部材を続けて求めるときは prepared、1つか数個だけなら new で作る。
+pub struct Joiner<'a> {
     data: &'a Data,
     plan: &'a Plan,
     /// 先に求めておいた線材。多くの部材を求め直すとき、隣の部材から何度も使われるので、計算を1回で済ませる。
@@ -228,6 +247,26 @@ struct Ready {
     bars: Vec<Bar>,
     /// 番号から bars の位置を引く表。なければ u32::MAX。
     at: Vec<u32>,
+    /// Plan の区画ごとの部材を、高さの範囲と一緒に1列に並べたものと、区画から引く範囲。
+    /// 高層の建物では、同じ区画に全階の部材が入る。高さが合わない部材を、中身を読まずに飛ばすために使う。
+    /// 区画の中では低い順に並べ、高さで二分探索する。
+    rows: Vec<Row>,
+    cells: CellMap<Rows>,
+}
+
+/// 1つの区画の、rows の中の範囲と、いちばん高い部材の高さ
+struct Rows {
+    first: u32,
+    end: u32,
+    tall: f32,
+}
+
+/// 区画に入っている部材1つ。高さの単位は mm。
+#[derive(Clone, Copy)]
+struct Row {
+    lo: f32,
+    hi: f32,
+    id: Id,
 }
 
 impl Ready {
@@ -244,7 +283,9 @@ impl<'a> Joiner<'a> {
     /// すべての線材を先に求めておく
     fn prepared(data: &'a Data, plan: &'a Plan) -> Self {
         // 必要な分だけを1度に確保し、少しずつ求めて詰める。伸ばしながら確保すると、使い終わった領域が残りやすい。
-        let list: Vec<(&Id, &Element)> = data.elements.iter().filter(|(_, e)| matches!(e.body, Body::Member { .. })).collect();
+        // 続けて作った部材は近くにあることが多いので、番号の順に並べて、隣の部材を読むときのキャッシュミスを減らす。
+        let mut list: Vec<(&Id, &Element)> = data.elements.iter().filter(|(_, e)| matches!(e.body, Body::Member { .. })).collect();
+        list.par_sort_unstable_by_key(|e| e.0);
         let mut bars: Vec<Bar> = Vec::with_capacity(list.len());
         for part in list.chunks(1 << 13) {
             bars.extend(part.par_iter().filter_map(|(i, e)| Bar::new(**i, e, data)).collect::<Vec<_>>());
@@ -253,7 +294,30 @@ impl<'a> Joiner<'a> {
         for (k, b) in bars.iter().enumerate() {
             at[b.id as usize] = k as u32;
         }
-        Joiner { data, plan, ready: Some(Ready { bars, at }) }
+        let top = data.elements.keys().max().map_or(0, |i| *i as usize + 1);
+        let mut spans = vec![(f32::MIN, f32::MAX); top];
+        let list: Vec<(&Id, &Element)> = data.elements.iter().collect();
+        for part in list.chunks(1 << 14) {
+            // f32 に丸めても範囲が狭くならないよう、EPS だけ広げる
+            let found: Vec<(f32, f32)> = part.par_iter().map(|(_, e)| span(e, section_size(e, data).1, data)).map(|(lo, hi)| ((lo - EPS) as f32, (hi + EPS) as f32)).collect();
+            for ((id, _), s) in part.iter().zip(found) {
+                spans[**id as usize] = s;
+            }
+        }
+        let mut rows: Vec<Row> = Vec::with_capacity(plan.cells.values().map(Vec::len).sum());
+        let cells = plan
+            .cells
+            .iter()
+            .map(|(k, ids)| {
+                let first = rows.len();
+                rows.extend(ids.iter().map(|id| spans.get(*id as usize).map_or(Row { lo: f32::MIN, hi: f32::MAX, id: *id }, |s| Row { lo: s.0, hi: s.1, id: *id })));
+                let part = &mut rows[first..];
+                part.sort_by(|a, b| a.lo.total_cmp(&b.lo));
+                let tall = part.iter().map(|r| r.hi - r.lo).fold(0.0, f32::max);
+                (*k, Rows { first: first as u32, end: rows.len() as u32, tall })
+            })
+            .collect();
+        Joiner { data, plan, ready: Some(Ready { bars, at, rows, cells }) }
     }
 
     fn bar(&self, id: Id) -> Option<Bar> {
@@ -263,13 +327,30 @@ impl<'a> Joiner<'a> {
         }
     }
 
-    fn bars(&self, p: DVec2, except: Id) -> impl Iterator<Item = Bar> {
-        self.plan
-            .near(p)
-            .iter()
-            .filter(move |i| **i != except)
-            .filter_map(|i| self.bar(*i))
-            .filter(|b| !b.loose)
+    /// 点 p の近くを通り、高さの範囲 z に掛かる部材。少し外れたものも含む。
+    fn near(&self, p: DVec2, except: Id, z: (f64, f64)) -> impl Iterator<Item = Id> {
+        let (lo, hi) = (z.0 as f32, z.1 as f32);
+        let (rows, ids) = match &self.ready {
+            Some(r) => (r.cells.get(&cell(p)).map_or(&[][..], |c| {
+                let rows = &r.rows[c.first as usize..c.end as usize];
+                // いちばん高い部材でも届かない低さのものと、hi より上から始まるものを除く
+                &rows[rows.partition_point(|r| r.lo < lo - c.tall)..rows.partition_point(|r| r.lo <= hi)]
+            }), &[][..]),
+            None => (&[][..], self.plan.near(p)),
+        };
+        let ready = rows.iter().filter(move |r| r.hi >= lo).map(|r| r.id);
+        let other = ids.iter().copied().filter(move |i| {
+            self.data.elements.get(i).is_some_and(|e| {
+                let s = span(e, section_size(e, self.data).1, self.data);
+                s.0 <= z.1 && s.1 >= z.0
+            })
+        });
+        ready.chain(other).filter(move |i| *i != except)
+    }
+
+    /// near のうち、ほかの部材と取り合う線材
+    fn bars(&self, p: DVec2, except: Id, z: (f64, f64)) -> impl Iterator<Item = Bar> {
+        self.near(p, except, z).filter_map(|i| self.bar(i)).filter(|b| !b.loose)
     }
 
     /// 線材の端を詰める長さ（負なら伸ばす）。end は端の位置、dir は部材の内側へ向かう向き。
@@ -281,7 +362,7 @@ impl<'a> Joiner<'a> {
         let z = (end.z + m.low, end.z + m.high);
         let mut cut = 0f64;
         let mut others = vec![];
-        for o in self.bars(p, m.id) {
+        for o in self.bars(p, m.id, z) {
             if o.post {
                 let (bottom, top) = (o.a.z, o.b.z);
                 if !overlap(z, (bottom, top)) || o.role == Role::Stud {
@@ -294,7 +375,7 @@ impl<'a> Joiner<'a> {
                 if let Some(d) = o.exit(p, dir, end.z) {
                     cut = cut.max(d);
                 }
-            } else if m.level() && o.level() && overlap(z, (o.a.z + o.low, o.a.z + o.high)) {
+            } else if m.level() && o.level() && overlap(z, (o.a.z + o.low, o.a.z + o.high)) && o.path.nearest(p).0 <= EPS {
                 others.push(o);
             }
         }
@@ -348,7 +429,7 @@ impl<'a> Joiner<'a> {
             return (lo, hi);
         }
         let p = m.a.truncate();
-        for o in self.bars(p, m.id).filter(|o| o.timber && o.level() && o.role != Role::Brace) {
+        for o in self.bars(p, m.id, (lo, hi)).filter(|o| o.timber && o.level() && o.role != Role::Brace) {
             if o.passes(p, EPS + if m.role == Role::Stud { 0.0 } else { m.w.min(m.h) / 4.0 }).is_none() {
                 continue;
             }
@@ -365,14 +446,14 @@ impl<'a> Joiner<'a> {
 
     /// 壁の端の処理：(詰める長さ, 留めの傾き)。dir は壁の内側へ向かう向き、left は壁の左向き。
     fn wall_end(&self, id: Id, p: DVec2, dir: DVec2, left: DVec2, z: (f64, f64)) -> (f64, f64) {
-        for o in self.bars(p, id).filter(|o| o.post && o.role == Role::Column && overlap(z, (o.a.z, o.b.z))) {
+        for o in self.bars(p, id, z).filter(|o| o.post && o.role == Role::Column && overlap(z, (o.a.z, o.b.z))) {
             if let Some(d) = o.exit(p, dir, z.0) {
                 return (d, 0.0);
             }
         }
         let mut corner = vec![];
-        for o in self.plan.near(p).iter().filter(|o| **o != id) {
-            let Some(e) = self.data.elements.get(o) else { continue };
+        for o in self.near(p, id, z) {
+            let Some(e) = self.data.elements.get(&o) else { continue };
             let (Body::Wall { a, b, top, .. } | Body::Curtain { a, b, top, .. }, Some(t)) = (&e.body, self.data.types.get(&e.ty)) else { continue };
             let Some(path) = e.path() else { continue };
             if !overlap(z, (self.data.z(a), self.data.z(top))) {
@@ -414,7 +495,7 @@ impl<'a> Joiner<'a> {
             return None;
         }
         let mid = path.point(len / 2.0);
-        for o in self.bars(mid, id).filter(|o| under_beams && o.level() && o.role != Role::Footing) {
+        for o in self.bars(mid, id, (z0, z1)).filter(|o| under_beams && o.level() && o.role != Role::Footing) {
             let (bottom, up) = (o.a.z + o.low, o.a.z + o.high);
             if o.dir_at(mid).perp_dot(path.tangent(len / 2.0)).abs() < 0.01
                 && o.passes(mid, o.w / 2.0 + EPS).is_some()
@@ -429,7 +510,7 @@ impl<'a> Joiner<'a> {
         (len - c0 - c1 > EPS).then_some(WallLine { path, l0: c0, l1: len - c1, z0, z1, shear: [s0, s1] })
     }
 
-    fn solid(&self, id: Id, e: &Element) -> Option<Solid> {
+    pub fn solid(&self, id: Id, e: &Element) -> Option<Solid> {
         self.slice(id, e, None)
     }
 
@@ -949,8 +1030,9 @@ fn style(skins: &Skins, data: &Data, e: &Element) -> Option<u32> {
 pub struct Model {
     plan: Plan,
     shapes: Arc<RwLock<Vec<Arc<Shape>>>>,
-    shape_ids: HashMap<Vec<u32>, u32>,
-    chunk_ids: HashMap<(i32, i32, i32), usize>,
+    /// 種類ごとに、パラメータ（f32 のビット列）から形状の番号を引く表
+    shape_ids: HashMap<Kind, HashMap<Vec<u32>, u32, Build>>,
+    chunk_ids: HashMap<(i32, i32, i32), usize, Build>,
     /// 部材が入っているまとまり
     home: IdMap<usize>,
     pub net: IdMap<Net>,
@@ -991,7 +1073,7 @@ impl Model {
     }
 
     pub fn shape_count(&self) -> usize {
-        self.shape_ids.len()
+        self.shapes.read().unwrap().len()
     }
 
     pub fn shape(&self, id: u32) -> Arc<Shape> {
@@ -1003,9 +1085,14 @@ impl Model {
         Joiner::new(data, &self.plan).solid(id, data.elements.get(&id)?)
     }
 
+    /// 多くの部材の立体を続けて求めるための準備。1つずつ solid を呼ぶより速い。
+    pub fn joiner<'a>(&'a self, data: &'a Data) -> Joiner<'a> {
+        Joiner::prepared(data, &self.plan)
+    }
+
     /// 複数の部材の立体。形のない部材は省く。
     pub fn solids(&self, data: &Data, ids: &[Id]) -> Vec<(Id, Solid)> {
-        let joiner = Joiner::prepared(data, &self.plan);
+        let joiner = self.joiner(data);
         ids.par_iter().filter_map(|i| Some((*i, joiner.solid(*i, data.elements.get(i)?)?))).collect()
     }
 
@@ -1106,7 +1193,8 @@ impl Model {
         }
 
         let mut touched: IdSet = IdSet::with_capacity_and_hasher(moves.len() * 2, Build::default());
-        let mut cells_hit: HashSet<(i32, i32), Build> = HashSet::default();
+        // 影響を調べる区画と、その中で変わった部材の高さの範囲
+        let mut hit: CellMap<(f64, f64)> = CellMap::default();
         // 屋根が変わったら、上端を屋根に合わせている壁も求め直す
         let mut roofs = vec![];
         // 大半の部材が変わるなら、隣を探さずに全部材を求め直す
@@ -1124,7 +1212,15 @@ impl Model {
             let (old, new) = (before.map(|e| cells(e, size(e.ty))).unwrap_or_default(), after.map(|e| cells(e, section_size(e, data))).unwrap_or_default());
             replace(&mut self.plan.cells, *id, &old, &new);
             replace(&mut self.plan.spots, *id, &before.map(spots).unwrap_or_default(), &after.map(spots).unwrap_or_default());
-            cells_hit.extend(old.into_iter().chain(new));
+            // 階の高さが変わったときは、前の高さが分からないので、全部の高さを対象にする
+            let tall = |e: &Element, h: f64| if levels.is_empty() { span(e, h, data) } else { (f64::MIN, f64::MAX) };
+            let (was, now) = (before.map(|e| tall(e, size(e.ty).1)), after.map(|e| tall(e, section_size(e, data).1)));
+            for (cells, z) in [(old, was), (new, now)] {
+                for (c, z) in cells.into_iter().filter_map(|c| Some((c, z?))) {
+                    let h = hit.entry(c).or_insert(z);
+                    *h = (h.0.min(z.0), h.1.max(z.1));
+                }
+            }
             roofs.extend(self.plan.roofs.remove(id));
             if let Some(c) = after.and_then(|e| Cover::new(e, data)) {
                 roofs.push(c.bounds());
@@ -1139,8 +1235,13 @@ impl Model {
                 roofs.iter().any(|(lo, hi)| (mid - r).cmple(*hi).all() && (mid + r).cmpge(*lo).all()).then_some(*id)
             }));
         }
-        for k in cells_hit.into_iter().filter(|_| !most) {
-            touched.extend(self.plan.cells.get(&k).into_iter().flatten());
+        for (c, z) in hit.into_iter().filter(|_| !most) {
+            touched.extend(self.plan.cells.get(&c).into_iter().flatten().filter(|i| {
+                data.elements.get(i).is_none_or(|e| {
+                    let s = span(e, section_size(e, data).1, data);
+                    s.0 <= z.1 && s.1 >= z.0
+                })
+            }));
         }
         // 視点、寸法、部屋などの変更では立体が変わらないので、図やレンダリングを作り直させない
         if !touched.is_empty() {
@@ -1170,13 +1271,6 @@ impl Model {
     fn place(&mut self, data: &Data, scene: &mut Scene, ids: &IdSet) {
         // 一部だけなら、必要な線材をその都度求める方が速い
         let joiner = if ids.len() * 4 > data.elements.len() { Joiner::prepared(data, &self.plan) } else { Joiner::new(data, &self.plan) };
-        /// 立体と、形状を共有するための鍵
-        struct Made {
-            id: Id,
-            solid: Solid,
-            style: u32,
-            key: Vec<u32>,
-        }
         let mut list: Vec<Id> = ids.iter().copied().collect();
         list.par_sort_unstable();
         let mut groups: HashMap<usize, Vec<(Instance, Id)>> = HashMap::new();
@@ -1188,24 +1282,26 @@ impl Model {
         }
         // 立体は少しずつ求め、一時的に使うメモリを抑える
         for part in list.chunks(1 << 14) {
-            let made: Vec<Made> = part
+            let made: Vec<(Id, Solid, u32)> = part
                 .par_iter()
                 .filter_map(|id| {
-                let e = data.elements.get(id)?;
-                let (solid, style) = (joiner.solid(*id, e)?, style(&self.skins, data, e)?);
-                let key = solid.params.as_ref().map_or(vec![], |(kind, p)| std::iter::once(*kind as u32).chain(p.iter().map(|v| v.to_bits())).collect());
-                Some(Made { id: *id, solid, style, key })
-            })
+                    let e = data.elements.get(id)?;
+                    Some((*id, joiner.solid(*id, e)?, style(&self.skins, data, e)?))
+                })
                 .collect();
-            for Made { id, solid: s, style, key } in made {
+            for (id, s, style) in made {
                 let boxed = s.params.is_none();
-                let shape = s.params.map_or(0, |(kind, p)| {
-                    let shapes = &self.shapes;
-                    *self.shape_ids.entry(key).or_insert_with(|| {
-                        let mut list = shapes.write().unwrap();
-                        list.push(Arc::new(Shape { kind, params: p }));
-                        list.len() as u32 - 1
-                    })
+                // 同じ寸法の形状は1つだけ持つ。大半は登録済みなので、鍵を複製せずに探す。
+                let shape = s.params.map_or(0, |(kind, params)| {
+                    let (known, key): (_, &[u32]) = (self.shape_ids.entry(kind).or_default(), bytemuck::cast_slice(&params));
+                    if let Some(n) = known.get(key) {
+                        return *n;
+                    }
+                    let mut list = self.shapes.write().unwrap();
+                    let n = list.len() as u32;
+                    known.insert(key.to_vec(), n);
+                    list.push(Arc::new(Shape { kind, params }));
+                    n
                 });
                 let k = (s.center / DVec3::new(24.0, 24.0, 8.0)).floor().as_ivec3();
                 let next = self.chunk_ids.len();
@@ -1332,7 +1428,7 @@ impl Model {
                 if matches!(m.role, Role::Girder | Role::Beam | Role::Purlin) && !(near(m.a, &m) && near(m.b, &m)) {
                     return Some((*id, format!("{name}：梁の端に支える部材がない")));
                 }
-                let twin = joiner.bars(m.a.truncate(), *id).any(|o| {
+                let twin = joiner.bars(m.a.truncate(), *id, (m.a.z, m.a.z)).any(|o| {
                     o.id < *id && o.role == m.role
                         && (o.a.distance(m.a) < EPS && o.b.distance(m.b) < EPS || o.a.distance(m.b) < EPS && o.b.distance(m.a) < EPS)
                 });
@@ -1349,7 +1445,7 @@ impl Joiner<'_> {
     fn touching(&self, p: DVec3, m: &Bar) -> bool {
         let q = p.truncate();
         let z = if m.post { (p.z - 60.0, p.z + 60.0) } else { (p.z + m.low - 60.0, p.z + m.high + 60.0) };
-        let bar = self.bars(q, m.id).any(|o| {
+        let bar = self.bars(q, m.id, z).any(|o| {
             if o.post {
                 overlap(z, (o.a.z, o.b.z)) && o.exit(q, DVec2::X, p.z).is_some()
             } else {

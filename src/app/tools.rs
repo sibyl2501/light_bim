@@ -382,7 +382,10 @@ impl App {
         }
         let q = p.truncate();
         let mut best: Option<(f64, DVec2, f64)> = None;
-        for e in self.doc.data.elements.values() {
+        // 背面を付けるのは、面までの距離が d/2 + 500 より近い壁。芯はそこから厚さと芯ずれの分だけ離れる。
+        let data = &self.doc.data;
+        let near = self.model.near(q, d / 2.0 + 5000.0).unwrap_or_else(|| data.elements.keys().copied().collect());
+        for e in near.iter().filter_map(|i| data.elements.get(i)) {
             let (Body::Wall { a, top, offset, .. }, Some(path), Some(w)) = (&e.body, e.path(), self.doc.data.types.get(&e.ty)) else { continue };
             if at.z < self.doc.data.z(a) - 1.0 || at.z > self.doc.data.z(top) {
                 continue;
@@ -736,8 +739,8 @@ impl App {
 
     /// 点 p を囲む壁の内側
     pub fn region_at(&mut self, p: DVec2) -> Option<Region> {
-        if self.regions.as_ref().is_none_or(|r| (r.0, r.1) != (self.edits, self.level)) {
-            self.regions = Some((self.edits, self.level, crate::region::enclosed(&self.doc.data, self.level)));
+        if self.regions.as_ref().is_none_or(|r| (r.0, r.1) != (self.panels_changed, self.level)) {
+            self.regions = Some((self.panels_changed, self.level, crate::region::enclosed(&self.doc.data, self.level)));
         }
         self.regions.as_ref()?.2.iter().find(|r| r.contains(p)).cloned()
     }

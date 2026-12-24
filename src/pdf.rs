@@ -1,11 +1,18 @@
 //! 図面をPDFに書き出す。文字は字形の輪郭として書くので、フォントのない環境でも同じに見える。
 //! その代わり、PDFの中の文字は検索や選択ができない。
 
+use crate::export::Fixed;
 use crate::sheet::{Dash, Page, Prim};
 use anyhow::{Context, Result};
 use glam::DVec2;
+use rayon::prelude::*;
 use std::fmt::Write as _;
 use std::io::Write as _;
+
+/// 座標は小数点以下3桁で書く
+fn num(v: f64) -> Fixed<3> {
+    Fixed(v)
+}
 
 /// 1mm当たりのポイント
 const PT: f64 = 72.0 / 25.4;
@@ -20,12 +27,12 @@ struct Glyph<'a> {
 impl ttf_parser::OutlineBuilder for Glyph<'_> {
     fn move_to(&mut self, x: f32, y: f32) {
         let p = (self.map)(x, y);
-        let _ = writeln!(self.out, "{:.3} {:.3} m", p.x, p.y);
+        let _ = writeln!(self.out, "{} {} m", num(p.x), num(p.y));
         self.last = (x, y);
     }
     fn line_to(&mut self, x: f32, y: f32) {
         let p = (self.map)(x, y);
-        let _ = writeln!(self.out, "{:.3} {:.3} l", p.x, p.y);
+        let _ = writeln!(self.out, "{} {} l", num(p.x), num(p.y));
         self.last = (x, y);
     }
     fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
@@ -36,7 +43,7 @@ impl ttf_parser::OutlineBuilder for Glyph<'_> {
     }
     fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
         let (a, b, p) = ((self.map)(ax, ay), (self.map)(bx, by), (self.map)(x, y));
-        let _ = writeln!(self.out, "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c", a.x, a.y, b.x, b.y, p.x, p.y);
+        let _ = writeln!(self.out, "{} {} {} {} {} {} c", num(a.x), num(a.y), num(b.x), num(b.y), num(p.x), num(p.y));
         self.last = (x, y);
     }
     fn close(&mut self) {
@@ -49,7 +56,7 @@ fn content(page: &Page, face: &ttf_parser::Face) -> String {
     let mut state = (f64::NAN, Dash::Solid);
     let stroke = |s: &mut String, width: f64, dash: Dash, state: &mut (f64, Dash)| {
         if state.0 != width {
-            let _ = writeln!(s, "{:.3} w", width * PT);
+            let _ = writeln!(s, "{} w", num(width * PT));
         }
         if state.1 != dash {
             s.push_str(if dash == Dash::Chain { "[17 3 1 3] 0 d\n" } else { "[] 0 d\n" });
@@ -62,13 +69,13 @@ fn content(page: &Page, face: &ttf_parser::Face) -> String {
             Prim::Line { a, b, width, dash } => {
                 stroke(&mut s, *width, *dash, &mut state);
                 let (a, b) = (*a * PT, *b * PT);
-                let _ = writeln!(s, "{:.3} {:.3} m {:.3} {:.3} l S", a.x, a.y, b.x, b.y);
+                let _ = writeln!(s, "{} {} m {} {} l S", num(a.x), num(a.y), num(b.x), num(b.y));
             }
             Prim::Fill { rings, gray, width } => {
                 let _ = writeln!(s, "{gray:.3} g");
                 for r in rings {
                     for (i, q) in r.iter().enumerate() {
-                        let _ = writeln!(s, "{:.3} {:.3} {}", q.x * PT, q.y * PT, if i == 0 { "m" } else { "l" });
+                        let _ = writeln!(s, "{} {} {}", num(q.x * PT), num(q.y * PT), if i == 0 { "m" } else { "l" });
                     }
                     s.push_str("h\n");
                 }
@@ -81,11 +88,11 @@ fn content(page: &Page, face: &ttf_parser::Face) -> String {
                 stroke(&mut s, *width, Dash::Solid, &mut state);
                 let (c, r) = (*c * PT, r * PT);
                 let k = r * 0.5523;
-                let _ = writeln!(s, "1 g {:.3} {:.3} m", c.x + r, c.y);
+                let _ = writeln!(s, "1 g {} {} m", num(c.x + r), num(c.y));
                 for (dx, dy) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
                     let (d, n) = (DVec2::new(dx, dy), DVec2::new(-dy, dx));
                     let (a, b, q) = (c + d * r + n * k, c + n * r + d * k, c + n * r);
-                    let _ = writeln!(s, "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c", a.x, a.y, b.x, b.y, q.x, q.y);
+                    let _ = writeln!(s, "{} {} {} {} {} {} c", num(a.x), num(a.y), num(b.x), num(b.y), num(q.x), num(q.y));
                 }
                 s.push_str("h B\n");
             }
@@ -128,15 +135,19 @@ pub fn write(pages: &[Page], font: &[u8]) -> Result<Vec<u8>> {
     let kids: String = (0..pages.len()).map(|i| format!("{} 0 R ", 3 + i * 2)).collect();
     object(&mut out, b"<< /Type /Catalog /Pages 2 0 R >>");
     object(&mut out, format!("<< /Type /Pages /Count {} /Kids [{kids}] >>", pages.len()).as_bytes());
-    for (i, p) in pages.iter().enumerate() {
+    // 文字にする処理と圧縮に時間がかかるので、ページごとに並列に進める
+    let streams = pages.par_iter().map(|p| {
+        let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::default());
+        z.write_all(content(p, &face).as_bytes())?;
+        z.finish()
+    });
+    let streams: Vec<Vec<u8>> = streams.collect::<std::io::Result<_>>()?;
+    for (i, (p, data)) in pages.iter().zip(streams).enumerate() {
         let (w, h) = (p.size.x * PT, p.size.y * PT);
         object(
             &mut out,
             format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.3} {h:.3}] /Resources << >> /Contents {} 0 R >>", 4 + i * 2).as_bytes(),
         );
-        let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::default());
-        z.write_all(content(p, &face).as_bytes())?;
-        let data = z.finish()?;
         let mut body = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", data.len()).into_bytes();
         body.extend(data);
         body.extend(b"\nendstream");

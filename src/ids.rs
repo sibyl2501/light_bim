@@ -12,14 +12,19 @@ impl Hasher for IdHasher {
         self.0
     }
     fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.write_u32(*b as u32);
+        for b in bytes.chunks(8) {
+            let mut v = [0; 8];
+            v[..b.len()].copy_from_slice(b);
+            self.write_u64(u64::from_le_bytes(v));
         }
     }
-    fn write_u32(&mut self, v: u32) {
+    fn write_u64(&mut self, v: u64) {
         // 表は値の上位と下位の両方の桁を使うので、上位の桁を下位にも混ぜる
-        let h = (self.0.rotate_left(5) ^ v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let h = (self.0.rotate_left(5) ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         self.0 = h ^ h >> 32;
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.write_u64(v as u64);
     }
     fn write_i32(&mut self, v: i32) {
         self.write_u32(v as u32);

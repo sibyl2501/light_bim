@@ -7,6 +7,7 @@ use crate::derive::{Model, Solid};
 use crate::doc::{Data, Id, Material, Role};
 use crate::layers::Stuff;
 use crate::geometry::{self, Kind, Mesh};
+use crate::ids::Build;
 use glam::{DVec2, DVec3, Vec2, Vec3};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -73,13 +74,15 @@ fn pieces(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Vec<Pi
         v.sort_unstable();
         v
     };
+    let joiner = model.joiner(data);
     ids.par_iter()
         .filter_map(|id| {
-            let t = data.types.get(&data.elements[id].ty)?;
+            let e = &data.elements[id];
+            let t = data.types.get(&e.ty)?;
             if skip.contains(&t.role) {
                 return None;
             }
-            let s = model.solid(data, *id)?;
+            let s = joiner.solid(*id, e)?;
             // 画面と同じく、床は2mm上げて、同じ高さにある梁の線が床に透けないようにする
             let lift = if t.role == Role::Floor { 0.002 } else { 0.0 };
             let center = s.center + DVec3::Z * lift;
@@ -114,9 +117,14 @@ const NUDGE: f32 = 2e-5;
 fn section(mesh: &Mesh) -> Vec<Vec<DVec2>> {
     // 切り口の点は、切った辺ごとに1つ。辺の番号でつなぐので、誤差で途切れない。
     type Key = (u32, u32);
-    let mut next: HashMap<Key, Vec<Key>> = HashMap::new();
-    let mut at: HashMap<Key, DVec2> = HashMap::new();
     let front = |i: u32| mesh.pos[i as usize][2] < NUDGE;
+    // 大半の部材は切断面に掛からない
+    let ahead = mesh.pos.iter().filter(|p| p[2] < NUDGE).count();
+    if ahead == 0 || ahead == mesh.pos.len() {
+        return vec![];
+    }
+    let mut next: HashMap<Key, Vec<Key>, Build> = HashMap::default();
+    let mut at: HashMap<Key, DVec2, Build> = HashMap::default();
     for t in mesh.idx.chunks_exact(3) {
         let (mut enter, mut leave) = (None, None);
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -186,7 +194,11 @@ impl Depth {
     }
     fn put(&self, x: usize, y: usize, d: f32) {
         // 正の値だけなので、ビット列の大小が値の大小と一致する
-        self.data[y * self.w + x].fetch_min(d.max(0.0).to_bits(), Ordering::Relaxed);
+        let (cell, d) = (&self.data[y * self.w + x], d.max(0.0).to_bits());
+        // 読むだけなら軽いので、手前になるときだけ書き換える
+        if d < cell.load(Ordering::Relaxed) {
+            cell.fetch_min(d, Ordering::Relaxed);
+        }
     }
     fn cell(&self, p: Vec2) -> Vec2 {
         (p - self.min) / self.px - 0.5
@@ -262,24 +274,21 @@ impl Depth {
     /// 奥行き d の点が見えるか。周囲の画素のうち最も奥の値と比べ、輪郭の線が消えないようにする。
     fn sees(&self, p: Vec2, d: f32) -> bool {
         let c = self.cell(p).round();
-        let mut far = 0f32;
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let (x, y) = (c.x as i64 + dx, c.y as i64 + dy);
-                if x < 0 || y < 0 || x >= self.w as i64 || y >= self.h as i64 {
-                    return true;
-                }
-                far = far.max(f32::from_bits(self.data[y as usize * self.w + x as usize].load(Ordering::Relaxed)));
-            }
+        let (x, y) = (c.x as i64, c.y as i64);
+        if x < 1 || y < 1 || x + 1 >= self.w as i64 || y + 1 >= self.h as i64 {
+            return true;
         }
-        d <= far + 0.001
+        (y as usize - 1..=y as usize + 1).any(|y| {
+            let row = &self.data[y * self.w + x as usize - 1..][..3];
+            row.iter().any(|v| d <= f32::from_bits(v.load(Ordering::Relaxed)) + 0.001)
+        })
     }
 }
 
 /// 図に描く辺：角になっている辺と、曲面の輪郭
 fn outlines(mesh: &Mesh) -> Vec<[Vec3; 2]> {
     let p = |i: u32| Vec3::from(mesh.pos[i as usize]);
-    let mut faces: HashMap<(u32, u32), [Option<Vec3>; 2]> = HashMap::new();
+    let mut faces: HashMap<(u32, u32), [Option<Vec3>; 2], Build> = HashMap::with_capacity_and_hasher(mesh.idx.len() / 2, Build::default());
     for t in mesh.idx.chunks_exact(3) {
         let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).normalize_or_zero();
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -359,7 +368,7 @@ pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>, crop: O
     };
     let cuts = cuts.into_iter().filter(|c| window.is_none_or(|(lo, hi)| c.rings.iter().flatten().all(|p| p.cmpge(lo).all() && p.cmple(hi).all()))).collect();
     // 手前と奥で完全に重なる線は1本にする
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<_, Build> = HashSet::default();
     let lines: Vec<_> = lines
         .into_iter()
         .filter(|l| {

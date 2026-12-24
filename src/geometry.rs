@@ -1084,7 +1084,9 @@ pub fn solid(axis: u8, half: f32, s0: f32, s1: f32, rings: &[Vec<P2>]) -> Vec<f3
         1 => [u + half * s, half, v],
         _ => [u, v, half + u * s0.abs() + v * s1.abs()],
     };
-    let mut p = vec![size[0] * 2.0, size[1] * 2.0, size[2] * 2.0, axis as f32, half, s0, s1, rings.len() as f32];
+    // 何万回も呼ばれるので、伸ばしながら確保し直さずに済むよう、長さを先に決める
+    let mut p = Vec::with_capacity(8 + rings.iter().map(|r| 1 + r.len() * 2).sum::<usize>());
+    p.extend([size[0] * 2.0, size[1] * 2.0, size[2] * 2.0, axis as f32, half, s0, s1, rings.len() as f32]);
     for r in rings {
         p.push(r.len() as f32);
         p.extend(r.iter().flatten());
