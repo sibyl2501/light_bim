@@ -12,6 +12,7 @@ mod dxf;
 mod edit;
 mod engine;
 mod export;
+mod fittings;
 mod foliage;
 mod follow;
 mod geometry;

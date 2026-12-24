@@ -949,17 +949,21 @@ pub enum Template {
     HighRise,
     Spiral,
     Museum,
+    Chapel,
+    Library,
     /// 符号だけのファイル。IFC を読み込むときに使う。
     Blank,
 }
 
 impl Template {
-    pub const ALL: [(Template, &str, &str); 7] = [
+    pub const ALL: [(Template, &str, &str); 9] = [
         (Template::Empty, "空の建物", "3階建て、6m間隔の通り芯だけを用意"),
         (Template::Home, "平屋の住宅", "木造の平屋。家具、建具、砂利と植栽の庭"),
         (Template::Villa, "2階建ての住宅", "木造の軸組に、瓦屋根、塗り壁、バルコニー。間取り13室と家具、道路"),
         (Template::Office, "事務所ビル 5階建て", "RC造。1階は店、上は事務室。ガラスとタイルの外装、屋上の設備、街並み"),
         (Template::Museum, "美術館", "打放しの壁、薄い大屋根と天窓、水盤のある庭"),
+        (Template::Chapel, "光の礼拝堂", "厚い壁を彫り込んだ窓、上から光の落ちる祭壇、鐘塔、水面と松の庭"),
+        (Template::Library, "ヴォールトの図書館", "天窓を切り開いた打放しのヴォールト6連。書架と読書机、柱廊、水盤と桜並木"),
         (Template::HighRise, "高層ビル 高さ100m", "鉄骨造25階。段状のガラスの外装、各階の内装、ロビー、広場と街並み"),
         (Template::Spiral, "ねじれた高層ビル 高さ100m", "階ごとに回転する曲面のガラス、円形のコア、水のある広場"),
     ];
@@ -974,7 +978,7 @@ impl Template {
 
     /// 仕上げまで入った見本か
     fn finished(self) -> bool {
-        matches!(self, Template::Home | Template::Villa | Template::Office | Template::HighRise | Template::Spiral | Template::Museum)
+        matches!(self, Template::Home | Template::Villa | Template::Office | Template::HighRise | Template::Spiral | Template::Museum | Template::Chapel | Template::Library)
     }
 }
 
@@ -982,6 +986,8 @@ impl Template {
 pub fn create(doc: &mut Doc, template: Template) {
     let (levels, xs, ys): (Vec<(String, f64)>, Vec<f64>, Vec<f64>) = match template {
         Template::Museum => (vec![("GL".into(), 0.0), ("1F".into(), 450.0), ("RF".into(), 5870.0)], vec![8000.0; 5], vec![8000.0; 2]),
+        Template::Chapel => (vec![("GL".into(), 0.0), ("1F".into(), 300.0), ("RF".into(), 8600.0)], vec![5000.0; 4], vec![4500.0; 2]),
+        Template::Library => (vec![("GL".into(), 0.0), ("1F".into(), 300.0), ("RF".into(), 6600.0)], vec![7200.0; 6], vec![10_000.0; 3]),
         Template::House | Template::Villa => {
             let l = [("GL", 0.0), ("1F", 550.0), ("2F", 3500.0), ("軒高", 6300.0)];
             (l.map(|(n, z)| (n.into(), z)).to_vec(), vec![2730.0, 1820.0, 2730.0, 2730.0], vec![2730.0, 1820.0, 2730.0])
@@ -1016,8 +1022,8 @@ pub fn create(doc: &mut Doc, template: Template) {
     let mut items: Items = vec![];
     let mut types = presets();
     if template.finished() {
-        crate::samples::dress(template, &mut types);
         types.extend(crate::samples::types());
+        crate::samples::dress(template, &mut types);
     }
     for t in types {
         items.push((doc.new_id(), Some(Item::Type(t))));
@@ -1372,9 +1378,8 @@ fn home(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     put("ダウンライト", xs[2] + 900.0, hall + 1800.0, floor + 2360.0, 0.0);
     // 庭
     for (t, x, y, a) in [
-        ("広葉樹", -2600.0, -4600.0, 20.0), ("広葉樹", w + 3600.0, -3400.0, 140.0), ("針葉樹", -4200.0, 5200.0, 0.0),
-        ("低木", 700.0, -2900.0, 0.0), ("低木", 1700.0, -3100.0, 60.0), ("低木", 5600.0, -2950.0, 100.0),
-        ("ベンチ", 4300.0, -3700.0, 170.0), ("乗用車 白", w + 2600.0, d + 1600.0, 180.0), ("人物 女性 白", 6700.0, -3900.0, 30.0),
+        ("もみじ", -2300.0, -4300.0, 20.0), ("広葉樹", w + 4600.0, -5400.0, 140.0), ("松", -4600.0, 5200.0, 0.0),
+        ("乗用車 白", w + 2600.0, d + 1600.0, 180.0),
     ] {
         put(t, x, y, 0.0, a);
     }

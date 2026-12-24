@@ -1,7 +1,7 @@
 //! レンダリングを、画面の描画とは別のスレッドで進める。
 //! ほかのタブを見ている間や、ウィンドウが隠れている間も計算が続く。
 
-use super::Render;
+use super::{Render, Tone};
 use crate::engine::Gpu;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
@@ -18,7 +18,7 @@ const BUSY: f32 = 3.0;
 
 /// 画面の側からの指示
 struct Order {
-    exposure: f32,
+    tone: Tone,
     /// 計算を休む
     pause: bool,
     /// 途中経過を見せる。見せない間は、画像にする処理を省く。
@@ -39,7 +39,7 @@ struct Share {
     /// 操作中とみなす時刻の終わり（始めてからのマイクロ秒）
     busy: AtomicU64,
     /// 画像にし終えた明るさ
-    shown: AtomicU32,
+    shown: Mutex<Tone>,
 }
 
 /// 裏で進めているレンダリング
@@ -54,7 +54,7 @@ pub struct Worker {
 impl Worker {
     pub fn new(gpu: &Gpu, render: Render) -> std::io::Result<Self> {
         let share = Arc::new(Share {
-            order: Mutex::new(Order { exposure: render.settings.exposure, pause: false, watched: true, stop: false }),
+            order: Mutex::new(Order { tone: render.settings.tone(), pause: false, watched: true, stop: false }),
             changed: Condvar::new(),
             done: AtomicU32::new(0),
             limit: AtomicU32::new(render.settings.samples),
@@ -62,7 +62,7 @@ impl Worker {
             seconds: AtomicU32::new(0),
             away: AtomicBool::new(false),
             busy: AtomicU64::new(0),
-            shown: AtomicU32::new(render.settings.exposure.to_bits()),
+            shown: Mutex::new(render.settings.tone()),
         });
         let (texture, view, started) = (render.texture.clone(), render.view.clone(), render.started);
         let (gpu, inner) = (gpu.clone(), share.clone());
@@ -108,13 +108,13 @@ impl Worker {
     }
 
     /// 明るさ、休むか、途中経過を見せるかを伝える。まだ画像に反映されていなければ true。
-    pub fn order(&self, exposure: f32, pause: bool, watched: bool) -> bool {
+    pub fn order(&self, tone: Tone, pause: bool, watched: bool) -> bool {
         let mut o = self.share.order.lock().unwrap();
-        if (o.exposure, o.pause, o.watched) != (exposure, pause, watched) {
-            (o.exposure, o.pause, o.watched) = (exposure, pause, watched);
+        if (o.tone, o.pause, o.watched) != (tone, pause, watched) {
+            (o.tone, o.pause, o.watched) = (tone, pause, watched);
             self.share.changed.notify_all();
         }
-        f32::from_bits(self.share.shown.load(Relaxed)) != exposure
+        *self.share.shown.lock().unwrap() != tone
     }
 }
 
@@ -152,7 +152,7 @@ fn work(gpu: &Gpu, mut r: Render, s: &Share) {
         r.settings.samples = s.limit.load(Relaxed);
         {
             let mut o = s.order.lock().unwrap();
-            while !o.stop && (o.pause || r.finished() && !stale && o.exposure == r.settings.exposure) {
+            while !o.stop && (o.pause || r.finished() && !stale && o.tone == r.settings.tone()) {
                 // 休んでいる間は、Macがこのアプリの動作を抑えてもよい
                 awake = None;
                 o = s.changed.wait(o).unwrap();
@@ -161,8 +161,8 @@ fn work(gpu: &Gpu, mut r: Render, s: &Share) {
             if o.stop {
                 return;
             }
-            if o.exposure != r.settings.exposure {
-                r.adjust(o.exposure);
+            if o.tone != r.settings.tone() {
+                r.adjust(o.tone);
                 stale = true;
             }
             stale |= o.watched && !watched;
@@ -184,7 +184,7 @@ fn work(gpu: &Gpu, mut r: Render, s: &Share) {
         if mixed {
             r.develop(gpu);
             (stale, shown, plain) = (false, Instant::now(), false);
-            s.shown.store(r.settings.exposure.to_bits(), Relaxed);
+            *s.shown.lock().unwrap() = r.settings.tone();
         }
         // 次の分を1つ先に積み、GPUが空く時間をなくす。操作中は積まずに、画面の描画をすぐ通す。
         let busy = r.started.elapsed().as_micros() < s.busy.load(Relaxed) as u128;

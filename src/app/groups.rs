@@ -309,6 +309,15 @@ impl App {
         }
     }
 
+    /// レンダリングの設定まで付いた最初の視点があれば、それに合わせる
+    pub(super) fn first_view(&mut self) {
+        let first = self.doc.data.scenes.iter().find(|s| s.1.shot.is_some()).map(|s| *s.0);
+        if let (Some(id), Some(mut s)) = (first, self.windows.studio.take()) {
+            self.go_view(id, Some(&mut s.settings));
+            self.windows.studio = Some(s);
+        }
+    }
+
     /// 保存した視点の一覧。shot はレンダリングの設定。
     pub(super) fn view_list(&mut self, ui: &mut Ui, mut shot: Option<&mut Settings>) {
         let list: Vec<(Id, Scenery)> = self.doc.data.scenes.iter().map(|(i, s)| (*i, s.clone())).collect();

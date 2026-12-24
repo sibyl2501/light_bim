@@ -1,7 +1,7 @@
 //! レンダリングで使う植栽の形。操作中の画面では葉の塊（parts.rs）を描き、
 //! 光を計算するときだけ、幹から枝分かれした木と、1枚ずつの葉に差し替える。
 
-use crate::geometry::{BARK, LEAF, Mesh};
+use crate::geometry::{BARK, BASE, BLOSSOM, LEAF, MAPLE, Mesh};
 use crate::parts::Part;
 use glam::Vec3;
 use std::f32::consts::{PI, TAU};
@@ -32,8 +32,19 @@ pub fn grow(part: Part, x: f32, y: f32, h: f32) -> Option<Mesh> {
     let mut m = Mesh::default();
     let mut g = Rng(0x9E37_79B9 ^ part as u32);
     match part {
-        Part::Tree => tree(&mut m, &mut g, Vec3::new(x, y, h), 1, 0.30),
-        Part::Clump => tree(&mut m, &mut g, Vec3::new(x, y, h), 5, 0.34),
+        Part::Tree => tree(&mut m, &mut g, Vec3::new(x, y, h), 1, 0.30, 1.0),
+        Part::Clump => tree(&mut m, &mut g, Vec3::new(x, y, h), 5, 0.34, 1.0),
+        Part::Maple => {
+            // 低い所から枝を広げる
+            tree(&mut m, &mut g, Vec3::new(x, y, h), 3, 0.24, 0.72);
+            m.mat.iter_mut().filter(|v| **v == LEAF).for_each(|v| *v = MAPLE);
+        }
+        Part::Cherry => {
+            tree(&mut m, &mut g, Vec3::new(x, y, h), 2, 0.28, 0.80);
+            m.mat.iter_mut().filter(|v| **v == LEAF).for_each(|v| *v = BLOSSOM);
+        }
+        Part::Rock => rock(&mut m, &mut g, x, y, h),
+        Part::Pine => pine(&mut m, &mut g, x, y, h),
         Part::Conifer => conifer(&mut m, &mut g, x, y, h),
         Part::Shrub => {
             for _ in 0..14 {
@@ -112,8 +123,8 @@ fn sprig(m: &mut Mesh, g: &mut Rng, at: Vec3, out: Vec3, spread: f32, len: f32) 
     leaf(m, p, along, up, l, l * 0.52);
 }
 
-/// 樹冠の点へ向かって枝を伸ばした木。stems は根元の幹の数、base は枝下の高さの割合。
-fn tree(m: &mut Mesh, g: &mut Rng, size: Vec3, stems: usize, base: f32) {
+/// 樹冠の点へ向かって枝を伸ばした木。stems は根元の幹の数、base は枝下の高さの割合、fine は葉の大きさの倍率。
+fn tree(m: &mut Mesh, g: &mut Rng, size: Vec3, stems: usize, base: f32, fine: f32) {
     let h = size.z;
     let (mid, half) = (h * (1.0 + base) / 2.0, h * (1.0 - base) / 2.0);
     // 樹冠は、いくつかのふくらみを重ねた形にする
@@ -192,7 +203,7 @@ fn tree(m: &mut Mesh, g: &mut Rng, size: Vec3, stems: usize, base: f32) {
     let twigs: Vec<usize> = (0..nodes.len()).filter(|i| ahead[*i] < 8 && nodes[*i].0.z > h * base * 0.8).collect();
     let count = 27_000usize;
     // 葉の面積の合計が、樹冠を上から見た面積の約5倍になる大きさ
-    let len = (5.0 * PI * size.x * size.y / (count as f32 * 0.27)).sqrt().clamp(0.05, 0.16);
+    let len = (5.0 * PI * size.x * size.y / (count as f32 * 0.27)).sqrt().clamp(0.05, 0.16) * fine;
     let heart = Vec3::Z * mid;
     for k in 0..count {
         let i = twigs[k % twigs.len()];
@@ -224,6 +235,79 @@ fn bush(m: &mut Mesh, g: &mut Rng, c: Vec3, r: Vec3, power: f32, len: f32) {
         let k = shape(d) * bump * (1.0 - 0.40 * g.unit().powf(2.0));
         let p = c + d * k * r;
         sprig(m, g, p, (d / r).normalize_or(Vec3::Z), len * 0.5, len);
+    }
+}
+
+/// 平らな面で割れ、角の少し取れた石。下は地面で切る。
+fn rock(m: &mut Mesh, g: &mut Rng, x: f32, y: f32, h: f32) {
+    // 石を囲む平面：(向き, 中心からの距離)
+    let faces: Vec<(Vec3, f32)> = (0..17).map(|_| {
+        let d = g.direction();
+        (Vec3::new(d.x, d.y, d.z * 0.7 + 0.12).normalize_or(Vec3::Z), g.span(0.66, 0.95))
+    }).collect();
+    let lumps: Vec<(Vec3, f32)> = (0..60).map(|_| (g.direction(), g.span(-0.030, 0.030))).collect();
+    let reach = |d: Vec3| {
+        // いちばん近い平面までの距離。隣の平面との角は、わずかに丸める。
+        let soft: f32 = faces.iter().map(|(n, k)| (-(k / d.dot(*n).max(0.05)) * 16.0).exp()).sum();
+        let r = -soft.ln() / 16.0;
+        r.clamp(0.4, 1.1) + lumps.iter().map(|(c, k)| k * ((d.dot(*c) - 0.86).max(0.0) / 0.14)).sum::<f32>()
+    };
+    let (rings, seg) = (44u32, 72u32);
+    m.with(BASE, |m| {
+        for i in 0..=rings {
+            let a = PI * (i as f32 / rings as f32 - 0.5);
+            for j in 0..seg {
+                let b = j as f32 / seg as f32 * TAU;
+                let d = Vec3::new(a.cos() * b.cos(), a.cos() * b.sin(), a.sin());
+                let p = d * reach(d);
+                m.pos.push([p.x * x * 1.12, p.y * y * 1.12, (h * 0.42 + p.z * h * 0.66).max(0.0)]);
+            }
+        }
+        for i in 0..rings {
+            for j in 0..seg {
+                let (a, b) = (i * seg + j, i * seg + (j + 1) % seg);
+                m.idx.extend([a, b, b + seg, a, b + seg, a + seg]);
+            }
+        }
+    });
+}
+
+/// 曲がった幹から枝を張り、枝先ごとに葉の棚を作った松
+fn pine(m: &mut Mesh, g: &mut Rng, x: f32, y: f32, h: f32) {
+    let line = |t: f32| Vec3::new((t * 4.2).sin() * x * 0.16, (t * 3.1 + 0.8).sin() * y * 0.10 - y * 0.07, h * 0.90 * t);
+    let thick = |t: f32| h * 0.026 * (1.0 - 0.82 * t);
+    for i in 0..22 {
+        let (a, b) = (i as f32 / 22.0, (i + 1) as f32 / 22.0);
+        tube(m, line(a), thick(a) * if i == 0 { 1.5 } else { 1.0 }, line(b), thick(b), 12);
+    }
+    // 棚の中心と大きさ
+    let mut pads: Vec<(Vec3, f32)> = vec![(line(1.0) + Vec3::Z * h * 0.02, 0.36)];
+    for i in 0..13 {
+        let t = 0.34 + 0.60 * i as f32 / 13.0;
+        let a = i as f32 * 2.399 + 0.4;
+        let reach = 0.80 * (1.0 - t).powf(0.55) + 0.14;
+        let from = line(t);
+        let to = Vec3::new(a.cos() * x * reach, a.sin() * y * reach, from.z + h * g.span(-0.02, 0.05));
+        let bend = (from + to) / 2.0 + Vec3::Z * h * 0.035;
+        tube(m, from, thick(t) * 0.55, bend, thick(t) * 0.36, 6);
+        tube(m, bend, thick(t) * 0.36, to, thick(t) * 0.16, 5);
+        pads.push((to + Vec3::Z * h * 0.012, 0.25 + 0.17 * (1.0 - t)));
+    }
+    let len = 0.10;
+    let total: f32 = pads.iter().map(|p| p.1 * p.1).sum();
+    for (c, r) in pads {
+        // 葉の束を、上の丸い座布団のような形に並べる
+        let n = (4200.0 * r * r / total) as i32;
+        for _ in 0..n {
+            let (a, q) = (g.span(0.0, TAU), g.unit().sqrt());
+            let dome = (1.0 - q * q).max(0.0).sqrt();
+            let p = c + Vec3::new(a.cos() * q * r * x, a.sin() * q * r * y, h * 0.045 * dome * g.span(0.2, 1.0));
+            let out = Vec3::new(a.cos() * q * 0.8, a.sin() * q * 0.8, 0.9);
+            for _ in 0..8 {
+                let v = (out + g.direction() * 0.62).normalize_or(Vec3::Z);
+                leaf(m, p, v, g.direction(), len * g.span(0.75, 1.15), 0.0055);
+            }
+        }
     }
 }
 
@@ -312,7 +396,7 @@ mod tests {
 
     #[test]
     fn plants_fill_their_box_and_stay_light() {
-        for (part, x, y, h) in [(Part::Tree, 2.0, 2.0, 6.0), (Part::Tree, 3.25, 3.25, 9.0), (Part::Clump, 1.5, 1.5, 4.5), (Part::Conifer, 1.5, 1.5, 7.0), (Part::Shrub, 0.45, 0.45, 0.7), (Part::Hedge, 1.0, 0.3, 1.5), (Part::Planter, 0.6, 0.3, 1.0)] {
+        for (part, x, y, h) in [(Part::Tree, 2.0, 2.0, 6.0), (Part::Tree, 3.25, 3.25, 9.0), (Part::Clump, 1.5, 1.5, 4.5), (Part::Conifer, 1.5, 1.5, 7.0), (Part::Shrub, 0.45, 0.45, 0.7), (Part::Hedge, 1.0, 0.3, 1.5), (Part::Planter, 0.6, 0.3, 1.0), (Part::Maple, 2.1, 2.1, 4.6), (Part::Cherry, 3.25, 3.25, 6.2), (Part::Pine, 2.1, 1.8, 5.0), (Part::Rock, 0.7, 0.5, 0.8)] {
             let m = grow(part, x, y, h).unwrap();
             let (lo, hi) = m.bounds();
             let size = hi - lo;

@@ -1698,9 +1698,12 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     let set = Settings {
         width: num("--width", 1280.0) as u32, height: num("--height", 720.0) as u32, samples: num("--samples", 128.0) as u32,
         month: num("--month", 4.0) as u32, day: num("--day", 20.0) as u32, hour: num("--hour", 10.0), lens: num("--lens", 22.0) as f32,
-        exposure: num("--exposure", 0.0) as f32, white: get("--white") == Some("1"), clouds: num("--clouds", 0.45) as f32, denoise: get("--denoise") != Some("0"), ..Default::default()
+        exposure: num("--exposure", 0.0) as f32, blur: num("--blur", 0.0) as f32, focus: num("--focus", 0.0) as f32, glow: num("--glow", 0.3) as f32, white: get("--white") == Some("1"), clouds: num("--clouds", 0.45) as f32, denoise: get("--denoise") != Some("0"), ..Default::default()
     };
-    let set = base.map_or(set.clone(), |b| Settings { samples: set.samples, ..b });
+    let mut set = base.map_or(set.clone(), |b| Settings { samples: set.samples, width: num("--width", b.width as f64) as u32, height: num("--height", b.height as f64) as u32, hour: num("--hour", b.hour), ..b });
+    if set.focus <= 0.0 && set.blur > 0.0 {
+        set.focus = crate::render::center_distance(&scene, &model, &crate::engine::Look::new(cam));
+    }
     let ground = doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
     let t = std::time::Instant::now();
     let world = World::new(&scene, &model, 0, crate::engine::NO_CLIP, ground)?;

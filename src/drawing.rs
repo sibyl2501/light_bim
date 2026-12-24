@@ -288,7 +288,7 @@ fn outlines(mesh: &Mesh) -> Vec<[Vec3; 2]> {
         }
     }
     // 植栽の葉は、外側の輪郭だけを描く
-    let leaf = |i: u32| mesh.mat.get(i as usize) == Some(&geometry::LEAF);
+    let leaf = |i: u32| mesh.mat.get(i as usize).is_some_and(|m| geometry::is_leaf(*m));
     let mut out: Vec<_> = faces
         .into_iter()
         .filter(|(k, n)| match n {

@@ -13,7 +13,7 @@ struct Setup {
     clip: vec2f, size: vec2u,
     row: u32, rows: u32, ground_look: u32, lamp_gain: f32,
     exposure: f32, denoise: u32, passes: u32, clouds: f32,
-    lawn: u32, pad_a: u32, pad_b: u32, pad_c: u32,
+    lawn: u32, lens: f32, focus: f32, glow: f32,
 }
 struct Node { min: vec3f, first: u32, max: vec3f, count: u32 }
 struct Item { center: vec3f, root: u32, half: vec3f, look: u32, rot: vec4f }
@@ -500,7 +500,14 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             // 葉：木ごと、枝ごと、葉ごとに少しずつ色を変える
             let tree = hash(vec3f(f32(item % 509u), 2.0, 7.0));
             let g = noise(p * 1.6) * 0.5 + noise(p * 17.0) * 0.5;
-            s.rgb *= mix(vec3f(0.62, 0.74, 0.62), vec3f(1.22, 1.12, 0.86), g) * mix(vec3f(0.88, 0.95, 1.0), vec3f(1.12, 1.03, 0.85), tree);
+            if l.rgb.b > 0.35 {
+                // 花と穂は、色みを変えずに濃淡だけを付ける
+                s.rgb *= 0.86 + 0.24 * g;
+            } else {
+                s.rgb *= mix(vec3f(0.62, 0.74, 0.62), vec3f(1.22, 1.12, 0.86), g) * mix(vec3f(0.88, 0.95, 1.0), vec3f(1.12, 1.03, 0.85), tree);
+                // 紅葉は、枝ごとに赤から橙へ移る
+                if l.rgb.r > l.rgb.g * 3.0 { s.rgb = mix(s.rgb, vec3f(0.42, 0.17, 0.02) * (0.6 + 0.7 * g), smoothstep(0.35, 0.85, noise(p * 0.9 + tree * 9.0))); }
+            }
         }
         case 8u: { s.rgb *= 0.85 + 0.3 * noise(p * 380.0); }
         case 9u: {
@@ -555,7 +562,7 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             let q = p * 1.6 + vec3f(id * 3.7, 0.0);
             let w = noise(q * 1.7) * 2.4 + noise(q * 5.0) * 0.9;
             let vein = pow(1.0 - abs(sin((q.x + q.y * 0.6 + q.z) * 1.9 + w * 2.6)), 9.0);
-            s.rgb *= (0.94 + 0.08 * noise(q * 2.0)) * (1.0 - 0.42 * vein);
+            s.rgb *= (0.92 + 0.12 * noise(q * 2.0)) * (1.0 - 0.20 * vein);
             s.rgb *= 1.0 - 0.5 * groove(l.joint, uv, 0.0015);
         }
         case 21u: {
@@ -572,7 +579,9 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             let q = uv * 2.1 + vec2f(noise(vec3f(uv * 3.0, k)), noise(vec3f(uv * 3.0, k + 9.0))) * 1.3 + k;
             let c = cells(q);
             let a = c.y * 6.283 + k;
-            let tone = vec3f(0.42) + 0.36 * vec3f(sin(a), sin(a * 1.3 + 2.1), sin(a * 0.7 + 4.0));
+            // 顔料らしい、鮮やかさを抑えた色にする
+            let raw = vec3f(0.42) + 0.36 * vec3f(sin(a), sin(a * 1.3 + 2.1), sin(a * 0.7 + 4.0));
+            let tone = mix(vec3f(luminance(raw)) * vec3f(1.10, 1.0, 0.84), raw * vec3f(1.05, 0.95, 0.85), 0.45);
             s.rgb = mix(s.rgb, tone * tone, smoothstep(0.30, 0.42, hash(vec3f(floor(q), k)))) * (0.82 + 0.36 * noise(vec3f(uv * 60.0, k)));
         }
         case 23u: {
@@ -580,10 +589,33 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
             s.rgb *= (0.80 + 0.36 * hash(vec3f(floor(b.x / j.x), b.y, 5.0))) * (0.93 + 0.14 * noise(p * 60.0));
             s.rgb *= 1.0 - 0.6 * max(grid_line(uv.y, j.y, 0.006), grid_line(b.x, j.x, 0.004));
         }
+        case 27u: {
+            // 窓：細い枠と、ところどころに下りたブラインド
+            let c = chamber(p, item);
+            let drop = fract((p.z + half.z - 0.9) / 3.7);
+            if hash(c + 11.0) < 0.34 && drop > 1.0 - 0.75 * hash(c + 5.0) { s = Surface(vec3f(0.50, 0.49, 0.46), 0.5, 0.0); }
+            if grid_line(uv.x, 1.8, 0.06) > 0.5 { s = Surface(vec3f(0.10, 0.105, 0.11), 0.4, 0.3); }
+        }
         default: {}
     }
     s.rgb = clamp(s.rgb, vec3f(0.0), vec3f(0.95));
     return s;
+}
+
+// 遠くの建物の窓の、部屋の番号。階の高さと柱の間隔は parts.rs の街の建物に合わせる。
+fn chamber(q: vec3f, item: u32) -> vec3f {
+    let side = select(q.x, q.y + 500.0, abs(q.x) / items[item].half.x > abs(q.y) / items[item].half.y);
+    return vec3f(floor(side / 3.6), floor((q.z + items[item].half.z - 0.9) / 3.7), f32(item % 613u));
+}
+
+fn window_light(p: vec3f, item: u32) -> vec3f {
+    let c = chamber(unturn(items[item].rot, p - items[item].center), item);
+    // 階ごとに、明かりの多い階と少ない階がある
+    let busy = 0.12 + 0.50 * hash(vec3f(c.y, c.z, 2.0));
+    let k = hash(c);
+    if k > busy { return vec3f(0.0); }
+    let warm = mix(vec3f(1.0, 0.62, 0.30), vec3f(1.0, 0.86, 0.68), step(0.6, hash(c + 7.0)));
+    return warm * (0.014 + 0.036 * hash(c + 3.0));
 }
 
 fn basis(n: vec3f) -> mat3x3f {
@@ -680,7 +712,27 @@ fn glow_through(p: vec3f, n: vec3f, through: vec3f) -> vec3f {
 
 fn lamplight(p: vec3f, n: vec3f, v: vec3f, s: Surface) -> vec3f {
     if setup.lights == 0u { return vec3f(0.0); }
-    let i = lights[min(u32(rand() * f32(setup.lights)), setup.lights - 1u)];
+    // 照明を何個か選び、その中から、近くて明るいものほど高い確率で1つを使う。
+    // 選ばれやすさの分だけ明るさを割り戻すので、平均は、全部を同じ確率で選ぶときと変わらない。
+    var i = lights[0];
+    var share = 1.0;
+    if setup.lights > 1u {
+        let tries = min(setup.lights, 10u);
+        var sum = 0.0;
+        var own = 0.0;
+        for (var k = 0u; k < tries; k++) {
+            let c = lights[min(u32(rand() * f32(setup.lights)), setup.lights - 1u)];
+            let to = c.at - p;
+            let far = max(dot(to, to), c.r * c.r);
+            let dir = to / sqrt(far);
+            let down = select(1.0, max(-dot(dir, c.normal), 0.0), dot(c.normal, c.normal) > 0.5);
+            // どちらかが裏を向いていても、大きな照明の端は見えることがあるので、0にはしない
+            let w = c.glow * c.r * c.r / far * (down + 0.02) * (max(dot(dir, n), 0.0) + 0.05);
+            sum += w;
+            if rand() * sum < w { i = c; own = w; }
+        }
+        share = sum / f32(tries) * f32(setup.lights) / max(own, 1e-20);
+    }
     var l = i.at - p;
     // 光る面の上の1点を選ぶ
     let r = sqrt(rand()) * i.r;
@@ -698,7 +750,7 @@ fn lamplight(p: vec3f, n: vec3f, v: vec3f, s: Surface) -> vec3f {
     let area = PI * i.r * i.r;
     let near = d - select(i.r + 0.004, 0.004, disc);
     if near <= 0.0 { return vec3f(0.0); }
-    return f.value * i.rgb * i.glow * setup.lamp_gain * area * facing / d2 * f32(setup.lights) * visible(p, l, near);
+    return f.value * i.rgb * i.glow * setup.lamp_gain * area * facing / d2 * share * visible(p, l, near);
 }
 
 // ---- 経路 ----
@@ -801,7 +853,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
                 }
                 continue;
             }
-            if back && hit.mat != 8u && (setup.clip.y < 1e8 || setup.clip.x > -1e8) {
+            if back && hit.mat != 8u && !(hit.mat >= 34u && hit.mat <= 37u) && (setup.clip.y < 1e8 || setup.clip.x > -1e8) {
                 // 切断した部材の内側が見えているので、切り口として塗る
                 if first { out.rgb = vec3f(1.0); out.normal = vec3f(0.0, 0.0, 1.0); out.depth = hit.t; }
                 out.light += weight * vec3f(0.018, 0.02, 0.024) * (luminance(setup.sunlight) * 0.3 + luminance(sky(vec3f(0.0, 0.0, 1.0))) * 3.0);
@@ -848,6 +900,12 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             if sharp { out.light += weight * s.rgb * setup.lamp_gain * 1.2; }
             break;
         }
+        if looks[look].pattern == 27u && setup.white == 0u {
+            // 日が傾いたら、部屋ごとに明かりをともす
+            let dusk = 1.0 - smoothstep(0.0, 0.16, setup.sun.z);
+            let lit = window_light(p, hit.item);
+            out.light += limit(weight * lit * dusk * setup.lamp_gain, select(12.0, 1e5, first));
+        }
         if first {
             out.rgb = max(s.rgb * (1.0 - s.metal) + s.metal, vec3f(0.02));
             out.normal = n;
@@ -858,7 +916,8 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
         var direct = sunshine(o, n, v, s) + lamplight(o, n, v, s);
         // 薄い葉は、光の一部を黄緑にして裏へ通す
         let thin = (looks[look].pattern == 5u || blade) && setup.white == 0u;
-        let through = s.rgb * vec3f(0.95, 0.95, 0.42);
+        let pale = s.rgb.b > 0.35;
+        let through = s.rgb * select(vec3f(0.95, 0.95, 0.42), vec3f(0.92, 0.86, 0.90), pale);
         if blade { plain = n; }
         if thin { direct += glow_through(p, plain, through); }
         if shade < 1.0 {
@@ -913,8 +972,18 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // 画素の中で位置をずらし、縁を滑らかにする
     let r = vec2f(rand() + rand(), rand() + rand()) - 0.5;
     let q = (vec2f(pixel) + r) / vec2f(setup.size) * 2.0 - 1.0;
-    let d = normalize(setup.front + setup.right * q.x - setup.up * q.y);
-    var c = path(setup.eye, d, fract(hash(vec3f(vec2f(pixel), 7.0)) + f32(setup.frame) * 0.61803399));
+    var eye = setup.eye;
+    var d = setup.front + setup.right * q.x - setup.up * q.y;
+    if setup.lens > 0.0 {
+        // レンズの口の上の1点から、ピントの合う面の同じ点を狙う
+        let r = sqrt(rand()) * setup.lens;
+        let a = rand() * 2.0 * PI;
+        let side = (normalize(setup.right) * cos(a) + normalize(setup.up) * sin(a)) * r;
+        eye += side;
+        d = d * (setup.focus / length(setup.front)) - side;
+    }
+    d = normalize(d);
+    var c = path(eye, d, fract(hash(vec3f(vec2f(pixel), 7.0)) + f32(setup.frame) * 0.61803399));
     if !(luminance(c.light) >= 0.0 && luminance(c.light) < 1e6) { c.light = vec3f(0.0); }
     if setup.frame == 0u { total[at] = vec4f(0.0); guide[at] = vec4u(0u); }
     let y = luminance(c.light);

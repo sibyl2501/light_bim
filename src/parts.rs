@@ -82,6 +82,24 @@ pub enum Part {
     Mailbox,
     Dish,
     Panel,
+    Rock,
+    Reeds,
+    Flowers,
+    Maple,
+    Cherry,
+    Pine,
+    Lantern,
+    Parasol,
+    Pew,
+    Bookcase,
+    Lounge,
+    FloorLamp,
+    Globe,
+    Candles,
+    Vase,
+    Piano,
+    FirePit,
+    DeskLamp,
 }
 
 /// 部品の分類
@@ -103,7 +121,7 @@ const fn info(part: Part, name: &'static str, group: usize, size: [f64; 3], lift
     Info { part, name, group, size, lift, wall }
 }
 
-pub const PARTS: [Info; 74] = [
+pub const PARTS: [Info; 92] = [
     info(Part::Desk, "机", 0, [1400.0, 700.0, 720.0], 0.0, true),
     info(Part::OfficeChair, "事務椅子", 0, [600.0, 600.0, 950.0], 0.0, false),
     info(Part::Table, "テーブル", 0, [1500.0, 850.0, 720.0], 0.0, false),
@@ -178,6 +196,24 @@ pub const PARTS: [Info; 74] = [
     info(Part::Mailbox, "郵便受け", 3, [360.0, 220.0, 1250.0], 0.0, false),
     info(Part::Dish, "食卓の上の物", 0, [1100.0, 700.0, 420.0], 720.0, false),
     info(Part::Panel, "照明パネル", 2, [600.0, 600.0, 50.0], 2350.0, false),
+    info(Part::Rock, "景石", 3, [1400.0, 1000.0, 800.0], 0.0, false),
+    info(Part::Reeds, "穂のある草", 3, [1100.0, 1100.0, 1400.0], 0.0, false),
+    info(Part::Flowers, "草花", 3, [900.0, 900.0, 450.0], 0.0, false),
+    info(Part::Maple, "もみじ", 3, [4200.0, 4200.0, 4600.0], 0.0, false),
+    info(Part::Cherry, "桜", 3, [6500.0, 6500.0, 6200.0], 0.0, false),
+    info(Part::Pine, "松", 3, [4200.0, 3600.0, 5000.0], 0.0, false),
+    info(Part::Lantern, "行灯", 3, [260.0, 260.0, 520.0], 0.0, false),
+    info(Part::Parasol, "日傘と机", 3, [2600.0, 2600.0, 2500.0], 0.0, false),
+    info(Part::Pew, "長椅子 背付き", 0, [2400.0, 560.0, 860.0], 0.0, false),
+    info(Part::Bookcase, "書架 両面", 0, [1800.0, 600.0, 2100.0], 0.0, false),
+    info(Part::Lounge, "ラウンジチェア", 0, [820.0, 880.0, 880.0], 0.0, false),
+    info(Part::FloorLamp, "フロアランプ", 2, [420.0, 390.0, 1550.0], 0.0, false),
+    info(Part::Globe, "球形ペンダント", 2, [400.0, 400.0, 1200.0], 1500.0, false),
+    info(Part::Candles, "燭台", 2, [340.0, 260.0, 1300.0], 0.0, false),
+    info(Part::Vase, "花瓶と枝", 0, [700.0, 700.0, 1200.0], 0.0, false),
+    info(Part::Piano, "グランドピアノ", 0, [1480.0, 1850.0, 1650.0], 0.0, false),
+    info(Part::FirePit, "焚き火台", 3, [900.0, 900.0, 500.0], 0.0, false),
+    info(Part::DeskLamp, "卓上ランプ", 2, [280.0, 280.0, 430.0], 720.0, false),
 ];
 
 impl Part {
@@ -199,18 +235,26 @@ impl Part {
             Part::Sculpture => CERAMIC,
             Part::City => LINEN,
             Part::Canopy => DARK,
+            Part::Pew | Part::Bookcase => WOOD,
+            Part::Lounge => CLOTH,
+            Part::Parasol => LINEN,
+            Part::Rock => ROCK,
+            Part::FirePit => DARK,
+            Part::Piano => DARK,
+            Part::DeskLamp => FRAME_BRONZE,
             _ => return None,
         })
     }
 
     /// 光る部品なら、光の強さ（W/sr/m² に相当する相対値）
     pub fn light(self) -> bool {
-        matches!(self, Part::Downlight | Part::Pendant | Part::CeilingLight | Part::Bracket | Part::Bollard | Part::StreetLamp | Part::Panel)
+        matches!(self, Part::Downlight | Part::Pendant | Part::CeilingLight | Part::Bracket | Part::Bollard | Part::StreetLamp | Part::Panel
+            | Part::Lantern | Part::FloorLamp | Part::Globe | Part::Candles | Part::FirePit | Part::DeskLamp)
     }
 }
 
 /// 角を落とした直方体。クッションや家電の柔らかい角に使う。
-fn soft(m: &mut Mesh, lo: [f32; 3], hi: [f32; 3], r: f32, mat: u8) {
+pub(crate) fn soft(m: &mut Mesh, lo: [f32; 3], hi: [f32; 3], r: f32, mat: u8) {
     let r = r.min((hi[0] - lo[0]).min(hi[1] - lo[1]).min(hi[2] - lo[2]) * 0.3);
     let ring = |d: f32| {
         let (x0, y0, x1, y1) = (lo[0] + d, lo[1] + d, hi[0] - d, hi[1] - d);
@@ -239,11 +283,11 @@ fn grille_x(m: &mut Mesh, a: &[P2], b: &[P2], x0: f32, x1: f32, mat: u8) {
     });
 }
 
-fn cube(m: &mut Mesh, lo: [f32; 3], hi: [f32; 3], mat: u8) {
+pub(crate) fn cube(m: &mut Mesh, lo: [f32; 3], hi: [f32; 3], mat: u8) {
     m.with(mat, |m| m.cuboid(lo, hi));
 }
 
-fn rod(m: &mut Mesh, x: f32, y: f32, r: f32, z0: f32, z1: f32, mat: u8) {
+pub(crate) fn rod(m: &mut Mesh, x: f32, y: f32, r: f32, z0: f32, z1: f32, mat: u8) {
     m.with(mat, |m| m.cylinder(x, y, r, z0, z1, 16));
 }
 
@@ -381,7 +425,7 @@ fn person(m: &mut Mesh, h: f32, stride: f32, skirt: bool) {
 }
 
 /// でこぼこのある球。葉の塊に使う。
-fn blob(m: &mut Mesh, c: [f32; 3], r: [f32; 3], seed: u32, mat: u8) {
+pub(crate) fn blob(m: &mut Mesh, c: [f32; 3], r: [f32; 3], seed: u32, mat: u8) {
     let (rings, seg) = (11, 18);
     let bump = |i: usize, j: usize| {
         let h = (i as u32 * 73_856_093) ^ ((j % seg) as u32 * 19_349_663) ^ (seed * 83_492_791);
@@ -815,30 +859,41 @@ fn shape(m: &mut Mesh, part: Part, x: f32, y: f32, h: f32) {
             }
         }
         Part::City => {
-            // 周辺の建物：階ごとに横長の窓が並ぶ箱
-            let n = (h / 3.6).round().clamp(1.0, 60.0) as i32;
-            let e = 0.12;
-            m.with(LINEN, |m| m.cuboid([-x + e, -y + e, 0.0], [x - e, y - e, h - 0.9]));
-            for i in 0..n {
-                let z = (h - 0.9) * i as f32 / n as f32;
-                let s = (h - 0.9) / n as f32;
-                cube(m, [-x + e * 0.4, -y + e * 0.4, z + s * 0.34], [x - e * 0.4, y - e * 0.4, z + s * 0.82], SCREEN);
-            }
+            // 周辺の建物：柱と腰壁で囲んだ窓が、階ごとに並ぶ。1階は高くし、屋上に設備を載せる。
+            let base = 4.6f32.min(h * 0.3);
+            let top = h - 3.4f32.min(h * 0.12);
+            let n = ((top - base) / 3.7).round().clamp(1.0, 60.0) as i32;
+            let s = (top - base) / n as f32;
+            let e = 0.32;
+            // 窓の面は1つの箱にし、帯と柱をその前に出す
+            cube(m, [-x + e, -y + e, 0.0], [x - e, y - e, top - 0.2], WINDOW);
             m.with(LINEN, |m| {
-                let n = ((x * 2.0) / 3.2).round().max(1.0) as i32;
+                let ring = |d: f32| vec![[-x + d, -y + d], [x - d, -y + d], [x - d, y - d], [-x + d, y - d]];
                 for i in 0..=n {
-                    let c = -x + 0.2 + (x * 2.0 - 0.4) * i as f32 / n as f32;
-                    m.cuboid([c - 0.2, -y, 0.0], [c + 0.2, -y + 0.2, h - 0.9]);
-                    m.cuboid([c - 0.2, y - 0.2, 0.0], [c + 0.2, y, h - 0.9]);
+                    let z = base + s * i as f32;
+                    let (a, b) = if i == n { (z - 0.35, z + 0.9) } else { (z - 0.45, z + 0.75) };
+                    m.prism(&ring(0.06), &[ring(e + 0.02)], a, b.min(top + 0.9));
                 }
-                let n = ((y * 2.0) / 3.2).round().max(1.0) as i32;
-                for i in 0..=n {
-                    let c = -y + 0.2 + (y * 2.0 - 0.4) * i as f32 / n as f32;
-                    m.cuboid([-x, c - 0.2, 0.0], [-x + 0.2, c + 0.2, h - 0.9]);
-                    m.cuboid([x - 0.2, c - 0.2, 0.0], [x, c + 0.2, h - 0.9]);
+                m.prism(&ring(e), &[], top - 0.2, top);
+                let bays = |w: f32| (w * 2.0 / 3.6).round().max(1.0) as i32;
+                for i in 0..=bays(x) {
+                    let c = -x + 0.22 + (x * 2.0 - 0.44) * i as f32 / bays(x) as f32;
+                    m.cuboid([c - 0.22, -y, 0.0], [c + 0.22, -y + e + 0.01, top]);
+                    m.cuboid([c - 0.22, y - e - 0.01, 0.0], [c + 0.22, y, top]);
                 }
-                m.prism(&[[-x, -y], [x, -y], [x, y], [-x, y]], &[vec![[-x + 0.25, -y + 0.25], [x - 0.25, -y + 0.25], [x - 0.25, y - 0.25], [-x + 0.25, y - 0.25]]], h - 0.901, h);
+                for i in 1..bays(y) {
+                    let c = -y + 0.22 + (y * 2.0 - 0.44) * i as f32 / bays(y) as f32;
+                    m.cuboid([-x, c - 0.22, 0.0], [-x + e + 0.01, c + 0.22, top]);
+                    m.cuboid([x - e - 0.01, c - 0.22, 0.0], [x, c + 0.22, top]);
+                }
+                // 階段室と設備の置き場
+                m.cuboid([-x * 0.45, -y * 0.1, top - 0.01], [x * 0.15, y * 0.55, h]);
             });
+            for i in 0..3 {
+                let c = x * (0.35 + 0.18 * i as f32);
+                cube(m, [c - 0.7, -y * 0.4, top - 0.01], [c + 0.7, y * 0.05, top + 1.5f32.min(h - top)], GALV);
+            }
+            cube(m, [-x * 0.3, -y - 0.0, base - 1.1], [x * 0.3, -y + 0.3, base - 0.9], DARK);
         }
         Part::Panel => {
             m.with(WHITE, |m| m.prism(&[[-x, -y], [x, -y], [x, y], [-x, y]], &[vec![[-x + 0.02, -y + 0.02], [x - 0.02, -y + 0.02], [x - 0.02, y - 0.02], [-x + 0.02, y - 0.02]]], 0.0, h));
@@ -1318,6 +1373,7 @@ fn shape(m: &mut Mesh, part: Part, x: f32, y: f32, h: f32) {
                 }
             }
         }
+        _ => crate::fittings::shape(m, part, x, y, h),
     }
 }
 

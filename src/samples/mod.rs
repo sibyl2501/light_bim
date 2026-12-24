@@ -1,8 +1,11 @@
 //! 仕上げと内装、家具、周りの環境まで入った見本の建物。長さは mm。
 //! 躯体だけの見本（build.rs）を土台にして、外装や内装を重ねるものもある。
 
+mod chapel;
 mod house;
+mod library;
 mod museum;
+mod solid;
 mod tower;
 mod town;
 
@@ -102,6 +105,15 @@ impl Kit<'_, '_> {
         self.b.add(id, Body::Curtain { a: pa, b: pb, top, offset: 0.0, bulge: 0.0, u, v });
     }
 
+    /// 構図を1つ、視点として保存する。eye は m、yaw と pitch は度。
+    fn shot(&mut self, name: &str, eye: [f32; 3], yaw: f32, pitch: f32, set: impl FnOnce(&mut crate::render::Settings)) {
+        let mut s = crate::render::Settings { samples: 128, clouds: 0.45, ..Default::default() };
+        set(&mut s);
+        let id = self.b.doc.new_id();
+        let level = self.b.doc.data.sorted_levels().first().map_or(0, |l| l.0);
+        self.b.items.push((id, Some(Item::Scenery(Scenery { name: name.into(), eye, yaw: yaw.to_radians(), pitch: pitch.to_radians(), hidden: 0, range: 0, level, shot: Some(s) }))));
+    }
+
     fn room(&mut self, level: Id, name: &str, a: DVec2, b: DVec2, ceiling: f64) {
         let id = self.b.doc.new_id();
         let outline = corners(a, b).into_iter().map(Into::into).collect();
@@ -135,6 +147,17 @@ pub fn types() -> Vec<Type> {
         t("打放し壁", Wall, RC, plate(300.0), 2, 2, None),
         t("白い内壁", Wall, PN, plate(200.0), 1, 1, None),
         t("パラペット", Wall, RC, plate(180.0), 2, 2, None),
+        joint(t("石積みの塀", Wall, RC, plate(350.0), 29, 29, Some([132, 126, 116])), 380.0, 0.0),
+        joint(t("石の壁", Wall, RC, plate(220.0), 7, 7, Some([214, 202, 182])), 1200.0, 600.0),
+        // 幾何カーネルで彫り出した立体
+        joint(t("礼拝堂の壁", Wall, RC, plate(500.0), 2, 13, Some([214, 208, 198])), 2400.0, 300.0),
+        joint(t("礼拝堂の屋根", Roof, RC, plate(300.0), 2, 19, Some([206, 200, 190])), 2400.0, 1200.0),
+        joint(t("ヴォールト", Roof, RC, plate(220.0), 2, 2, Some([204, 200, 192])), 0.0, 4150.0),
+        joint(t("ヴォールトの妻壁", Wall, RC, plate(220.0), 7, 7, Some([214, 202, 182])), 1200.0, 600.0),
+        t("反射板", Ceiling, PN, plate(28.0), 1, 1, None),
+        t("彫り込み窓のガラス", Curtain, GL, rect(12.0, 12.0), 0, 0, None),
+        t("木の造作", Trim, WD, rect(60.0, 60.0), 4, 0, Some([150, 104, 66])),
+        t("石の造作", Trim, RC, rect(900.0, 900.0), 7, 0, Some([222, 214, 200])),
         t("スパンドレル", Wall, PN, plate(40.0), 5, 5, Some([62, 72, 80])),
         t("ガラス間仕切り", Curtain, GL, rect(40.0, 60.0), 2, 0, None),
         t("CW 店先", Curtain, GL, rect(50.0, 120.0), 0, 0, None),
@@ -147,6 +170,7 @@ pub fn types() -> Vec<Type> {
         joint(t("土間タイル", Floor, PN, plate(15.0), 8, 0, Some([96, 94, 90])), 600.0, 600.0),
         joint(t("白いタイル", Floor, PN, plate(15.0), 7, 0, Some([226, 224, 218])), 300.0, 300.0),
         t("石の床", Floor, PN, plate(20.0), 30, 0, Some([206, 198, 186])),
+        t("石の床 段", Floor, PN, plate(160.0), 30, 0, Some([214, 206, 194])),
         joint(t("御影石の床", Floor, RC, plate(450.0), 31, 0, Some([150, 148, 146])), 900.0, 900.0),
         t("タイルカーペット", Floor, PN, plate(10.0), 18, 0, Some([92, 98, 106])),
         t("ラグ", Floor, PN, plate(14.0), 18, 0, Some([214, 204, 186])),
@@ -160,6 +184,9 @@ pub fn types() -> Vec<Type> {
         // 線材
         t("木の階段", Stair, WD, plate(60.0), 4, 0, None),
         t("窓台・まぐさ", Stud, WD, rect(105.0, 105.0), 0, 0, None),
+        t("打放し柱", Column, RC, rect(600.0, 600.0), 2, 0, Some([204, 200, 192])),
+        t("白い見切り 細", Trim, ST, rect(60.0, 60.0), 2, 0, None),
+        t("木の縦格子 外", Trim, WD, rect(50.0, 180.0), 4, 0, Some([158, 112, 72])),
         t("バルコニー柱", Column, WD, rect(120.0, 120.0), 20, 0, None),
         t("笠木", Trim, ST, rect(240.0, 40.0), 40, 0, Some([92, 96, 100])),
         t("木の縦格子", Trim, WD, rect(45.0, 90.0), 4, 0, Some([176, 128, 82])),
@@ -206,6 +233,13 @@ pub fn types() -> Vec<Type> {
         part("庇 玄関", P::Canopy, Some([2200.0, 1100.0, 260.0]), None),
         part("大庇", P::Canopy, Some([9000.0, 3200.0, 700.0]), None),
         part("棚 収納", P::Closet, Some([2400.0, 600.0, 2300.0]), None),
+        part("照明パネル 大", P::Panel, Some([1500.0, 1500.0, 50.0]), None),
+        part("会衆席", P::Pew, Some([2700.0, 560.0, 880.0]), Some([150, 104, 66])),
+        part("球形ペンダント 小", P::Globe, Some([260.0, 260.0, 2700.0]), None),
+        part("景石 大", P::Rock, Some([1900.0, 1300.0, 950.0]), Some([116, 112, 104])),
+        part("鐘", P::Vase, Some([900.0, 900.0, 1500.0]), None),
+        part("読書机", P::MeetingTable, Some([3200.0, 1100.0, 720.0]), None),
+        part("ラウンジチェア 茶革", P::Lounge, None, Some([112, 66, 40])),
         part("街の建物 A", P::City, Some([18_000.0, 16_000.0, 32_000.0]), Some([196, 190, 180])),
         part("街の建物 B", P::City, Some([24_000.0, 18_000.0, 21_000.0]), Some([150, 126, 108])),
         part("街の建物 C", P::City, Some([15_000.0, 20_000.0, 45_000.0]), Some([172, 180, 186])),
@@ -223,6 +257,9 @@ pub fn dress(t: Template, list: &mut [Type]) {
             Template::HighRise if n.starts_with("SC") || n.starts_with("SG") || n.starts_with("SB") || n.starts_with("SV") => {
                 (y.finish, y.tint) = (1, Some([206, 208, 210]));
             }
+            // 平屋は、黒い板張りの外壁と、薄い金属の屋根にする
+            Template::Home if n == "外壁 白い塗り壁 150" => (y.finish, y.tint) = (20, Some([52, 47, 43])),
+            Template::Home | Template::Villa if n == "ウッドデッキ" => (y.finish, y.tint) = (4, Some([150, 110, 76])),
             Template::Spiral if n == "CW1 アルミ" => (y.finish, y.inner) = (2, 3),
             Template::Spiral if n == "C3 円柱" => y.finish = 1,
             Template::Spiral if n.starts_with("SG") || n.starts_with("SB") => (y.finish, y.tint) = (1, Some([206, 208, 210])),
@@ -250,6 +287,8 @@ pub fn raise(t: Template, b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) 
             tower::spiral(&mut Kit { b, ty }, z);
         }
         Template::Museum => museum::museum(&mut Kit { b, ty }, z),
+        Template::Chapel => chapel::chapel(&mut Kit { b, ty }, z),
+        Template::Library => library::library(&mut Kit { b, ty }, z),
         _ => {}
     }
 }

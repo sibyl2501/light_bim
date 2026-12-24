@@ -121,8 +121,22 @@ pub const SKIN: u8 = 29;
 pub const DENIM: u8 = 30;
 pub const PAPER: u8 = 31;
 pub const CANVAS: u8 = 32;
+/// 遠くの建物の窓。夕方からは、一部に明かりがともる。
+pub const WINDOW: u8 = 33;
+/// 紅葉、桜の花、草花、草の穂
+pub const MAPLE: u8 = 34;
+pub const BLOSSOM: u8 = 35;
+pub const PETAL: u8 = 36;
+pub const PLUME: u8 = 37;
+/// 庭の石
+pub const ROCK: u8 = 38;
 /// 素材の番号の数
-pub const MATERIALS: u8 = 33;
+pub const MATERIALS: u8 = 39;
+
+/// 葉や花びらのように、薄くて折れ目の多い素材か。輪郭線を描かず、裏からも見える。
+pub fn is_leaf(mat: u8) -> bool {
+    mat == LEAF || (MAPLE..=PLUME).contains(&mat)
+}
 
 /// 建具とカーテンウォールで選べる、枠の色とガラスの種類。並びは doc::FRAMES、GLASSES と同じ。
 const FRAME_MATS: [u8; 5] = [FRAME, FRAME_WHITE, FRAME_SILVER, FRAME_BRONZE, WOOD];
@@ -1110,7 +1124,7 @@ pub fn sharp_edges(mesh: &Mesh) -> std::collections::HashSet<(u32, u32)> {
     let mut first = std::collections::HashMap::<(u32, u32), Vec3>::new();
     let mut smooth = std::collections::HashSet::new();
     // 葉の塊は面の折れ目が多いので、輪郭線を描かない
-    let leaf = |i: u32| mesh.mat.get(i as usize) == Some(&LEAF);
+    let leaf = |i: u32| mesh.mat.get(i as usize).is_some_and(|m| is_leaf(*m));
     for t in mesh.idx.chunks_exact(3).filter(|t| !leaf(t[0])) {
         let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).normalize_or_zero();
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {

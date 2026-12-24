@@ -895,6 +895,8 @@ impl App {
             self.parked = Some(self.sight());
             if let Some(v) = own {
                 self.see(v);
+            } else if !self.panes[1].fitted || self.panes[1].home == Some(self.panes[1].cam) {
+                self.first_view();
             }
         } else if from == Layout::Render && to != Layout::Render {
             if let Some(v) = self.parked.take() {

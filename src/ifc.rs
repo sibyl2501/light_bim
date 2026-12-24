@@ -212,6 +212,8 @@ fn class(t: &Type, body: &Body) -> (&'static str, &'static str, &'static str) {
             Some(Part::OfficeChair | Part::DiningChair) => ("IFCFURNITURE", ".CHAIR.", ""),
             Some(Part::Sofa) => ("IFCFURNITURE", ".SOFA.", ""),
             Some(Part::Shelf | Part::Closet) => ("IFCFURNITURE", ".SHELF.", ""),
+            Some(Part::Pew | Part::Lounge) => ("IFCFURNITURE", ".CHAIR.", ""),
+            Some(Part::Bookcase) => ("IFCFURNITURE", ".SHELF.", ""),
             _ if t.role == Role::Object => ("IFCFURNITURE", ".NOTDEFINED.", ""),
             _ => ("IFCBUILDINGELEMENTPROXY", ".NOTDEFINED.", ""),
         },

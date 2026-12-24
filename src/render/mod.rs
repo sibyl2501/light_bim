@@ -47,6 +47,12 @@ pub struct Settings {
     pub clouds: f32,
     /// 露出の補正（段）
     pub exposure: f32,
+    /// 明るい所からにじむ光の強さ（0〜1）
+    pub glow: f32,
+    /// ピントの合わない所のぼけ（0〜1）。レンズの口の広さに当たる。
+    pub blur: f32,
+    /// ピントを合わせる距離（m）。0 なら、画面の中央に写る物に合わせる。
+    pub focus: f32,
     pub lamps: bool,
     /// 素材を白一色にする
     pub white: bool,
@@ -58,7 +64,7 @@ impl Default for Settings {
         Settings {
             width: 1280, height: 720, samples: 256, bounces: 6, lens: 22.0, upright: true,
             latitude: 35.68, longitude: 139.77, month: 4, day: 20, hour: 10.0, north: 0.0, haze: 1.0, clouds: 0.0,
-            exposure: 0.0, lamps: true, white: false, denoise: true,
+            exposure: 0.0, glow: 0.3, blur: 0.0, focus: 0.0, lamps: true, white: false, denoise: true,
         }
     }
 }
@@ -67,6 +73,19 @@ impl Settings {
     /// 太陽の (高度, 方位)（度）
     pub fn sun(&self) -> (f64, f64) {
         sun::position(self.latitude, self.longitude, 9.0, sun::day_of_year(self.month, self.day), self.hour)
+    }
+}
+
+/// 画像にするときに決まる値。変えても、光の計算はやり直さない。
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Tone {
+    pub exposure: f32,
+    pub glow: f32,
+}
+
+impl Settings {
+    pub fn tone(&self) -> Tone {
+        Tone { exposure: self.exposure, glow: self.glow }
     }
 }
 
@@ -201,6 +220,12 @@ impl World {
     }
 }
 
+/// 画面の中央に写る物までの距離（m）
+pub fn center_distance(scene: &Scene, model: &Model, look: &crate::engine::Look) -> f32 {
+    let (dir, _, _) = look.cam.axes();
+    crate::pick::pick(scene, model, look, look.cam.eye, dir).map_or(20.0, |h| h.1.distance(look.cam.eye)).max(0.3)
+}
+
 /// 内側の仕上げを使う面：1 は壁の左の面、2 は床や屋根の下の面
 fn side(category: u32) -> u32 {
     use crate::doc::Role;
@@ -277,6 +302,13 @@ fn light(p: Part, center: Vec3, half: Vec3) -> Light {
         Part::StreetLamp => (center + Vec3::Z * (half.z - 0.12), 0.14, Vec3::NEG_Z, 9.0),
         Part::Bracket => (center - Vec3::Z * 0.0, half.x * 0.9, Vec3::ZERO, 0.7),
         Part::Bollard => (center + Vec3::Z * half.z * 0.75, half.x * 0.6, Vec3::ZERO, 0.6),
+        // 光る部分を包む球より少し大きい所から照らし、自分の形で影を作らないようにする
+        Part::Lantern => (center + Vec3::Z * half.z * 0.1, half.x * 1.5, Vec3::ZERO, 0.09),
+        Part::FloorLamp => (center + Vec3::Z * half.z * 0.80, half.x * 1.15, Vec3::ZERO, 0.16),
+        Part::Globe => (center - Vec3::Z * (half.z - half.x.min(half.z * 0.8)), half.x * 1.03, Vec3::ZERO, 0.42),
+        Part::Candles => (center + Vec3::Z * half.z * 0.96, 0.05, Vec3::ZERO, 0.45),
+        Part::FirePit => (center + Vec3::Z * half.z * 0.85, half.x * 0.45, Vec3::ZERO, 0.5),
+        Part::DeskLamp => (center + Vec3::Z * half.z * 0.42, half.x * 0.32, Vec3::ZERO, 1.3),
         _ => {
             let shade = (half.x * 1.1).min(half.z);
             (center - Vec3::Z * (half.z - shade * 0.42), half.x * 0.28, Vec3::ZERO, 1.7)
@@ -311,7 +343,10 @@ struct Setup {
     passes: u32,
     clouds: f32,
     lawn: u32,
-    pad: [u32; 3],
+    /// レンズの口の半径と、ピントの距離（m）
+    lens: f32,
+    focus: f32,
+    glow: f32,
 }
 
 /// 進行中のレンダリング
@@ -325,7 +360,7 @@ pub struct Render {
     uniform: wgpu::Buffer,
     trace: wgpu::ComputePipeline,
     trace_bind: wgpu::BindGroup,
-    finish: [wgpu::ComputePipeline; 4],
+    finish: [wgpu::ComputePipeline; 7],
     /// 準備・平滑化・測光・現像に使う組。平滑化は往復で2つ。
     finish_bind: Vec<wgpu::BindGroup>,
     steps: Vec<wgpu::Buffer>,
@@ -383,7 +418,9 @@ impl Render {
             passes: SMOOTH as u32,
             clouds: s.clouds,
             lawn: world.lawn,
-            pad: [0; 3],
+            lens: s.blur * 0.08,
+            focus: if s.focus > 0.0 { s.focus } else { 8.0 },
+            glow: s.glow,
         };
         let filled = |label: &str, data: &[u8], usage| {
             let b = gpu.buffer(label, data.len().max(64) as u64, usage);
@@ -404,7 +441,7 @@ impl Render {
         let total = gpu.buffer("total", pixels * 16, U::STORAGE | U::COPY_SRC);
         let guide = gpu.buffer("guide", pixels * 16, U::STORAGE | U::COPY_SRC);
         // ノイズ除去をしないときは、作業用の領域を最小にする
-        let work = [0, 1].map(|_| gpu.buffer("work", if s.denoise { pixels * 8 } else { 64 }, U::STORAGE));
+        let work = [0, 1].map(|_| gpu.buffer("work", if s.denoise { pixels * 8 } else { (s.width.div_ceil(8) * s.height.div_ceil(8)) as u64 * 16 }, U::STORAGE));
         let meter = gpu.buffer("meter", 16, U::STORAGE);
         let module = |label, source: &'static str| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
@@ -472,7 +509,7 @@ impl Render {
         let view = texture.create_view(&Default::default());
         let second = layout(8, &[4, 5], true);
         let finish_module = module("finish", include_str!("finish.wgsl"));
-        let finish = ["prepare", "smooth_", "measure", "develop"].map(|e| pipeline(&finish_module, &second, e));
+        let finish = ["prepare", "smooth_", "measure", "develop", "bright", "spread_x", "spread_y"].map(|e| pipeline(&finish_module, &second, e));
         let steps: Vec<_> = (0..SMOOTH).map(|i| filled("step", bytemuck::cast_slice(&[1u32 << i, 0, 0, 0]), U::UNIFORM)).collect();
         // 組 k は work[1-k%2] を読み、work[k%2] に書く
         let finish_bind = (0..=SMOOTH)
@@ -538,10 +575,10 @@ impl Render {
         self.rows = (next as u32).clamp(4, self.settings.height);
     }
 
-    /// 露出とノイズ除去の設定だけを変える（計算し直さない）
-    pub fn adjust(&mut self, exposure: f32) {
-        self.settings.exposure = exposure;
-        self.setup.exposure = 2f32.powf(exposure);
+    /// 画像にするときの明るさだけを変える（計算し直さない）
+    pub fn adjust(&mut self, t: Tone) {
+        (self.settings.exposure, self.settings.glow) = (t.exposure, t.glow);
+        (self.setup.exposure, self.setup.glow) = (2f32.powf(t.exposure), t.glow);
     }
 
     /// これまでの標本から画像を作る
@@ -568,6 +605,13 @@ impl Render {
             pass.set_bind_group(0, &self.finish_bind[SMOOTH + 1], &[]);
             pass.set_pipeline(&self.finish[2]);
             pass.dispatch_workgroups(1, 1, 1);
+            if self.settings.glow > 0.0 {
+                // にじみは、縦横8分の1の大きさで求める
+                for p in &self.finish[4..] {
+                    pass.set_pipeline(p);
+                    pass.dispatch_workgroups(x.div_ceil(8), y.div_ceil(8), 1);
+                }
+            }
             pass.set_pipeline(&self.finish[3]);
             pass.dispatch_workgroups(x, y, 1);
         }
@@ -662,26 +706,54 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         };
+        let tone = |exposure: f32| Tone { exposure, glow: 0.3 };
         wait(&|| w.done() > 3);
-        w.order(0.0, true, true);
+        w.order(tone(0.0), true, true);
         std::thread::sleep(Duration::from_millis(60));
         let rest = w.progress();
         std::thread::sleep(Duration::from_millis(60));
         assert_eq!(w.progress(), rest, "休んでいる間に進んだ");
         w.yield_for(Duration::from_millis(20));
         w.away(true);
-        w.order(1.0, false, false);
+        w.order(tone(1.0), false, false);
         wait(&|| w.finished());
-        wait(&|| !w.order(1.0, false, false));
+        wait(&|| !w.order(tone(1.0), false, false));
         // 終わった後でも、明るさを変えられる
-        assert!(w.order(-1.0, false, true));
-        wait(&|| !w.order(-1.0, false, true));
+        assert!(w.order(tone(-1.0), false, true));
+        wait(&|| !w.order(tone(-1.0), false, true));
         drop(w);
         a.total = total.clone();
         let got = read(&gpu, &a, true);
         let mut c = Render::new(&gpu, &world, &cam, &set);
         c.run(&gpu).unwrap();
         assert!(got == read(&gpu, &c, true), "画面とは別に進めると結果が変わる");
+    }
+
+    /// 照明の選び方を工夫しても、明るさの平均が変わらないこと。夜の床を、数を変えた照明で照らして手計算と比べる。
+    #[test]
+    fn many_lamps_add_up_to_the_calculated_brightness() {
+        let mut scene = Scene::default();
+        let i = Instance { center: [0.0, 0.0, -0.5], shape: 0, half: [500.0, 500.0, 0.5], style: BOXED, rot: [0.0, 0.0, 0.0, 1.0] };
+        scene.set_chunk(0, vec![(i, 1)]);
+        let mut world = World::new(&scene, &Model::default(), 0, NO_CLIP, -5.0).unwrap();
+        let set = Settings { samples: 600, bounces: 1, lamps: true, hour: 0.0, ..settings() };
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -1.5, ortho: 0.0 };
+        let gpu = Gpu::headless().unwrap();
+        let y = |c: &[f32]| 0.2126 * c[0] as f64 + 0.7152 * c[1] as f64 + 0.0722 * c[2] as f64;
+        let mut mean = |lights: Vec<Light>| {
+            world.lights = lights;
+            let mut r = Render::new(&gpu, &world, &cam, &set);
+            r.run(&gpu).unwrap();
+            let px = read(&gpu, &r, true);
+            px.iter().map(|p| y(p)).sum::<f64>() / px.len() as f64 / set.samples as f64
+        };
+        let lamp = |x: f32, y: f32, glow: f32| Light { at: [x, y, 2.6], r: 0.15, normal: [0.0, 0.0, -1.0], glow, rgb: [1.0; 3], pad: 0.0 };
+        let list: Vec<Light> = (0..40).map(|i| lamp((i % 8) as f32 * 2.0 - 7.0, (i / 8) as f32 * 2.5 - 5.0, 1.0 + (i % 3) as f32)).collect();
+        let dark = mean(vec![Light { glow: 0.0, ..list[0] }]);
+        let whole = mean(list.clone()) - dark;
+        let parts: f64 = list.iter().map(|l| mean(vec![*l]) - dark).sum();
+        println!("まとめて {whole:.4}  1つずつの合計 {parts:.4}");
+        assert!((whole / parts - 1.0).abs() < 0.02, "{whole} と {parts}");
     }
 
     #[test]

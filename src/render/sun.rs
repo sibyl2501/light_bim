@@ -102,7 +102,7 @@ pub fn sky(altitude: f64, haze: f64) -> (Vec<[f32; 4]>, [f32; 3]) {
             }
             // 2回以上の散乱と地面からの照り返しを数えていない分を、空からの照度の割合が
             // 実際の快晴に近くなる倍率で補う。日没後にも薄明かりを残す。
-            let twilight = [0.0016, 0.0024, 0.0046].map(|v| v * ((altitude + 12.0) / 12.0).clamp(0.02, 1.0).powi(2) * (0.6 + 0.4 * d[2]));
+            let twilight = [0.0011, 0.0023, 0.0050].map(|v| v * ((altitude + 12.0) / 12.0).clamp(0.02, 1.0).powi(2) * (0.6 + 0.4 * d[2]));
             out[y * SKY_W + x] = [0, 1, 2].map(|k| ((sum[k] * 2.5 + twilight[k]) * SUN) as f32).into_iter().chain([0.0]).collect::<Vec<_>>().try_into().unwrap_or_default();
         }
     }

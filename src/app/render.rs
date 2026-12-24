@@ -55,7 +55,7 @@ impl Studio {
     /// 計算の側に、明るさと、途中経過を見せるかを伝える。計算は別のスレッドで進むので、進み具合を見に来る時刻も決める。
     fn follow(&mut self, ctx: &egui::Context, watched: bool) {
         let Some(r) = &self.render else { return };
-        let waiting = r.order(self.settings.exposure, false, watched);
+        let waiting = r.order(self.settings.tone(), false, watched);
         if waiting {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else if !r.finished() {
@@ -100,6 +100,11 @@ impl App {
         if s.finished() && !std::mem::replace(&mut s.told, true) {
             self.say("レンダリングが終わりました");
         }
+    }
+
+    /// ピントの距離（m）。決めていなければ、画面の中央に写る物までの距離。
+    fn focal(&self, s: &Settings) -> f32 {
+        if s.focus > 0.0 || s.blur <= 0.0 { s.focus } else { crate::render::center_distance(&self.engine.scene, &self.model, &self.look(1)) }
     }
 
     /// ほかのアプリに移ったか、戻ってきた
@@ -181,7 +186,7 @@ impl App {
         let look = self.look(1);
         let key: WorldKey = (self.engine.scene.version, look.hidden, look.clip);
         // 露出だけの変更では計算し直さない
-        let same = Settings { exposure: 0.0, ..s.settings.clone() };
+        let same = Settings { exposure: 0.0, glow: 0.0, ..s.settings.clone() };
         let now = (look.cam, same.clone(), key);
         if s.last.as_ref() != Some(&now) {
             s.last = Some(now);
@@ -193,7 +198,7 @@ impl App {
             if s.changed.elapsed() < wait {
                 // どうせ作り直すので、その間は前の計算を休む
                 if let Some(r) = &s.render {
-                    r.order(s.settings.exposure, true, true);
+                    r.order(s.settings.tone(), true, true);
                 }
                 ctx.request_repaint_after(Duration::from_millis(60));
                 return;
@@ -209,7 +214,7 @@ impl App {
                 }
             }
             let Some((_, world)) = &s.world else { return };
-            let render = match Worker::new(&self.engine.gpu, Render::new(&self.engine.gpu, world, &look.cam, &s.settings)) {
+            let render = match Worker::new(&self.engine.gpu, Render::new(&self.engine.gpu, world, &look.cam, &Settings { focus: self.focal(&s.settings), ..s.settings.clone() })) {
                 Ok(r) => r,
                 Err(e) => {
                     s.error = Some(format!("計算を始められません：{e}"));
@@ -287,6 +292,15 @@ impl App {
             slide(ui);
             ui.add(Slider::new(&mut o.exposure, -3.0..=3.0).step_by(0.1).suffix(" 段"))
         });
+        row(ui, "ぼけ", |ui| {
+            slide(ui);
+            ui.add(Slider::new(&mut o.blur, 0.0..=1.0).step_by(0.05).show_value(false))
+        });
+        if o.blur > 0.0 {
+            row(ui, "ピント", |ui| {
+                right(ui, DragValue::new(&mut o.focus).speed(0.1).range(0.0..=200.0).custom_formatter(|v, _| if v <= 0.0 { "中央の物".into() } else { format!("{v:.1} m") }))
+            }).on_hover_text("ピントを合わせる距離。0 にすると、画面の中央に写る物に合わせます");
+        }
         ui.checkbox(&mut o.upright, "縦の線を平行にそろえる").on_hover_text("見上げても、柱や壁が内側へ傾きません");
         heading(ui, "日時と場所");
         ui.horizontal(|ui| {
@@ -327,6 +341,10 @@ impl App {
         let (alt, az) = o.sun();
         ui.label(muted(if alt > 0.0 { format!("太陽の高度 {alt:.1}°　方位 {az:.1}°（北から東回り）") } else { "太陽は沈んでいます".into() }));
         heading(ui, "見せ方");
+        row(ui, "光のにじみ", |ui| {
+            slide(ui);
+            ui.add(Slider::new(&mut o.glow, 0.0..=1.0).step_by(0.05).show_value(false))
+        });
         ui.checkbox(&mut o.lamps, "照明を点ける");
         ui.checkbox(&mut o.white, "白い模型にする");
     }

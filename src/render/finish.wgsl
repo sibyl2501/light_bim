@@ -9,7 +9,7 @@ struct Setup {
     clip: vec2f, size: vec2u,
     row: u32, rows: u32, ground_look: u32, lamp_gain: f32,
     exposure: f32, denoise: u32, passes: u32, clouds: f32,
-    lawn: u32, pad_a: u32, pad_b: u32, pad_c: u32,
+    lawn: u32, lens: f32, focus: f32, glow: f32,
 }
 @group(0) @binding(0) var<uniform> setup: Setup;
 @group(0) @binding(1) var<storage, read> total: array<vec4f>;
@@ -85,7 +85,7 @@ fn smooth_(@builtin(global_invocation_id) id: vec3u) {
             let same = dot(g.normal, h.normal) / max(own, dot(h.normal, h.normal));
             let normal = pow(clamp(same, 0.0, 1.0), 40.0) + f32(g.depth > 9e3 && h.depth > 9e3);
             // 違う向きの面にまたがる画素では、色だけを手がかりにして両側と平均する
-            let mixed = (1.0 - smoothstep(0.90, 0.985, own)) * f32(gap <= 2) * f32(g.depth < 9e3);
+            let mixed = (1.0 - smoothstep(0.90, 0.985, own)) * f32(gap <= select(2, 8, setup.lens > 0.0)) * f32(g.depth < 9e3);
             let depth = exp(-abs(g.depth - h.depth) / (0.012 * g.depth * f32(gap) + 0.02));
             let rgb = exp(-dot(abs(g.rgb - h.rgb), vec3f(1.0)) * 4.0);
             let light = exp(-abs(y - luminance(e.rgb)) / sigma);
@@ -137,10 +137,76 @@ fn agx(v: vec3f) -> vec3f {
     return clamp(back * c, vec3f(0.0), vec3f(1.0));
 }
 
+// ---- 明るい所からにじむ光。縦横8分の1の画像を output に作り、縦と横に分けてぼかす ----
+
+fn small() -> vec2u { return (setup.size + 7u) / 8u; }
+
+@compute @workgroup_size(8, 8)
+fn bright(@builtin(global_invocation_id) id: vec3u) {
+    let n = small();
+    if id.x >= n.x || id.y >= n.y { return; }
+    var sum = vec3f(0.0);
+    for (var y = 1u; y < 8u; y += 2u) {
+        for (var x = 1u; x < 8u; x += 2u) {
+            let q = min(id.xy * 8u + vec2u(x, y), setup.size - 1u);
+            let c = color(q.y * setup.size.x + q.x) * meter[0] * setup.exposure;
+            let l = luminance(c);
+            // 白く飛ぶ明るさを超えた分だけを使い、点の強さには上限を設ける
+            sum += c * (min(max(l - 1.6, 0.0), 14.0) / max(l, 1e-4));
+        }
+    }
+    output[id.y * n.x + id.x] = pack(vec4f(sum / 16.0, 0.0));
+}
+
+fn spread(at: vec2u, along: vec2i, from_: u32) -> vec3f {
+    let n = small();
+    // 鋭い芯と、広いすそを重ねる。大きさは画像の高さに合わせる。
+    let k = f32(n.y) / 90.0;
+    var sum = vec3f(0.0);
+    var all = 0.0;
+    for (var i = -20; i <= 20; i++) {
+        let d = f32(i) / k;
+        let w = 0.62 * exp(-d * d / 3.0) + 0.38 * exp(-d * d / 70.0);
+        let q = clamp(vec2i(at) + along * i, vec2i(0), vec2i(n) - 1);
+        sum += unpack(output[from_ + u32(q.y) * n.x + u32(q.x)]).rgb * w;
+        all += w;
+    }
+    return sum / all;
+}
+
+@compute @workgroup_size(8, 8)
+fn spread_x(@builtin(global_invocation_id) id: vec3u) {
+    let n = small();
+    if id.x >= n.x || id.y >= n.y { return; }
+    output[n.x * n.y + id.y * n.x + id.x] = pack(vec4f(spread(id.xy, vec2i(1, 0), 0u), 0.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn spread_y(@builtin(global_invocation_id) id: vec3u) {
+    let n = small();
+    if id.x >= n.x || id.y >= n.y { return; }
+    output[id.y * n.x + id.x] = pack(vec4f(spread(id.xy, vec2i(0, 1), n.x * n.y), 0.0));
+}
+
+fn halo(at: vec2u) -> vec3f {
+    let n = small();
+    let q = (vec2f(at) + 0.5) / 8.0 - 0.5;
+    let i = vec2i(floor(q));
+    let f = q - floor(q);
+    var c = array<vec3f, 4>();
+    for (var k = 0; k < 4; k++) {
+        let p = clamp(i + vec2i(k & 1, k >> 1), vec2i(0), vec2i(n) - 1);
+        c[k] = unpack(output[u32(p.y) * n.x + u32(p.x)]).rgb;
+    }
+    return mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y);
+}
+
 @compute @workgroup_size(8, 8)
 fn develop(@builtin(global_invocation_id) id: vec3u) {
     if id.x >= setup.size.x || id.y >= setup.size.y { return; }
     let i = id.y * setup.size.x + id.x;
-    let c = agx(color(i) * meter[0] * setup.exposure);
+    var light = color(i) * meter[0] * setup.exposure;
+    if setup.glow > 0.0 { light += halo(id.xy) * setup.glow; }
+    let c = agx(light);
     textureStore(image, id.xy, vec4f(c, 1.0));
 }
