@@ -26,6 +26,7 @@ pub enum Sheet {
 pub const SIDES: [&str; 4] = ["南", "東", "北", "西"];
 
 impl Sheet {
+    /// 図面の名前
     pub fn title(&self, data: &Data) -> String {
         let level = |id: &Id| data.levels.get(id).map_or(String::new(), |l| l.name.clone());
         match self {
@@ -184,6 +185,7 @@ fn gray(m: Material) -> f64 {
 /// 表1ページに入る行数。用紙が変わっても、文字の大きさを変えて同じ行数にする。
 pub const ROWS: usize = 36;
 
+/// 表のページ。n は何ページ目か。
 fn table(data: &Data, model: &Model, kind: Kind, n: usize, set: &Settings, number: (usize, usize)) -> Page {
     let t = kind.table(data, model);
     let paper = DVec2::new(set.paper.w, set.paper.h);
@@ -224,6 +226,8 @@ fn table(data: &Data, model: &Model, kind: Kind, n: usize, set: &Settings, numbe
     Page { size: paper, title, scale: 1.0, prims: c.prims, shift: DVec2::ZERO, layers: c.layers }
 }
 
+/// 図面1枚を紙に割り付ける。
+/// 見方を決める → 図を計算する → 縮尺を選ぶ → 図、通り芯、寸法、符号、枠の順に描く。
 pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number: (usize, usize)) -> Page {
     if let Sheet::Table(kind, n) = sheet {
         return table(data, model, kind, n, set, number);
@@ -468,6 +472,7 @@ fn marks(data: &Data, c: &mut Canvas, z: f64) {
     }
 }
 
+/// 図面枠と、下の欄（建物、図面の名前、縮尺、日付、番号）
 fn frame(c: &mut Canvas, paper: DVec2, set: &Settings, title: &str, number: (usize, usize)) {
     let (lo, hi) = (DVec2::splat(FRAME), paper - FRAME);
     let ring = [lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)];

@@ -27,7 +27,7 @@ fn blade(m: &mut Mesh, at: [f32; 2], turn: f32, reach: f32, tall: f32, wide: f32
             let t = i as f32 / n as f32;
             let c = base + out * reach * t * t + Vec3::Z * tall * (t * (2.0 - t));
             let w = 1.0 - 0.55 * t;
-            m.pos.extend([c - side * w, c + side * w].map(|p| <[f32; 3]>::from(p)));
+            m.pos.extend([c - side * w, c + side * w].map(<[f32; 3]>::from));
         }
         m.pos.push((base + out * reach + Vec3::Z * tall).into());
         let tip = from + n * 2;
@@ -54,6 +54,7 @@ fn bent(m: &mut Mesh, line: &[P2], t: f32, x0: f32, x1: f32, mat: u8) {
     m.across(&[(ring.clone(), x0), (ring, x1)], mat);
 }
 
+/// 部品の形の続き。x、y、h の意味は parts.rs の shape と同じ。
 pub fn shape(m: &mut Mesh, part: Part, x: f32, y: f32, h: f32) {
     match part {
         Part::Rock => {

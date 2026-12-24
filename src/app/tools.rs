@@ -92,6 +92,7 @@ pub fn expression(s: &str) -> Option<f64> {
         }
         Some(v)
     }
+    /// 式のうち、数、かっこ、符号を読む。s は、読んだ分だけ先へ進む。
     fn atom(s: &mut &[u8]) -> Option<f64> {
         match s.first()? {
             b'-' => {

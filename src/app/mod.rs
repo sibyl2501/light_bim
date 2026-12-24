@@ -538,6 +538,7 @@ pub struct App {
 }
 
 impl App {
+    /// ファイルを開き、立体を求めて、画面の状態を用意する。階のない新しいファイルなら、空の建物を作る。
     pub fn new(gpu: Gpu, path: &Path) -> Result<App> {
         let mut doc = Doc::open(path)?;
         let fresh = doc.data.levels.is_empty();
@@ -656,6 +657,7 @@ impl App {
         self.edit_ms = t.elapsed().as_secs_f32() * 1e3;
     }
 
+    /// 変更をデータに書いた後の処理：立体を求め直し、消えた部材や階を、選択や作業中の階から外す。
     fn applied(&mut self, changes: &[Change]) {
         if changes.is_empty() {
             return;
@@ -678,6 +680,7 @@ impl App {
         self.inside = self.inside.filter(|(g, n)| self.doc.data.groups.get(g).is_some_and(|g| *n < g.copies.len()));
     }
 
+    /// 元に戻す（forward ならやり直す）
     fn travel(&mut self, forward: bool) {
         let label = if forward { self.doc.redo_label() } else { self.doc.undo_label() }.map(str::to_owned);
         // 建物を作った直後の状態より前には戻さない
@@ -932,6 +935,7 @@ impl App {
         }
     }
 
+    /// メニュー、キー、検索から選ばれた操作を実行する。画面の操作は、すべてここを通る。
     pub fn run(&mut self, a: Action) {
         // 図面や表を見ているときに作図の操作を選んだら、作図の画面に戻る
         if !self.layout.modeling() && matches!(a, Action::Tool(_) | Action::Fit | Action::Range(_) | Action::Grids | Action::Check | Action::CopyUp) {

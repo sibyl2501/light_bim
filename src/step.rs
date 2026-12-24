@@ -79,6 +79,7 @@ pub struct File {
 }
 
 impl File {
+    /// ファイル全体を読む。各行の中身は、使うときに読む。
     pub fn parse(bytes: Vec<u8>) -> Result<File> {
         if !bytes.trim_ascii_start().starts_with(b"ISO-10303-21") {
             bail!("IFC（STEP形式）のファイルではない。ifcZIP や ifcXML は、IFC に保存し直してください");
@@ -159,6 +160,7 @@ struct Parser<'a> {
 }
 
 impl Parser<'_> {
+    /// 空白とコメントを飛ばして、次の文字を見る
     fn peek(&mut self) -> Option<u8> {
         loop {
             let c = *self.s.get(self.i)?;
@@ -184,6 +186,7 @@ impl Parser<'_> {
         std::str::from_utf8(&self.s[a..self.i]).unwrap_or("")
     }
 
+    /// かっこで囲まれた値の並び
     fn list(&mut self) -> Option<Vec<Val>> {
         self.i += 1;
         let mut v = vec![];
@@ -199,6 +202,7 @@ impl Parser<'_> {
         }
     }
 
+    /// 値を1つ読む
     fn value(&mut self) -> Option<Val> {
         match self.peek()? {
             b'#' => {

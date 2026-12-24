@@ -56,6 +56,7 @@ fn bold_font() -> Option<&'static [u8]> {
     *FONT.get_or_init(|| system_font("W6", &["C:/Windows/Fonts/YuGothB.ttc", "C:/Windows/Fonts/meiryob.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"]))
 }
 
+/// 書体、色、余白、線の太さなど、画面全体の見た目を egui に設定する
 pub fn style(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
     let strong = FontFamily::Name("bold".into());
@@ -422,6 +423,7 @@ fn marks(t: Tool) -> &'static [Mark] {
     }
 }
 
+/// 道具の記号を描く。形は marks が、24×24 のます目で決める。
 fn icon(p: &Painter, rect: Rect, t: Tool, ink: Color32, back: Color32) {
     let k = rect.width() / 24.0;
     let at = |q: [f32; 2]| rect.min + vec2(q[0], q[1]) * k;

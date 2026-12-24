@@ -53,6 +53,7 @@ impl Generator {
         self.rng
     }
 
+    /// 部材を1つ加える。同じ寸法の形状があれば共有し、なければ新しい番号を付ける。
     fn put(&mut self, f: &mut Floor, kind: Kind, at: Vec3, yaw: f32, mut params: Vec<f32>) {
         if !kind.is_box() && self.rand() % 100 < self.unique_percent as u64 {
             // 長さと高さを最大4%縮め、他と共有できない固有の形状にする
@@ -74,6 +75,7 @@ impl Generator {
 impl Iterator for Generator {
     type Item = Floor;
 
+    /// 1階分の部材を作る
     fn next(&mut self) -> Option<Floor> {
         if self.left == 0 {
             return None;
@@ -147,6 +149,7 @@ pub fn building_origin(b: u32) -> Vec3 {
 
 // ---- ファイルの読み書き ----
 
+/// elements 部材の建物群を作って保存する。unique_percent は、ほかと形を共有しない部材の割合（%）。
 pub fn create(path: &Path, elements: usize, unique_percent: u32) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

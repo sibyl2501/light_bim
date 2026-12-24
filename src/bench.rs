@@ -21,6 +21,7 @@ struct Scene {
     camera: Box<dyn Fn(u32) -> Camera>,
 }
 
+/// 測るときの視点の動き。敷地全体、通り、廊下など。
 fn scenes(buildings: u32) -> Vec<Scene> {
     let b = buildings / 2;
     let corridor = building_origin(b) + Vec3::new(0.0, 7.2, 20.0 * LEVEL_HEIGHT + 1.8);
@@ -77,6 +78,7 @@ fn percentile(v: &mut [f32], p: f32) -> f32 {
     v[((v.len() - 1) as f32 * p) as usize]
 }
 
+/// 検証用モデルを決まった視点の動きで描き、フレーム時間とメモリを表示する
 pub fn run(db: &Path, cfg: Config, out: &Path) -> Result<()> {
     std::fs::create_dir_all(out)?;
     let start = Instant::now();

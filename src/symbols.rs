@@ -94,6 +94,7 @@ pub fn marks(data: &Data, level: Id) -> Vec<(DVec2, DVec2, String)> {
         .collect()
 }
 
+/// 開口1つの記号。a は始点側の端、b は終点側の端。
 fn symbol(o: &Opening, a: DVec2, b: DVec2, out: &mut Vec<Vec<DVec2>>) {
     let (hinge_end, right) = (o.flip & 1 == 1, o.flip & 2 == 2);
     let along = (b - a).normalize_or_zero();

@@ -53,6 +53,7 @@ impl Table {
     }
 }
 
+/// 面積表
 fn areas(data: &Data) -> Table {
     let mut rows = vec![];
     let (mut total, mut rooms_total) = (0.0, 0.0);
@@ -200,6 +201,7 @@ fn surface(t: &Type, last: bool) -> String {
     l.map_or(t.name.clone(), |l| l.stuff.info().name.into())
 }
 
+/// 仕上表
 fn finishes(data: &Data) -> Table {
     let mut rows = vec![];
     for (id, l) in data.sorted_levels() {
@@ -230,6 +232,7 @@ pub fn surface_resistance(role: Role) -> Option<f64> {
     }
 }
 
+/// 層構成表
 fn layers(data: &Data, model: &Model) -> Table {
     let mut area: BTreeMap<Id, f64> = BTreeMap::new();
     for (id, e) in &data.elements {

@@ -2,7 +2,7 @@
 //!
 //! 部材は断面を直接持たず「符号（Type）」を参照し、高さは「階（Level）」からの差で持つ。
 //! そのため、符号や階高を変えると、参照している部材すべてに反映される。
-//! 変更は Edit（変更前と変更後の組）として記録し、保存とUndoの両方に使う。
+//! 変更は Change（変更前と変更後の組）として記録し、保存とUndoの両方に使う。
 
 use crate::asset::Asset;
 use crate::build::Roof;
@@ -143,6 +143,7 @@ impl Section {
             Section::Block { w, d, .. } => w * d,
         }
     }
+    /// 断面の寸法の表記
     pub fn label(&self) -> String {
         match *self {
             Section::Rect { b, h } => format!("{b}×{h}"),
@@ -712,6 +713,7 @@ impl Data {
             .or_else(|| self.scenes.get(&id).cloned().map(Item::Scenery))
     }
 
+    /// 番号 id の項目を書き換える。item が None なら消す。
     fn set(&mut self, id: Id, item: Option<Item>) {
         match item {
             Some(Item::Level(v)) => drop(self.levels.insert(id, v)),
@@ -814,6 +816,7 @@ impl Doc {
         Self::load(path, &save::connect(path)?)
     }
 
+    /// ファイルの全項目と、元に戻すための履歴を読む
     fn load(path: &Path, db: &Connection) -> Result<Doc> {
         let mut data = Data::default();
         {

@@ -40,6 +40,7 @@ impl Entity {
     }
 }
 
+/// 文字コードを、ファイルの先頭に書かれた版と文字の種類から判断して読む
 fn decode(bytes: &[u8]) -> String {
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(8000)]).into_owned();
     let after = |key: &str| {
@@ -142,6 +143,7 @@ impl Reader {
         }));
     }
 
+    /// 図形1つを線と文字に直して加える。ブロックの中の図形は、置いた位置に合わせながら順にたどる（depth は入れ子の深さ）。
     fn put(&mut self, e: &Entity, to: &DAffine2, parent: Option<u16>, depth: usize) {
         self.seen += 1;
         if depth > 12 || self.count >= MOST || self.seen > MOST * 4 || e.num(67) == Some(1.0) || e.num(60) == Some(1.0) {

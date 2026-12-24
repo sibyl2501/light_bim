@@ -68,6 +68,7 @@ struct Piece {
     site: bool,
 }
 
+/// 図に入る部材の形を、図面の座標（右、上、奥行き）で求める
 fn pieces(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Vec<Piece> {
     let ids: Vec<Id> = {
         let mut v: Vec<Id> = data.elements.keys().copied().collect();
@@ -228,6 +229,7 @@ impl Depth {
             }
         }
     }
+    /// 三角形を奥行きの画像に描く
     fn triangle(&self, p: [Vec3; 3]) {
         let c = p.map(|p| self.cell(p.truncate()));
         let area = (c[1] - c[0]).perp_dot(c[2] - c[0]);

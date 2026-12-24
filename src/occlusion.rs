@@ -26,6 +26,7 @@ pub struct DepthMap {
 }
 
 impl DepthMap {
+    /// 読み戻した深度から、縦横を半分にした粗い段を順に作る
     pub fn new(key: Key, w: u32, h: u32, depth: Vec<f32>) -> Self {
         let mut levels = vec![(w.div_ceil(BLOCK) as usize, h.div_ceil(BLOCK) as usize, depth)];
         while let Some((w, h, d)) = levels.last().filter(|l| l.0 > 1 || l.1 > 1) {
@@ -130,6 +131,8 @@ pub struct Readback {
 }
 
 impl Readback {
+    /// 深度を8×8画素ごとに縮小する計算と、結果を受け取るバッファを用意する。
+    /// 前の結果を待たずに次を送れるよう、受け取る場所を3つ持つ。
     pub fn new(device: &wgpu::Device, depth: &wgpu::TextureView, w: u32, h: u32, samples: u32) -> Self {
         let kind = if samples > 1 { "texture_depth_multisampled_2d" } else { "texture_depth_2d" };
         let source = format!(

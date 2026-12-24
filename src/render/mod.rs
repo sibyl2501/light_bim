@@ -379,6 +379,7 @@ pub struct Render {
 const SMOOTH: usize = 5;
 
 impl Render {
+    /// 視点と設定から、計算に使うバッファと手順を用意する
     pub fn new(gpu: &Gpu, world: &World, cam: &Camera, settings: &Settings) -> Self {
         use wgpu::BufferUsages as U;
         let device = &gpu.device;

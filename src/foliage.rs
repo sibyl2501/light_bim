@@ -383,7 +383,7 @@ pub fn lawn() -> Mesh {
                 continue;
             }
             let k = m.pos.len() as u32;
-            m.pos.extend([at + d - side, at + d + side, mid + d - side, mid + d + side, tip + d].map(|p| <[f32; 3]>::from(p)));
+            m.pos.extend([at + d - side, at + d + side, mid + d - side, mid + d + side, tip + d].map(<[f32; 3]>::from));
             m.idx.extend([k, k + 1, k + 3, k, k + 3, k + 2, k + 2, k + 3, k + 4]);
         }
     }

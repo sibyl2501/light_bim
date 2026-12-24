@@ -129,6 +129,7 @@ impl App {
         self.windows.drawings.as_ref()?.page()
     }
 
+    /// 「図面」のタブの画面。左が図面の一覧、右が下見。
     pub(super) fn sheets(&mut self, ui: &mut Ui) {
         let Some(mut d) = self.windows.drawings.take() else { return };
         d.sync(&self.doc.data, &self.model, self.edits);
@@ -262,6 +263,7 @@ impl App {
     }
 }
 
+/// 図面1枚を画面に描く。at は紙の位置（mm）から画面の位置へ、k は1mmが何点か。
 fn paint(p: &egui::Painter, page: &Page, at: impl Fn(DVec2) -> Pos2, k: f32) {
     // 画面では1画素より細い線が消えないよう、薄い色で描く
     let pen = |w: f64| {

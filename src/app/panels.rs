@@ -25,6 +25,7 @@ pub(super) fn fine(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, val
     number_field(ui, key, value, unit, range, 10.0)
 }
 
+/// 数値の入力欄。入力の途中では変えず、確定したときだけ新しい値を返す。値は 1/parts の単位に丸める。
 fn number_field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: f64, unit: &str, range: std::ops::RangeInclusive<f64>, parts: f64) -> Option<f64> {
     let id = ui.scope_id().with(("field", key));
     let mut v = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(value);
@@ -51,6 +52,7 @@ fn number_field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value:
 }
 
 impl App {
+    /// 画面全体を組み立てる。1コマごとに1回呼ばれる。
     pub fn ui(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer) {
         // 修飾キーだけの知らせは、操作とみなさない
         if ui.input(|i| i.pointer.any_down() || i.events.iter().any(|e| !matches!(e, egui::Event::ModifiersChanged(_)))) {
@@ -106,6 +108,7 @@ impl App {
         }
     }
 
+    /// キーボードの操作。文字の入力中は、道具の切り替えなど1文字のキーを働かせない。
     fn keys(&mut self, ui: &mut Ui) {
         let cmd = Modifiers::COMMAND;
         let shift = Modifiers::COMMAND | Modifiers::SHIFT;
@@ -193,7 +196,7 @@ impl App {
             self.typed += &text;
             self.note_typing();
             if cancel {
-                if self.windows.new && self.doc.data.levels.len() > 0 { self.windows.new = false } else { self.cancel() }
+                if self.windows.new && !self.doc.data.levels.is_empty() { self.windows.new = false } else { self.cancel() }
             }
             if back {
                 if self.typed.pop().is_none() && !taking && !self.carries() && !self.nudge_typing() {
@@ -223,6 +226,7 @@ impl App {
         }
     }
 
+    /// 上の帯：メニュー、タブ、元に戻す、検索
     fn top(&mut self, ui: &mut Ui) {
         let mut run = None;
         // 押したら閉じる項目
@@ -1060,6 +1064,7 @@ impl App {
         }
     }
 
+    /// 右の欄：選んだ部材の寸法と位置、数量。数量などは、選択と編集が変わったときだけ求め直す。
     fn properties(&mut self, ui: &mut Ui) {
         let key = (self.edits, self.selected.stamp());
         if self.summary.as_ref().is_none_or(|s| s.0 != key) {
@@ -1432,6 +1437,7 @@ impl App {
         }
     }
 
+    /// 下の帯：操作の案内、知らせ、部材数、メモリ、かかった時間
     fn bottom(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let info = self.tool.info();
@@ -1469,9 +1475,10 @@ impl App {
         });
     }
 
+    /// 中央に開く補助の画面：検索、新しい建物、通り芯、階、点検の結果など
     fn dialogs(&mut self, ui: &mut Ui) {
         self.palette(ui);
-                let ctx = ui.ctx().clone();
+        let ctx = ui.ctx().clone();
         let center = |title: &'static str| egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]);
 
         if self.windows.new {

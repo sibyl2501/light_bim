@@ -227,6 +227,7 @@ impl App {
         (self.focus(screen, 1, cursor) - screen.cam.eye).dot(screen.cam.axes().0).clamp(1.0, 400.0)
     }
 
+    /// ドラッグ、指の操作、拡大、キーでの移動から、視点を求める
     pub(super) fn navigate(&mut self, ui: &Ui, r: &egui::Response, pane: usize) {
         let rect = r.rect;
         let screen = Screen { rect, cam: self.panes[pane].cam };
@@ -359,6 +360,7 @@ impl App {
         ui.painter_at(rect).image(*id, to, uv, Color32::WHITE);
     }
 
+    /// 通り芯と、その名前。平面では間隔の寸法も描く。
     fn overlay_grid(&self, p: &egui::Painter, s: &Screen, pane: usize) {
         let z = self.work_z();
         let data = &self.doc.data;
@@ -486,6 +488,7 @@ impl App {
         }
     }
 
+    /// 入力中のもの：吸着した点、描きかけの部材、案内の文字
     fn overlay_draft(&mut self, painter: &egui::Painter, s: &Screen, pane: usize, cursor: Option<Pos2>) {
         let dot = |q: DVec3, c: Color32| {
             if let Some((o, _)) = s.at(q) {
@@ -685,6 +688,7 @@ pub(super) fn tag(p: &egui::Painter, at: Pos2, text: &str, color: Color32) {
     p.galley(r.min + vec2(5.0, 2.0), g, Color32::WHITE);
 }
 
+/// 寸法線1本
 fn draw_dimension(p: &egui::Painter, s: &Screen, d: &Dim, color: Color32) {
     let v = |q: [f64; 2]| glam::DVec2::from(q);
     let (on, dir) = (v(d.on), v(d.dir));
@@ -702,6 +706,7 @@ fn draw_dimension(p: &egui::Painter, s: &Screen, d: &Dim, color: Color32) {
     tag(p, a1 + (b1 - a1) / 2.0, &number((b - a).dot(dir).abs()), color);
 }
 
+/// 立体の稜線を描く。fine なら断面の形まで、そうでなければ外接する直方体だけを描く。
 pub(super) fn draw_solid(p: &egui::Painter, s: &Screen, solid: &Solid, fine: bool) {
     let stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.85));
     let at = |v: Vec3| (solid.center + solid.rot * v.as_dvec3()) * 1000.0;

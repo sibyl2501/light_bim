@@ -211,6 +211,7 @@ impl Scene {
     }
 }
 
+/// 並べ替えた部材を、同じ区画で最大32個の組に分ける。戻り値は (全体の範囲, 組)。
 fn group(items: &[Instance], first: u32) -> (Vec3, Vec3, Vec<Group>) {
     let (mut min, mut max, mut at) = (Vec3::MAX, Vec3::MIN, first);
     let mut groups = vec![];

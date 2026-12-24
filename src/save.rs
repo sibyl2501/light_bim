@@ -65,6 +65,7 @@ pub struct Lock {
 }
 
 impl Lock {
+    /// ファイルを、この画面だけで使う印を付ける。すでに別の画面で開いていれば失敗する。
     pub fn take(path: &Path) -> Result<Lock> {
         // 建物の隣に余分なファイルを作らないよう、一時フォルダに、場所から決まる名前で置く
         let dir = std::env::temp_dir().join("light-bim-locks");
@@ -119,6 +120,7 @@ pub fn connect(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+/// 前回、ファイルに書けないまま終わった変更（控え）があれば、書き戻す
 fn recover(db: &mut Connection, path: &Path) -> Result<()> {
     let file = pending_path(path);
     let Ok(text) = std::fs::read(&file) else { return Ok(()) };
@@ -139,6 +141,7 @@ fn recover(db: &mut Connection, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 保存のスレッドの本体。書けない間は控えに残し、書けるまでやり直す。
 pub fn write_loop(mut db: Connection, path: PathBuf, rx: Receiver<Message>, status: &Status) {
     let mut queue: VecDeque<Message> = VecDeque::new();
     let mut closing: Option<Instant> = None;
@@ -273,6 +276,7 @@ fn json(v: &impl Serialize) -> Result<String> {
     Ok(String::from_utf8(out)?)
 }
 
+/// 1回の操作を、履歴と一緒に1つのまとまり（トランザクション）として書く
 fn write(db: &mut Connection, r: &Record) -> Result<()> {
     let tx = db.transaction()?;
     {

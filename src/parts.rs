@@ -465,6 +465,8 @@ pub fn build(part: Part, sx: f32, sy: f32, sz: f32) -> Mesh {
     m
 }
 
+/// 部品の形。x、y は幅と奥行きの半分、h は高さ（m）。原点は底面の中央で、正面は -y の向き。
+/// 続きは fittings.rs にある。
 fn shape(m: &mut Mesh, part: Part, x: f32, y: f32, h: f32) {
     match part {
         Part::Desk => {

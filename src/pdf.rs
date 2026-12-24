@@ -51,6 +51,7 @@ impl ttf_parser::OutlineBuilder for Glyph<'_> {
     }
 }
 
+/// 1ページの内容を、PDFの描画の命令にする
 fn content(page: &Page, face: &ttf_parser::Face) -> String {
     let mut s = String::from("1 J 1 j\n");
     let mut state = (f64::NAN, Dash::Solid);
@@ -121,6 +122,7 @@ fn content(page: &Page, face: &ttf_parser::Face) -> String {
     s
 }
 
+/// PDF全体。各ページの内容の後に、項目の位置の一覧（xref）を付ける。
 pub fn write(pages: &[Page], font: &[u8]) -> Result<Vec<u8>> {
     let face = ttf_parser::Face::parse(font, 0).context("日本語フォントを読めない")?;
     let mut out: Vec<u8> = b"%PDF-1.5\n%\xE2\xE3\xCF\xD3\n".to_vec();

@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn fixed_writes_the_same_text_as_format() {
         let mut seed = 1u64;
-        let mut check = |v: f64| {
+        let check = |v: f64| {
             assert_eq!(Fixed::<3>(v).to_string(), format!("{v:.3}"), "{v:e}");
             assert_eq!(Fixed::<4>(v).to_string(), format!("{v:.4}"), "{v:e}");
             assert_eq!(Fixed::<6>(v).to_string(), format!("{v:.6}"), "{v:e}");

@@ -114,6 +114,8 @@ pub fn faces(outline: &[DVec2]) -> Vec<Face> {
     pieces.into_iter().enumerate().flat_map(|(edge, p)| join(&p).into_iter().map(move |outline| Face { edge, outline })).collect()
 }
 
+/// 輪郭を内側へ縮め、辺が消えるか、凹んだ角が別の辺に届くところまで進める。
+/// そこで輪郭をつなぎ替え、残った輪郭について同じことを繰り返す。pieces は、各辺が通った跡。
 fn shrink(ring: Vec<Vertex>, edges: &[Edge], pieces: &mut [Vec<[DVec2; 4]>], loops: &mut Vec<Vec<Vertex>>) {
     let n = ring.len();
     let points: Vec<DVec2> = ring.iter().map(|v| v.p).collect();
@@ -288,6 +290,7 @@ pub enum Cover {
 }
 
 impl Cover {
+    /// 屋根の部材から、下面の高さを求めるための形を作る。屋根でなければ None。
     pub fn new(e: &Element, data: &Data) -> Option<Cover> {
         let t = data.types.get(&e.ty).filter(|t| t.role == Role::Roof)?;
         let thick = t.section.size().0;

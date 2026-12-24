@@ -325,6 +325,7 @@ impl Trial {
     /// (始まる時刻（秒）, 測る区間の名前)
     const STEPS: [(f32, &str); 9] = [(1.0, ""), (3.0, ""), (7.0, "表示中"), (9.0, ""), (15.0, "最小化中"), (18.0, "戻した後"), (22.0, "回転中（常に滑らか）"), (23.0, ""), (27.0, "回転中（自動）")];
 
+    /// STEPS の順に、表示・最小化・回転を切り替えながら、計算の進みと描き直しの回数を測る（window-test）
     fn tick(&mut self, r: &mut Running, el: &ActiveEventLoop) {
         let Some(&(at, name)) = Self::STEPS.get(self.step) else { return el.exit() };
         if self.start.elapsed().as_secs_f32() < at {
@@ -391,6 +392,7 @@ pub fn run(path: PathBuf, trial: bool) -> Result<()> {
 }
 
 impl Main {
+    /// ウィンドウを開き、GPUと画面を用意する
     fn start(&self, el: &ActiveEventLoop) -> Result<Running> {
         let attributes = Window::default_attributes().with_title("LightBIM").with_inner_size(winit::dpi::LogicalSize::new(1320.0, 820.0));
         // 確認のときは、使っているアプリからフォーカスを奪わずに、見える所に出す
@@ -442,6 +444,7 @@ impl Running {
         }
     }
 
+    /// 1コマ描く。次に描く時刻が決まっていれば、それまで眠るように予約する。
     fn redraw(&mut self, el: &ActiveEventLoop) {
         self.calls[0] += 1;
         // 過ぎた予約を残すと、隠れている間、待たずに起こされ続ける
@@ -482,6 +485,7 @@ impl Running {
 }
 
 impl ApplicationHandler<Wake> for Main {
+    /// 起動したときに呼ばれる。ウィンドウは、ここで初めて作れる。
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.run.is_none() {
             match self.start(el) {
@@ -511,6 +515,7 @@ impl ApplicationHandler<Wake> for Main {
         }
     }
 
+    /// ウィンドウに届いた出来事（大きさの変更、入力、隠れたかどうか）を処理する
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(r) = &mut self.run else { return };
         match event {

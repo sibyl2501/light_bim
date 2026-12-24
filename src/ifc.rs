@@ -270,6 +270,7 @@ struct Wall {
 }
 
 impl Wall {
+    /// 立体のパラメータから、壁としての寸法と開口を取り出す。まっすぐな壁でなければ None。
     fn read(s: &Solid) -> Option<Wall> {
         let h = s.half.as_dvec3();
         let Some((kind, p)) = &s.params else {
@@ -308,6 +309,7 @@ impl Wall {
     }
 }
 
+/// 建物を IFC4 の文章にする。seed は GlobalId の元になる、建物ごとの番号。
 pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> String {
     let mut w = Writer { out: String::new(), next: 0, shared: HashMap::new(), seed };
     let origin = w.axes(DVec3::ZERO, DVec3::Z, DVec3::X);
@@ -435,6 +437,7 @@ fn finish(w: Writer, name: &str, time: &str) -> String {
     )
 }
 
+/// 通り芯
 fn grid(w: &mut Writer, data: &Data, plan: Ref, parent: Ref) -> Option<Ref> {
     let range = |along: bool| {
         let p = crate::build::grid_positions(data, along);
@@ -501,6 +504,7 @@ fn oblique(s: &Solid, t: &Type) -> Option<(f64, f64)> {
     (p[3] == 0.0 && p[5] == p[6] && p[5] != 0.0 && side.z.abs() < 1e-6 && cos > 0.05).then_some((p[4] as f64 * 2000.0, cos))
 }
 
+/// 部材1つ：形、位置、色、数量と、壁なら開口と建具。z は階の床の高さ（mm）。
 #[allow(clippy::too_many_arguments)]
 fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, rgb: [f64; 3], s: &Solid, body: Ref, storey: Ref, z: f64) -> Made {
     let class = class(t, &e.body);

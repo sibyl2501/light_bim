@@ -123,6 +123,8 @@ pub fn load(path: &Path) -> Result<Imported> {
     read(File::parse(bytes)?)
 }
 
+/// IFC を読み、階、通り芯、符号、部材に直す。
+/// 関係（どの階にあるか、どの開口か、どの型か）を先に集め、部材を並列に直し、最後に同じものどうしで符号をまとめる。
 pub fn read(file: File) -> Result<Imported> {
     let g = Reader::new(&file);
     // 関係：部材 → 階、開口、建具、材料、型
@@ -372,6 +374,7 @@ fn material_name(f: &File, id: Ref, depth: usize) -> String {
     }
 }
 
+/// 材料の名前から、材料の種類を推測する
 fn guess(name: &str) -> Option<Material> {
     let n = name.to_lowercase();
     let has = |w: &[&str]| w.iter().any(|w| n.contains(w));
@@ -421,6 +424,7 @@ struct Tools<'a> {
 }
 
 impl Tools<'_> {
+    /// 部材1つを、編集できる形に直す。直せない形は、立体のまま取り込む。
     fn convert(&self, id: Ref, role: Role, row: &Row) -> Made {
         let mut m = Made { bodies: vec![], hosted: vec![], log: Log::default(), solid_openings: 0 };
         let Some(shape) = row.link(6) else { return m };
@@ -537,6 +541,7 @@ impl Tools<'_> {
         false
     }
 
+    /// ドアと窓の種類と、開く向き
     fn fitting(&self, row: &Row, width: f64, path: &crate::path::Path, s: f64) -> (Fill, u8) {
         let name = row.text(2).unwrap_or("");
         let how = row.text(11).or(row.text(10)).unwrap_or("").to_owned();
@@ -602,6 +607,7 @@ fn lift(at: &DAffine3, p: &Profile, ring: &[DVec2]) -> Vec<DVec3> {
     ring.iter().map(|q| at.transform_point3(p.place.transform_point2(*q).extend(0.0))).collect()
 }
 
+/// 押し出しの形を、壁（始点、終点、厚さ、高さ）として読む
 fn wall(p: &Piece) -> Option<Raw> {
     let Geo::Extrude { at, profile, dir } = &p.geo else { return None };
     let ring = lift(at, profile, &profile.rings[0]);
@@ -661,6 +667,7 @@ fn panel(p: &Piece, place: &DAffine3) -> Option<Raw> {
     Some(Raw::Wall { a: at(s0), b: at(s1), bulge: 0.0, z: (lo.z, hi.z), t: t0, openings: vec![], attach: !whole })
 }
 
+/// 押し出しの形を、線材（軸と断面）として読む
 fn member(p: &Piece) -> Option<Raw> {
     let Geo::Extrude { at, profile, dir } = &p.geo else { return None };
     let mut turn = profile.place;
@@ -748,6 +755,7 @@ const TINTS: [u8; 13] = [
     geometry::WOOD, geometry::RUBBER, geometry::WHITE, geometry::LINEN, geometry::STONE, geometry::LEAF,
 ];
 
+/// 三角形の集まりを、取り込んだ立体にまとめる
 fn mesh(list: Vec<(Tris, Option<([f64; 3], f64)>)>) -> Option<Raw> {
     let mut s = Shape3::default();
     let (lo, hi) = list.iter().flat_map(|l| &l.0.pos).fold((DVec3::MAX, DVec3::MIN), |(l, h), p| (l.min(*p), h.max(*p)));

@@ -30,6 +30,7 @@ fn click(ui: &mut Headless, p: [f32; 2]) -> Result<()> {
     ui.click(p[0], p[1])
 }
 
+/// 操作の自動確認（ui-test）。実際のクリックとキー入力で一通り操作し、結果を確かめて画像を残す。
 pub fn run(out: &Path) -> Result<()> {
     std::fs::create_dir_all(out)?;
     let dir = out.join("files");

@@ -5,6 +5,7 @@
 ![見本の図書館のレンダリング](docs/images/library-dusk.jpg)
 
 - 設計案：[docs/design.md](docs/design.md)
+- コードの読み方：[docs/reading-guide.md](docs/reading-guide.md)
 - 検証1（100万部材の表示）：[docs/verification-1.md](docs/verification-1.md)
 - 検証2（高さ100mのビルの編集）：[docs/verification-2.md](docs/verification-2.md)
 - 検証3（曲面のあるビルの編集）：[docs/verification-3.md](docs/verification-3.md)
@@ -22,6 +23,7 @@
 - 検証15（ウィンドウが隠れている間のレンダリング）：[docs/verification-15.md](docs/verification-15.md)
 - 検証16（画面を描き直す頻度）：[docs/verification-16.md](docs/verification-16.md)
 - 検証17（幾何カーネルを使った見本と、レンダリングの表現）：[docs/verification-17.md](docs/verification-17.md)
+- 検証18（処理の効率化と、コードの整理）：[docs/verification-18.md](docs/verification-18.md)
 - 改善点の一覧：[docs/improvements.md](docs/improvements.md)
 
 ## 起動
@@ -183,34 +185,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 
 ## ソースの構成
 
-| ファイル | 内容 |
-|---|---|
-| `lib.rs`、`main.rs` | コマンドの入り口。`lib.rs` は、起動用のアプリが読み込む本体にもなる |
-| `doc.rs`、`save.rs` | 編集データ（符号、階、通り芯、部材）とUndo、ファイルへの保存 |
-| `derive.rs` | 部材の取り合いの計算、変更箇所だけの更新、躯体の点検 |
-| `build.rs`、`trim.rs` | 一括配置、割付、小屋組、見本の建物と、端の納まり |
-| `foliage.rs` | レンダリングで使う木、低木、生け垣、芝の細かい形 |
-| `samples/` | 仕上げ、家具、街並みまで入った見本。`solid.rs` が、立体の足し引きで作る形 |
-| `fittings.rs` | 書架、照明、庭の植物など、後から加えた部品の形 |
-| `palette.rs`、`layers.rs`、`parts.rs` | 仕上げと素材の表、層の材料、部品の形 |
-| `app/` | 画面。`tools.rs` が作図とスナップ、`viewport.rs` が平面と3D、`panels.rs` がパネル、`theme.rs` が見た目と記号、`shell.rs` がウィンドウ |
-| `scene.rs`、`pick.rs` | 表示用の索引、選択 |
-| `parts.rs`、`palette.rs`、`symbols.rs` | 部品の形状、素材の色と質感、平面の記号 |
-| `render/` | レンダリング。`trace.wgsl` が光の計算、`finish.wgsl` がノイズ除去と階調、`sun.rs` が太陽と空、`bvh.rs` が交差計算の階層 |
-| `path.rs`、`roof.rs` | 円弧の計算、多角形から屋根面を求める計算 |
-| `geometry.rs` | 形状の生成、クラスタへの分割と量子化 |
-| `engine.rs`、`occlusion.rs`、`pool.rs`、`streamer.rs`、`shader.wgsl` | 描画、隠れた部材の判定、上限付きの形状キャッシュ |
-| `drawing.rs`、`sheet.rs`、`pdf.rs` | 切り口と隠線処理、図面の割り付け、PDFの書き出し |
-| `ifc.rs`、`export.rs` | IFC4 の書き出し、書き出しの共通処理 |
-| `carve.rs`、`crates/kernel` | 立体どうしの引き算と、それを計算する幾何カーネル（[計画](docs/kernel-plan.md)、[検証](docs/kernel-verification.md)） |
-| `step.rs`、`ifc_geom.rs`、`ifc_read.rs` | IFC の読み込み：ファイルの解析、形状の計算、部材への変換 |
-| `dxf.rs`、`underlay.rs`、`asset.rs` | DXF の読み書き、下図の読み込み、取り込んだ画像や立体の保存 |
-| `app/gestures.rs` | 2本指の視点操作、選んだ部材をつかんで動かす処理、距離の打ち直し |
-| `group.rs`、`app/groups.rs` | グループの写しをそろえる処理と、移動・複写・回転・反転、視点の保存 |
-| `edit.rs`、`region.rs`、`cover.rs`、`follow.rs` | 線の編集、多角形の足し引きと部屋の認識、屋根の下面の高さ、変更に連動する内容 |
-| `layers.rs`、`tables.rs` | 層の材料、面積表などの表 |
-| `scenario.rs` | 画面に出さずに、クリックとキー入力で操作を試す自動確認と計測 |
-| `bench.rs`、`model.rs`、`store.rs` | 100万部材の検証 |
+どこから読めばよいか、ファイルの分担、単位などの約束、変えたいときに触る所は、[docs/reading-guide.md](docs/reading-guide.md) にまとめた。
 
 ## テスト
 

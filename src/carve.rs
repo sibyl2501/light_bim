@@ -132,6 +132,7 @@ pub fn pierced(whole: &Shape3, cuts: &[Void]) -> Hollow {
     hollow(whole, &crate::asset::split_key(whole.key()), &recipe(cuts).collect::<Vec<_>>())
 }
 
+/// 立体 whole に、cuts の開口をあける。cuts は、開口1つにつき EACH 個の数を並べたもの。
 fn pierce(whole: &Shape3, cuts: &[f32]) -> Result<Shape3> {
     let points = whole.pos.iter().map(|p| point(Vec3::from(*p).as_dvec3() * 1000.0)).collect::<Result<Vec<_>>>()?;
     let tris: Vec<[u32; 3]> = whole.idx.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();

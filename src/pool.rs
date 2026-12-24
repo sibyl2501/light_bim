@@ -82,6 +82,7 @@ impl Pool {
         Some(self.slots(shape))
     }
 
+    /// 空きが target 個になるまで、長く使っていない形状から捨てる。frame 以降に使った形状は残す。
     fn evict(&mut self, target: usize, frame: u32) {
         let entries = &mut self.entries;
         self.resident.sort_unstable_by_key(|s| std::cmp::Reverse(entries[*s as usize].last_used));
@@ -119,6 +120,7 @@ pub struct Streamer {
 }
 
 impl Streamer {
+    /// sources の数だけスレッドを作る
     pub fn new(sources: Vec<Source>) -> Self {
         let shared = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
         // 完成品が溜まりすぎてメモリを使わないよう、受け渡しの個数にも上限を設ける

@@ -233,6 +233,7 @@ impl App {
         s.told = s.finished();
     }
 
+    /// 「レンダリング」の右の欄：進み具合、保存した視点、画像とカメラの設定、日時、見せ方
     fn studio_panel(&mut self, ui: &mut Ui, s: &mut Studio) {
         ui.add_space(14.0);
         if let Some(e) = &s.error {

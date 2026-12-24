@@ -194,6 +194,7 @@ impl Geo {
         self.tris().volume()
     }
 
+    /// 三角形にする
     pub fn tris(&self) -> Tris {
         let Geo::Extrude { at, profile, dir } = self else {
             let Geo::Mesh(t) = self else { unreachable!() };
@@ -268,6 +269,7 @@ fn poly(v: &[[f64; 2]]) -> Vec<DVec2> {
 const DEEP: usize = 24;
 
 impl<'a> Reader<'a> {
+    /// 長さと角度の単位、形に付いた色を先に読んでおく
     pub fn new(file: &'a File) -> Self {
         let mut r = Reader { file, unit: 1.0, angle: 1.0, colors: HashMap::new() };
         for id in file.of("IFCPROJECT") {
@@ -477,6 +479,7 @@ impl<'a> Reader<'a> {
         p
     }
 
+    /// 断面を読む。depth は、ほかの断面を参照する深さ。
     fn profiles(&self, id: Ref, depth: usize) -> Vec<Profile> {
         let Some(r) = self.file.row(id).filter(|_| depth < 6) else { return vec![] };
         let n = |i: usize| r.num(i).unwrap_or(0.0) * self.unit;
@@ -555,6 +558,7 @@ impl<'a> Reader<'a> {
         rep.map_or(vec![], |r| r.at(3).links().into_iter().flat_map(|i| self.item(i, 0, miss)).collect())
     }
 
+    /// 形状1つを読む。立体の足し引きや、置いた図形は、中身をたどる。読めないものは miss に記録する。
     fn item(&self, id: Ref, depth: usize, miss: &mut Log) -> Vec<Piece> {
         let Some(r) = self.file.row(id).filter(|_| depth < DEEP) else { return vec![] };
         let color = self.colors.get(&id).copied();
@@ -705,6 +709,7 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// 面の集まり（シェル）を三角形にする
     fn shell(&self, ids: &[Ref]) -> Tris {
         let mut t = Tris::default();
         for s in ids.iter().filter_map(|s| self.file.row(*s)) {
@@ -745,6 +750,7 @@ fn arc3(a: DVec3, m: DVec3, b: DVec3) -> Vec<DVec3> {
     out
 }
 
+/// 断面を、点 o を通る軸 d の周りに turn だけ回した立体
 fn revolve(p: &Profile, o: DVec3, d: DVec3, turn: f64) -> Tris {
     let mut t = Tris::default();
     // 壊れたファイルの大きな角度で、面が際限なく増えるのを防ぐ

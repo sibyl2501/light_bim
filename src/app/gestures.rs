@@ -309,6 +309,7 @@ impl App {
         self.shift_selected(c.base, by, copy);
     }
 
+    /// 選んだ部材を by だけ動かす（copy なら複写する）。続けて距離を数字で打ち直せるよう、動かした内容を残す。
     fn shift_selected(&mut self, base: DVec3, by: DVec2, copy: bool) {
         if by.length() < 0.5 {
             return;

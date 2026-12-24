@@ -105,6 +105,7 @@ impl Shape3 {
         v.extend_from_slice(&self.mat);
         v
     }
+    /// pack する前のバイト列から立体を読む。長さが合わなければ None。
     fn parse(v: &[u8]) -> Option<Shape3> {
         let word = |i: usize| Some(u32::from_le_bytes(v.get(i * 4..i * 4 + 4)?.try_into().ok()?));
         let (p, i, m) = (word(0)? as usize, word(1)? as usize, word(2)? as usize);

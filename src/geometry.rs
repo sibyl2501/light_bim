@@ -292,6 +292,7 @@ impl Mesh {
         self.stack(layers, mat, |p, w| [w, p[0], p[1]]);
     }
 
+    /// 輪郭 layers を順に重ね、間に側面、両端に面を張る。map は輪郭の点と高さから、部材の座標を求める。
     fn stack(&mut self, layers: &[(Vec<P2>, f32)], mat: u8, map: impl Fn(P2, f32) -> [f32; 3]) {
         // 時計回りの輪郭は裏返す
         let layers: Vec<(Vec<P2>, f32)> = layers.iter().map(|(r, w)| {
@@ -1149,6 +1150,7 @@ pub fn sharp_edges(mesh: &Mesh) -> std::collections::HashSet<(u32, u32)> {
     first.into_keys().filter(|k| !smooth.contains(k)).collect()
 }
 
+/// 形状を、GPUに送る固定長のクラスタ（三角形64個まで）に分ける
 pub fn clusters(mesh: &Mesh, half: Vec3) -> Vec<Cluster> {
     let sharp = sharp_edges(mesh);
     let mat = |v: u32| mesh.mat.get(v as usize).copied().unwrap_or(BASE);

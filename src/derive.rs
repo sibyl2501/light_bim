@@ -177,6 +177,7 @@ struct Bar {
 }
 
 impl Bar {
+    /// 部材のデータから、計算に使う値を求める。線材でなければ None。
     fn new(id: Id, e: &Element, data: &Data) -> Option<Bar> {
         let Body::Member { a, b, roll, align, arch, .. } = &e.body else { return None };
         let t = data.types.get(&e.ty)?;
@@ -702,6 +703,7 @@ impl<'a> Joiner<'a> {
         }
     }
 
+    /// 線材の立体：両端を相手に合わせて詰め、断面を軸に沿って押し出す
     fn member(&self, m: &Bar, section: &Section) -> Option<Solid> {
         let (mut a, mut b) = (m.a, m.b);
         let mut shear = 0.0;
@@ -989,6 +991,7 @@ impl WallLine {
         Some(WallLine { z1: self.z0 + high, ..*self }.solid(offset, t, &body, net))
     }
 
+    /// 壁に沿った板の立体。offset は芯からのずれ、thick は厚さ。
     fn solid(&self, offset: f64, thick: f64, body: &PanelBody, net: Net) -> Solid {
         let frame = DVec2::from_angle(-(self.path.b - self.path.a).to_angle());
         let line: Vec<_> = self
@@ -1269,6 +1272,8 @@ impl Model {
         }
     }
 
+    /// ids の部材の立体を求め直し、表示用の索引（Scene）に反映する。
+    /// 求める → 形状に番号を付ける → 24×24×8m のまとまりに分ける → 変わったまとまりだけ差し替える、の順に進む。
     fn place(&mut self, data: &Data, scene: &mut Scene, ids: &IdSet) {
         // 一部だけなら、必要な線材をその都度求める方が速い
         let joiner = if ids.len() * 4 > data.elements.len() { Joiner::prepared(data, &self.plan) } else { Joiner::new(data, &self.plan) };
@@ -1505,7 +1510,8 @@ pub fn shift_level(data: &Data, p: &mut Point, n: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::{Level, Opening};
+    use crate::build::{Template, create};
+    use crate::doc::{Doc, Level, Opening};
 
     struct Fixture {
         data: Data,
@@ -1928,6 +1934,32 @@ mod tests {
                 if c.is_empty() || d.data.elements.is_empty() { break; }
                 model.update(&d.data, &mut scene, &c);
             }
+        }
+    }
+
+    /// 隣の部材を高さで絞っても、絞らずに全階を調べたときと同じ立体になる
+    #[test]
+    fn narrowing_by_height_does_not_change_solids() {
+        for (n, template) in [Template::Villa, Template::Office, Template::Spiral, Template::Library].into_iter().enumerate() {
+            let path = std::env::temp_dir().join(format!("light-bim-narrow-{n}-{}.lbim", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let mut d = Doc::open(&path).unwrap();
+            create(&mut d, template);
+            let mut m = Model::default();
+            m.rebuild(&d.data, &mut Scene::default());
+            let (narrow, single) = (m.joiner(&d.data), Joiner::new(&d.data, &m.plan));
+            let mut all = m.joiner(&d.data);
+            let r = all.ready.as_mut().unwrap();
+            r.rows.iter_mut().for_each(|r| (r.lo, r.hi) = (f32::MIN, f32::MAX));
+            r.cells.values_mut().for_each(|c| c.tall = f32::INFINITY);
+            for (id, e) in &d.data.elements {
+                let show = |j: &Joiner| format!("{:?}", j.solid(*id, e));
+                let want = show(&all);
+                assert_eq!(show(&narrow), want, "{template:?} {id}");
+                assert_eq!(show(&single), want, "{template:?} {id}");
+            }
+            drop(d);
+            let _ = std::fs::remove_file(&path);
         }
     }
 

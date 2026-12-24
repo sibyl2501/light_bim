@@ -189,6 +189,7 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// GPUのバッファと描画の手順を用意する。画面が複数あっても、1つだけ作って共有する。
     pub fn new(gpu: Gpu, format: wgpu::TextureFormat, scene: Scene, shapes: u32, sources: Vec<Source>, cfg: Config) -> Self {
         use wgpu::BufferUsages as U;
         let device = &gpu.device;
@@ -288,6 +289,7 @@ impl Engine {
         engine
     }
 
+    /// 画面1つ分の状態を作る
     pub fn view(&mut self) -> View {
         use wgpu::BufferUsages as U;
         self.views += 1;
@@ -338,6 +340,8 @@ impl Engine {
         self.instances.size() + self.geometry.size()
     }
 
+    /// 視野に入り、隠れておらず、小さすぎない部材を選ぶ。
+    /// まとまり → 組（最大32個）→ 部材の順に絞るので、見えない所は中身を調べずに済む。
     fn cull(&self, view: &View, look: &Look, aspect: f32, height: f32) -> Vec<Visible> {
         let cam = &look.cam;
         let planes = cam.frustum(aspect);
@@ -399,6 +403,7 @@ impl Engine {
             .collect()
     }
 
+    /// 1コマ描く。変わった部材を送り、見える部材を選び、足りない形状を頼み、GPUに描かせる。
     pub fn render(&mut self, view: &mut View, look: &Look, target: &wgpu::TextureView, w: u32, h: u32) -> Stats {
         let start = Instant::now();
         let aspect = w as f32 / h as f32;
@@ -521,6 +526,7 @@ impl Engine {
         }
     }
 
+    /// 選んだ部材をGPUに描かせる。不透明な形状、直方体、ガラスの順。key があれば、隠れた部材の判定に使う深度も読み戻す。
     fn draw(&mut self, view: &mut View, look: &Look, target: &wgpu::TextureView, w: u32, h: u32, stats: &Stats, key: Option<crate::occlusion::Key>) {
         let device = &self.gpu.device;
         if view.attachments.as_ref().is_none_or(|a| a.size != (w, h)) {

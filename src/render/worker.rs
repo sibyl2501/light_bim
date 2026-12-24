@@ -56,6 +56,7 @@ pub struct Worker {
 }
 
 impl Worker {
+    /// 計算を始める。スレッドは、Worker を捨てると止まる。
     pub fn new(gpu: &Gpu, render: Render) -> std::io::Result<Self> {
         let share = Arc::new(Share {
             order: Mutex::new(Order { tone: render.settings.tone(), pause: false, watched: true, stop: false }),
@@ -145,6 +146,7 @@ struct Sent {
     plain: bool,
 }
 
+/// 計算のスレッドの本体。区切りの計算を1つ先まで積み、終わった時刻から次の区切りの長さを決める。
 fn work(gpu: &Gpu, mut r: Render, s: &Share) {
     let mut awake = Some(Awake::new());
     let mut shown = Instant::now();

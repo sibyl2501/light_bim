@@ -1064,6 +1064,7 @@ pub fn create(doc: &mut Doc, template: Template) {
     }
 }
 
+/// 躯体だけの見本：木造2階建ての軸組
 fn house(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     let v = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
     let (xs, ys) = (grid_positions(&b.doc.data, true), grid_positions(&b.doc.data, false));
@@ -1145,6 +1146,7 @@ fn house(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     b.keep_roof(from, &roof, &corners(DVec2::ZERO, DVec2::new(w, d)), z[3]);
 }
 
+/// 小屋組の設定の初期値
 pub fn default_roof(ty: &HashMap<String, Id>) -> Roof {
     let id = |n: &str| ty.get(n).copied().unwrap_or(0);
     Roof {
@@ -1173,6 +1175,7 @@ pub fn default_roof(ty: &HashMap<String, Id>) -> Roof {
     }
 }
 
+/// 躯体だけの見本：RC造。通り芯に柱、梁、床を並べる。
 pub fn concrete(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     let v = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
     let (xs, ys) = (grid_positions(&b.doc.data, true), grid_positions(&b.doc.data, false));
@@ -1209,6 +1212,7 @@ pub fn concrete(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     }
 }
 
+/// 躯体だけの見本：高層ビル。上の階ほど段状に細くなる。
 pub fn tower(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     let v = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
     let (xs, ys) = (grid_positions(&b.doc.data, true), grid_positions(&b.doc.data, false));
@@ -1411,6 +1415,7 @@ pub fn twisted_side(i: usize, size: f64, n: f64) -> Path {
     Path::new(corner(i), corner((i + 1) % 4), 0.12)
 }
 
+/// 躯体だけの見本：1階ごとに回転しながら絞られる高層ビル
 pub fn twisted(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     let center = DVec2::splat(20_000.0);
     let twist = Twist { angle: 3.6, scale: 0.99, center };

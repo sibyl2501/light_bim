@@ -252,6 +252,7 @@ pub fn follow(data: &Data, changes: &[Change]) -> Items {
     items
 }
 
+/// 壁や階が変わった部屋の、輪郭と状態を求め直す
 fn rooms(data: &Data, changes: &[Change]) -> Items {
     if data.rooms.values().all(|r| r.seed.is_none()) {
         return vec![];
