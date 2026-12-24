@@ -762,9 +762,13 @@ impl Mesh {
         self.mat = mat;
     }
 
-    /// 取り込んだ立体。p[3..7] は素材の番号、p[7] は左右反転。
+    /// 取り込んだ立体。p[3..7] は素材の番号、p[7] は左右反転、残りはあけた開口（carve::recipe）。
     fn imported(&mut self, p: &[f32]) {
-        let Some(m) = crate::asset::find(&p[3..7]) else { return };
+        let Some(mut m) = crate::asset::find(&p[3..7]) else { return };
+        // 計算できなければ、切る前の形にする。理由は「点検」に出る。
+        if let Some(Ok(cut)) = (p.len() > 8).then(|| crate::carve::hollow(&m, &p[3..7], &p[8..])) {
+            m = cut;
+        }
         let flip = p[7] == 1.0;
         self.pos = m.pos.iter().map(|q| [if flip { -q[0] } else { q[0] }, q[1], q[2]]).collect();
         self.idx = m.idx.clone();

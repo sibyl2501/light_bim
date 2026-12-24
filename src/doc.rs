@@ -302,6 +302,32 @@ pub struct Opening {
     pub flip: u8,
 }
 
+/// 取り込んだ立体にあける、鉛直な面の開口。長さは mm。
+/// 立体の中心を原点とする座標で持つので、部材を動かす、回す、反転すると一緒に動く。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cut {
+    /// 開口の中心
+    pub at: [f64; 3],
+    /// 幅の向き（度）。外の面から見て左から右。
+    pub angle: f64,
+    pub w: f64,
+    pub h: f64,
+    /// 奥行き
+    pub d: f64,
+    #[serde(default)]
+    pub fill: Fill,
+    /// Opening::flip と同じ
+    #[serde(default)]
+    pub flip: u8,
+}
+
+impl Cut {
+    /// 幅の向き
+    pub fn dir(&self) -> DVec2 {
+        DVec2::from_angle(self.angle.to_radians())
+    }
+}
+
 /// 建具の枠の色とガラスの種類。並びは geometry.rs と合わせる。
 pub const FRAMES: [&str; 5] = ["黒", "白", "シルバー", "ブロンズ", "木"];
 pub const GLASSES: [&str; 4] = ["透明", "型板・すり", "熱線反射", "Low-E"];
@@ -393,7 +419,15 @@ pub enum Body {
     /// a（下）から b（上）へ上る直線の階段
     Stair { a: Point, b: Point, width: f64 },
     /// 取り込んだ立体。shape は素材の番号、at は立体の中心、angle は度。
-    Mesh { at: Point, angle: f64, flip: bool, shape: Id },
+    /// cuts はあけた開口で、切った後の形は保存せず、使うときに計算する（carve.rs）。
+    Mesh {
+        at: Point,
+        angle: f64,
+        flip: bool,
+        shape: Id,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cuts: Vec<Cut>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

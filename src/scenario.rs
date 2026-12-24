@@ -36,6 +36,7 @@ pub fn run(out: &Path) -> Result<()> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
     cut_faces(&dir)?;
+    solids(&dir, out)?;
     let mut ui = Headless::new(&dir.join("edit.lbim"), 1320.0, 820.0, 2.0)?;
     ui.settle()?;
     ui.save(&out.join("01-new.png"))?;
@@ -1515,6 +1516,93 @@ pub fn run_trackpad(out: &Path) -> Result<()> {
     let mut ui = Headless::new(&dir.join("start.lbim"), 1320.0, 820.0, 2.0)?;
     ui.key(Key::Escape)?;
     trackpad(&mut ui, &dir, out)
+}
+
+/// 取り込んだ壁に、画面の操作で開口をあける
+fn solids(dir: &Path, out: &Path) -> Result<()> {
+    use crate::asset::{Asset, Content, Shape3};
+    use crate::doc::{Element, Fill, Item, Level, Material, Point, Section, Type};
+    let mut ui = Headless::new(&dir.join("solid.lbim"), 1320.0, 820.0, 2.0)?;
+    ui.key(Key::Escape)?;
+    // 下が厚く、手前の面が傾いた、長さ6m、高さ3mの壁
+    let side = [[-0.25, -1.5], [0.15, -1.5], [0.15, 1.5], [-0.05, 1.5]];
+    let pos = [-3.0f32, 3.0].iter().flat_map(|x| side.iter().map(move |p| [*x, p[0], p[1]])).collect();
+    let idx = vec![0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7];
+    let shape = Shape3 { pos, idx, mat: vec![] };
+    let d = &mut ui.app().doc;
+    let level = d.data.sorted_levels().first().map(|l| l.0);
+    let mut items = vec![];
+    let level = level.unwrap_or_else(|| {
+        let id = d.new_id();
+        items.push((id, Some(Item::Level(Level { name: "1F".into(), z: 0.0 }))));
+        id
+    });
+    let (asset, ty, wall) = (d.new_id(), d.new_id(), d.new_id());
+    let z = d.data.levels.get(&level).map_or(0.0, |l| l.z);
+    items.push((asset, Some(Item::Asset(Asset { name: "壁".into(), content: Content::Shape(shape.into()) }))));
+    items.push((ty, Some(Item::Type(Type { name: "取込 壁".into(), role: Role::Wall, material: Material::Panel, section: Section::Block { w: 1000.0, d: 1000.0, h: 1000.0 }, ..Default::default() }))));
+    // 30度回して置く
+    let body = Body::Mesh { at: Point { x: 6000.0, y: 6000.0, level, dz: 1500.0 }, angle: 30.0, flip: false, shape: asset, cuts: vec![] };
+    items.push((wall, Some(Item::Element(Element { ty, body }))));
+    ui.app().commit("壁を置く", items);
+    ui.app().run(Action::Layout(Layout::Split));
+    ui.app().run(Action::Fit);
+    ui.settle()?;
+    let cuts = |ui: &mut Headless| match &ui.app().doc.data.elements[&wall].body {
+        Body::Mesh { cuts, .. } => cuts.clone(),
+        _ => vec![],
+    };
+    let at = |x: f64, y: f64, z: f64| glam::DQuat::from_rotation_z(30f64.to_radians()) * DVec3::new(x, y, z) + DVec3::new(6000.0, 6000.0, 1500.0);
+
+    // 平面図の壁をクリックして窓を入れる
+    ui.key(Key::O)?;
+    ui.app().opt.fill = Fill::Sliding;
+    ui.app().opt.opening = (1600.0, 1100.0, 900.0);
+    let p = at(-1500.0, 0.0, 0.0);
+    let p = plan(&mut ui, p.x, p.y);
+    click(&mut ui, p)?;
+    ensure!(cuts(&mut ui).len() == 1, "平面図のクリックで、取り込んだ壁に開口があかない");
+    // 3Dで、手前の傾いた面をクリックしてドアを入れる
+    ui.app().opt.fill = Fill::Door;
+    ui.app().opt.opening = (900.0, 2100.0, 0.0);
+    let q = at(1500.0, -150.0, 0.0) + DVec3::Z * z;
+    let eye = q + glam::DQuat::from_rotation_z(30f64.to_radians()) * DVec3::new(-2500.0, -7000.0, 1200.0);
+    ui.app().panes[1].cam = crate::camera::Camera::look((eye / 1000.0).as_vec3(), (q / 1000.0).as_vec3());
+    ui.settle()?;
+    let p = space(&mut ui, q);
+    click(&mut ui, p)?;
+    ui.settle()?;
+    let list = cuts(&mut ui);
+    ensure!(list.len() == 2 && list[1].fill == Fill::Door, "3Dのクリックで、取り込んだ壁に開口があかない: {list:?}");
+    // 同じ所には、重ねてあけられない
+    click(&mut ui, p)?;
+    ensure!(cuts(&mut ui).len() == 2, "開口が重なっている");
+    ui.key(Key::Escape)?;
+    let i = plan(&mut ui, 6000.0, 6000.0);
+    click(&mut ui, i)?;
+    ui.settle()?;
+    ui.save(&out.join("34-solid.png"))?;
+    // 右の欄から消し、元に戻す
+    ui.find("開口　2か所", 0)?;
+    // 1つ目の「削除」は、部材そのものを消すボタン
+    let r = ui.find("削除", 1)?.center();
+    ui.click(r.x, r.y)?;
+    ensure!(cuts(&mut ui).len() == 1, "右の欄から開口を消せない");
+    ui.app().run(Action::Undo);
+    ui.settle()?;
+    ensure!(cuts(&mut ui) == list, "開口の削除を元に戻せない");
+    let app = ui.app();
+    let checks = app.model.check(&app.doc.data);
+    ensure!(checks.is_empty(), "点検: {checks:?}");
+    println!("取り込んだ壁の開口の試験: 成功");
+    Ok(())
+}
+
+pub fn run_solids(out: &Path) -> Result<()> {
+    let dir = out.join("files");
+    std::fs::create_dir_all(&dir)?;
+    let _ = std::fs::remove_file(dir.join("solid.lbim"));
+    solids(&dir, out)
 }
 
 /// グループと視点の試験だけを動かす

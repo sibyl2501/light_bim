@@ -103,11 +103,15 @@ pub fn fittings(data: &Data) -> (Table, BTreeMap<(Id, usize), String>) {
     type Key = (&'static str, u8, i64, i64);
     let mut groups: BTreeMap<Key, (Fill, Vec<(Id, usize, f64, Id)>)> = BTreeMap::new();
     for (id, e) in &data.elements {
-        let Body::Wall { a, openings, .. } = &e.body else { continue };
+        let (level, openings) = match &e.body {
+            Body::Wall { a, openings, .. } => (a.level, openings.clone()),
+            Body::Mesh { at, .. } => (at.level, crate::symbols::placed(data, e).into_iter().map(|p| p.opening).collect()),
+            _ => continue,
+        };
         for (n, o) in openings.iter().enumerate().filter(|o| o.1.fill != Fill::Open) {
             // 幅と高さの大きい順に番号を付ける
             let key = (class(o.fill), o.fill as u8, -(o.w.round() as i64), -(o.h.round() as i64));
-            groups.entry(key).or_insert((o.fill, vec![])).1.push((*id, n, o.sill, a.level));
+            groups.entry(key).or_insert((o.fill, vec![])).1.push((*id, n, o.sill, level));
         }
     }
     let mut marks = BTreeMap::new();

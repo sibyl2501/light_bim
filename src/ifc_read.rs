@@ -278,7 +278,7 @@ pub fn read(file: File) -> Result<Imported> {
                     if i == n {
                         out.shapes.push(shape);
                     }
-                    (Section::Block { w: 1000.0, d: 1000.0, h: 1000.0 }, Body::Mesh { at: base(at), angle: 0.0, flip: false, shape: i as Id })
+                    (Section::Block { w: 1000.0, d: 1000.0, h: 1000.0 }, Body::Mesh { at: base(at), angle: 0.0, flip: false, shape: i as Id, cuts: vec![] })
                 }
             };
             let lump = matches!(body, Body::Mesh { .. });

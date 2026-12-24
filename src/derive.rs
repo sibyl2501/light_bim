@@ -510,12 +510,13 @@ impl<'a> Joiner<'a> {
                     net: Net::default(),
                 })
             }
-            Body::Mesh { at, angle, flip, shape } => {
+            Body::Mesh { at, angle, flip, shape, cuts } => {
                 let Content::Shape(m) = &self.data.assets.get(shape)?.content else { return None };
-                let half = m.half();
+                let half = crate::carve::reach(m.half(), cuts);
                 let mut p = (half * 2.0).to_array().to_vec();
                 p.extend(split_key(m.key()));
                 p.push(*flip as u8 as f32);
+                p.extend(crate::carve::recipe(cuts));
                 Some(Solid {
                     center: self.data.at(at) / 1000.0,
                     rot: DQuat::from_rotation_z(angle.to_radians()),
@@ -1317,6 +1318,11 @@ impl Model {
                 let name = &data.types.get(&e.ty)?.name;
                 if !self.net.contains_key(id) {
                     return Some((*id, format!("{name}：長さや面積が0、または他の部材に隠れて形がない")));
+                }
+                if let Body::Mesh { shape, cuts, .. } = &e.body {
+                    let Content::Shape(m) = &data.assets.get(shape)?.content else { return None };
+                    let e = (!cuts.is_empty()).then(|| crate::carve::pierced(m, cuts).err()).flatten()?;
+                    return Some((*id, format!("{name}：開口をあけられず、切る前の形を表示している（{e}）")));
                 }
                 let m = joiner.bar(*id)?;
                 let near = |p: DVec3, m: &Bar| joiner.touching(p, m);

@@ -100,6 +100,7 @@ pub fn main() -> Result<()> {
             Ok(())
         }
         Some("bench") => bench::run(&db, cfg, &PathBuf::from(args.text("--out").unwrap_or("target/bench"))),
+        Some("ui-test") if args.text("--only") == Some("solid") => scenario::run_solids(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("ui-test") if args.text("--only") == Some("group") => scenario::run_grouping(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("ui-test") if args.text("--only") == Some("render") => scenario::run_background(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("ui-test") if args.text("--only") == Some("trackpad") => scenario::run_trackpad(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
