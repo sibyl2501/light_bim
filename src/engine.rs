@@ -289,6 +289,13 @@ impl Engine {
         engine
     }
 
+    /// 形状の番号が付け直されたとき、前の番号で用意した形状をすべて捨てる
+    pub fn renew(&mut self, shapes: usize, sources: Vec<Source>) {
+        self.pool = Pool::new(shapes as u32, self.pool.capacity());
+        self.streamer = Streamer::new(sources);
+        self.wanted.iter_mut().for_each(Vec::clear);
+    }
+
     /// 画面1つ分の状態を作る
     pub fn view(&mut self) -> View {
         use wgpu::BufferUsages as U;

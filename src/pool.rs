@@ -40,6 +40,10 @@ impl Pool {
         }
     }
 
+    pub fn capacity(&self) -> u32 {
+        self.capacity
+    }
+
     pub fn grow(&mut self, shapes: usize) {
         if shapes > self.entries.len() {
             self.entries.resize(shapes, Entry::default());

@@ -18,6 +18,9 @@ use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
+/// 使わなくなった形状を、この数までは残しておく。元に戻す操作で、また使うことが多いため。
+const SPARE: usize = 4096;
+
 /// 敷地の面の分類番号。Role の番号の次。
 pub const GROUND: u32 = Role::ALL.len() as u32;
 
@@ -37,6 +40,8 @@ pub struct Model {
     shapes: Arc<RwLock<Vec<Arc<Shape>>>>,
     /// 種類ごとに、パラメータ（f32 のビット列）から形状の番号を引く表
     shape_ids: HashMap<Kind, HashMap<Vec<u32>, u32, Build>>,
+    /// 形状がこの数になったら、使っていないものを数える
+    recount: usize,
     chunk_ids: HashMap<(i32, i32, i32), usize, Build>,
     /// 部材が入っているまとまり
     home: IdMap<usize>,
@@ -75,6 +80,27 @@ impl Model {
         out.sort_unstable();
         out.dedup();
         Some(out)
+    }
+
+    /// 使わなくなった形状が、使っている形状よりずっと多くなったか。
+    /// 数えるのに全部材を調べるので、前に数えたときの2倍に増えるまでは数え直さない。
+    pub fn bloated(&mut self, scene: &Scene) -> bool {
+        let all = self.shape_count();
+        if all < self.recount.max(SPARE) {
+            return false;
+        }
+        self.recount = all * 2;
+        let used: HashSet<u32, Build> = scene.instances.iter().map(|i| i.shape).collect();
+        all > used.len() * 2 + SPARE
+    }
+
+    /// 形状をすべて捨て、使っているものだけを作り直す。形状の番号が変わるので、
+    /// 番号で形状を覚えている側（Engine）も、続けて renew で作り直す。
+    pub fn renumber(&mut self, data: &Data, scene: &mut Scene) {
+        self.shapes = Default::default();
+        self.shape_ids.clear();
+        self.recount = 0;
+        self.rebuild(data, scene);
     }
 
     pub fn shape_count(&self) -> usize {
@@ -414,6 +440,10 @@ impl Model {
 
     /// 構造として不自然な箇所を探す
     pub fn check(&self, data: &Data) -> Vec<(Id, String)> {
+        self.examine(data, &Boards::new(data))
+    }
+
+    fn examine(&self, data: &Data, boards: &Boards) -> Vec<(Id, String)> {
         let joiner = Joiner::prepared(data, &self.plan);
         let mut out: Vec<(Id, String)> = data
             .elements
@@ -429,7 +459,7 @@ impl Model {
                     return Some((*id, format!("{name}：開口をあけられず、切る前の形を表示している（{e}）")));
                 }
                 let m = joiner.bar(*id)?;
-                let near = |p: DVec3, m: &Bar| joiner.touching(p, m);
+                let near = |p: DVec3, m: &Bar| joiner.touching(p, m, boards);
                 if m.role == Role::Column && !near(m.a, &m) {
                     return Some((*id, format!("{name}：柱の下に支える部材がない")));
                 }
@@ -463,7 +493,8 @@ pub fn shift_level(data: &Data, p: &mut Point, n: i32) -> bool {
 mod tests {
     use super::*;
     use crate::build::{Template, create};
-    use crate::doc::{Doc, Level, Opening};
+    use crate::doc::{Doc, Fill, Level, Material, Opening, Section};
+    use crate::geometry;
 
     struct Fixture {
         data: Data,
@@ -887,6 +918,59 @@ mod tests {
                 model.update(&d.data, &mut scene, &c);
             }
         }
+    }
+
+    /// 壁と床を階層で探しても、全部を調べたときと同じ点検の結果になる
+    #[test]
+    fn supports_are_found_like_a_full_search() {
+        let mut total = 0;
+        for (n, template) in [Template::Concrete, Template::Villa, Template::Office, Template::HighRise].into_iter().enumerate() {
+            let path = std::env::temp_dir().join(format!("light-bim-check-{n}-{}.lbim", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let mut d = Doc::open(&path).unwrap();
+            create(&mut d, template);
+            // 柱と梁の一部を消して、支えのない部材を作る
+            let gone = d.data.elements.iter().filter(|(id, e)| *id % 3 == 0 && matches!(e.body, Body::Member { .. })).map(|e| (*e.0, None)).collect();
+            d.commit("消す", gone);
+            let mut m = Model::default();
+            m.rebuild(&d.data, &mut Scene::default());
+            let found = m.check(&d.data);
+            total += found.len();
+            assert_eq!(found, m.examine(&d.data, &Boards::all(&d.data)), "{template:?}");
+            drop(d);
+            let _ = std::fs::remove_file(&path);
+        }
+        assert!(total > 15, "支えのない部材が少なすぎて、確かめられない: {total}");
+    }
+
+    /// 番号を付け直すと、使っている形状だけが残り、立体は変わらない
+    #[test]
+    fn renumbering_drops_unused_shapes() {
+        let path = std::env::temp_dir().join(format!("light-bim-renumber-{}.lbim", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut d = Doc::open(&path).unwrap();
+        create(&mut d, Template::Tower);
+        let (mut m, mut scene) = (Model::default(), Scene::default());
+        m.rebuild(&d.data, &mut scene);
+        let start = m.shape_count();
+        let ty = *d.data.types.iter().find(|t| t.1.role == Role::Column && matches!(t.1.section, Section::Tube { .. })).unwrap().0;
+        for i in 0..30 {
+            let t = Type { section: Section::Tube { b: 500.0 + i as f64, h: 500.0, t: 22.0 }, ..d.data.types[&ty].clone() };
+            let changes = d.commit("断面", vec![(ty, Some(Item::Type(t)))]);
+            m.update(&d.data, &mut scene, &changes);
+        }
+        let look = |m: &Model, s: &Scene| {
+            let mut v: Vec<String> = s.instances.iter().zip(&s.ids).filter(|(i, _)| i.half != [0.0; 3]).map(|(i, id)| format!("{id} {:?} {:?} {:?}", i.center, i.half, (!i.is_box()).then(|| m.shape(i.shape).params.clone()))).collect();
+            v.sort();
+            v
+        };
+        let (many, before) = (m.shape_count(), look(&m, &scene));
+        assert!(many > start + 25);
+        m.renumber(&d.data, &mut scene);
+        assert!(m.shape_count() <= start + 1, "{} → {many} → {}", start, m.shape_count());
+        assert_eq!(look(&m, &scene), before);
+        drop(d);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// 隣の部材を高さで絞っても、絞らずに全階を調べたときと同じ立体になる

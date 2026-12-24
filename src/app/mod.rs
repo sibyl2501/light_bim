@@ -566,6 +566,11 @@ pub struct App {
     notice: Notice,
 }
 
+/// 形状を作るスレッドの数だけの、パラメータの引き方
+fn sources(model: &Model) -> Vec<crate::pool::Source> {
+    (0..2).map(|_| model.source()).collect()
+}
+
 impl App {
     /// ファイルを開き、立体を求めて、画面の状態を用意する。階のない新しいファイルなら、空の建物を作る。
     pub fn new(gpu: Gpu, path: &Path) -> Result<App> {
@@ -576,7 +581,7 @@ impl App {
         }
         let (mut model, mut scene) = (Model::default(), Scene::default());
         model.rebuild(&doc.data, &mut scene);
-        let sources = (0..2).map(|_| model.source()).collect();
+        let sources = sources(&model);
         let cfg = Config { geometry_mb: 64, ..Default::default() };
         let mut engine = Engine::new(gpu, FORMAT, scene, model.shape_count() as u32, sources, cfg);
         let cams = [Camera::plan(Vec2::ZERO, 0.0, 10.0), Camera::look(Vec3::new(-20.0, -30.0, 20.0), Vec3::ZERO)];
@@ -642,8 +647,13 @@ impl App {
 
     fn reload(&mut self) {
         (self.cache.edits, self.cache.panels_changed) = (self.cache.edits + 1, self.cache.panels_changed + 1);
-        self.model.rebuild(&self.doc.data, &mut self.engine.scene);
-        self.engine.pool.grow(self.model.shape_count());
+        self.renumber();
+    }
+
+    /// 前の建物や編集で使わなくなった形状を捨て、今の部材の形状だけを用意し直す
+    fn renumber(&mut self) {
+        self.model.renumber(&self.doc.data, &mut self.engine.scene);
+        self.engine.renew(self.model.shape_count(), sources(&self.model));
     }
 
     /// 別のファイルに切り替える
@@ -704,6 +714,9 @@ impl App {
         };
         self.cache.panels_changed += changes.iter().any(|c| panel(&c.before) || panel(&c.after)) as u64;
         self.model.update(&self.doc.data, &mut self.engine.scene, changes);
+        if self.model.bloated(&self.engine.scene) {
+            self.renumber();
+        }
         self.engine.pool.grow(self.model.shape_count());
         self.selected.retain(|i| self.doc.data.elements.contains_key(i));
         if !self.doc.data.levels.contains_key(&self.level) {

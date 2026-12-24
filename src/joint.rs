@@ -13,6 +13,7 @@ use crate::geometry::{self, Hole, Kind, P2, PanelBody, Station, solid};
 use crate::ids::{Build, CellMap, IdMap};
 use crate::path::Path;
 use crate::region::inside;
+use crate::render::bvh::{self, Node};
 use crate::roof::Cover;
 use glam::{DMat3, DQuat, DVec2, DVec3, Vec3};
 use rayon::prelude::*;
@@ -146,6 +147,65 @@ impl Plan {
     }
     fn near(&self, p: DVec2) -> &[Id] {
         self.cells.get(&cell(p)).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// 壁の芯からこの距離（mm）までにある柱や梁の端は、その壁に接しているとみなす
+const BESIDE: f64 = 200.0;
+
+/// 壁と水平な床を、位置から探すための階層。支えのない部材が多い建物でも、点検に時間がかからないようにする。
+pub struct Boards {
+    nodes: Vec<Node>,
+    /// 階層の葉の順に並べた部材
+    ids: Vec<Id>,
+}
+
+impl Boards {
+    pub fn new(data: &Data) -> Boards {
+        let list: Vec<(Id, (Vec3, Vec3))> = data
+            .elements
+            .par_iter()
+            .filter_map(|(id, e)| {
+                let h = section_size(e, data).0;
+                let (points, more, z) = match &e.body {
+                    Body::Wall { a, top, .. } => (e.path()?.points(), BESIDE, (data.z(a), data.z(top))),
+                    Body::Slab { at, outline, slope: [0.0, 0.0], .. } => (outline.iter().map(|p| DVec2::from(*p)).collect(), EPS, (data.z(at) - h, data.z(at))),
+                    _ => return None,
+                };
+                let (lo, hi) = points.iter().fold((DVec2::MAX, DVec2::MIN), |(l, h), p| (l.min(*p), h.max(*p)));
+                // 円弧を折れ線にした誤差と、f32 に丸める誤差の分だけ広げる
+                let more = more + 50.0;
+                Some((*id, ((lo - more).extend(z.0.min(z.1) - 10.0).as_vec3(), (hi + more).extend(z.0.max(z.1) + 10.0).as_vec3())))
+            })
+            .collect();
+        let (nodes, order) = bvh::build(&list.iter().map(|l| l.1).collect::<Vec<_>>(), 2);
+        Boards { nodes, ids: order.into_iter().map(|i| list[i as usize].0).collect() }
+    }
+
+    /// 絞り込まず、全部材を調べるもの。結果を比べる試験で使う。
+    #[cfg(test)]
+    pub fn all(data: &Data) -> Boards {
+        let ids: Vec<Id> = data.elements.keys().copied().collect();
+        Boards { nodes: vec![Node { min: [f32::MIN; 3], first: 0, max: [f32::MAX; 3], count: ids.len() as u32 }], ids }
+    }
+
+    /// 平面の点 q の、高さ z の範囲に掛かる壁か床のうち、f を満たすものがあるか
+    fn any(&self, q: DVec2, z: (f64, f64), f: impl Fn(Id) -> bool) -> bool {
+        let (q, lo, hi) = (q.as_vec2(), z.0 as f32, z.1 as f32);
+        let mut stack = vec![0usize];
+        while let Some(i) = stack.pop() {
+            let n = &self.nodes[i];
+            if q.x < n.min[0] || q.x > n.max[0] || q.y < n.min[1] || q.y > n.max[1] || hi < n.min[2] || lo > n.max[2] {
+                continue;
+            }
+            let first = n.first as usize;
+            if n.count == 0 {
+                stack.extend([first, first + 1]);
+            } else if self.ids[first..first + n.count as usize].iter().any(|id| f(*id)) {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -1095,7 +1155,7 @@ impl WallLine {
 
 impl Joiner<'_> {
     /// 部材 m の端 p が、他の部材に接しているか
-    pub fn touching(&self, p: DVec3, m: &Bar) -> bool {
+    pub fn touching(&self, p: DVec3, m: &Bar, boards: &Boards) -> bool {
         let q = p.truncate();
         let z = if m.post { (p.z - 60.0, p.z + 60.0) } else { (p.z + m.low - 60.0, p.z + m.high + 60.0) };
         let bar = self.bars(q, m.id, z).any(|o| {
@@ -1107,21 +1167,16 @@ impl Joiner<'_> {
                 o.passes(q, o.w / 2.0 + EPS).is_some() && overlap(z, (oz + o.low, oz + o.high))
             }
         });
-        bar || self.data.elements.iter().any(|(id, e)| {
-            if *id == m.id {
-                return false;
+        bar || boards.any(q, z, |id| id != m.id && self.data.elements.get(&id).is_some_and(|e| match &e.body {
+            Body::Wall { a, top, .. } => {
+                overlap(z, (self.data.z(a), self.data.z(top) + 1.0)) && e.path().is_some_and(|p| p.nearest(q).0 < BESIDE)
             }
-            match &e.body {
-                Body::Wall { a, top, .. } => {
-                    overlap(z, (self.data.z(a), self.data.z(top) + 1.0)) && e.path().is_some_and(|p| p.nearest(q).0 < 200.0)
-                }
-                Body::Slab { at, outline, slope: [0.0, 0.0], .. } => {
-                    let top = self.data.z(at);
-                    let t = self.data.types.get(&e.ty).map_or(0.0, |t| t.section.size().0);
-                    overlap(z, (top - t, top + 1.0)) && inside(q, outline)
-                }
-                _ => false,
+            Body::Slab { at, outline, slope: [0.0, 0.0], .. } => {
+                let top = self.data.z(at);
+                let t = self.data.types.get(&e.ty).map_or(0.0, |t| t.section.size().0);
+                overlap(z, (top - t, top + 1.0)) && inside(q, outline)
             }
-        })
+            _ => false,
+        }))
     }
 }
