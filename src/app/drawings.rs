@@ -309,7 +309,7 @@ fn fill(p: &egui::Painter, rings: &[Vec<DVec2>], color: Color32, at: &impl Fn(DV
     let mut parts: Vec<Vec<&Vec<DVec2>>> = vec![];
     for r in order {
         let q: Vec<[f64; 2]> = r.iter().map(|p| (*p * 1000.0).into()).collect();
-        let inner = parts.iter_mut().find(|o| crate::derive::inside(DVec2::from(q[0]), &o[0].iter().map(|p| (*p * 1000.0).into()).collect::<Vec<_>>()));
+        let inner = parts.iter_mut().find(|o| crate::region::inside(DVec2::from(q[0]), &o[0].iter().map(|p| (*p * 1000.0).into()).collect::<Vec<_>>()));
         match inner {
             Some(o) => o.push(r),
             None => parts.push(vec![r]),

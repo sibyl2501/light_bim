@@ -4,9 +4,9 @@
 //!
 //! 後半の Cover は、屋根の下面の高さ。壁の上端を屋根に合わせるときに使う。長さは mm。
 
-use crate::derive::inside;
 use crate::doc::{Body, Data, Element, Role};
 use crate::path::Path;
+use crate::region::inside;
 use crate::region::Ring;
 use glam::{DVec2, DVec3};
 use std::collections::{BTreeMap, BTreeSet};

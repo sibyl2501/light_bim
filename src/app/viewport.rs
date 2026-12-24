@@ -5,7 +5,7 @@ use super::gestures::{Hand, look_around, orbit};
 use super::tools::Screen;
 use super::{App, Layout, Range, Tool};
 use crate::camera::Camera;
-use crate::derive::Solid;
+use crate::joint::Solid;
 use crate::doc::*;
 use crate::geometry;
 use crate::pick;

@@ -2,7 +2,7 @@
 //! 屋根や部屋の形から位置を求め、ふつうの部材として作る。長さは mm。
 
 use crate::build::{Builder, Items, Roof, type_ids};
-use crate::derive::inside;
+use crate::region::inside;
 use crate::doc::*;
 use crate::region::{self, Ring};
 use crate::roof;

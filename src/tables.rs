@@ -1,9 +1,10 @@
 //! 面積表、建具表、仕上表、層構成表。画面、図面、CSV で同じ内容を使う。
 
-use crate::derive::{Model, inside};
+use crate::derive::Model;
 use crate::doc::{Body, Data, Fill, Id, Role, Room, Type};
 use crate::layers::u_value;
 use crate::region;
+use crate::region::inside;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

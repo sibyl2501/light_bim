@@ -627,7 +627,7 @@ impl App {
             });
         };
         if let (Tool::Room, Some((_, Some(Item::Room(r)))), true) = (self.tool, items.first(), self.opt.room_auto) {
-            let same = |o: &&Room| o.level == r.level && crate::derive::inside(o.center(), &r.outline) && !r.holes.iter().any(|h| crate::derive::inside(o.center(), h));
+            let same = |o: &&Room| o.level == r.level && crate::region::inside(o.center(), &r.outline) && !r.holes.iter().any(|h| crate::region::inside(o.center(), h));
             if let Some(o) = self.doc.data.rooms.values().find(same) {
                 return self.say(format!("ここにはすでに「{}」があります", o.name));
             }

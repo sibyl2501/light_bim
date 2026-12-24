@@ -3,11 +3,12 @@
 //! 隠れた線は、奥行きの画像（各画素で最も手前の面までの距離）と比べて取り除く。
 //! 結果は線分なので、拡大しても粗くならない。
 
-use crate::derive::{Model, Solid};
+use crate::derive::Model;
 use crate::doc::{Data, Id, Material, Role};
-use crate::layers::Stuff;
 use crate::geometry::{self, Kind, Mesh};
 use crate::ids::Build;
+use crate::joint::Solid;
+use crate::layers::Stuff;
 use glam::{DVec2, DVec3, Vec2, Vec3};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};

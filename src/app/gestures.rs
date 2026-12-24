@@ -261,7 +261,7 @@ impl App {
         }
         let floor = self.selected.iter().filter_map(|i| data.elements.get(i)).find_map(|e| match &e.body {
             Body::Slab { at: p, outline, holes, .. } if data.z(p) <= clip.y && data.z(p) >= clip.x => {
-                (crate::derive::inside(at, outline) && !holes.iter().any(|h| crate::derive::inside(at, h))).then_some(outline)
+                (crate::region::inside(at, outline) && !holes.iter().any(|h| crate::region::inside(at, h))).then_some(outline)
             }
             _ => None,
         })?;

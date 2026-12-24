@@ -1,8 +1,10 @@
 //! 編集画面。状態と操作をここにまとめ、画面の部品は panels.rs と viewport.rs に置く。
 
 mod drawings;
+mod editor;
 mod gestures;
 mod groups;
+mod options;
 mod pace;
 mod panels;
 mod render;

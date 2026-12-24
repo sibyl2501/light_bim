@@ -18,6 +18,7 @@ mod ids;
 mod ifc;
 mod ifc_geom;
 mod ifc_read;
+mod joint;
 mod layers;
 mod model;
 mod occlusion;

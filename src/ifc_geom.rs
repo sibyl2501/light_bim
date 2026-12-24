@@ -167,7 +167,7 @@ impl Tris {
         for o in outer {
             let ring: Vec<[f64; 2]> = o.iter().map(|p| flat(*p)).collect();
             let mut all = vec![o];
-            all.extend(inner.iter().filter(|h| crate::derive::inside(flat(h[0]).into(), &ring)).cloned());
+            all.extend(inner.iter().filter(|h| crate::region::inside(flat(h[0]).into(), &ring)).cloned());
             out.face(&all);
         }
         out
@@ -500,7 +500,7 @@ impl<'a> Reader<'a> {
                     "IFCCSHAPEPROFILEDEF" => Section::Lip { h, b, t: n(5), c: n(6) },
                     _ => Section::Tee { h, b, tw: n(5), tf: n(6) },
                 };
-                let rings = crate::derive::section_rings(&s, b, h).iter().map(|r| poly(&r.iter().map(|p| [p[0] as f64 * 1000.0, p[1] as f64 * 1000.0]).collect::<Vec<_>>())).collect();
+                let rings = crate::joint::section_rings(&s, b, h).iter().map(|r| poly(&r.iter().map(|p| [p[0] as f64 * 1000.0, p[1] as f64 * 1000.0]).collect::<Vec<_>>())).collect();
                 (Some(s), rings, place())
             }
             "IFCISHAPEPROFILEDEF" => {

@@ -28,7 +28,7 @@ impl Region {
         size(&self.outline) - self.holes.iter().map(|h| size(h)).sum::<f64>()
     }
     pub fn contains(&self, p: DVec2) -> bool {
-        crate::derive::inside(p, &self.outline) && !self.holes.iter().any(|h| within(p, h))
+        inside(p, &self.outline) && !self.holes.iter().any(|h| within(p, h))
     }
 }
 
@@ -43,7 +43,24 @@ pub fn size(r: &[[f64; 2]]) -> f64 {
 /// 点が多角形の内側にあるか。境界の上は含まない。
 fn within(p: DVec2, ring: &[[f64; 2]]) -> bool {
     let edge = (0..ring.len()).any(|i| Path::new(ring[i].into(), ring[(i + 1) % ring.len()].into(), 0.0).nearest(p).0 < 1e-3);
-    !edge && crate::derive::inside(p, ring)
+    !edge && inside(p, ring)
+}
+
+/// 点が多角形の内側（境界を含む）にあるか
+pub fn inside(p: DVec2, ring: &[[f64; 2]]) -> bool {
+    let mut odd = false;
+    for i in 0..ring.len() {
+        let (a, b) = (DVec2::from(ring[i]), DVec2::from(ring[(i + 1) % ring.len()]));
+        let d = b - a;
+        let t = ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+        if (a + d * t).distance(p) < 1.0 {
+            return true;
+        }
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / d.y * d.x {
+            odd = !odd;
+        }
+    }
+    odd
 }
 
 fn turned(r: &[[f64; 2]], ccw: bool) -> Ring {

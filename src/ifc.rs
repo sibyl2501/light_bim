@@ -4,10 +4,11 @@
 //! 勾配のある部材、傾いた柱、階段、曲面は、三角形の面で表す。
 //! 壁の開口は「開口」として書き出し、窓とドアをそこに入れる。
 
-use crate::derive::{Model, Solid};
-use crate::export::Fixed;
+use crate::derive::Model;
 use crate::doc::{Body, Data, Element, FINISHES, Fill, Id, Role, Section, Type};
+use crate::export::Fixed;
 use crate::geometry::{self, BASE, DOOR, GLASS, Kind, Mesh};
+use crate::joint::Solid;
 use glam::{DVec2, DVec3};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -515,7 +516,7 @@ fn section_profile(w: &mut Writer, s: &Section) -> Ref {
         Section::Tee { h, b, tw, tf } => format!("IFCTSHAPEPROFILEDEF(.AREA.,$,#{at},{},{},{},{},$,$,$,$,$)", r(h), r(b), r(tw), r(tf)),
         Section::Gutter { .. } => {
             let (b, h) = s.size();
-            let rings: Vec<Vec<DVec2>> = crate::derive::section_rings(s, b, h).iter().map(|r| r.iter().map(|p| DVec2::new(p[0] as f64, p[1] as f64) * 1000.0).collect()).collect();
+            let rings: Vec<Vec<DVec2>> = crate::joint::section_rings(s, b, h).iter().map(|r| r.iter().map(|p| DVec2::new(p[0] as f64, p[1] as f64) * 1000.0).collect()).collect();
             return w.profile(&rings);
         }
         Section::Plate { t } => format!("IFCRECTANGLEPROFILEDEF(.AREA.,$,#{at},{},{})", r(t), r(t)),

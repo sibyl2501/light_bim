@@ -1,11 +1,12 @@
 //! 立体どうしの引き算。計算は crates/kernel の幾何カーネルで行う。
 
 use crate::asset::Shape3;
-use crate::derive::{Model, Solid};
+use crate::derive::Model;
 use crate::doc::{Body as Shape, Cut as Void, Data, Element, Fill, Id, Material, Role};
 use crate::geometry;
 use crate::ids::IdMap;
 use crate::ifc_geom::Tris;
+use crate::joint::Solid;
 use bim_kernel::{Body, Error, Fixes, LIMIT, Op, UNIT};
 use glam::{DVec2, DVec3, Vec3};
 use rayon::prelude::*;

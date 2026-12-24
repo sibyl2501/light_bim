@@ -312,11 +312,11 @@ impl App {
         ui.separator();
         let mut next = u.clone();
         for (k, l) in ["x", "y"].iter().enumerate() {
-            if let Some(v) = super::theme::row(ui, &format!("位置 {l}"), |ui| super::panels::field(ui, ("under", k, id), u.at[k], " mm", -1e8..=1e8)) {
+            if let Some(v) = super::theme::row(ui, &format!("位置 {l}"), |ui| super::theme::field(ui, ("under", k, id), u.at[k], " mm", -1e8..=1e8)) {
                 next.at[k] = v;
             }
         }
-        if let Some(v) = super::theme::row(ui, "向き", |ui| super::panels::field(ui, ("under angle", id), u.angle, "°", -360.0..=360.0)) {
+        if let Some(v) = super::theme::row(ui, "向き", |ui| super::theme::field(ui, ("under angle", id), u.angle, "°", -360.0..=360.0)) {
             next.angle = v;
         }
         let key = ui.scope_id().with(("alpha", id));

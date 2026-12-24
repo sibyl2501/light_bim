@@ -254,7 +254,7 @@ impl App {
             ui.label(format!("{}種類のグループを選択中", ids.len()));
         } else {
             let g = self.doc.data.groups[&id].clone();
-            row(ui, "名前", |ui| super::panels::text_field(ui, ("group", id), &g.name)).into_iter().for_each(|name| {
+            row(ui, "名前", |ui| super::theme::text_field(ui, ("group", id), &g.name)).into_iter().for_each(|name| {
                 self.commit("グループの名前を変更", vec![(id, Some(Item::Group(crate::doc::Group { name, ..g.clone() })))]);
             });
             ui.label(muted(format!("写し {}か所　部材 {}個ずつ", g.copies.len(), g.copies[n].members.len())));
@@ -339,7 +339,7 @@ impl App {
             ui.label(muted("まだありません"));
         }
         if let Some((id, s)) = &current {
-            if let Some(name) = row(ui, "名前", |ui| super::panels::text_field(ui, ("view", *id), &s.name)) {
+            if let Some(name) = row(ui, "名前", |ui| super::theme::text_field(ui, ("view", *id), &s.name)) {
                 self.commit("視点の名前を変更", vec![(*id, Some(Item::Scenery(Scenery { name, ..s.clone() })))]);
             }
         }

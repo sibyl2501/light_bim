@@ -1,8 +1,7 @@
 //! 面積表・建具表・仕上表・層構成表の画面と、層・仕上げの編集。
 
 use super::App;
-use super::panels::fine;
-use super::theme::{self, act, heading, line_edit, muted, option, row};
+use super::theme::{self, act, fine, heading, line_edit, muted, option, row};
 use crate::doc::*;
 use crate::layers::{self, Layer, SETS, thickness, u_value};
 use crate::tables::{KINDS, Kind, Table, surface_resistance};
@@ -145,7 +144,7 @@ impl App {
             });
         }
         row(ui, "天井高", |ui| {
-            if let Some(v) = super::panels::field(ui, ("ceiling", id), if r.ceiling > 0.0 { r.ceiling } else { high.round() }, " mm", 0.0..=100_000.0) {
+            if let Some(v) = super::theme::field(ui, ("ceiling", id), if r.ceiling > 0.0 { r.ceiling } else { high.round() }, " mm", 0.0..=100_000.0) {
                 next.ceiling = v;
             }
         });

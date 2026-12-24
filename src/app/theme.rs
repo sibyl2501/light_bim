@@ -4,7 +4,7 @@
 //! 墨：文字と、選んでいる道具。赤：選んだ部材と、描いている途中の線。青：吸着の案内。
 
 use super::Tool;
-use egui::{
+use egui::{DragValue, 
     Align, Align2, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke,
     TextStyle, Ui, Vec2, pos2, vec2,
 };
@@ -444,4 +444,57 @@ fn icon(p: &Painter, rect: Rect, t: Tool, ink: Color32, back: Color32) {
             }
         }
     }
+}
+
+/// 数値の入力欄。ドラッグ中や入力中は仮の値を見せ、終わったときだけ Some を返す。
+/// 1回の操作で、Undoの記録が1つだけ残るようにするため。
+pub(super) fn field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: f64, unit: &str, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
+    number_field(ui, key, value, unit, range, 1.0)
+}
+
+/// 0.1 刻みの入力欄
+pub(super) fn fine(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: f64, unit: &str, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
+    number_field(ui, key, value, unit, range, 10.0)
+}
+
+/// 数値の入力欄。入力の途中では変えず、確定したときだけ新しい値を返す。値は 1/parts の単位に丸める。
+fn number_field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: f64, unit: &str, range: std::ops::RangeInclusive<f64>, parts: f64) -> Option<f64> {
+    let id = ui.scope_id().with(("field", key));
+    let mut v = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(value);
+    let r = right(
+        ui,
+        DragValue::new(&mut v)
+            .speed(if parts > 1.0 { 0.5 } else { 5.0 })
+            .range(range)
+            .suffix(unit)
+            .max_decimals(1)
+            .custom_parser(super::tools::expression),
+    );
+    if r.changed() {
+        v = (v * parts).round() / parts;
+        ui.data_mut(|d| d.insert_temp(id, v));
+    }
+    let done = r.drag_stopped() || r.lost_focus();
+    if done || !(r.dragged() || r.has_focus() || r.changed()) {
+        ui.data_mut(|d| d.remove::<f64>(id));
+        // 変更と終了が同じフレームで届くこともあるので、値の違いだけを見る
+        return ((v - value).abs() > 1e-6).then_some(v);
+    }
+    None
+}
+
+/// 文字の入力欄。入力が終わったときだけ、変わった文字列を返す。
+pub(super) fn text_field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value: &str) -> Option<String> {
+    let id = ui.scope_id().with(("text", key));
+    let mut v = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_owned());
+    let r = line_edit(ui, &mut v, "", 110.0);
+    if r.lost_focus() {
+        ui.data_mut(|d| d.remove::<String>(id));
+        let v = v.trim().to_owned();
+        return (!v.is_empty() && v != value).then_some(v);
+    }
+    if r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, v));
+    }
+    None
 }
