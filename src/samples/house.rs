@@ -5,7 +5,7 @@ use crate::build::{RoofKind, StairShape, Stairs, corners, default_roof};
 use crate::doc::*;
 use glam::{DVec2, DVec3};
 
-/// 平屋（build::home）に、小物と庭を加える
+/// 平屋（frames::home）に、小物と庭を加える
 pub fn finish_home(k: &mut Kit, z: &[f64]) {
     let f = z[1];
     let (w, d) = (10_010.0, 7280.0);

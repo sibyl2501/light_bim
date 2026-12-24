@@ -52,7 +52,7 @@ pub fn walkers(k: &mut Kit, list: &[(f64, f64, f64)], z: f64) {
     }
 }
 
-/// RC造5階建ての事務所ビル。1階は店と受付。躯体は build::concrete が作る。
+/// RC造5階建ての事務所ビル。1階は店と受付。躯体は frames::concrete が作る。
 pub fn office(k: &mut Kit, z: &[f64]) {
     let (xs, ys) = (grid_positions(&k.b.doc.data, true), grid_positions(&k.b.doc.data, false));
     let (w, d) = (xs[4], ys[2]);

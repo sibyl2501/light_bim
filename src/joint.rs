@@ -161,6 +161,7 @@ pub struct Boards {
 }
 
 impl Boards {
+    /// 壁と水平な床を集めて、階層を作る
     pub fn new(data: &Data) -> Boards {
         let list: Vec<(Id, (Vec3, Vec3))> = data
             .elements

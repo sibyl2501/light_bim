@@ -1,6 +1,7 @@
 //! 仕上げと内装、家具、周りの環境まで入った見本の建物。長さは mm。
 //! 躯体だけの見本（build.rs）を土台にして、外装や内装を重ねるものもある。
 
+pub mod frames;
 mod chapel;
 mod house;
 mod library;
@@ -275,15 +276,15 @@ pub fn raise(t: Template, b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) 
         Template::Home => house::finish_home(&mut Kit { b, ty }, z),
         Template::Villa => house::villa(&mut Kit { b, ty }, z),
         Template::Office => {
-            crate::build::concrete(b, ty, z);
+            frames::concrete(b, ty, z);
             town::office(&mut Kit { b, ty }, z);
         }
         Template::HighRise => {
-            crate::build::tower(b, ty, z);
+            frames::tower(b, ty, z);
             tower::high_rise(&mut Kit { b, ty }, z);
         }
         Template::Spiral => {
-            crate::build::twisted(b, ty, z);
+            frames::twisted(b, ty, z);
             tower::spiral(&mut Kit { b, ty }, z);
         }
         Template::Museum => museum::museum(&mut Kit { b, ty }, z),

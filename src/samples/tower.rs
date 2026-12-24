@@ -88,7 +88,7 @@ fn city(k: &mut Kit, lo: DVec2, hi: DVec2) {
     }
 }
 
-/// 段状の高層ビル。躯体は build::tower が作る。
+/// 段状の高層ビル。躯体は frames::tower が作る。
 pub fn high_rise(k: &mut Kit, z: &[f64]) {
     let (xs, ys) = (grid_positions(&k.b.doc.data, true), grid_positions(&k.b.doc.data, false));
     let (n, d) = (xs.len(), ys[ys.len() - 1]);
@@ -230,7 +230,7 @@ pub fn high_rise(k: &mut Kit, z: &[f64]) {
     ], -20.0);
 }
 
-/// ねじれた高層ビル。躯体とカーテンウォールは build::twisted が作る。
+/// ねじれた高層ビル。躯体とカーテンウォールは frames::twisted が作る。
 pub fn spiral(k: &mut Kit, z: &[f64]) {
     let center = DVec2::splat(20_000.0);
     let floors = z.len() - 1;

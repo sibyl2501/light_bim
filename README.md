@@ -24,6 +24,7 @@
 - 検証16（画面を描き直す頻度）：[docs/verification-16.md](docs/verification-16.md)
 - 検証17（幾何カーネルを使った見本と、レンダリングの表現）：[docs/verification-17.md](docs/verification-17.md)
 - 検証18（処理の効率化と、コードの整理）：[docs/verification-18.md](docs/verification-18.md)
+- 検証19（長い関数の分割と、処理の重さの記録）：[docs/verification-19.md](docs/verification-19.md)
 - 改善点の一覧：[docs/improvements.md](docs/improvements.md)
 
 ## 起動

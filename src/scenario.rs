@@ -3,7 +3,7 @@
 use crate::app::{Action, Headless, Layout};
 use crate::build::{RoofKind, Template, Twist};
 use crate::doc::{Body, Id, Role};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use egui::{Key, Modifiers, PointerButton};
 use glam::DVec3;
 use std::path::Path;
@@ -449,17 +449,12 @@ fn parts(ui: &mut Headless, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 下書きの品質のレンダリングが、最後まで進む
-fn quick_render(ui: &mut Headless, out: &Path) -> Result<()> {
-    // レンダリング：下書きの品質で最後まで進める
-    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(12.5, -11.0, 1.6), yaw: 118f32.to_radians(), pitch: 0.07, ortho: 0.0 };
-    ui.app().run(Action::Render);
-    if let Some(s) = &mut ui.app().windows.studio {
-        s.settings.samples = 32;
-    }
-    // 画面が消えているときなど、GPUが遅い状態では時間がかかる。長さではなく、進まなくなったかどうかで判定する。
+/// レンダリングが終わるまで画面を進める。戻り値は、1コマずつの時間（ms）。
+/// 画面が消えているときなど、GPUが遅い状態では時間がかかるので、長さではなく、進まなくなったかどうかで判定する。
+fn finish_render(ui: &mut Headless) -> Result<Vec<f32>> {
     let (mut times, mut last) = (vec![], (0.0, std::time::Instant::now()));
-    while !ui.app().windows.studio.as_ref().is_some_and(|s| s.finished()) && last.1.elapsed().as_secs() < 20 {
+    while !ui.app().windows.studio.as_ref().is_some_and(|s| s.finished()) {
+        ensure!(last.1.elapsed().as_secs() < 20, "レンダリングが進まない: {} 標本", last.0);
         let t = std::time::Instant::now();
         ui.step(vec![])?;
         times.push(t.elapsed().as_secs_f32() * 1e3);
@@ -468,11 +463,22 @@ fn quick_render(ui: &mut Headless, out: &Path) -> Result<()> {
             last = (now, t);
         }
     }
+    Ok(times)
+}
+
+/// 下書きの品質のレンダリングが、最後まで進む
+fn quick_render(ui: &mut Headless, out: &Path) -> Result<()> {
+    // レンダリング：下書きの品質で最後まで進める
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(12.5, -11.0, 1.6), yaw: 118f32.to_radians(), pitch: 0.07, ortho: 0.0 };
+    ui.app().run(Action::Render);
+    if let Some(s) = &mut ui.app().windows.studio {
+        s.settings.samples = 32;
+    }
+    let mut times = finish_render(ui)?;
     times.sort_by(f32::total_cmp);
     if let Some(last) = times.len().checked_sub(1) {
         println!("レンダリング中の1フレーム: 中央値 {:.1}ms  95% {:.1}ms", times[last / 2], times[last * 95 / 100]);
     }
-    ensure!(ui.app().windows.studio.as_ref().is_some_and(|s| s.finished()), "レンダリングが終わらない");
     ui.save(&out.join("18-render.png"))?;
     Ok(())
 }
@@ -1509,8 +1515,7 @@ fn background(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     let with = frames(ui)?;
     // 標本を減らすと計算し終わる。離れている間に終わっても、画像は最後の状態になる。
     ui.app().windows.studio.as_mut().unwrap().render.as_ref().unwrap().limit(1);
-    run(ui, 300)?;
-    ensure!(ui.app().windows.studio.as_ref().is_some_and(|s| s.finished()), "離れている間に終わらない");
+    finish_render(ui).context("ほかのタブを見ている間")?;
     let without = frames(ui)?;
     println!("平面を操作するときの1フレーム（中央値、95%）: 計算中 {:.1} {:.1}ms  計算なし {:.1} {:.1}ms", with.0, with.1, without.0, without.1);
 

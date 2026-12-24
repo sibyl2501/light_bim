@@ -139,6 +139,7 @@ struct Links {
 }
 
 impl Links {
+    /// 関係を表す行を、種類ごとに読む
     fn new(file: &File) -> Links {
         let mut parent: HashMap<Ref, Ref> = HashMap::new();
         for kind in ["IFCRELAGGREGATES", "IFCRELNESTS"] {

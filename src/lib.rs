@@ -58,6 +58,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
   render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角  --samples 128
   ui-bench   高層ビルで編集の速さを測る
+  work       決まった作業の命令の数を測り、記録より重くなっていないか確かめる  --file docs/work.tsv  --save（今の値を記録する）
   naive      単純な方式と比べる      --sample 50000
 共通: --db <ファイル>（既定 ~/Library/Caches/light-bim/model.db）";
 
@@ -124,6 +125,7 @@ pub fn main() -> Result<()> {
         }
         Some("window-test") => app::run(args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?, true),
         Some("ui-bench") => scenario::bench(&PathBuf::from(args.text("--out").unwrap_or("target/ui")), args.number("--skip", 0)?, args.number("--limit", 3)?),
+        Some("work") => bench::work(&PathBuf::from(args.text("--file").unwrap_or("docs/work.tsv")), args.0.iter().any(|a| a == "--save")),
         Some("naive") => bench::naive(&db, args.number("--sample", 50_000)?),
         None | Some("--file") => {
             let file = args.text("--file").map(PathBuf::from).unwrap_or_else(latest);

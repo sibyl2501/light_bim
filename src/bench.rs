@@ -226,14 +226,125 @@ pub fn naive(db: &Path, sample: usize) -> Result<()> {
 
 /// (現在, 起動後の最大) をバイトで返す
 pub fn footprint() -> (u64, u64) {
+    let info = usage();
+    (info.ri_phys_footprint, info.ri_lifetime_max_phys_footprint)
+}
+
+fn usage() -> libc::rusage_info_v4 {
     let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
     let status = unsafe {
         libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut info).cast())
     };
     assert_eq!(status, 0, "メモリ使用量を取得できない");
-    (info.ri_phys_footprint, info.ri_lifetime_max_phys_footprint)
+    info
 }
 
 pub fn mb(bytes: u64) -> f64 {
     bytes as f64 / 1e6
+}
+
+// ---- 作業ごとの命令の数 ----
+// 時間は、同じMacで動くほかの処理によって2倍以上変わる。実行した命令の数はほとんど変わらないので、
+// 前の記録と比べて、変更で処理が重くなっていないかを確かめるのに使う。
+
+/// これより増えたら、重くなったとみなす割合
+const SLACK: f64 = 1.05;
+
+/// 決まった作業の命令の数を測り、file の記録と比べる。save なら、今の値を記録する。
+pub fn work(file: &Path, save: bool) -> Result<()> {
+    // 並列に動かすと、待っている間の命令の数が負荷によって変わるので、1つのスレッドで測る
+    rayon::ThreadPoolBuilder::new().num_threads(1).build()?.install(|| measure_work(file, save))
+}
+
+/// 測定の本体。高層ビルの見本を作り、編集、点検、図面、書き出しなどを順に行う。
+fn measure_work(file: &Path, save: bool) -> Result<()> {
+    use crate::build::{Template, create};
+    use crate::doc::{Doc, Item, Level, Role, Section, Type};
+    use crate::export;
+    use crate::sheet::{PAPERS, Settings};
+
+    let path = std::env::temp_dir().join(format!("light-bim-work-{}.lbim", std::process::id()));
+    let clear = || ["", "-wal", "-shm"].iter().for_each(|e| drop(std::fs::remove_file(format!("{}{e}", path.display()))));
+    clear();
+    let mut doc = Doc::open(&path)?;
+    create(&mut doc, Template::HighRise);
+    let (mut model, mut scene) = (crate::derive::Model::default(), crate::scene::Scene::default());
+    model.rebuild(&doc.data, &mut scene);
+
+    let mut found: Vec<(&str, f64)> = vec![];
+    // 最初の回はメモリの確保などが加わるので、何回か試した中の最小を採る
+    let mut measure = |name: &'static str, times: usize, f: &mut dyn FnMut(usize)| {
+        let least = (0..times).map(|i| {
+            let start = usage().ri_instructions;
+            f(i);
+            usage().ri_instructions - start
+        });
+        found.push((name, least.min().unwrap_or(0) as f64 / 1e6));
+    };
+    measure("全部材の立体を求める", 8, &mut |_| model.rebuild(&doc.data, &mut scene));
+    let levels: Vec<_> = doc.data.sorted_levels().into_iter().skip(5).map(|(i, l)| (i, l.clone())).collect();
+    measure("5階の階高を変える", 8, &mut |i| {
+        let d = if i % 2 == 0 { 200.0 } else { 0.0 };
+        let changes = doc.commit("階高", levels.iter().map(|(id, l)| (*id, Some(Item::Level(Level { z: l.z + d, ..l.clone() })))).collect());
+        model.update(&doc.data, &mut scene, &changes);
+    });
+    let mut columns: Vec<_> = doc.data.elements.iter().filter(|e| doc.data.types[&e.1.ty].role == Role::Column).map(|(i, e)| (*i, e.clone())).collect();
+    columns.sort_by_key(|c| c.0);
+    // いちばん多く使われている柱の符号
+    let count = |ty| columns.iter().filter(|c| c.1.ty == ty).count();
+    let kind = columns.iter().map(|c| c.1.ty).max_by_key(|t| (count(*t), *t)).context("柱がない")?;
+    measure("柱を1本動かす（200回）", 4, &mut |n| for i in 0..200 {
+        let (id, mut e) = columns[i * 37 % columns.len()].clone();
+        e.map_xy(|p| p + glam::DVec2::X * (100.0 + n as f64));
+        let changes = doc.commit("移動", vec![(id, Some(Item::Element(e)))]);
+        model.update(&doc.data, &mut scene, &changes);
+    });
+    measure("柱の断面を変える", 8, &mut |i| {
+        let t = Type { section: Section::Tube { b: 510.0 + i as f64, h: 500.0, t: 22.0 }, ..doc.data.types[&kind].clone() };
+        let changes = doc.commit("断面", vec![(kind, Some(Item::Type(t)))]);
+        model.update(&doc.data, &mut scene, &changes);
+    });
+    measure("躯体を点検する", 8, &mut |_| drop(model.check(&doc.data)));
+    let set = Settings { building: "測定".into(), date: "2000-01-01".into(), paper: PAPERS[0], scale: 0.0 };
+    let sheets: Vec<_> = export::standard(&doc.data).into_iter().step_by(12).collect();
+    let mut pages = vec![];
+    measure("図面を計算する", 3, &mut |_| pages = export::pages(&doc.data, &model, &sheets, &set, |_| true));
+    let font = crate::text::japanese_font().context("日本語フォントが見つからない")?;
+    measure("PDFにする", 3, &mut |_| drop(crate::pdf::write(&pages, font)));
+    measure("IFCにする", 3, &mut |_| drop(crate::ifc::write(&doc.data, &model, "測定", 1, "2000-01-01T00:00:00")));
+    let look = Look::new(Camera::look(Vec3::new(-60.0, -80.0, 60.0), Vec3::new(20.0, 15.0, 45.0)));
+    let (dir, right, up) = look.cam.axes();
+    measure("3Dで部材を指す", 5, &mut |_| (0..400).for_each(|i| {
+        let d = (dir + right * ((i % 20) as f32 / 20.0 - 0.5) + up * ((i / 20) as f32 / 20.0 - 0.5)).normalize();
+        std::hint::black_box(crate::pick::pick(&scene, &model, &look, look.cam.eye, d));
+    }));
+    measure("レンダリングの準備", 3, &mut |_| drop(crate::render::World::new(&scene, &model, 0, crate::engine::NO_CLIP, 0.0)));
+    drop(doc);
+    clear();
+
+    let old: std::collections::HashMap<String, f64> = std::fs::read_to_string(file).unwrap_or_default().lines().filter_map(|l| {
+        let (name, v) = l.rsplit_once('\t')?;
+        Some((name.to_owned(), v.parse().ok()?))
+    }).collect();
+    let mut heavy = vec![];
+    println!("| 作業 | 記録（百万命令） | 今 | 比 |\n|---|---|---|---|");
+    for (name, now) in &found {
+        match old.get(*name) {
+            Some(was) => {
+                println!("| {name} | {was:.1} | {now:.1} | {:.2} |", now / was);
+                if *now > was * SLACK {
+                    heavy.push(*name);
+                }
+            }
+            None => println!("| {name} | − | {now:.1} | − |"),
+        }
+    }
+    if save {
+        let text: String = found.iter().map(|(n, v)| format!("{n}\t{v:.1}\n")).collect();
+        std::fs::write(file, text).with_context(|| format!("{} に書き込めない", file.display()))?;
+        println!("{} に記録しました", file.display());
+        return Ok(());
+    }
+    anyhow::ensure!(heavy.is_empty(), "記録より5%以上重くなった作業：{}", heavy.join("、"));
+    Ok(())
 }

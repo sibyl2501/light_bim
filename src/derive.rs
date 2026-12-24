@@ -303,8 +303,8 @@ impl Model {
     /// ids の部材の立体を求め直し、表示用の索引（Scene）に反映する。
     /// 求める → 形状に番号を付ける → 24×24×8m のまとまりに分ける → 変わったまとまりだけ差し替える、の順に進む。
     fn place(&mut self, data: &Data, scene: &mut Scene, ids: &IdSet) {
-        // 一部だけなら、必要な線材をその都度求める方が速い
-        let joiner = if ids.len() * 4 > data.elements.len() { Joiner::prepared(data, &self.plan) } else { Joiner::new(data, &self.plan) };
+        // ごく一部だけなら、必要な線材をその都度求める方が速い。境目は `light-bim work` で測って決めた。
+        let joiner = if ids.len() * 50 > data.elements.len() { Joiner::prepared(data, &self.plan) } else { Joiner::new(data, &self.plan) };
         let mut list: Vec<Id> = ids.iter().copied().collect();
         list.par_sort_unstable();
         let mut groups: HashMap<usize, Vec<(Instance, Id)>> = HashMap::new();
@@ -443,6 +443,7 @@ impl Model {
         self.examine(data, &Boards::new(data))
     }
 
+    /// 点検の本体。boards は、柱や梁の端を支える壁と床を探すための索引。
     fn examine(&self, data: &Data, boards: &Boards) -> Vec<(Id, String)> {
         let joiner = Joiner::prepared(data, &self.plan);
         let mut out: Vec<(Id, String)> = data
