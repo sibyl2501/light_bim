@@ -21,6 +21,8 @@ struct Varying {
     @location(2) at: vec3f,
     // 下位4ビットは、クラスタでは輪郭線を描く辺、直方体では 8。それより上は部材の番号。
     @location(3) @interpolate(flat) lines: u32,
+    // 頂点の色。画像を貼る素材だけが使い、w が 1 になる。
+    @location(4) tone: vec4f,
 }
 
 // n は部材の番号。頂点ごとに渡す値を増やさないよう、輪郭線の印と同じ整数に入れる。
@@ -29,7 +31,7 @@ fn place(i: Instance, n: u32, local: vec3f, at: vec3f, lines: u32) -> Varying {
     let t = cross(i.rot.xyz, p) + i.rot.w * p;
     // 先に視点を引くことで、敷地が広くても座標の丸め誤差を小さくする
     let rel = (i.center - camera.eye) + p + 2.0 * cross(i.rot.xyz, t);
-    return Varying(camera.view_proj * vec4f(rel, 1.0), rel, i.style, at, lines | n << 4u);
+    return Varying(camera.view_proj * vec4f(rel, 1.0), rel, i.style, at, lines | n << 4u, vec4f(0.0));
 }
 
 // 頂点データを読まずに、14頂点の三角形ストリップで直方体を描く
@@ -58,7 +60,9 @@ fn index_byte(base: u32, v: u32) -> u32 {
 fn vs_cluster(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> Varying {
     let e = entries[n];
     let base = e.y * 256u;
-    let at = base + 48u + (index_byte(base, v) & 127u) * 2u;
+    var i = instances[e.x];
+    let toned = (i.style & 0x1000u) != 0u;
+    let at = base + 48u + (index_byte(base, v) & 127u) * select(2u, 3u, toned);
     let xy = unpack2x16snorm(clusters[at]);
     let z = unpack2x16snorm(clusters[at + 1u]).x;
     let t = v / 3u * 3u;
@@ -66,11 +70,12 @@ fn vs_cluster(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) ->
         | ((index_byte(base, t + 2u) >> 7u) << 2u);
     let k = v % 3u;
     let bary = vec3f(f32(k == 0u), f32(k == 1u), f32(k == 2u));
-    var i = instances[e.x];
     // 枠・ガラス・ドアは、部材の色ではなく素材の色で描く
     let material = clusters[at + 1u] >> 16u;
     if material == MAT_INNER { i.style |= 0x800u; } else if material != MAT_BASE { i.style = (i.style & 0xffffff00u) | row_of(material); }
-    return place(i, e.x, vec3f(xy, z), bary, lines);
+    var out = place(i, e.x, vec3f(xy, z), bary, lines);
+    if toned && looks[row_of(material)].base != 0u { out.tone = vec4f(unpack4x8unorm(clusters[at + 2u]).rgb, 1.0); }
+    return out;
 }
 
 // 輪郭線の濃さ。部材が画面上で小さいときは、線で塗りつぶさないよう薄くする。
@@ -152,7 +157,7 @@ fn shade(in: Varying, front: bool) -> vec4f {
         let flat = kind == ROLE_FLOOR || kind == ROLE_ROOF || kind == ROLE_CEILING;
         if (in.style & 0x800u) != 0u || ((in.lines & 15u) == 8u && kind == ROLE_WALL && in.at.y > 0.9995) || (flat && n.z < -0.3) { l = looks[l.inner]; }
     }
-    var base = l.rgb;
+    var base = select(l.rgb, in.tone.rgb, in.tone.w > 0.5);
     let px = max(length(dpdx(in.rel)), length(dpdy(in.rel)));
     if l.joint.x + l.joint.y > 0.0 {
         // 目地のある面だけ、部材の座標での位置と向きを求め直す

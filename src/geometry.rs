@@ -77,6 +77,10 @@ pub struct Mesh {
     pub idx: Vec<u32>,
     /// 頂点ごとの素材。空ならすべて BASE。
     pub mat: Vec<u8>,
+    /// 頂点ごとの、画像の上での位置、色、面の向き（asset.rs の Shape3 と同じ）。画像を使わない形では空。
+    pub uv: Vec<[f32; 2]>,
+    pub tone: Vec<u32>,
+    pub normal: Vec<u32>,
 }
 
 /// 素材の番号を決める。同じ名前を、GPU側のコード（MAT_名前）にも渡す。
@@ -154,7 +158,8 @@ pub fn is_leaf(mat: u8) -> bool {
 
 /// 折れ目に輪郭線を引かない形か。葉の塊と人は、どこも曲面なので、線を引くと網のように見える。
 pub fn is_soft(mesh: &Mesh) -> impl Fn(u32) -> bool + '_ {
-    let person = mesh.mat.contains(&HAIR);
+    // 画像を貼った形は、画像の継ぎ目で頂点が分かれているので、そこに線が出てしまう
+    let person = mesh.mat.contains(&HAIR) || !mesh.tone.is_empty();
     move |i| person || mesh.mat.get(i as usize).is_some_and(|m| is_leaf(*m))
 }
 
@@ -659,16 +664,26 @@ impl Mesh {
     }
 
     /// 取り込んだ立体。p[3..7] は素材の番号、p[7] は左右反転、残りはあけた開口（carve::recipe）。
-    fn imported(&mut self, p: &[f32]) {
+    /// fine なら、画面用の粗い形があっても、元の細かさにする。
+    fn imported(&mut self, p: &[f32], fine: bool) {
         let Some(mut m) = crate::asset::find(&p[3..7]) else { return };
+        let whole = p.len() <= 8;
         // 計算できなければ、切る前の形にする。理由は「点検」に出る。
-        if let Some(Ok(cut)) = (p.len() > 8).then(|| crate::carve::hollow(&m, &p[3..7], &p[8..])) {
+        if let Some(Ok(cut)) = (!whole).then(|| crate::carve::hollow(&m, &p[3..7], &p[8..])) {
             m = cut;
+        }
+        if let Some(c) = m.coarse.clone().filter(|_| !fine) {
+            m = c;
         }
         let flip = p[7] == 1.0;
         self.pos = m.pos.iter().map(|q| [if flip { -q[0] } else { q[0] }, q[1], q[2]]).collect();
         self.idx = m.idx.clone();
         self.mat = m.mat.clone();
+        // 開口をあけた形では頂点の並びが変わるので、画像は使わない
+        if whole {
+            (self.uv, self.tone) = (m.uv.clone(), m.tone.clone());
+            self.normal = if flip { m.normal.iter().map(|n| crate::render::mirror_normal(*n)).collect() } else { m.normal.clone() };
+        }
         if flip {
             self.idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
         }
@@ -694,6 +709,16 @@ impl Mesh {
             .map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))) / 6.0)
             .sum()
     }
+}
+
+/// レンダリング用の細かい形。粗い形を持たないものは build と同じ。
+pub fn finest(kind: Kind, p: &[f32]) -> Mesh {
+    if kind != Kind::Mesh {
+        return build(kind, p);
+    }
+    let mut m = Mesh::default();
+    m.imported(p, true);
+    m
 }
 
 /// パラメータから形状を作る。同じ入力からは常に同じ形状ができる。
@@ -725,7 +750,7 @@ pub fn build(kind: Kind, p: &[f32]) -> Mesh {
         }
         Kind::Sweep => m.sweep(p),
         Kind::Panel => m.panels(p),
-        Kind::Mesh => m.imported(p),
+        Kind::Mesh => m.imported(p, false),
         Kind::Part => {
             let Some(part) = crate::parts::Part::from_u8(p[3] as u8) else { return m };
             m = crate::parts::build(part, sx, sy, sz);
@@ -887,8 +912,10 @@ pub fn half_size(params: &[f32]) -> Vec3 {
 pub const CLUSTER_BYTES: usize = 1024;
 pub const CLUSTER_TRIS: usize = 64;
 const INDEX_BYTES: usize = CLUSTER_TRIS * 3;
-/// 1頂点は i16 が4つ（x, y, z, 素材）で8バイト
-const CLUSTER_VERTS: usize = (CLUSTER_BYTES - INDEX_BYTES) / 8;
+/// 1頂点は i16 が4つ（x, y, z, 素材）で8バイト。色を持つ形では、続けて色の4バイト。
+const fn cluster_verts(size: usize) -> usize {
+    (CLUSTER_BYTES - INDEX_BYTES) / size
+}
 
 /// 三角形64個以下のまとまり。大きさが固定なので、GPUメモリの断片化が起きない。
 /// 先頭192バイトが頂点番号（下位7bit）、残りが量子化した頂点。
@@ -936,6 +963,7 @@ pub fn sharp_edges(mesh: &Mesh) -> std::collections::HashSet<(u32, u32)> {
 pub fn clusters(mesh: &Mesh, half: Vec3) -> Vec<Cluster> {
     let sharp = sharp_edges(mesh);
     let mat = |v: u32| mesh.mat.get(v as usize).copied().unwrap_or(BASE);
+    let size = if mesh.tone.is_empty() { 8 } else { 12 };
     let mut glass = false;
     let mut out = vec![];
     let mut cur = Cluster([0; CLUSTER_BYTES]);
@@ -944,7 +972,7 @@ pub fn clusters(mesh: &Mesh, half: Vec3) -> Vec<Cluster> {
         let added = t.iter().filter(|v| !verts.contains(v)).count();
         // ガラスは別に描くので、同じクラスタに混ぜない
         let clear = is_clear(mat(t[0]));
-        if tris == CLUSTER_TRIS || verts.len() + added > CLUSTER_VERTS || clear != glass && tris > 0 {
+        if tris == CLUSTER_TRIS || verts.len() + added > cluster_verts(size) || clear != glass && tris > 0 {
             out.push(cur);
             cur = Cluster([0; CLUSTER_BYTES]);
             verts.clear();
@@ -953,10 +981,13 @@ pub fn clusters(mesh: &Mesh, half: Vec3) -> Vec<Cluster> {
         glass = clear;
         for (k, v) in t.iter().enumerate() {
             let slot = verts.iter().position(|x| x == v).unwrap_or_else(|| {
-                let at = INDEX_BYTES + verts.len() * 8;
+                let at = INDEX_BYTES + verts.len() * size;
                 let mut q = quantize(mesh.pos[*v as usize], half);
                 q[3] = mat(*v) as i16;
                 cur.0[at..at + 8].copy_from_slice(bytemuck::cast_slice(&q));
+                if let Some(c) = mesh.tone.get(*v as usize) {
+                    cur.0[at + 8..at + 12].copy_from_slice(&c.to_le_bytes());
+                }
                 verts.push(*v);
                 verts.len() - 1
             });

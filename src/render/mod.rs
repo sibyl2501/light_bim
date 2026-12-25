@@ -102,8 +102,13 @@ pub struct World {
     lawn: u32,
     ground_look: u32,
     pub clip: Vec2,
-    /// GPUに送った nodes、items、triangles。送った後は、元の並びを空にする。
-    sent: Option<[wgpu::Buffer; 3]>,
+    /// 画像を貼る三角形の頂点の、画像の上での位置。triangles の先頭から、3つずつ並ぶ。
+    places: Vec<[f32; 2]>,
+    /// 貼る画像
+    images: Vec<std::sync::Arc<crate::asset::Texture>>,
+    /// GPUに送った nodes、items、triangles、places、画像の一覧、画素。送った後は、元の並びを空にする。
+    sent: Option<[wgpu::Buffer; 6]>,
+    mapped: u32,
 }
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -138,8 +143,8 @@ struct Light {
     pad: f32,
 }
 
-/// 計算するときの1つの形状：階層と三角形
-type Mesh = (Vec<Node>, Vec<Triangle>);
+/// 計算するときの1つの形状：階層と三角形と、画像の上での位置
+type Mesh = (Vec<Node>, Vec<Triangle>, Vec<[f32; 2]>);
 
 const BOX: u32 = u32::MAX;
 
@@ -165,7 +170,11 @@ impl World {
         nodes.reserve_exact(n - nodes.len());
         let mut triangles = Vec::with_capacity(t);
         let mut roots: HashMap<u32, u32> = HashMap::new();
-        for (id, (tree, tris)) in ids.iter().zip(meshes) {
+        // 画像を貼る形を先に並べ、番号だけで見分けられるようにする
+        let mut meshes: Vec<_> = ids.iter().zip(meshes).collect();
+        meshes.sort_by_key(|m| m.1.2.is_empty());
+        let mut places = vec![];
+        for (id, (tree, tris, uv)) in meshes {
             let (n, t) = (nodes.len() as u32, triangles.len() as u32);
             roots.insert(*id, n);
             nodes.extend(tree.into_iter().map(|mut k| {
@@ -173,7 +182,9 @@ impl World {
                 k
             }));
             triangles.extend(tris);
+            places.extend(uv);
         }
+        let mapped = places.len() as u32 / 3;
         let mut lights = vec![];
         // 敷地の面のうち、いちばん広いもの：(広さ, 上面の高さ, 素材)
         let mut site = (100.0f32, ground, 20u32);
@@ -209,7 +220,7 @@ impl World {
         let grass = |look: u32| scene.looks.get(look as usize).is_some_and(|l| l.pattern == crate::palette::Pattern::Grass as u32);
         let lawn = if grass(site.2) || items.iter().any(|i| grass(i.look & 255)) {
             let (n, t) = (nodes.len() as u32, triangles.len() as u32);
-            let (tree, tris) = pack(&crate::foliage::lawn());
+            let (tree, tris, _) = pack(&crate::foliage::lawn());
             nodes.extend(tree.into_iter().map(|mut k| {
                 k.first += if k.count > 0 { t } else { n };
                 k
@@ -219,22 +230,36 @@ impl World {
         } else {
             BOX
         };
-        Ok(World { nodes, items, triangles, lights, lawn, looks: scene.looks.iter().map(|l| l.linear()).collect(), ground: site.1, ground_look: site.2, clip, sent: None })
+        Ok(World { nodes, items, triangles, lights, lawn, looks: scene.looks.iter().map(|l| l.linear()).collect(), ground: site.1, ground_look: site.2, clip, places, images: scene.images.clone(), mapped, sent: None })
     }
 
     /// 形状をGPUに送り、手元の並びを捨てる。視点を変えて何度も計算するとき、メモリの使用量が半分になり、送り直しも要らない。
     pub fn load(&mut self, gpu: &Gpu) {
         if self.sent.is_none() {
             self.sent = Some(self.buffers(gpu));
-            (self.nodes, self.items, self.triangles) = (vec![], vec![], vec![]);
+            (self.nodes, self.items, self.triangles, self.places) = (vec![], vec![], vec![], vec![]);
             give_back();
         }
     }
 
-    fn buffers(&self, gpu: &Gpu) -> [wgpu::Buffer; 3] {
+    fn buffers(&self, gpu: &Gpu) -> [wgpu::Buffer; 6] {
         self.sent.clone().unwrap_or_else(|| {
-            let list: [(&str, &[u8]); 3] = [("nodes", bytemuck::cast_slice(&self.nodes)), ("items", bytemuck::cast_slice(&self.items)), ("triangles", bytemuck::cast_slice(&self.triangles))];
-            list.map(|(label, data)| filled(gpu, label, data))
+            // 画像は、送るときだけ画素に戻す。読めないものは白い1画素にする。
+            let pixels: Vec<(u32, u32, Vec<u8>)> = self.images.par_iter().map(|t| t.full().unwrap_or((1, 1, vec![255; 4]))).collect();
+            let mut maps: Vec<[u32; 4]> = vec![];
+            let mut size = 0;
+            for (w, h, _) in &pixels {
+                maps.push([size, *w, *h, 0]);
+                size += w * h;
+            }
+            let texels = gpu.buffer("texels", (size as u64 * 4).max(64), wgpu::BufferUsages::STORAGE);
+            for (m, (.., data)) in maps.iter().zip(&pixels) {
+                gpu.queue.write_buffer(&texels, m[0] as u64 * 4, data);
+            }
+            let list: [(&str, &[u8]); 5] = [("nodes", bytemuck::cast_slice(&self.nodes)), ("items", bytemuck::cast_slice(&self.items)), ("triangles", bytemuck::cast_slice(&self.triangles)),
+                ("places", bytemuck::cast_slice(&self.places)), ("maps", bytemuck::cast_slice(&maps))];
+            let [a, b, c, d, e] = list.map(|(label, data)| filled(gpu, label, data));
+            [a, b, c, d, e, texels]
         })
     }
 
@@ -347,7 +372,7 @@ fn mesh(s: &crate::model::Shape) -> Mesh {
     // 植栽は、葉を1枚ずつ作った形に替える
     let plant = (s.kind == Kind::Part).then(|| Part::from_u8(s.params[3] as u8)).flatten();
     let plant = plant.and_then(|p| crate::foliage::grow(p, s.params[0] / 2.0, s.params[1] / 2.0, s.params[2]));
-    let made = plant.unwrap_or_else(|| geometry::build(s.kind, &s.params));
+    let made = plant.unwrap_or_else(|| geometry::finest(s.kind, &s.params));
     // 取り込んだ木は、葉の塊の表面に葉を付ける
     pack(&if s.kind == Kind::Mesh { crate::foliage::clothe(made) } else { made })
 }
@@ -390,14 +415,16 @@ fn pack(m: &geometry::Mesh) -> Mesh {
         let t = list[*i as usize];
         let [a, b, c] = t.map(p);
         let mat = m.mat.get(t[0] as usize).copied().unwrap_or(0) as u32;
-        let n = t.map(|v| smooth(*i as usize, v));
+        // 向きを持つ形では、そのまま使う
+        let n = t.map(|v| m.normal.get(v as usize).copied().unwrap_or_else(|| smooth(*i as usize, v)));
         Triangle { v: a.into(), mat: mat | n[0] << 8, e1: (b - a).into(), p1: n[1], e2: (c - a).into(), p2: n[2] }
     }).collect();
-    (nodes, tris)
+    let uv = if m.uv.is_empty() { vec![] } else { order.iter().flat_map(|i| list[*i as usize]).map(|v| m.uv[v as usize]).collect() };
+    (nodes, tris, uv)
 }
 
 /// 向きを24ビットに収める（八面体に展開した位置を12ビットずつ）
-fn pack_normal(n: Vec3) -> u32 {
+pub fn pack_normal(n: Vec3) -> u32 {
     let k = n.abs().element_sum().max(1e-9);
     let mut p = Vec2::new(n.x, n.y) / k;
     if n.z < 0.0 {
@@ -406,6 +433,17 @@ fn pack_normal(n: Vec3) -> u32 {
     }
     let q = |v: f32| ((v * 0.5 + 0.5) * 4095.0).round() as u32;
     q(p.x) | q(p.y) << 12
+}
+
+/// pack_normal で収めた向きを、左右に反転する
+pub fn mirror_normal(v: u32) -> u32 {
+    let mut p = Vec2::new((v & 4095) as f32, (v >> 12 & 4095) as f32) / 4095.0 * 2.0 - 1.0;
+    let z = 1.0 - p.x.abs() - p.y.abs();
+    if z < 0.0 {
+        let sign = |v: f32| if v >= 0.0 { 1.0 } else { -1.0 };
+        p = Vec2::new((1.0 - p.y.abs()) * sign(p.x), (1.0 - p.x.abs()) * sign(p.y));
+    }
+    pack_normal(Vec3::new(-p.x, p.y, z).normalize_or(Vec3::Z))
 }
 
 /// 照明器具の光源。glow は、日の当たる面の明るさ（約10万ルクス）を基準にした値。
@@ -467,6 +505,8 @@ struct Setup {
     lens: f32,
     focus: f32,
     glow: f32,
+    mapped: u32,
+    pad: [u32; 3],
 }
 
 /// 進行中のレンダリング
@@ -549,7 +589,7 @@ impl Programs {
                 cache: None,
             })
         };
-        let first = layout(9, &[7, 8], false);
+        let first = layout(12, &[7, 8], false);
         let trace = pipeline(&module("trace", &source), &first, "main");
         let second = layout(8, &[4, 5], true);
         let finish_module = module("finish", include_str!("finish.wgsl"));
@@ -622,11 +662,13 @@ impl Render {
             lens: s.blur * 0.08,
             focus: if s.focus > 0.0 { s.focus } else { 8.0 },
             glow: s.glow,
+            mapped: world.mapped,
+            pad: [0; 3],
         };
         let lights = if world.lights.is_empty() { vec![bytemuck::Zeroable::zeroed()] } else { world.lights.clone() };
         let pixels = s.width as u64 * s.height as u64;
         let uniform = gpu.buffer("setup", size_of::<Setup>() as u64, U::UNIFORM);
-        let [nodes, items, triangles] = world.buffers(gpu);
+        let [nodes, items, triangles, places, maps, texels] = world.buffers(gpu);
         let inputs = [
             nodes, items, triangles,
             filled(gpu, "looks", bytemuck::cast_slice(&world.looks)),
@@ -646,7 +688,7 @@ impl Render {
         };
         let mut list = vec![uniform.as_entire_binding()];
         list.extend(inputs.iter().map(|b| b.as_entire_binding()));
-        list.extend([total.as_entire_binding(), guide.as_entire_binding()]);
+        list.extend([&total, &guide, &places, &maps, &texels].map(|b| b.as_entire_binding()));
         let trace_bind = group(first, list);
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {

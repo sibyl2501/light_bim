@@ -24,6 +24,8 @@ pub const BOX: u32 = 1 << 10;
 /// 壁の内側の面。シェーダーの中だけで使う。
 #[allow(dead_code)]
 const INNER: u32 = 1 << 11;
+/// 頂点が色を持つ形。クラスタの頂点の並びが変わる。
+pub const TONED: u32 = 1 << 12;
 /// 16bit目から5bitは、表示を切り替えるための分類
 pub const CATEGORY_SHIFT: u32 = 16;
 
@@ -95,12 +97,14 @@ pub struct Scene {
     /// 素材の表と、それが変わるたびに増える番号
     pub looks: Vec<crate::palette::Row>,
     pub looks_version: u32,
+    /// 素材に貼る画像。Row::base などの番号の順。
+    pub images: Vec<std::sync::Arc<crate::asset::Texture>>,
 }
 
 impl Default for Scene {
     fn default() -> Self {
         let looks = crate::palette::Skins::default().rows;
-        Scene { instances: vec![], ids: vec![], chunks: vec![], dirty: vec![], version: 0, vacated: VecDeque::new(), forgotten: 0, looks, looks_version: 1 }
+        Scene { instances: vec![], ids: vec![], chunks: vec![], dirty: vec![], version: 0, vacated: VecDeque::new(), forgotten: 0, looks, looks_version: 1, images: vec![] }
     }
 }
 

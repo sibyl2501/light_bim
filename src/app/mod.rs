@@ -4,6 +4,7 @@ mod drawings;
 mod editor;
 mod gestures;
 mod groups;
+mod models;
 mod options;
 mod pace;
 mod panels;
@@ -35,6 +36,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 pub use gestures::Hand;
+pub use models::standing;
 pub use pace::Pace;
 use tools::{FLOORS, Snap};
 
@@ -122,7 +124,7 @@ impl Tool {
             Tool::Column => matches!(t.role, Column | Stud | Pipe) && !plate,
             Tool::Beam => matches!(t.role, Girder | Beam | Sill | Purlin | Footing | Trim | Pipe) && !plate,
             Tool::Slant => matches!(t.role, Brace | Rafter | Column | Girder | Beam | Purlin | Trim | Pipe) && !plate,
-            Tool::Object => t.part.is_some(),
+            Tool::Object => t.part.is_some() || t.model.is_some(),
             Tool::Railing => t.role == Railing,
             Tool::Spread => matches!(t.role, Column | Girder | Beam | Sill | Stud | Brace | Purlin | Rafter | Trim | Pipe) && !plate,
             Tool::Wall => matches!(t.role, Wall | Footing) && plate,
@@ -325,6 +327,7 @@ pub enum Action {
     Viewer,
     SuggestViews,
     LoadUnderlay,
+    LoadModel,
     Check,
     New,
     Open,
@@ -336,7 +339,7 @@ pub enum Action {
 
 impl Action {
     /// (操作, 名前, 別名, キーの表示)
-    const ALL: [(Action, &str, &str, &str); 50] = [
+    const ALL: [(Action, &str, &str, &str); 51] = [
         (Action::Undo, "元に戻す", "undo もどす", "⌘Z"),
         (Action::Redo, "やり直す", "redo やりなおす", "⇧⌘Z"),
         (Action::Delete, "削除", "delete さくじょ けす", "⌫"),
@@ -374,6 +377,7 @@ impl Action {
         (Action::Render, "レンダリング", "render パース がぞう 写真 日影 太陽", "⌘5"),
         (Action::Ifc, "IFCを書き出す…", "ifc export かきだし", ""),
         (Action::ViewIfc, "IFCを開いて見る…", "ifc open view ひらく revit archicad びゅーあ", ""),
+        (Action::LoadModel, "3Dモデル（glTF）を加える…", "gltf glb model もでる 人 家具 素材 import", ""),
         (Action::Viewer, "見る画面と編集の画面を切り替える", "viewer びゅーあ みる 高画質 鑑賞", ""),
         (Action::SuggestViews, "視点の候補を作る", "view camera してん 自動 外観 室内", ""),
         (Action::OpenIfc, "IFCを編集用に読み込む…", "ifc import よみこみ revit archicad", ""),
@@ -404,6 +408,8 @@ pub struct Windows {
     levels: bool,
     /// IFC を読み込んだ結果の説明
     pub report: Option<Vec<String>>,
+    /// 加える前の3Dモデル
+    pub model: Option<models::Ask>,
 }
 
 /// コピーした部材
@@ -639,7 +645,7 @@ impl App {
         self.hidden = 0;
         self.range = Range::All;
         self.notice.message = None;
-        (self.windows.drawings, self.windows.checks, self.windows.studio) = (None, None, None);
+        (self.windows.drawings, self.windows.checks, self.windows.studio, self.windows.model) = (None, None, None, None);
         self.parked = None;
         // 素材の番号はファイルごとに違うので、前の建物の画像は捨てる
         self.under = Default::default();
@@ -1131,6 +1137,7 @@ impl App {
             Action::Viewer => self.toggle_viewer(),
             Action::SuggestViews => self.suggest_views(),
             Action::LoadUnderlay => self.pick_underlay(),
+            Action::LoadModel => self.pick_model(),
             Action::Drawings => self.go(Layout::Sheets),
             Action::Render => self.go(Layout::Render),
             Action::Ifc => {

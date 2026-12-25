@@ -13,6 +13,7 @@ mod engine;
 mod export;
 mod foliage;
 mod geometry;
+mod gltf;
 mod group;
 mod ids;
 mod ifc;
@@ -57,6 +58,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   ui-test    画面に出さずに操作を試す  --out target/ui
   window-test  ウィンドウを開き、最小化中と3Dの回転中の、レンダリングの進み方と描き直しの回数を測る  --file <ファイル>
   export     図面のPDFとIFCを書き出す   --file <ファイル>  --out target/export
+  model      glTF のモデルを1つ置いた建物を作る  --file <glb>  --out <ファイル>  --height <mm>  --motion <番号>,<秒>
   import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>  --edit（窓とドアを、編集できる建具に直す）
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
   render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角  --samples 128
@@ -104,6 +106,7 @@ pub fn main() -> Result<()> {
         Some("ui-test") if args.text("--only") == Some("solid") => scenario::run_solids(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("ui-test") if args.text("--only") == Some("group") => scenario::run_grouping(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("ui-test") if args.text("--only") == Some("render") => scenario::run_background(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
+        Some("ui-test") if args.text("--only") == Some("models") => scenario::run_models(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("ui-test") if args.text("--only") == Some("viewer") => scenario::run_viewer(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("ui-test") if args.text("--only") == Some("trackpad") => scenario::run_trackpad(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("ui-test") => scenario::run(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
@@ -116,6 +119,12 @@ pub fn main() -> Result<()> {
             let out = args.text("--out").map_or_else(|| file.with_extension("lbim"), PathBuf::from);
             let how = if args.0.iter().any(|a| a == "--edit") { ifc_read::How::Edit } else { ifc_read::How::View };
             scenario::import(&file, &out, how)
+        }
+        Some("model") => {
+            let file = args.text("--file").map(PathBuf::from).context("--file で glTF を指定する")?;
+            let out = args.text("--out").map_or_else(|| file.with_extension("lbim"), PathBuf::from);
+            let motion = args.text("--motion").and_then(|m| m.split_once(',')).and_then(|(a, t)| Some((a.parse().ok()?, t.parse().ok()?)));
+            scenario::model(&file, &out, args.text("--height").and_then(|h| h.parse().ok()), motion)
         }
         Some("catalog") => scenario::catalog(&PathBuf::from(args.text("--out").unwrap_or("target/catalog.lbim")), args.text("--only")),
         Some("sample") => scenario::sample(args.text("--name").unwrap_or("2階建ての住宅"), &PathBuf::from(args.text("--out").unwrap_or("target/sample.lbim"))),

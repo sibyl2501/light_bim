@@ -14,7 +14,7 @@ pub(super) const RAILS: [(u8, &str); 3] = [(0, "縦格子"), (1, "ガラス"), (
 
 impl App {
     pub(super) fn right(&mut self, ui: &mut Ui) {
-        if self.viewer.on {
+        if self.viewer.on && self.tool == Tool::Select {
             if self.selected.is_empty() { self.viewer_panel(ui) } else { self.viewer_selected(ui) }
         } else if self.selected.is_empty() || self.tool != Tool::Select {
             self.tool_panel(ui);
@@ -34,6 +34,7 @@ impl App {
         if let Some(name) = row(ui, "名前", |ui| text_field(ui, ("type", id), &t.name)) {
             next.name = name;
         }
+        self.model_rows(ui, id, &t);
         row(ui, "役割", |ui| ui.label(format!("{}・{}", t.role.label(), t.material.label())));
         if t.role == Role::Curtain {
             for (l, v, list) in [("枠の色", &mut next.finish, &FRAMES[..]), ("ガラス", &mut next.inner, &GLASSES[..])] {
@@ -45,7 +46,7 @@ impl App {
                     });
                 });
             }
-        } else if t.part.is_none_or(|p| p.main().is_some()) {
+        } else if t.model.is_none() && t.part.is_none_or(|p| p.main().is_some()) {
             self.skin_editor(ui, id, &t, &mut next);
         }
         let plate = matches!(t.section, Section::Plate { .. });
@@ -128,6 +129,8 @@ impl App {
                 num(ui, "直径", d);
                 num(ui, "板厚", t);
             }
+            // モデルの大きさは、加えるときに決める
+            Section::Block { .. } if t.model.is_some() => {}
             Section::Block { w, d, h } => {
                 num(ui, "幅", w);
                 num(ui, "奥行き", d);
@@ -329,6 +332,7 @@ impl App {
                 Role::Curtain => return Some(9),
                 Role::Railing => return Some(11),
                 _ if t.part.is_some() => return Some(10),
+                _ if t.model.is_some() => return Some(12),
                 _ => {}
             }
             [Tool::Slab, Tool::Wall, Tool::Stair].iter().position(|x| x.fits(t) && matches!(t.section, Section::Plate { .. }))
@@ -348,7 +352,17 @@ impl App {
                 });
             });
             if let Some(ty) = pick {
-                let items = self.selected.iter().filter_map(|i| Some((*i, Some(Item::Element(Element { ty, body: self.doc.data.elements.get(i)?.body.clone() }))))).collect();
+                let block = |t: Id| types.get(&t).and_then(|t| Some((t.model?, if let Section::Block { h, .. } = t.section { h } else { 0.0 })));
+                let items = self.selected.iter().filter_map(|i| {
+                    let e = self.doc.data.elements.get(i)?;
+                    let mut body = e.body.clone();
+                    // 3Dモデルでは立体も替え、足もとの高さをそろえる
+                    if let (Body::Mesh { shape, at, .. }, Some((m, h)), Some((_, old))) = (&mut body, block(ty), block(e.ty)) {
+                        *shape = m;
+                        at.dz += (h - old) / 2.0;
+                    }
+                    Some((*i, Some(Item::Element(Element { ty, body }))))
+                }).collect();
                 self.commit("符号を付け替え", items);
             }
         }

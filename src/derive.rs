@@ -2,7 +2,7 @@
 //!
 //! 部材1つの立体の求め方（取り合い）は joint.rs にある。結果は保存せず、部材を変更したら、近くの部材だけを求め直す。
 
-use crate::asset::Content;
+use crate::asset::{Asset, Content, Texture};
 use crate::doc::{Body, Change, Data, Element, Id, Item, Point, Role, Type};
 use crate::geometry::Kind;
 use crate::ids::{Build, CellMap, IdMap, IdSet, Selection};
@@ -12,7 +12,7 @@ use crate::model::Shape;
 use crate::palette::Skins;
 use crate::pool::Source;
 use crate::roof::Cover;
-use crate::scene::{BOX, CATEGORY_SHIFT, HOVERED, Instance, SELECTED, Scene, group_key};
+use crate::scene::{BOX, CATEGORY_SHIFT, HOVERED, Instance, SELECTED, Scene, TONED, group_key};
 use glam::{DVec2, DVec3, Vec3};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -30,7 +30,9 @@ fn style(skins: &Skins, data: &Data, e: &Element) -> Option<u32> {
     // 敷地の面は、植栽とは別に表示を切り替える
     let ground = t.role == Role::Site && matches!(e.body, Body::Slab { .. });
     let category = if ground { GROUND } else { t.role as u32 };
-    Some(skins.of(e.ty) | category << CATEGORY_SHIFT)
+    // 頂点が色を持つのは、開口をあけていない、画像付きの立体だけ
+    let toned = matches!(&e.body, Body::Mesh { shape, cuts, .. } if cuts.is_empty() && matches!(data.assets.get(shape), Some(Asset { content: Content::Shape(s), .. }) if !s.tone.is_empty()));
+    Some(skins.of(e.ty) | category << CATEGORY_SHIFT | if toned { TONED } else { 0 })
 }
 
 /// 建物全体の立体と、それを表示用の索引へ反映する処理
@@ -167,6 +169,10 @@ impl Model {
         let old = std::mem::replace(&mut self.skins, Skins::new(&data.types, &data.paints));
         if scene.looks != self.skins.rows {
             scene.looks.clone_from(&self.skins.rows);
+            let image = |id: &Id| if let Content::Texture(t) = &data.assets.get(id)?.content { Some(t.clone()) } else { None };
+            // 画像が見つからないときも、番号がずれないようにする
+            let blank = || Arc::new(Texture::blank());
+            scene.images = self.skins.images.iter().map(|i| image(i).unwrap_or_else(blank)).collect();
             scene.looks_version += 1;
             scene.version += 1;
         }

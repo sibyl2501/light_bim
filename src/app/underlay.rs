@@ -4,6 +4,7 @@ use super::tools::Screen;
 use super::{App, Tool};
 use crate::asset::{Asset, Content, Lines};
 use crate::doc::*;
+use crate::gltf::{Model, Ready};
 use crate::ifc_read::{How, Imported};
 use crate::asset::{self, Loaded, ink};
 use anyhow::Result;
@@ -19,6 +20,9 @@ use super::theme::MUTED;
 enum Arrived {
     Underlay(Result<Loaded>),
     Ifc(PathBuf, How, Result<Imported>),
+    Model(Result<Model>),
+    /// 部品にする準備ができたモデル：(名前, 内容, 人を置き換えるか)
+    Ready(String, Result<Ready>, bool),
 }
 
 /// 読み込む前に決めること（PDF のページと、紙の縮尺）
@@ -92,6 +96,22 @@ impl App {
         });
     }
 
+    pub fn load_model(&mut self, path: PathBuf) {
+        let (tx, rx) = channel();
+        self.under.job = Some(("3Dモデルを読み込んでいます…".into(), rx));
+        std::thread::spawn(move || tx.send(Arrived::Model(crate::gltf::open(&path))));
+    }
+
+    /// 画像を調べ、画面用の粗い形を作る。時間がかかるので、裏で行う。
+    pub(super) fn make_model(&mut self, a: super::models::Ask) {
+        let (tx, rx) = channel();
+        self.under.job = Some(("3Dモデルを準備しています…".into(), rx));
+        std::thread::spawn(move || {
+            let (name, r, replace) = a.make();
+            tx.send(Arrived::Ready(name, r, replace))
+        });
+    }
+
     /// 裏の処理が異常終了した状態を作る（操作の自動確認用）
     pub fn lose_job(&mut self) {
         self.under.job = Some(("試験".into(), channel().1));
@@ -117,7 +137,17 @@ impl App {
                     self.say(format!("{e:#}"));
                 }
             }
-            Arrived::Underlay(Err(e)) | Arrived::Ifc(.., Err(e)) => self.say(format!("{e:#}")),
+            Arrived::Model(Ok(m)) => {
+                if let Err(e) = self.ask_model(m) {
+                    self.say(format!("{e:#}"));
+                }
+            }
+            Arrived::Ready(name, r, replace) => {
+                if let Err(e) = r.and_then(|r| self.add_model(&name, r, replace)) {
+                    self.say(format!("{e:#}"));
+                }
+            }
+            Arrived::Model(Err(e)) | Arrived::Underlay(Err(e)) | Arrived::Ifc(.., Err(e)) => self.say(format!("{e:#}")),
         }
     }
 
@@ -232,7 +262,7 @@ impl App {
                     self.under.textures.insert(id, p.ctx().load_texture(format!("underlay{id}"), image, egui::TextureOptions::LINEAR));
                 }
                 Content::Lines(l) => drop(self.under.boxes.insert(id, boxes(&l))),
-                Content::Shape(_) | Content::Facts(_) => {}
+                Content::Shape(_) | Content::Facts(_) | Content::Texture(_) => {}
             }
         }
         let z = self.work_z();
@@ -279,7 +309,7 @@ impl App {
                         p.add(shape);
                     }
                 }
-                Content::Shape(_) | Content::Facts(_) => {}
+                Content::Shape(_) | Content::Facts(_) | Content::Texture(_) => {}
             }
         }
     }

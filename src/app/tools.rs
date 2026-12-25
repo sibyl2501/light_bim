@@ -442,6 +442,7 @@ impl App {
         let (above, opt) = (self.next_z(p.z), self.opt.clone());
         let names = type_ids(&self.doc.data);
         let place = (self.tool == Tool::Object).then(|| self.object_place(ty, p));
+        let model = self.doc.data.types.get(&ty).and_then(|t| Some((t.model?, if let Section::Block { h, .. } = t.section { h } else { 0.0 })));
         let mut b = Builder::new(&mut self.doc);
         let label = match self.tool {
             Tool::Column => {
@@ -508,7 +509,11 @@ impl App {
             Tool::Object => {
                 let (at, angle) = place?;
                 let at = b.point(at);
-                b.add(ty, Body::Object { at, angle: angle.rem_euclid(360.0), flip: opt.mirror });
+                let angle = angle.rem_euclid(360.0);
+                b.add(ty, match model {
+                    Some((m, h)) => super::models::standing(&at, angle, opt.mirror, m, h),
+                    None => Body::Object { at, angle, flip: opt.mirror },
+                });
                 "部品を配置"
             }
             Tool::Railing => {

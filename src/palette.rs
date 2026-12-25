@@ -280,12 +280,18 @@ pub struct Row {
     pub relief: f32,
     /// ガラスの種類：0 透明、1 熱線反射、2 Low-E
     pub glass: u32,
+    /// 画像の番号（Skins::images の何番目か。1から数え、0 ならない）：色、凹凸、つや
+    pub base: u32,
+    pub normal: u32,
+    pub gloss: u32,
+    /// 不透明度がこれより小さい所を抜く（Images::cut と同じ）
+    pub cut: f32,
     pub pad: u32,
 }
 
 impl Row {
     fn new(l: &Look, inner: u32) -> Row {
-        Row { rgb: l.rgb, rough: l.rough, metal: l.metal, pattern: l.pattern as u32, joint: l.joint, inner, relief: l.relief, glass: 0, pad: 0 }
+        Row { rgb: l.rgb, rough: l.rough, metal: l.metal, pattern: l.pattern as u32, joint: l.joint, inner, relief: l.relief, glass: 0, base: 0, normal: 0, gloss: 0, cut: 0.0, pad: 0 }
     }
     /// 光の計算に使う色へ直した行
     pub fn linear(self) -> Row {
@@ -299,13 +305,15 @@ impl Row {
 pub struct Skins {
     of: IdMap<u32>,
     pub rows: Vec<Row>,
+    /// 使っている画像の番号
+    pub images: Vec<Id>,
 }
 
 impl Default for Skins {
     fn default() -> Self {
         let mut rows: Vec<Row> = LOOKS.iter().map(|l| Row::new(l, 0)).collect();
         rows.resize(SLOTS, Row::new(&GRAY, 0));
-        Skins { of: Default::default(), rows }
+        Skins { of: Default::default(), rows, images: vec![] }
     }
 }
 
@@ -316,7 +324,18 @@ impl Skins {
         let mut free = [true; SLOTS];
         for p in paints.values() {
             free[p.slot as usize] = false;
-            out.rows[p.slot as usize] = Row { glass: p.glass(), ..Row::new(&p.look(), 0) };
+            let mut row = Row { glass: p.glass(), ..Row::new(&p.look(), 0) };
+            if let Some(i) = p.images.as_ref().filter(|_| p.choice == crate::paint::PLAIN) {
+                let mut put = |id: Option<Id>| id.map_or(0, |id| {
+                    let k = out.images.iter().position(|o| *o == id).unwrap_or_else(|| {
+                        out.images.push(id);
+                        out.images.len() - 1
+                    });
+                    k as u32 + 1
+                });
+                (row.base, row.normal, row.gloss, row.cut) = (put(i.base), put(i.normal), put(i.gloss), i.cut);
+            }
+            out.rows[p.slot as usize] = row;
         }
         // 色を変えた符号は、取り込んだ材料が使わない所に入れる
         let mut free = (FREE..SLOTS).filter(|i| free[*i]).map(|i| i as u32);
@@ -431,7 +450,7 @@ mod tests {
         let s = Skins::new(&types, &Default::default());
         assert_eq!((s.of(127), s.of(128), s.rows.len()), (255, of_finish(1), SLOTS));
         // 取り込んだ材料の行は、符号のために使わない
-        let paint = |slot| Paint { name: "石".into(), slot, rgb: None, choice: 31, tint: Some([1, 2, 3]) };
+        let paint = |slot| Paint { name: "石".into(), slot, rgb: None, choice: 31, tint: Some([1, 2, 3]), rough: None, metal: None, images: None };
         let s = Skins::new(&types, &[(900, paint(128)), (901, paint(130))].into());
         assert_eq!((s.of(0), s.of(1), s.of(125), s.of(126)), (129, 131, 255, of_finish(1)));
         assert_eq!((s.rows[130].pattern, s.rows[130].rgb[2]), (Granite as u32, 3.0 / 255.0));

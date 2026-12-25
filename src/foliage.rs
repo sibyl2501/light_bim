@@ -124,7 +124,10 @@ pub fn clothe(m: Mesh) -> Mesh {
     let count = (1.6 * area / (0.08 * 0.08 * 0.27)).clamp(400.0, MOST);
     let len = (1.6 * area / (count * 0.27)).sqrt().clamp(0.05, 0.17);
     let mut g = Rng(0x9E37_79B9 ^ faces.len() as u32);
-    let mut out = Mesh { pos: m.pos.clone(), idx: m.idx.chunks_exact(3).filter(|t| !green(t)).flatten().copied().collect(), mat: m.mat.clone() };
+    if !m.uv.is_empty() {
+        return m;
+    }
+    let mut out = Mesh { pos: m.pos.clone(), idx: m.idx.chunks_exact(3).filter(|t| !green(t)).flatten().copied().collect(), mat: m.mat.clone(), ..Default::default() };
     for (t, mat, v) in &faces {
         let own = find(&mut root, *v);
         let Some((_, c, r)) = balls.iter().find(|b| b.0 == own).copied() else { continue };

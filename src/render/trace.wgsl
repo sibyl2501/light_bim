@@ -14,6 +14,8 @@ struct Setup {
     row: u32, rows: u32, ground_look: u32, lamp_gain: f32,
     exposure: f32, denoise: u32, passes: u32, clouds: f32,
     lawn: u32, lens: f32, focus: f32, glow: f32,
+    // 画像の上での位置を持つ三角形の数。triangles の先頭に集めてある。
+    mapped: u32, pad0: u32, pad1: u32, pad2: u32,
 }
 struct Node { min: vec3f, first: u32, max: vec3f, count: u32 }
 struct Item { center: vec3f, root: u32, half: vec3f, look: u32, rot: vec4f }
@@ -32,6 +34,11 @@ struct Light { at: vec3f, r: f32, normal: vec3f, glow: f32, rgb: vec3f, pad: f32
 @group(0) @binding(7) var<storage, read_write> total: array<vec4f>;
 // 最初に当たった面の色・距離・向き（ノイズ除去の手がかり）
 @group(0) @binding(8) var<storage, read_write> guide: array<vec4u>;
+// 三角形の3つの頂点の、画像の上での位置
+@group(0) @binding(9) var<storage, read> places: array<vec2f>;
+// 画像の、画素の並びの先頭、幅、高さ
+@group(0) @binding(10) var<storage, read> maps: array<vec4u>;
+@group(0) @binding(11) var<storage, read> texels: array<u32>;
 
 var<private> seed: u32;
 
@@ -72,6 +79,9 @@ struct Hit {
     mat: u32,
     // 曲面を滑らかに見せるための法線
     smooth_: vec3f,
+    // 当たった三角形と、その中の重心座標
+    tri: u32,
+    bary: vec2f,
 }
 
 // 24ビットに収めた向きを戻す
@@ -170,9 +180,62 @@ fn is_glass(item: u32, mat: u32) -> bool {
         || (mat >= 128u && (looks[mat].pattern == PAT_GLASS || looks[mat].pattern == PAT_FROST));
 }
 
+// ---- 貼った画像 ----
+
+fn texel(m: vec4u, x: i32, y: i32) -> vec4f {
+    let w = i32(m.y);
+    let h = i32(m.z);
+    return unpack4x8unorm(texels[m.x + u32(((y % h) + h) % h * w + ((x % w) + w) % w)]);
+}
+
+fn to_linear(c: vec3f) -> vec3f {
+    return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+}
+
+// 画像 map（1から数える）の、位置 uv での値。隣の4画素をなめらかにつなぐ。
+fn image(map: u32, uv: vec2f, color: bool) -> vec4f {
+    let m = maps[map - 1u];
+    let q = fract(uv) * vec2f(f32(m.y), f32(m.z)) - 0.5;
+    let i = vec2i(floor(q));
+    let f = q - floor(q);
+    var c = array<vec4f, 4>(texel(m, i.x, i.y), texel(m, i.x + 1, i.y), texel(m, i.x, i.y + 1), texel(m, i.x + 1, i.y + 1));
+    if color { for (var k = 0; k < 4; k++) { c[k] = vec4f(to_linear(c[k].rgb), c[k].a); } }
+    return mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y);
+}
+
+// 三角形 tri の中の、重心座標 b の点の、画像の上での位置
+fn place_on(tri: u32, b: vec2f) -> vec2f {
+    let k = tri * 3u;
+    return places[k] * (1.0 - b.x - b.y) + places[k + 1u] * b.x + places[k + 2u] * b.y;
+}
+
+// 髪や葉のように、画像で縁を抜いた面の、抜けた所か
+fn hollow(tri: u32, b: vec2f, mat: u32) -> bool {
+    let l = looks[mat];
+    if tri >= setup.mapped || l.cut == 0.0 || l.base == 0u { return false; }
+    let a = image(l.base, place_on(tri, b), false).a;
+    return a < select(l.cut, rand(), l.cut < 0.0);
+}
+
+// 画像に描かれた凹凸で、部材の座標での面の向き n を傾ける
+fn carved(tri: u32, uv: vec2f, map: u32, n: vec3f) -> vec3f {
+    let t = triangles[tri];
+    let a = places[tri * 3u + 1u] - places[tri * 3u];
+    let b = places[tri * 3u + 2u] - places[tri * 3u];
+    let det = a.x * b.y - b.x * a.y;
+    if abs(det) < 1e-14 { return n; }
+    // 画像の右と上の向き
+    let right = (t.e1 * b.y - t.e2 * a.y) / det;
+    let along = normalize(right - n * dot(n, right));
+    let down = (t.e2 * a.x - t.e1 * b.x) / det;
+    let up = -normalize(down - n * dot(n, down));
+    let v = image(map, uv, false).xyz * 2.0 - 1.0;
+    return normalize(along * v.x + up * v.y + n * max(v.z, 0.05));
+}
+
 // shadow が true なら、間に不透明なものがあるかだけを調べ、ガラスを通った割合を through に掛ける
 fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>) -> Hit {
-    var hit = Hit(far, BOX, vec3f(0.0), 0u, vec3f(0.0));
+    var hit = Hit(far, BOX, vec3f(0.0), 0u, vec3f(0.0), BOX, vec2f(0.0));
     var stack: array<u32, 40>;
     var sp = 0u;
     let inv = safe_inverse(d);
@@ -216,7 +279,7 @@ fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>
                         if !is_glass(k, 0u) { hit.item = k; return hit; }
                         *through *= 0.92;
                     } else {
-                        hit = Hit(t, k, s, 0u, s);
+                        hit = Hit(t, k, s, 0u, s, BOX, vec2f(0.0));
                     }
                 } else {
                     // 形状の中の階層をたどる
@@ -248,12 +311,13 @@ fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>
                                 let t = f * dot(tri.e2, q);
                                 if u < 0.0 || v < 0.0 || u + v > 1.0 || t <= 1e-5 || t >= hit.t || !shown(o.z + d.z * t) { continue; }
                                 let mat = tri.mat & 255u;
+                                if i < setup.mapped && hollow(i, vec2f(u, v), mat) { continue; }
                                 if shadow {
                                     if !is_glass(k, mat) { hit.item = k; return hit; }
                                     *through *= select(select(select(0.92, 0.75, mat == MAT_FROST), 0.35, mat == MAT_TINT), 0.72, mat == MAT_LOWE);
                                 } else {
                                     let n = unpack_normal(tri.mat >> 8u) * (1.0 - u - v) + unpack_normal(tri.p1) * u + unpack_normal(tri.p2) * v;
-                                    hit = Hit(t, k, normalize(cross(tri.e1, tri.e2)), mat, normalize(n));
+                                    hit = Hit(t, k, normalize(cross(tri.e1, tri.e2)), mat, normalize(n), i, vec2f(u, v));
                                 }
                             }
                         }
@@ -880,8 +944,20 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             plain = n;
             let local = unturn(it.rot, p - it.center);
             s = surface(look, local, hit.normal, it.half, hit.item);
+            var smoothed = hit.smooth_;
+            if hit.tri < setup.mapped && setup.white == 0u {
+                let l = looks[look];
+                let uv = place_on(hit.tri, hit.bary);
+                if l.base != 0u { s.rgb = l.rgb * image(l.base, uv, true).rgb; }
+                if l.gloss != 0u {
+                    let g = image(l.gloss, uv, false);
+                    s.rough = clamp(l.rough * g.g, 0.05, 1.0);
+                    s.metal = l.metal * g.b;
+                }
+                if l.normal != 0u { smoothed = carved(hit.tri, uv, l.normal, smoothed); }
+            }
             // 凹凸で面の裏側へ向いてしまう法線は使わない
-            let m = turn(it.rot, bump(look, local, hit.smooth_, hit.t)) * select(1.0, -1.0, back);
+            let m = turn(it.rot, bump(look, local, smoothed, hit.t)) * select(1.0, -1.0, back);
             if dot(m, d) < -0.02 { n = m; }
         }
         if looks[look].pattern == PAT_GRASS && plain.z > 0.9 && setup.white == 0u {

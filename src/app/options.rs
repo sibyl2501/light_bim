@@ -174,6 +174,19 @@ impl App {
         let w = ui.available_width() - 4.0;
         line_edit(ui, &mut self.filter, "名前で絞り込む", w);
         let words = self.filter.trim().to_owned();
+        let models: Vec<_> = list.iter().filter(|(_, t)| t.model.is_some() && (words.is_empty() || t.name.contains(&words))).collect();
+        egui::CollapsingHeader::new("取り込んだ3Dモデル").default_open(true).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (id, t) in models {
+                    if option(ui, current == Some(*id), &t.name).on_hover_text(t.section.label()).clicked() {
+                        self.set_type(Tool::Object, *id);
+                    }
+                }
+            });
+            if ui.add(act("glTF を読み込む…")).clicked() {
+                self.run(Action::LoadModel);
+            }
+        });
         for (g, group) in PARTS.iter().enumerate() {
             let items: Vec<_> = list
                 .iter()

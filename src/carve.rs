@@ -524,7 +524,7 @@ mod tests {
         let b = Body::prism(0, 1, &[ring.iter().map(|p| [(p[1] * 100.0) as i64, (p[0] * 100.0) as i64]).collect()], bim_kernel::Cap::At(0), bim_kernel::Cap::At((t * 100.0) as i64)).unwrap();
         let m = b.shell().unwrap().mesh().unwrap();
         let (lo, hi) = m.pos.iter().map(|p| DVec3::from(*p)).fold((DVec3::MAX, DVec3::MIN), |(l, h), p| (l.min(p), h.max(p)));
-        Shape3 { pos: m.pos.iter().map(|p| (DVec3::from(*p) - (lo + hi) / 2.0).as_vec3().into()).collect(), idx: m.tris.concat(), mat: vec![] }
+        Shape3 { pos: m.pos.iter().map(|p| (DVec3::from(*p) - (lo + hi) / 2.0).as_vec3().into()).collect(), idx: m.tris.concat(), ..Default::default() }
     }
 
     fn volume(s: &Shape3) -> f64 {

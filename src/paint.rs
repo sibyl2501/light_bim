@@ -60,6 +60,27 @@ pub struct Paint {
     /// 表示する色。None なら、仕上げの標準の色。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tint: Option<[u8; 3]>,
+    /// 粗さと金属らしさ。glTF の材料だけが持ち、無地のときに使う。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rough: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metal: Option<f32>,
+    /// 貼る画像。無地のときに使う。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Images>,
+}
+
+/// 材料に貼る画像（asset.rs の Texture）の番号
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Images {
+    /// 色と不透明度
+    pub base: Option<crate::doc::Id>,
+    /// 細かい凹凸
+    pub normal: Option<crate::doc::Id>,
+    /// 粗さ（緑）と金属らしさ（青）
+    pub gloss: Option<crate::doc::Id>,
+    /// 不透明度がこれより小さい所を抜く。0 なら抜かず、負なら不透明度の割合だけ見せる。
+    pub cut: f32,
 }
 
 impl Paint {
@@ -70,7 +91,7 @@ impl Paint {
 
     pub fn look(&self) -> Look {
         let row = match self.choice {
-            PLAIN => return Look { rgb: tone(self.tint.or(self.rgb).unwrap_or([170, 170, 168])), rough: 0.6, metal: 0.0, pattern: Pattern::Plain, joint: [0.0; 2], relief: 0.0 },
+            PLAIN => return Look { rgb: tone(self.tint.or(self.rgb).unwrap_or([170, 170, 168])), rough: self.rough.unwrap_or(0.6), metal: self.metal.unwrap_or(0.0), pattern: Pattern::Plain, joint: [0.0; 2], relief: 0.0 },
             CONCRETE => 17,
             c if c >= PART => palette::of_material(c - PART),
             c => palette::of_finish(c),
@@ -190,6 +211,7 @@ pub fn is_glass(c: Choice) -> bool {
 }
 
 pub const GLASS: Choice = PART + g::GLASS;
+pub const LAMP: Choice = PART + g::LAMP;
 
 // ---- 選び直した対応の保存 ----
 
@@ -237,7 +259,7 @@ impl Table {
             return *i;
         }
         // 前に選び直した対応を当てはめてから、番号の範囲を決める
-        let mut p = Paint { name: name.into(), slot: 0, rgb, choice, tint: rgb };
+        let mut p = Paint { name: name.into(), slot: 0, rgb, choice, tint: rgb, rough: None, metal: None, images: None };
         rules.apply(&mut p);
         let range = range(p.choice);
         let used = self.list.iter().filter(|p| range.contains(&p.slot)).count();

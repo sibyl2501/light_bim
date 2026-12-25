@@ -26,6 +26,62 @@ pub struct Shape3 {
     pub idx: Vec<u32>,
     /// 頂点ごとの素材（geometry.rs の番号）。空ならすべて部材の色。
     pub mat: Vec<u8>,
+    /// 頂点ごとの、画像の上での位置。画像を使わない立体では空。
+    pub uv: Vec<[f32; 2]>,
+    /// 頂点ごとの色（赤、緑、青、不透明度を8ビットずつ）。画面では、画像の代わりにこれを使う。
+    pub tone: Vec<u32>,
+    /// 頂点ごとの面の向き（render::pack_normal の形）。空なら面から求める。
+    pub normal: Vec<u32>,
+    /// 画面と図面で使う、粗い形
+    pub coarse: Option<Arc<Shape3>>,
+    pub(crate) stamp: Stamp,
+}
+
+/// 求め終えた番号の控え。複製した立体は中身を変えることがあるので、引き継がない。
+#[derive(Debug, Default)]
+pub(crate) struct Stamp(std::sync::OnceLock<u64>);
+
+impl Clone for Stamp {
+    fn clone(&self) -> Self {
+        Stamp::default()
+    }
+}
+
+impl PartialEq for Stamp {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// 立体に貼る画像。元の JPEG や PNG のまま持ち、レンダリングのときだけ画素に戻す。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Texture {
+    bytes: Vec<u8>,
+    /// 長い辺の画素数の上限
+    most: u32,
+}
+
+impl Texture {
+    pub fn new(bytes: &[u8], most: u32) -> Result<Texture> {
+        let size = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?.into_dimensions().context("画像として読めない")?;
+        anyhow::ensure!(size.0 > 0 && size.1 > 0 && size.0.max(size.1) <= 16_384, "画像が大きすぎる");
+        Ok(Texture { bytes: bytes.to_vec(), most })
+    }
+    /// 白い1画素
+    pub fn blank() -> Texture {
+        Texture { bytes: vec![], most: 1 }
+    }
+    /// 長い辺を most 画素以下にした、(幅, 高さ, 赤・緑・青・不透明度の並び)
+    pub fn pixels(&self, most: u32) -> Result<(u32, u32, Vec<u8>)> {
+        let i = image::ImageReader::new(std::io::Cursor::new(&self.bytes)).with_guessed_format()?.decode()?;
+        let most = most.min(self.most);
+        let i = if i.width().max(i.height()) > most { i.resize(most, most, image::imageops::FilterType::Triangle) } else { i }.to_rgba8();
+        Ok((i.width(), i.height(), i.into_raw()))
+    }
+    /// レンダリングで使う大きさの画素
+    pub fn full(&self) -> Result<(u32, u32, Vec<u8>)> {
+        self.pixels(self.most)
+    }
 }
 
 /// 画像。rgba は圧縮したまま持ち、表示するときだけ戻す。
@@ -63,6 +119,7 @@ pub enum Content {
     Lines(Arc<Lines>),
     /// 部材ごとの、IFC に入っていた情報
     Facts(Arc<Facts>),
+    Texture(Arc<Texture>),
 }
 
 /// 見出しと、名前と値の並び
@@ -121,7 +178,7 @@ impl Picture {
 }
 
 impl Shape3 {
-    fn bytes(&self) -> Vec<u8> {
+    pub(crate) fn bytes(&self) -> Vec<u8> {
         let mut v = vec![];
         for n in [self.pos.len(), self.idx.len(), self.mat.len()] {
             v.extend((n as u32).to_le_bytes());
@@ -129,30 +186,60 @@ impl Shape3 {
         v.extend_from_slice(bytemuck::cast_slice(&self.pos));
         v.extend_from_slice(bytemuck::cast_slice(&self.idx));
         v.extend_from_slice(&self.mat);
+        // 画像を使う立体だけ、続きを書く。ない立体は、前の版と同じ並びになる。
+        if !(self.uv.is_empty() && self.tone.is_empty() && self.normal.is_empty() && self.coarse.is_none()) {
+            let coarse = self.coarse.as_ref().map_or(vec![], |c| c.bytes());
+            for n in [self.uv.len(), self.tone.len(), self.normal.len(), coarse.len()] {
+                v.extend((n as u32).to_le_bytes());
+            }
+            v.extend_from_slice(bytemuck::cast_slice(&self.uv));
+            v.extend_from_slice(bytemuck::cast_slice(&self.tone));
+            v.extend_from_slice(bytemuck::cast_slice(&self.normal));
+            v.extend(coarse);
+        }
         v
     }
+
     /// pack する前のバイト列から立体を読む。長さが合わなければ None。
-    fn parse(v: &[u8]) -> Option<Shape3> {
-        let word = |i: usize| Some(u32::from_le_bytes(v.get(i * 4..i * 4 + 4)?.try_into().ok()?));
-        let (p, i, m) = (word(0)? as usize, word(1)? as usize, word(2)? as usize);
-        let end = 12 + p * 12 + i * 4 + m;
-        if v.len() != end {
-            return None;
-        }
-        let float = |k: usize| Some(f32::from_bits(word(3 + k)?));
-        let pos = (0..p).map(|k| Some([float(k * 3)?, float(k * 3 + 1)?, float(k * 3 + 2)?])).collect::<Option<Vec<_>>>()?;
-        let idx = (0..i).map(|k| word(3 + p * 3 + k)).collect::<Option<Vec<_>>>()?;
+    pub(crate) fn parse(v: &[u8]) -> Option<Shape3> {
+        let mut at = 0usize;
+        let mut take = |n: usize| {
+            let b = v.get(at..at.checked_add(n)?)?;
+            at += n;
+            Some(b)
+        };
+        let words = |b: &[u8]| b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect::<Vec<u32>>();
+        let real = |b: &[u8]| words(b).into_iter().map(f32::from_bits).collect::<Vec<f32>>();
+        let n = words(take(12)?);
+        let (p, i, m) = (n[0] as usize, n[1] as usize, n[2] as usize);
+        let pos = real(take(p.checked_mul(12)?)?).chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let idx = words(take(i.checked_mul(4)?)?);
+        let mat = take(m)?.to_vec();
         if idx.iter().any(|k| *k as usize >= p) {
             return None;
         }
-        Some(Shape3 { pos, idx, mat: v[end - m..].to_vec() })
+        let mut s = Shape3 { pos, idx, mat, ..Default::default() };
+        if let Some(n) = take(16).map(words) {
+            let [a, b, c, d] = [n[0], n[1], n[2], n[3]].map(|n| n as usize);
+            if [a, b, c].iter().any(|n| *n != 0 && *n != p) {
+                return None;
+            }
+            s.uv = real(take(a * 8)?).chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+            s.tone = words(take(b * 4)?);
+            s.normal = words(take(c * 4)?);
+            s.coarse = if d > 0 { Some(Arc::new(Shape3::parse(take(d)?)?)) } else { None };
+        }
+        (at == v.len()).then_some(s)
     }
+
     /// 内容から決まる番号。同じ形なら同じ値になる。
     pub fn key(&self) -> u64 {
-        use std::hash::{DefaultHasher, Hasher};
-        let mut h = DefaultHasher::new();
-        h.write(&self.bytes());
-        h.finish()
+        *self.stamp.0.get_or_init(|| {
+            use std::hash::{DefaultHasher, Hasher};
+            let mut h = DefaultHasher::new();
+            h.write(&self.bytes());
+            h.finish()
+        })
     }
     pub fn half(&self) -> glam::Vec3 {
         self.pos.iter().fold(glam::Vec3::splat(1e-4), |a, p| a.max(glam::Vec3::from(*p).abs()))
@@ -166,6 +253,7 @@ impl Serialize for Content {
             Content::Shape(m) => text("shape", &pack(&m.bytes())),
             Content::Picture(p) => text(&format!("picture,{},{}", p.w, p.h), &p.packed),
             Content::Lines(l) => text("lines", &pack(&serde_json::to_vec(l.as_ref()).map_err(serde::ser::Error::custom)?)),
+            Content::Texture(t) => format!("texture,{}:{}", t.most, STANDARD.encode(&t.bytes)),
             Content::Facts(f) => {
                 let list = f.parts.iter().map(|(n, z)| format!("{n},{}", STANDARD.encode(z))).collect::<Vec<_>>();
                 format!("facts:{}", list.join(";"))
@@ -187,6 +275,7 @@ impl<'de> Deserialize<'de> for Content {
         let raw = || unpack(&body).map_err(D::Error::custom);
         Ok(match tag.split(',').collect::<Vec<_>>()[..] {
             ["shape"] => Content::Shape(Arc::new(Shape3::parse(&raw()?).ok_or_else(bad)?)),
+            ["texture", most] => Content::Texture(Arc::new(Texture { most: most.parse().map_err(D::Error::custom)?, bytes: body })),
             ["lines"] => Content::Lines(Arc::new(serde_json::from_slice(&raw()?).map_err(D::Error::custom)?)),
             ["picture", w, h] => {
                 let (w, h) = (w.parse().map_err(D::Error::custom)?, h.parse().map_err(D::Error::custom)?);
@@ -321,7 +410,7 @@ mod tests {
 
     #[test]
     fn contents_survive_saving() {
-        let shape = Shape3 { pos: vec![[0.0, 0.5, -1.25], [1.0, 0.0, 0.0], [0.0, 0.0, 3.0]], idx: vec![0, 1, 2], mat: vec![0, 1, 2] };
+        let shape = Shape3 { pos: vec![[0.0, 0.5, -1.25], [1.0, 0.0, 0.0], [0.0, 0.0, 3.0]], idx: vec![0, 1, 2], mat: vec![0, 1, 2], ..Default::default() };
         let lines = Lines { origin: [1e6, 2e6], layers: vec!["壁".into()], paths: vec![(0, vec![[0.0, 1.0], [2.5, 3.0]])], texts: vec![] };
         let picture = Picture::new(2, 1, &[1, 2, 3, 4, 5, 6, 7, 8]);
         for content in [Content::Shape(shape.clone().into()), Content::Lines(lines.into()), Content::Picture(picture.into())] {

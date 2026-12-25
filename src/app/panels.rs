@@ -57,6 +57,7 @@ impl App {
         self.dialogs(ui);
         let ctx = ui.ctx().clone();
         self.underlay_dialogs(&ctx);
+        self.model_dialog(&ctx);
         self.receive(&ctx);
         let before = self.engine.scene.dirty.len();
         self.model.highlight(&mut self.engine.scene, &self.selected, self.hovered);
@@ -221,7 +222,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                for a in [Action::Drawings, Action::Ifc, Action::ViewIfc, Action::OpenIfc, Action::LoadUnderlay] {
+                for a in [Action::Drawings, Action::Ifc, Action::ViewIfc, Action::OpenIfc, Action::LoadUnderlay, Action::LoadModel] {
                     entry(ui, &mut run, a, label(a));
                 }
                 ui.separator();

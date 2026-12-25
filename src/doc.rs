@@ -221,6 +221,9 @@ pub struct Type {
     pub paint: Option<Id>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub inner_paint: Option<Id>,
+    /// 取り込んだ3Dモデルの部品なら、その立体（Asset）の番号
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub model: Option<Id>,
 }
 
 /// 初めの値のままなら保存しない。以前の版と同じ大きさ、同じ内容のファイルになる。
@@ -232,7 +235,7 @@ impl Default for Type {
     fn default() -> Self {
         Type {
             name: String::new(), role: Role::Object, material: Material::Panel, section: Section::Plate { t: 100.0 }, finish: 0, part: None, layers: vec![],
-            inner: 0, tint: None, joint: [0.0; 2], grade: String::new(), rebar: String::new(), core: None, filled: false, paint: None, inner_paint: None,
+            inner: 0, tint: None, joint: [0.0; 2], grade: String::new(), rebar: String::new(), core: None, filled: false, paint: None, inner_paint: None, model: None,
         }
     }
 }

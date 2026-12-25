@@ -68,6 +68,7 @@ pub fn run(out: &Path) -> Result<()> {
     background(&mut ui, &dir, out)?;
     trackpad(&mut ui, &dir, out)?;
     viewer(&dir, out)?;
+    models(&dir, out)?;
     grouping(&mut ui, &dir, out)?;
     exchange(&mut ui, &dir, out)?;
     println!("操作の確認はすべて成功  画像: {}", out.display());
@@ -1647,6 +1648,101 @@ fn viewer(dir: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// glTF の部品を加え、置き、人を置き換える試験だけを動かす
+pub fn run_models(out: &Path) -> Result<()> {
+    let dir = out.join("models-only");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    models(&dir, out)
+}
+
+fn models(dir: &Path, out: &Path) -> Result<()> {
+    use crate::asset::Content;
+    let glb = dir.join("board.glb");
+    std::fs::write(&glb, crate::gltf::board())?;
+    let mut ui = Headless::new(&dir.join("models.lbim"), 1320.0, 820.0, 2.0)?;
+    ui.key(Key::Escape)?;
+    // 読み込むと、大きさと姿勢を決める画面が出る
+    ui.app().load_model(glb);
+    let wait = |ui: &mut Headless, done: &dyn Fn(&mut Headless) -> bool| -> Result<()> {
+        let t = std::time::Instant::now();
+        while !done(ui) {
+            ensure!(t.elapsed().as_secs() < 20, "3Dモデルの読み込みが終わらない");
+            ui.step(vec![])?;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        ui.settle()
+    };
+    wait(&mut ui, &|ui| ui.find("加える", 0).is_ok())?;
+    ui.save(&out.join("50-model-ask.png"))?;
+    let c = ui.find("加える", 0)?.center();
+    ui.click(c.x, c.y)?;
+    wait(&mut ui, &|ui| ui.app().doc.data.types.values().any(|t| t.model.is_some()))?;
+    // 続けて、平面でクリックした所に置く
+    let n = ui.app().doc.data.elements.len();
+    let p = plan(&mut ui, 3000.0, 3000.0);
+    ui.click(p[0], p[1])?;
+    ensure!(ui.app().doc.data.elements.len() == n + 1, "モデルを置けない");
+    let d = &ui.app().doc.data;
+    let (id, e) = d.elements.iter().max_by_key(|e| *e.0).context("部材がない")?;
+    let (id, z) = (*id, if let Body::Mesh { at, .. } = &e.body { at.dz } else { 0.0 });
+    ensure!((z - 1000.0).abs() < 1.0, "足もとが床に着いていない: 中心の高さ {z}");
+    let (paints, images) = (d.paints.len(), d.assets.values().filter(|a| matches!(a.content, Content::Texture(_))).count());
+    ensure!((paints, images) == (1, 1), "材料 {paints} 画像 {images}");
+    ui.app().run(Action::Layout(Layout::Split));
+    ui.settle()?;
+    ui.save(&out.join("51-model.png"))?;
+    // 開き直しても残っている
+    ui.key(Key::Escape)?;
+    let path = ui.app().doc.path.clone();
+    ui.app().doc.copy_to(&dir.join("copy.lbim"))?;
+    let back = crate::doc::Doc::view(&dir.join("copy.lbim"))?;
+    ensure!(back.data.elements.get(&id) == ui.app().doc.data.elements.get(&id) && back.data.assets == ui.app().doc.data.assets, "保存した内容が違う: {}", path.display());
+    // 部品の人を置き、まとめて置き換えて、元に戻す
+    let mut m = crate::build::Builder::new(&mut ui.app().doc);
+    let types = m.doc.data.types.clone();
+    let who: Vec<Id> = types.iter().filter(|t| t.1.name.starts_with("人物")).map(|t| *t.0).collect();
+    for (i, t) in who.iter().enumerate() {
+        m.object(*t, DVec3::new(i as f64 * 1000.0, 7000.0, 0.0), 30.0);
+    }
+    let items = std::mem::take(&mut m.items);
+    ui.app().commit("人を置く", items);
+    let bytes = crate::gltf::board();
+    let model = crate::gltf::read(&bytes)?;
+    let ready = model.make(&model.pose(Some((0, 0.3)))?, Some(1650.0))?;
+    let ty = ui.app().add_model("人の代わり", ready, true)?;
+    let swapped = ui.app().doc.data.elements.values().filter(|e| e.ty == ty).count();
+    ensure!(!who.is_empty() && swapped == who.len(), "置き換えた数が違う: {swapped} / {}", who.len());
+    ui.app().run(Action::Undo);
+    ensure!(ui.app().doc.data.elements.values().filter(|e| who.contains(&e.ty)).count() == who.len(), "元に戻らない");
+    println!("3Dモデルの試験: 成功（人 {swapped}人を置き換え）");
+    Ok(())
+}
+
+/// glTF のモデルを1つ置いた建物を作る
+pub fn model(file: &Path, out: &Path, height: Option<f64>, motion: Option<(usize, f32)>) -> Result<()> {
+    ensure!(!out.exists(), "{} がすでにある", out.display());
+    let t = std::time::Instant::now();
+    let m = crate::gltf::open(file)?;
+    let p = m.pose(motion)?;
+    println!("三角形 {}  大きさ {:.2} m  動き {:?}", p.triangles(), p.size(), m.moves);
+    let r = m.make(&p, height)?;
+    println!("材料 {}  画像 {}  画面用の三角形 {}  {:.2}秒", r.paints.len(), r.images.len(), r.shape.coarse.as_ref().map_or(r.shape.idx.len(), |c| c.idx.len()) / 3, t.elapsed().as_secs_f32());
+    let mut ui = Headless::new(out, 1320.0, 820.0, 1.0)?;
+    ui.app().open(&out.with_extension("model.lbim"), Some(Template::Empty))?;
+    let h = r.size[2];
+    let ty = ui.app().add_model(&m.name, r, false)?;
+    let app = ui.app();
+    let model = app.doc.data.types[&ty].model.context("モデルがない")?;
+    let id = app.doc.new_id();
+    let at = app.doc.data.point_at(DVec3::ZERO);
+    let gone: Vec<_> = app.doc.data.grids.keys().map(|g| (*g, None)).collect();
+    app.commit("置く", gone);
+    app.commit("置く", vec![(id, Some(crate::doc::Item::Element(crate::doc::Element { ty, body: crate::app::standing(&at, 0.0, false, model, h) })))]);
+    println!("{}", out.with_extension("model.lbim").display());
+    Ok(())
+}
+
 /// 指の操作の試験だけを動かす
 pub fn run_trackpad(out: &Path) -> Result<()> {
     let dir = out.join("trackpad-only");
@@ -1667,7 +1763,7 @@ fn solids(dir: &Path, out: &Path) -> Result<()> {
     let side = [[-0.25, -1.5], [0.15, -1.5], [0.15, 1.5], [-0.05, 1.5]];
     let pos = [-3.0f32, 3.0].iter().flat_map(|x| side.iter().map(move |p| [*x, p[0], p[1]])).collect();
     let idx = vec![0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7];
-    let shape = Shape3 { pos, idx, mat: vec![] };
+    let shape = Shape3 { pos, idx, ..Default::default() };
     let d = &mut ui.app().doc;
     let level = d.data.sorted_levels().first().map(|l| l.0);
     let mut items = vec![];
