@@ -44,11 +44,15 @@ pub enum Pattern {
     Bark = 26,
     /// 遠くの建物の窓
     Window = 27,
+    /// 人の肌。きめと、わずかな赤みのむら
+    Skin = 28,
+    /// 髪の毛の流れ
+    Hair = 29,
 }
 
 impl Pattern {
     /// 番号の順
-    pub const ALL: [Pattern; 28] = [Plain, Wood, Concrete, Brick, Tile, Leaf, Glass, Lamp, Cloth, Plank, Seam, Corrugate, Kawara, Tatami, Stone, Gravel, Water, Stucco, Paper, Carpet, Marble, Granite, Frost, Shingle, Art, Grass, Bark, Window];
+    pub const ALL: [Pattern; 30] = [Plain, Wood, Concrete, Brick, Tile, Leaf, Glass, Lamp, Cloth, Plank, Seam, Corrugate, Kawara, Tatami, Stone, Gravel, Water, Stucco, Paper, Carpet, Marble, Granite, Frost, Shingle, Art, Grass, Bark, Window, Skin, Hair];
 
     /// 目地か間隔の寸法を変えられるか：(横, 縦)
     pub fn joints(self) -> (bool, bool) {
@@ -211,7 +215,7 @@ pub const LOOKS: [Look; FREE] = {
     t[91] = look(0.62, 0.65, 0.67, 0.45, 0.8, Plain);
     // 92〜：部品の素材の続き（geometry.rs の 28 番以降と同じ順）
     t[92] = look(0.34, 0.50, 0.55, 0.0, 0.0, Glass);
-    t[93] = look(0.80, 0.60, 0.48, 0.6, 0.0, Plain);
+    t[93] = rich(0.80, 0.60, 0.49, 0.48, 0.0, Skin, [0.0, 0.0], 0.00012);
     t[94] = look(0.17, 0.21, 0.31, 0.95, 0.0, Cloth);
     t[95] = look(0.93, 0.92, 0.89, 0.9, 0.0, Plain);
     t[96] = look(0.80, 0.74, 0.62, 0.85, 0.0, Art);
@@ -220,6 +224,8 @@ pub const LOOKS: [Look; FREE] = {
     t[99] = look(0.93, 0.86, 0.885, 0.6, 0.0, Leaf);
     t[100] = look(0.52, 0.42, 0.74, 0.6, 0.0, Leaf);
     t[101] = look(0.74, 0.67, 0.55, 0.8, 0.0, Leaf);
+    t[103] = rich(0.115, 0.085, 0.065, 0.42, 0.0, Hair, [0.0, 0.0], 0.0008);
+    t[104] = look(0.735, 0.485, 0.425, 0.36, 0.0, Skin);
     t[102] = rich(0.46, 0.45, 0.42, 0.95, 0.0, Stucco, [0.0, 0.0], 0.006);
     t
 };

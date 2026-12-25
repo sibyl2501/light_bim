@@ -1,4 +1,4 @@
-//! 人と乗り物。作り方の決まりは parts/mod.rs にある。
+//! 乗り物。人は figure.rs にある。作り方の決まりは parts/mod.rs にある。
 
 use super::*;
 
@@ -91,42 +91,6 @@ pub(super) fn car(m: &mut Mesh, part: Part, x: f32, y: f32, h: f32) {
             }
         }
     }
-}
-
-/// 立っている人と歩いている人。stride は歩幅の半分（m）。
-pub(super) fn person(m: &mut Mesh, h: f32, stride: f32, skirt: bool) {
-    let k = h / 1.7;
-    let oval = |rx: f32, ry: f32, cx: f32, cy: f32| -> Vec<P2> {
-        (0..20).map(|i| i as f32 / 20.0 * TAU).map(|a| [cx * k + rx * k * a.cos(), cy * k + ry * k * a.sin()]).collect()
-    };
-    let slim = if skirt { 0.88 } else { 1.0 };
-    for s in [-1.0f32, 1.0] {
-        let step = |z: f32| s * stride * (1.0 - z / 0.86).max(0.0);
-        let legs = if skirt { SKIN } else { DENIM };
-        // 靴、脚
-        let f = step(0.03);
-        m.loft(&[(oval(0.046, 0.125, s * 0.085, f - 0.035), 0.0), (oval(0.048, 0.125, s * 0.085, f - 0.035), 0.035 * k), (oval(0.040, 0.07, s * 0.085, f), 0.085 * k)], DARK);
-        let leg = |z: f32, r: f32| (oval(r * slim, r * 1.08 * slim, s * (0.085 - 0.005 * z), step(z)), z * k);
-        m.loft(&[leg(0.06, 0.042), leg(0.12, 0.045), leg(0.30, 0.060), leg(0.45, 0.056), leg(0.52, 0.060), leg(0.70, 0.078), leg(0.86, 0.088)], legs);
-        // 腕：脚と逆に振る
-        let swing = |z: f32| s * stride * 0.7 * ((1.38 - z) / 0.6).max(0.0) + 0.01;
-        let arm = |z: f32, r: f32, x: f32| (oval(r * slim, r * 1.1 * slim, s * x * slim, swing(z)), z * k);
-        m.loft(&[arm(0.92, 0.030, 0.250), arm(1.05, 0.036, 0.246), arm(1.16, 0.040, 0.236), arm(1.30, 0.050, 0.212), arm(1.385, 0.048, 0.180)], CLOTH);
-        m.loft(&[arm(0.76, 0.018, 0.248), arm(0.80, 0.034, 0.250), arm(0.86, 0.032, 0.252), arm(0.93, 0.026, 0.250)], SKIN);
-    }
-    let body = |z: f32, rx: f32, ry: f32| (oval(rx * slim, ry * slim, 0.0, 0.0), z * k);
-    if skirt {
-        m.loft(&[body(0.50, 0.215, 0.175), body(0.70, 0.195, 0.155), body(0.90, 0.172, 0.125), body(1.02, 0.135, 0.100)], DENIM);
-        m.loft(&[body(0.98, 0.142, 0.105), body(1.10, 0.135, 0.098), body(1.25, 0.168, 0.118), body(1.36, 0.185, 0.105), body(1.42, 0.120, 0.080), body(1.45, 0.062, 0.058)], CLOTH);
-    } else {
-        m.loft(&[body(0.80, 0.150, 0.110), body(0.90, 0.168, 0.118), body(0.96, 0.160, 0.112)], DENIM);
-        m.loft(&[body(0.90, 0.176, 0.126), body(1.05, 0.164, 0.116), body(1.20, 0.184, 0.124), body(1.32, 0.200, 0.120), body(1.39, 0.170, 0.095), body(1.43, 0.100, 0.075), body(1.455, 0.062, 0.060)], CLOTH);
-    }
-    let head = |z: f32, rx: f32, ry: f32, cy: f32| (oval(rx, ry, 0.0, cy), z * k);
-    m.loft(&[head(1.42, 0.050, 0.052, 0.0), head(1.475, 0.046, 0.050, -0.004), head(1.495, 0.056, 0.074, -0.016), head(1.53, 0.068, 0.090, -0.012), head(1.58, 0.074, 0.096, -0.006), head(1.63, 0.070, 0.092, -0.002), head(1.67, 0.050, 0.070, 0.0)], SKIN);
-    // 髪：頭の後ろと上を覆う
-    let low = if skirt { 1.40 } else { 1.53 };
-    m.loft(&[head(low, 0.052, 0.040, 0.062), head(1.56, 0.078, 0.066, 0.040), head(1.61, 0.081, 0.090, 0.016), head(1.655, 0.074, 0.092, 0.004), head(1.685, 0.052, 0.068, 0.002), head(1.70, 0.018, 0.024, 0.002)], FRAME_BRONZE);
 }
 
 /// 横（x）を向いた輪。a が外、b が内の輪郭 (y, z)。

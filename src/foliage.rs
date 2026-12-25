@@ -1,5 +1,5 @@
-//! レンダリングで使う植栽の形。操作中の画面では葉の塊（parts.rs）を描き、
-//! 光を計算するときだけ、幹から枝分かれした木と、1枚ずつの葉に差し替える。
+//! レンダリングで使う細かい形。操作中の画面では葉の塊や粗い人（parts/）を描き、
+//! 光を計算するときだけ、幹から枝分かれした木と1枚ずつの葉、指や目鼻のある人に差し替える。
 
 use crate::geometry::{BARK, BASE, BLOSSOM, LEAF, MAPLE, Mesh};
 use crate::parts::Part;
@@ -27,7 +27,7 @@ impl Rng {
     }
 }
 
-/// 葉のある部品なら、細かい形を作る。x、y は幅と奥行きの半分、h は高さ（m）。原点は箱の中心。
+/// 葉のある部品と人なら、細かい形を作る。x、y は幅と奥行きの半分、h は高さ（m）。原点は箱の中心。
 pub fn grow(part: Part, x: f32, y: f32, h: f32) -> Option<Mesh> {
     let mut m = Mesh::default();
     let mut g = Rng(0x9E37_79B9 ^ part as u32);
@@ -44,6 +44,11 @@ pub fn grow(part: Part, x: f32, y: f32, h: f32) -> Option<Mesh> {
             m.mat.iter_mut().filter(|v| **v == LEAF).for_each(|v| *v = BLOSSOM);
         }
         Part::Rock => rock(&mut m, &mut g, x, y, h),
+        Part::Person | Part::Walker | Part::Woman => {
+            use crate::parts::figure::{Pose, figure};
+            let pose = match part { Part::Person => Pose::Stand, Part::Walker => Pose::Walk, _ => Pose::Stroll };
+            figure(&mut m, h, glam::Vec2::new(x, y), pose, true);
+        }
         Part::Pine => pine(&mut m, &mut g, x, y, h),
         Part::Conifer => conifer(&mut m, &mut g, x, y, h),
         Part::Shrub => {

@@ -413,6 +413,8 @@ fn height(l: Look, uv: vec2f, p: vec3f) -> f32 {
         case PAT_STUCCO: { return noise(p * 85.0) * 0.6 + noise(p * 210.0) * 0.4; }
         case PAT_PAPER: { return noise(p * 320.0); }
         case PAT_CARPET: { return noise(p * 260.0); }
+        case PAT_SKIN: { return noise(p * 900.0); }
+        case PAT_HAIR: { return noise(vec3f(p.xy * 900.0, p.z * 60.0)); }
         case PAT_SHINGLE: {
             let b = running(uv, j);
             return (1.0 - fract(uv.y / j.y)) * (1.0 - grid_line(b.x, j.x, 0.006));
@@ -514,6 +516,15 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
                 // 紅葉は、枝ごとに赤から橙へ移る
                 if l.rgb.r > l.rgb.g * 3.0 { s.rgb = mix(s.rgb, vec3f(0.42, 0.17, 0.02) * (0.6 + 0.7 * g), smoothstep(0.35, 0.85, noise(p * 0.9 + tree * 9.0))); }
             }
+        }
+        case PAT_SKIN: {
+            let red = noise(p * 28.0) * 0.6 + noise(p * 75.0) * 0.4 - 0.5;
+            s.rgb *= vec3f(1.0 + 0.05 * red, 1.0 - 0.09 * red, 1.0 - 0.10 * red) * (0.96 + 0.08 * noise(p * 700.0));
+            s.rough = clamp(s.rough + 0.10 * (noise(p * 180.0) - 0.5), 0.2, 1.0);
+        }
+        case PAT_HAIR: {
+            let strand = noise(vec3f(p.xy * 900.0, p.z * 60.0)) * 0.6 + noise(vec3f(p.xy * 260.0, p.z * 25.0)) * 0.4;
+            s.rgb *= 0.55 + 0.95 * strand;
         }
         case PAT_CLOTH: { s.rgb *= 0.85 + 0.3 * noise(p * 380.0); }
         case PAT_PLANK: {

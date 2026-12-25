@@ -5,6 +5,7 @@
 //! 原点は外接直方体の中心で、-y 側が正面、+y 側が背面（壁に付ける側）。
 
 mod equipment;
+pub(crate) mod figure;
 mod fixtures;
 mod furniture;
 mod outdoor;
@@ -363,7 +364,7 @@ fn shape(m: &mut Mesh, part: Part, x: f32, y: f32, h: f32) {
         Part::Shrub => outdoor::shrub(m, x, y, h),
         Part::PotPlant => furniture::pot_plant(m, x, y, h),
         Part::Car | Part::Van => people::car(m, part, x, y, h),
-        Part::Person => people::person(m, h, 0.0, false),
+        Part::Person => figure::figure(m, h, glam::Vec2::new(x, y), figure::Pose::Stand, false),
         Part::Bench => outdoor::bench(m, x, y, h),
         Part::Fence => outdoor::fence(m, x, y, h),
         Part::Mirror => water::mirror(m, x, y, h),
@@ -400,8 +401,8 @@ fn shape(m: &mut Mesh, part: Part, x: f32, y: f32, h: f32) {
         Part::Bicycle => people::bicycle(m, x, y, h),
         Part::BasePlate => fixtures::base_plate(m, x, y, h),
         Part::Splice => fixtures::splice(m, x, y, h),
-        Part::Walker => people::person(m, h, 0.30, false),
-        Part::Woman => people::person(m, h, 0.16, true),
+        Part::Walker => figure::figure(m, h, glam::Vec2::new(x, y), figure::Pose::Walk, false),
+        Part::Woman => figure::figure(m, h, glam::Vec2::new(x, y), figure::Pose::Stroll, false),
         Part::OaDesk => furniture::oa_desk(m, x, y, h),
         Part::Painting => furniture::painting(m, x, y, h),
         Part::Sculpture => furniture::sculpture(m, x, y, h),

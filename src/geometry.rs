@@ -140,10 +140,12 @@ materials! {
     PLUME = 37;
     /// 庭の石
     ROCK = 38;
+    HAIR = 39;
+    LIP = 40;
 }
 
 /// 素材の番号の数
-pub const MATERIALS: u8 = 39;
+pub const MATERIALS: u8 = 41;
 
 /// 葉や花びらのように、薄くて折れ目の多い素材か。輪郭線を描かず、裏からも見える。
 pub fn is_leaf(mat: u8) -> bool {
