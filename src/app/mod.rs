@@ -35,7 +35,7 @@ use glam::{DVec2, DVec3, Vec2, Vec3};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-pub use gestures::Hand;
+pub use gestures::{Hand, Speed};
 pub use models::{guess, standing};
 pub use pace::Pace;
 use tools::{FLOORS, Snap};
@@ -335,11 +335,12 @@ pub enum Action {
     Palette,
     Hand(gestures::Hand),
     Pace(pace::Pace),
+    Speed(gestures::Speed),
 }
 
 impl Action {
     /// (操作, 名前, 別名, キーの表示)
-    const ALL: [(Action, &str, &str, &str); 51] = [
+    const ALL: [(Action, &str, &str, &str); 54] = [
         (Action::Undo, "元に戻す", "undo もどす", "⌘Z"),
         (Action::Redo, "やり直す", "redo やりなおす", "⇧⌘Z"),
         (Action::Delete, "削除", "delete さくじょ けす", "⌫"),
@@ -388,6 +389,9 @@ impl Action {
         (Action::SaveCopy, "写しを保存…", "save copy ほぞん", "⇧⌘S"),
         (Action::Hand(Hand::Trackpad), "操作をトラックパッド用にする", "trackpad gesture とらっくぱっど ゆび 指 設定", ""),
         (Action::Hand(Hand::Mouse), "操作をマウス用にする", "mouse まうす ホイール 設定", ""),
+        (Action::Speed(Speed::Even), "拡大と移動の速さを標準にする", "speed はやさ ズーム 感度 設定", ""),
+        (Action::Speed(Speed::Fast), "拡大と移動を速くする", "speed はやさ ズーム 感度 設定", ""),
+        (Action::Speed(Speed::Faster), "拡大と移動をとても速くする", "speed はやさ ズーム 感度 設定", ""),
         (Action::Pace(Pace::Auto), "画面の動きを自動で調整する", "fps frame rate リフレッシュレート コマ数 設定", ""),
         (Action::Pace(Pace::Full), "画面の動きを常に滑らかにする", "fps frame rate リフレッシュレート コマ数 設定 60", ""),
         (Action::Pace(Pace::Half), "画面の動きを常に省電力にする", "fps frame rate リフレッシュレート コマ数 設定 30 電池 バッテリー", ""),
@@ -514,6 +518,8 @@ pub struct Cache {
 pub struct Control {
     /// 視点と部材を動かす操作の割り当て
     pub hand: Hand,
+    /// 拡大と移動の速さ
+    pub speed: Speed,
     /// 設定を保存するファイル
     pub settings: Option<PathBuf>,
     /// 画面を描き直す頻度の決め方
@@ -622,7 +628,7 @@ impl App {
             parked: None, away: false,
             input: Input { points: vec![], arc_end: None, snap: None, snap_plan: true, picked: None, pointed: None, typed: String::new(), nudge: None },
             cache: Cache { regions: None, edits: 0, panels_changed: 0, lines: None, uses: None, table: None, summary: None },
-            control: Control { hand: Hand::default(), settings: None, pace: Pace::default(), slow: false, fingers: false, smart: false, touched: Instant::now() },
+            control: Control { hand: Hand::default(), speed: Speed::default(), settings: None, pace: Pace::default(), slow: false, fingers: false, smart: false, touched: Instant::now() },
             notice: Notice { trouble: None, checked: 0, message: None },
             viewer: Default::default(),
         };
@@ -1172,6 +1178,7 @@ impl App {
             Action::Palette => self.windows.palette = Some(Default::default()),
             Action::Hand(h) => self.set_hand(h),
             Action::Pace(p) => self.set_pace(p),
+            Action::Speed(s) => self.set_speed(s),
         }
     }
 

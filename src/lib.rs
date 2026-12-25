@@ -61,6 +61,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   export     図面のPDFとIFCを書き出す   --file <ファイル>  --out target/export
   model      glTF のモデルを1つ置いた建物を作る  --file <glb>  --out <ファイル>  --height <mm>  --motion <番号>,<秒>  --into <建物>（いる人を置き換える）
   kasumigaseki  公開データから霞が関の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/kasumigaseki.lbim
+  navigate   3Dの視点を動かしたときの、1コマの時間を測る  --file <ファイル>
   import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>  --edit（窓とドアを、編集できる建具に直す）
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
   render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角  --samples 128
@@ -145,6 +146,7 @@ pub fn main() -> Result<()> {
         }
         Some("window-test") => app::run(args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?, true),
         Some("ui-bench") => scenario::bench(&PathBuf::from(args.text("--out").unwrap_or("target/ui")), args.number("--skip", 0)?, args.number("--limit", 3)?),
+        Some("navigate") => scenario::navigate(&args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?),
         Some("work") => bench::work(&PathBuf::from(args.text("--file").unwrap_or("docs/work.tsv")), args.0.iter().any(|a| a == "--save")),
         Some("naive") => bench::naive(&db, args.number("--sample", 50_000)?),
         None | Some("--file") => {

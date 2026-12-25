@@ -330,6 +330,15 @@ impl App {
         if self.control.hand == Hand::Trackpad {
             ui.label(muted("3本指は、Macの「システム設定 → アクセシビリティ → ポインタコントロール」で「3本指のドラッグ」を選ぶと使えます。"));
         }
+        heading(ui, "拡大と移動の速さ");
+        ui.horizontal(|ui| {
+            for (s, _, n) in super::Speed::ALL {
+                if option(ui, self.control.speed == s, n).clicked() {
+                    *run = Some(Action::Speed(s));
+                }
+            }
+        });
+        ui.label(muted("W A S D での移動は、高い所にいるほど速くなります。Shift を押すと、さらに5倍になります。"));
         heading(ui, "画面の動き");
         ui.horizontal(|ui| {
             for (p, _, n) in Pace::ALL {

@@ -23,6 +23,30 @@ pub enum Hand {
     Mouse,
 }
 
+/// 拡大と移動の速さ。視点の回転は、角度で決まるので変えない。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Speed {
+    /// つかんだ所が、ちょうど指に付いてくる
+    #[default]
+    Even,
+    Fast,
+    Faster,
+}
+
+impl Speed {
+    /// (値, 設定ファイルでの名前, 画面での名前)
+    pub const ALL: [(Speed, &str, &str); 3] = [(Speed::Even, "even", "標準"), (Speed::Fast, "fast", "速い"), (Speed::Faster, "faster", "とても速い")];
+
+    /// 標準の何倍で動かすか
+    pub fn gain(self) -> f32 {
+        match self {
+            Speed::Even => 1.0,
+            Speed::Fast => 1.7,
+            Speed::Faster => 2.8,
+        }
+    }
+}
+
 /// 1フレーム分の2本指の動き
 pub(super) struct Swipe {
     /// 画面の点
@@ -108,7 +132,17 @@ impl App {
         self.control.hand = if text.lines().any(|l| l.trim() == "hand=mouse") { Hand::Mouse } else { Hand::Trackpad };
         let pace = text.lines().find_map(|l| l.trim().strip_prefix("pace="));
         self.control.pace = Pace::ALL.iter().find(|p| Some(p.1) == pace).map_or(Pace::Auto, |p| p.0);
+        // まだ選んでいなければ、広い敷地でも動きやすい「速い」にする
+        let speed = text.lines().find_map(|l| l.trim().strip_prefix("speed="));
+        self.control.speed = Speed::ALL.iter().find(|s| Some(s.1) == speed).map_or(Speed::Fast, |s| s.0);
         self.control.settings = file;
+    }
+
+    pub fn set_speed(&mut self, speed: Speed) {
+        self.control.speed = speed;
+        let (_, key, name) = Speed::ALL.iter().find(|s| s.0 == speed).copied().unwrap_or(Speed::ALL[0]);
+        self.say(format!("拡大と移動の速さを「{name}」にしました"));
+        self.keep("speed", key);
     }
 
     pub fn set_hand(&mut self, hand: Hand) {
@@ -172,6 +206,14 @@ impl App {
             (lo.min(c - h), hi.max(c + h))
         });
         (lo.x <= hi.x).then_some((lo, hi))
+    }
+
+    /// 指している先に何もないとき（空など）に、そこまでの距離とみなす値（m）。
+    /// 建物の外にいれば建物までの距離、高い所にいれば地面までの距離にして、遠くからでもすぐ近づけるようにする。
+    pub(super) fn open_distance(&self, eye: Vec3) -> f32 {
+        let (lo, hi) = self.engine.scene.chunks.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), c| (a.min(c.min), b.max(c.max)));
+        let away = if lo.x <= hi.x { eye.distance(eye.clamp(lo, hi)) } else { 0.0 };
+        away.max((eye.z - self.floor()).abs()).clamp(20.0, 3000.0)
     }
 
     /// 2本指で3Dを回すときの中心。選んだ部材が画面に見えていればその中央、なければカーソルの下の点。

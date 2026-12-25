@@ -1,6 +1,6 @@
 //! 画面に出さずに、実際のクリックとキー入力で編集操作を試す。結果の画像も残す。
 
-use crate::app::{Action, Headless, Layout};
+use crate::app::{Action, Headless, Layout, Speed};
 use crate::build::{RoofKind, Template, Twist};
 use crate::doc::{Body, Id, Role};
 use crate::ifc_read::How;
@@ -865,6 +865,22 @@ fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
         }
     }
     ensure!(last > 1.5, "部屋の中に入れない: y = {last}");
+    // 建物から遠く離れて空を指していても、数回の拡大で近づける
+    let there = ui.app().panes[1].cam;
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(1.9, -600.0, 60.0), yaw: 90f32.to_radians(), pitch: 0.3, ortho: 0.0 };
+    ui.settle()?;
+    ui.pinch(1.25)?;
+    let far = ui.app().panes[1].cam.eye.y;
+    ensure!((-500.0..-460.0).contains(&far), "遠くから近づくのが遅い: y = {far}");
+    // 地面の近くで地平線を指しても、一度に遠くへ飛ばない
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(60.0, 60.0, 1.6), yaw: 45f32.to_radians(), pitch: -0.001, ortho: 0.0 };
+    ui.settle()?;
+    let eye = ui.app().panes[1].cam.eye;
+    ui.pinch(1.25)?;
+    let jump = ui.app().panes[1].cam.eye.distance(eye);
+    ensure!(jump < 20.0, "地平線を指すと、一度に {jump}m 進む");
+    ui.app().panes[1].cam = there;
+    ui.settle()?;
     // Option を押しながらドラッグすると、立ち位置を変えずに見回せる
     let cam = ui.app().panes[1].cam;
     ui.modifiers = Modifiers::ALT;
@@ -1169,7 +1185,8 @@ fn batched(ui: &mut Headless, wall: Id) -> Result<()> {
     // つまむ操作と2本指の移動は、まとまった分だけ進む
     let cam = ui.app().panes[0].cam;
     ui.step(vec![at(b), Event::Zoom(1.1), Event::Zoom(1.2)])?;
-    ensure!((cam.ortho / ui.app().panes[0].cam.ortho - 1.32).abs() < 0.01, "まとまったピンチが抜ける");
+    let k = cam.ortho / ui.app().panes[0].cam.ortho;
+    ensure!((k - 1.32).abs() < 0.01, "まとまったピンチが抜ける: {k}（速さ {:?}）", ui.app().control.speed);
     ui.app().panes[0].cam = cam;
     ui.settle()?;
     let far = DVec3::new(3000.0, 3000.0, 0.0);
@@ -1221,6 +1238,19 @@ fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     let pinched = ui.app().panes[0].cam.ortho;
     ensure!((scale / pinched - 1.25).abs() < 0.01, "ピンチで拡大しない: {scale} → {pinched}");
     ui.pinch(0.8)?;
+    // 速さを上げると、同じ指の動きで大きく動く
+    ui.app().run(Action::Speed(Speed::Fast));
+    let from = seen(ui);
+    ui.swipe(60.0, 0.0)?;
+    let by = seen(ui).x - from.x;
+    ensure!((by - 60.0 * Speed::Fast.gain()).abs() < 0.5, "速さを上げても、移動が変わらない: {by}");
+    ui.swipe(-60.0, 0.0)?;
+    let before = ui.app().panes[0].cam.ortho;
+    ui.pinch(1.25)?;
+    let k = before / ui.app().panes[0].cam.ortho;
+    ensure!((k - 1.25f32.powf(Speed::Fast.gain())).abs() < 0.01, "速さを上げても、拡大が変わらない: {k}");
+    ui.pinch(0.8)?;
+    ui.app().run(Action::Speed(Speed::Even));
     ui.scroll(60.0)?;
     ensure!(ui.app().panes[0].cam.ortho < scale * 0.95, "ホイールで拡大しない");
     ui.app().run(Action::Fit);
@@ -1366,6 +1396,11 @@ fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     // マウス用にすると、前の割り当てに戻る
     let file = dir.join("settings/settings.txt");
     ui.app().remember(Some(file.clone()));
+    ensure!(ui.app().control.speed == Speed::Fast, "速さの初めの値が違う");
+    ui.app().run(Action::Speed(Speed::Faster));
+    ui.app().remember(Some(file.clone()));
+    ensure!(ui.app().control.speed == Speed::Faster, "選んだ速さが保存されない");
+    ui.app().control.speed = Speed::Even;
     ui.app().run(Action::Hand(Hand::Mouse));
     let cam = ui.app().panes[1].cam;
     ui.drag([c.x, c.y], [c.x + 90.0, c.y], PointerButton::Primary)?;
@@ -1383,17 +1418,21 @@ fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     // 設定は次に開いたときも残る
     ui.app().control.hand = Hand::Trackpad;
     ui.app().remember(Some(file));
+    ui.app().control.speed = Speed::Even;
     ensure!(ui.app().control.hand == Hand::Mouse, "操作の設定が残らない");
     // 画面の動きの設定を変えても、操作の設定は消えない。逆も同じ。
     let file = dir.join("settings/settings.txt");
     ui.app().run(Action::Pace(Pace::Half));
     ui.app().remember(Some(file.clone()));
+    ui.app().control.speed = Speed::Even;
     ensure!((ui.app().control.hand, ui.app().control.pace) == (Hand::Mouse, Pace::Half), "画面の動きの設定が残らない");
     ui.app().run(Action::Hand(Hand::Trackpad));
     ui.app().remember(Some(file));
+    ui.app().control.speed = Speed::Even;
     ensure!((ui.app().control.hand, ui.app().control.pace) == (Hand::Trackpad, Pace::Half), "操作を変えると、画面の動きの設定が消える");
     ui.app().run(Action::Pace(Pace::Auto));
     ui.app().remember(None);
+    ui.app().control.speed = Speed::Even;
     batched(ui, wall)?;
     // 低いウィンドウでも、「表示」のメニューを送って、いちばん下の設定を選べる
     let mut low = Headless::new(&dir.join("low.lbim"), 1100.0, 500.0, 1.0)?;
@@ -1768,6 +1807,35 @@ pub fn model(file: &Path, out: &Path, height: Option<f64>, motion: Option<(usize
     app.commit("置く", gone);
     app.commit("置く", vec![(id, Some(crate::doc::Item::Element(crate::doc::Element { ty, body: crate::app::standing(&at, 0.0, false, model, h) })))]);
     println!("{}", out.with_extension("model.lbim").display());
+    Ok(())
+}
+
+/// 建物を開き、3Dで視点を動かしたときの、1コマの時間を測る
+pub fn navigate(file: &Path) -> Result<()> {
+    let mut ui = Headless::new(file, 1320.0, 820.0, 2.0)?;
+    ui.app().viewer.fine = false;
+    ui.app().run(Action::Layout(Layout::Space));
+    ui.settle()?;
+    ui.app().run(Action::Fit);
+    ui.settle()?;
+    println!("{} 部材", ui.app().doc.data.elements.len());
+    let c = ui.app().screen(1).rect.center();
+    ui.hover(c.x, c.y)?;
+    let measure = |ui: &mut Headless, name: &str, f: &mut dyn FnMut(&mut Headless, usize) -> Result<usize>| -> Result<()> {
+        let mut v = vec![];
+        for i in 0..40 {
+            let t = std::time::Instant::now();
+            let frames = f(ui, i)?;
+            v.push(t.elapsed().as_secs_f32() * 1e3 / frames as f32);
+        }
+        v.sort_by(f32::total_cmp);
+        println!("{name}: 中央値 {:.1}ms  最大 {:.1}ms", v[20], v[39]);
+        Ok(())
+    };
+    measure(&mut ui, "拡大", &mut |ui, i| { ui.pinch(if i < 20 { 1.08 } else { 1.0 / 1.08 })?; Ok(1) })?;
+    // 1回の2本指の操作は、9コマに分けて進む
+    measure(&mut ui, "回転", &mut |ui, i| { ui.swipe(if i % 2 == 0 { 60.0 } else { -60.0 }, 0.0)?; Ok(9) })?;
+    measure(&mut ui, "カーソルを動かす", &mut |ui, i| { ui.hover(c.x + (i % 8) as f32 * 20.0, c.y)?; Ok(1) })?;
     Ok(())
 }
 

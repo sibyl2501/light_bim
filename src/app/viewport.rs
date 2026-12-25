@@ -222,15 +222,18 @@ impl App {
     /// カーソルの下にある点（m）。視点の回転と拡大の中心にする。
     pub(super) fn focus(&self, screen: &Screen, pane: usize, cursor: Pos2) -> Vec3 {
         let (o, d) = screen.ray(cursor);
-        pick::pick(&self.engine.scene, &self.model, &self.look(pane), o, d)
-            .map(|h| h.1)
-            .or_else(|| screen.on_plane(cursor, self.work_z()).map(|p| (p / 1000.0).as_vec3()).filter(|p| p.distance(o) < 400.0))
-            .unwrap_or(o + d * 20.0)
+        let hit = pick::pick(&self.engine.scene, &self.model, &self.look(pane), o, d);
+        let open = self.open_distance(o);
+        // 地平線の近くを指すと、地面との交点が何kmも先になるので、立っている高さに見合う距離までにする
+        let limit = (open * 12.0).clamp(400.0, 3000.0);
+        hit.map(|h| h.1)
+            .or_else(|| screen.on_plane(cursor, self.work_z()).map(|p| (p / 1000.0).as_vec3()).filter(|p| p.distance(o) < limit))
+            .unwrap_or(o + d * open)
     }
 
     /// カーソルの下にある点までの、視線の向きの奥行き（m）
     pub(super) fn depth(&self, screen: &Screen, cursor: Pos2) -> f32 {
-        (self.focus(screen, 1, cursor) - screen.cam.eye).dot(screen.cam.axes().0).clamp(1.0, 400.0)
+        (self.focus(screen, 1, cursor) - screen.cam.eye).dot(screen.cam.axes().0).clamp(1.0, 3000.0)
     }
 
     /// ドラッグ、指の操作、拡大、キーでの移動から、視点を求める
@@ -260,6 +263,7 @@ impl App {
         let delta = r.drag_delta();
         let mut cam = self.panes[pane].cam;
         let (_, right, up) = cam.axes();
+        let gain = self.control.speed.gain();
         if delta != egui::Vec2::ZERO {
             match self.panes[pane].drag {
                 Some(Drag::Orbit(pivot)) => orbit(&mut cam, pivot, delta),
@@ -268,8 +272,8 @@ impl App {
                     let k = 2.0 * cam.ortho / rect.height();
                     cam.eye += (up * delta.y - right * delta.x) * k;
                 }
-                // つかんだ所が、カーソルに付いてくる速さで動かす
-                Some(Drag::Pan(depth)) => cam.eye += (up * delta.y - right * delta.x) * depth * 2.0 * (crate::camera::FOV_Y / 2.0).tan() / rect.height(),
+                // 「標準」では、つかんだ所がカーソルに付いてくる速さで動かす
+                Some(Drag::Pan(depth)) => cam.eye += (up * delta.y - right * delta.x) * gain * depth * 2.0 * (crate::camera::FOV_Y / 2.0).tan() / rect.height(),
                 _ => {}
             }
         }
@@ -285,7 +289,7 @@ impl App {
                 scroll = egui::Vec2::ZERO;
             }
             match swipe.filter(|_| !mods.command && self.panes[pane].drag.is_none()) {
-                Some(s) if pane == 0 => cam.eye += (up * s.by.y - right * s.by.x) * 2.0 * cam.ortho / rect.height(),
+                Some(s) if pane == 0 => cam.eye += (up * s.by.y - right * s.by.x) * gain * 2.0 * cam.ortho / rect.height(),
                 // 回転には惰性を付けず、指を止めた向きで止める
                 Some(s) if !s.inertia => {
                     if mods.alt || self.walking(ui) {
@@ -300,7 +304,7 @@ impl App {
                 _ => {}
             }
             let (dir, right, _) = cam.axes();
-            let k = (scroll.y * 0.0045).exp() * zoom;
+            let k = ((scroll.y * 0.0045).exp() * zoom).powf(gain);
             if pane == 0 {
                 if (k - 1.0).abs() > 1e-4 {
                     if let Some(at) = screen.on_plane(cursor, z) {
@@ -315,7 +319,7 @@ impl App {
             } else if (k - 1.0).abs() > 1e-4 {
                 let away = self.focus(&screen, pane, cursor).distance(cam.eye);
                 // 遠くでは距離に比例して進み、面の近くでは一定の速さにする。面の手前で止まらず、ガラスや壁を通り抜けて中に入れる。
-                let step = (away.max(1.5) * (1.0 - 1.0 / k)).max(-200.0);
+                let step = (away.max(1.5) * (1.0 - 1.0 / k)).max(-1000.0);
                 cam.eye += screen.ray(cursor).1.normalize() * step;
             }
             if pane == 1 && self.input.typed.is_empty() && !ui.ctx().egui_wants_keyboard_input() && self.walking(ui) {
@@ -325,7 +329,9 @@ impl App {
                     (i.stable_dt.min(0.05), i.modifiers.shift, [on(W) - on(S), on(D) - on(A), on(E) - on(Q)])
                 });
                 let v = dir * on[0] + right * on[1] + Vec3::Z * on[2];
-                cam.eye += v * dt * if fast { 40.0 } else { 8.0 };
+                // 高い所にいるほど速くする。街を上から見ているときも、画面の動きが同じくらいになる。
+                let high = ((cam.eye.z - self.floor()).abs() / 12.0).clamp(1.0, 20.0);
+                cam.eye += v * dt * gain * high * if fast { 40.0 } else { 8.0 };
             }
         }
         if pane == 0 {
