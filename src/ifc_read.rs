@@ -1216,6 +1216,60 @@ mod tests {
         }
     }
 
+    /// 材料に付いた色、層の内と外、敷地の位置と真北、部材の情報を読む。Archicad の書き出しと同じ形にしてある。
+    #[test]
+    fn colors_layers_and_site_are_read() {
+        let text = "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC2X3'));\nENDSEC;\nDATA;\n\
+            #1=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n#2=IFCUNITASSIGNMENT((#1));\n#3=IFCPROJECT('p',$,'p',$,$,$,$,(#60),#2);\n\
+            #4=IFCCARTESIANPOINT((0.,0.,0.));\n#5=IFCAXIS2PLACEMENT3D(#4,$,$);\n#6=IFCAXIS2PLACEMENT2D(#4,$);\n#8=IFCDIRECTION((0.,0.,1.));\n#11=IFCLOCALPLACEMENT($,#5);\n\
+            #60=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,0.01,#5,#61);\n#61=IFCDIRECTION((0.5,0.8660254));\n\
+            #62=IFCSITE('s',$,'敷地',$,$,#11,$,$,.ELEMENT.,(35,30,0,0),(139,-0,45,0),0.,$,$);\n\
+            #20=IFCRECTANGLEPROFILEDEF(.AREA.,$,#21,4.,0.2);\n#21=IFCAXIS2PLACEMENT2D(#22,$);\n#22=IFCCARTESIANPOINT((2.,0.1));\n#23=IFCEXTRUDEDAREASOLID(#20,#5,#8,3.);\n\
+            #12=IFCSHAPEREPRESENTATION($,'Body','SweptSolid',(#23));\n#13=IFCPRODUCTDEFINITIONSHAPE($,$,(#12));\n#14=IFCWALLSTANDARDCASE('w',$,'外壁A',$,$,#11,#13,'T1');\n\
+            #30=IFCMATERIAL('れんが');\n#31=IFCMATERIAL('断熱材');\n#32=IFCMATERIAL('しっくい');\n#33=IFCMATERIALLAYER(#30,0.1,$);\n#34=IFCMATERIALLAYER(#31,0.08,$);\n#35=IFCMATERIALLAYER(#32,0.02,$);\n\
+            #36=IFCMATERIALLAYERSET((#33,#34,#35),'W');\n#37=IFCMATERIALLAYERSETUSAGE(#36,.AXIS2.,.POSITIVE.,0.);\n#38=IFCRELASSOCIATESMATERIAL('m',$,$,$,(#14),#37);\n\
+            #40=IFCCOLOURRGB($,0.6,0.3,0.2);\n#41=IFCSURFACESTYLERENDERING(#40,0.,$,$,$,$,$,$,.NOTDEFINED.);\n#42=IFCSURFACESTYLE('赤い面',.BOTH.,(#41));\n#43=IFCPRESENTATIONSTYLEASSIGNMENT((#42));\n\
+            #44=IFCSTYLEDITEM($,(#43),$);\n#45=IFCSTYLEDREPRESENTATION(#60,'Style','Material',(#44));\n#46=IFCMATERIALDEFINITIONREPRESENTATION($,$,(#45),#30);\n\
+            #50=IFCPROPERTYSINGLEVALUE('FireRating',$,IFCLABEL('1時間耐火'),$);\n#51=IFCPROPERTYSINGLEVALUE('ThermalTransmittance',$,IFCTHERMALTRANSMITTANCEMEASURE(0.45),$);\n\
+            #52=IFCPROPERTYSET('q',$,'Pset_WallCommon',$,(#50,#51));\n#53=IFCRELDEFINESBYPROPERTIES('r',$,$,$,(#14),#52);\nENDSEC;\nEND-ISO-10303-21;\n";
+        let i = read(File::parse(text.into()).unwrap(), How::View, &Rules::default()).unwrap();
+        assert_eq!((i.site.latitude, i.site.longitude, i.site.north), (Some(35.5), Some(139.0125), -30.0));
+        let [(ty, Body::Wall { a, b, .. })] = &i.elements[..] else { panic!("{:?}", i.elements) };
+        let t = &i.types[*ty];
+        let look = |p: Option<Id>| p.map(|p| &i.paints[p as usize]).map(|p| (p.name.as_str(), p.rgb, p.look().pattern as u32));
+        // 層は +y の向きに並ぶので、-y の側がれんが、+y の側がしっくい
+        let first = Some(("れんが／赤い面", Some([153, 77, 51]), crate::palette::Pattern::Brick as u32));
+        let last = Some(("しっくい", None, crate::palette::Pattern::Stucco as u32));
+        let left_is_up = b.x > a.x;
+        assert_eq!((look(t.paint), look(t.inner_paint)), if left_is_up { (first, last) } else { (last, first) });
+        let facts: Vec<&Fact> = i.told[0].iter().map(|k| &i.facts[*k as usize]).collect();
+        assert_eq!(facts[1].1, [("れんが", "100 mm"), ("断熱材", "80 mm"), ("しっくい", "20 mm")].map(|(a, b)| (a.to_owned(), b.to_owned())));
+        assert_eq!(facts[2].1[1], ("ThermalTransmittance".to_owned(), "0.45 W/(m²·K)".to_owned()));
+        // 選び直した対応があれば、それを使う
+        let rules: Rules = serde_json::from_str(r#"{"しっくい":[30,[1,2,3]]}"#).unwrap();
+        let i = read(File::parse(text.into()).unwrap(), How::View, &rules).unwrap();
+        assert!(i.paints.iter().any(|p| p.name == "しっくい" && p.choice == 30 && p.tint == Some([1, 2, 3])));
+    }
+
+    /// 見るために読むと、窓とドアは IFC の形のまま、別の部材になる
+    #[test]
+    fn windows_keep_their_own_shape_for_viewing() {
+        let mut d = Doc::open(&crate::doc::tests::temp("ifc-view")).unwrap();
+        create(&mut d, Template::Home);
+        let mut m = Model::default();
+        m.rebuild(&d.data, &mut Scene::default());
+        let text = crate::ifc::write(&d.data, &m, "x", 1, "2026-01-01T00:00:00");
+        let count = |how: How| {
+            let i = read(File::parse(text.clone().into()).unwrap(), how, &Rules::default()).unwrap();
+            let fills: usize = i.elements.iter().map(|e| if let Body::Wall { openings, .. } = &e.1 { openings.iter().filter(|o| o.fill != Fill::Open).count() } else { 0 }).sum();
+            let names = |n: &str| i.elements.iter().filter(|e| i.types[e.0].name == n).count();
+            (fills, names("取込 窓") + names("取込 ドア"), i.elements.len())
+        };
+        let (edit, view) = (count(How::Edit), count(How::View));
+        assert!(edit.0 > 10 && edit.1 == 0, "{edit:?}");
+        assert_eq!((view.0, view.1, view.2), (0, edit.0, edit.2 + edit.0));
+    }
+
     #[test]
     fn walls_are_read_from_rectangles_and_arcs() {
         let p = |v: &[[f64; 2]]| v.iter().map(|p| DVec2::from(*p)).collect::<Vec<_>>();

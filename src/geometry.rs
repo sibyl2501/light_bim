@@ -152,6 +152,12 @@ pub fn is_leaf(mat: u8) -> bool {
     mat == LEAF || (MAPLE..=PLUME).contains(&mat) || (crate::paint::LEAVES..crate::paint::CLEAR).contains(&mat)
 }
 
+/// 折れ目に輪郭線を引かない形か。葉の塊と人は、どこも曲面なので、線を引くと網のように見える。
+pub fn is_soft(mesh: &Mesh) -> impl Fn(u32) -> bool + '_ {
+    let person = mesh.mat.contains(&HAIR);
+    move |i| person || mesh.mat.get(i as usize).is_some_and(|m| is_leaf(*m))
+}
+
 /// 建具とカーテンウォールで選べる、枠の色とガラスの種類。並びは doc::FRAMES、GLASSES と同じ。
 pub const FRAME_MATS: [u8; 5] = [FRAME, FRAME_WHITE, FRAME_SILVER, FRAME_BRONZE, WOOD];
 pub const GLASS_MATS: [u8; 4] = [GLASS, FROST, TINT, LOWE];
@@ -907,9 +913,8 @@ pub fn sharp_edges(mesh: &Mesh) -> std::collections::HashSet<(u32, u32)> {
     let p = |i: u32| Vec3::from(mesh.pos[i as usize]);
     let mut first = std::collections::HashMap::<(u32, u32), Vec3>::new();
     let mut smooth = std::collections::HashSet::new();
-    // 葉の塊は面の折れ目が多いので、輪郭線を描かない
-    let leaf = |i: u32| mesh.mat.get(i as usize).is_some_and(|m| is_leaf(*m));
-    for t in mesh.idx.chunks_exact(3).filter(|t| !leaf(t[0])) {
+    let soft = is_soft(mesh);
+    for t in mesh.idx.chunks_exact(3).filter(|t| !soft(t[0])) {
         let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).normalize_or_zero();
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             let key = (a.min(b), a.max(b));

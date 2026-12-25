@@ -345,13 +345,24 @@ fn pack(m: &geometry::Mesh) -> Mesh {
         let [a, b, c] = t.map(p);
         (b - a).cross(c - a)
     }).collect();
-    let mut around: Vec<Vec<u32>> = vec![vec![]; m.pos.len()];
+    let unit: Vec<Vec3> = flat.iter().map(|n| n.normalize_or_zero()).collect();
+    // 頂点ごとの面の一覧を、1本の並びに詰める。頂点の数だけ小さな配列を作るより速い。
+    let mut start = vec![0u32; m.pos.len() + 1];
+    list.iter().flatten().for_each(|v| start[*v as usize + 1] += 1);
+    for i in 1..start.len() {
+        start[i] += start[i - 1];
+    }
+    let (mut around, mut next) = (vec![0u32; list.len() * 3], start.clone());
     for (n, t) in list.iter().enumerate() {
-        t.iter().for_each(|v| around[*v as usize].push(n as u32));
+        for v in t {
+            around[next[*v as usize] as usize] = n as u32;
+            next[*v as usize] += 1;
+        }
     }
     let smooth = |n: usize, v: u32| {
-        let own = flat[n].normalize_or_zero();
-        let sum: Vec3 = around[v as usize].iter().map(|k| flat[*k as usize]).filter(|f| f.normalize_or_zero().dot(own) > 0.77).sum();
+        let own = unit[n];
+        let near = &around[start[v as usize] as usize..start[v as usize + 1] as usize];
+        let sum: Vec3 = near.iter().map(|k| *k as usize).filter(|k| unit[*k].dot(own) > 0.77).map(|k| flat[k]).sum();
         pack_normal(sum.normalize_or(own))
     };
     let tris = order.iter().map(|i| {

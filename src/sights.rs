@@ -73,18 +73,21 @@ pub fn outside(world: &World, lo: Vec3, hi: Vec3, ground: f32, base: &Settings) 
     };
     let mut out = vec![];
     for angle in [-45.0f32, -135.0, 135.0, 45.0] {
-        let a = angle.to_radians();
-        let dir = Vec3::new(a.cos(), a.sin(), 0.0);
-        let seen = (0..60).find_map(|i| {
-            let d = r.truncate().length() * 0.7 + (3.0 + r.length() * 0.05) * i as f32;
-            let eye = (mid + dir * d).truncate().extend(ground + 1.6);
-            let cam = Camera::look(eye, mid.truncate().extend(ground + (hi.z - ground) * 0.45));
-            fits(&cam).then_some(cam)
+        // 木などに遮られるときは、少し横へずれた所からも試す
+        let tries = [0.0f32, 10.0, -10.0, 20.0, -20.0].into_iter().filter_map(|turn| {
+            let a = (angle + turn).to_radians();
+            let dir = Vec3::new(a.cos(), a.sin(), 0.0);
+            (0..60).find_map(|i| {
+                let d = r.truncate().length() * 0.7 + (3.0 + r.length() * 0.05) * i as f32;
+                let eye = (mid + dir * d).truncate().extend(ground + 1.6);
+                let cam = Camera::look(eye, mid.truncate().extend(ground + (hi.z - ground) * 0.45));
+                fits(&cam).then(|| (clear(eye) - turn.abs() * 0.004, a, cam))
+            })
         });
-        let Some(cam) = seen.filter(|c| clear(c.eye) > 0.45) else { continue };
+        let Some((_, a, cam)) = tries.max_by(|x, y| x.0.total_cmp(&y.0)).filter(|t| t.0 > 0.35) else { continue };
         let mut s = Settings { lens: OUTSIDE, ..base.clone() };
         light(&mut s, a);
-        out.push((format!("外観 {}から", compass(a, base.north)), cam, s));
+        out.push((format!("外観 {}から", compass(angle.to_radians(), base.north)), cam, s));
     }
     // 上空からは、遮るものがないので必ず加える
     let a = (-50.0f32).to_radians();

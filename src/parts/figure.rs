@@ -7,6 +7,7 @@
 use crate::geometry::{CLOTH, DARK, DENIM, HAIR, LIP, Mesh, SKIN, WHITE};
 use glam::{Vec2, Vec3};
 use rayon::prelude::*;
+use std::sync::OnceLock;
 
 const fn v(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new(x, y, z)
@@ -356,6 +357,8 @@ fn foot(p: Vec3, s: &Side) -> f32 {
 /// 距離の式 f が 0 になる面を、一辺 cell の格子で三角形にする（surface nets 法）。
 /// 面が通る格子ごとに頂点を1つ置き、隣どうしをつなぐ。lo〜hi は、形の外側まで含む範囲。
 fn mesh(m: &mut Mesh, f: &(dyn Fn(Vec3) -> f32 + Sync), mat: &dyn Fn(Vec3) -> u8, lo: Vec3, hi: Vec3, cell: f32) {
+    // 端の格子に面が掛かると穴があくので、1つ分の余裕を付ける
+    let lo = lo - cell;
     let n = ((hi - lo) / cell).ceil().as_uvec3() + 2;
     let (nx, ny, nz) = (n.x as usize, n.y as usize, n.z as usize);
     let at = |i: usize, j: usize, k: usize| lo + v(i as f32, j as f32, k as f32) * cell;
@@ -408,31 +411,48 @@ fn mesh(m: &mut Mesh, f: &(dyn Fn(Vec3) -> f32 + Sync), mat: &dyn Fn(Vec3) -> u8
 }
 
 /// 人を1人作る。h は身長、half は箱の幅と奥行きの半分（m）、fine はレンダリング用の細かさにするか。
+/// 形を求める計算は重いので、姿勢と細かさごとに1回だけ行い、あとは大きさだけを合わせて使う。
 pub fn figure(m: &mut Mesh, h: f32, half: Vec2, pose: Pose, fine: bool) {
+    static MADE: [OnceLock<Mesh>; 6] = [const { OnceLock::new() }; 6];
+    let made = MADE[pose as usize * 2 + fine as usize].get_or_init(|| model(pose, fine));
+    let k = h / TALL;
+    let from = m.pos.len() as u32;
+    m.pos.extend(made.pos.iter().map(|p| [(p[0] * k).clamp(-half.x, half.x), (p[1] * k).clamp(-half.y, half.y), (p[2] * k).clamp(0.0, h)]));
+    m.idx.extend(made.idx.iter().map(|i| i + from));
+    m.mat.extend(&made.mat);
+}
+
+/// 髪の厚みまで入れた、元の形の身長（m）
+const TALL: f32 = 1.72;
+
+/// 身長が TALL の人の形
+fn model(pose: Pose, fine: bool) -> Mesh {
+    let mut out = Mesh::default();
+    let m = &mut out;
     let woman = pose == Pose::Stroll;
     let s = sides(pose);
-    let from = m.pos.len();
-    let k = if fine { [0.0036, 0.0036, 0.0068, 0.0052] } else { [0.0135, 0.0125, 0.0290, 0.0200] };
+    let k = if fine { [0.0046, 0.0050, 0.0108, 0.0085] } else { [0.0220, 0.0190, 0.0500, 0.0340] };
     let [face, fingers, body, shoes] = k;
     let one = |mat: u8| move |_: Vec3| mat;
     let pad = |r: f32| Vec3::splat(r);
-    mesh(m, &|p| head(p, woman), &one(SKIN), v(-0.095, -0.125, 1.405), v(0.095, 0.115, 1.715), face);
+    // 首は、襟の内側で切る
+    mesh(m, &|p| head(p, woman).max(1.400 - p.z), &one(SKIN), v(-0.105, -0.135, 1.37), v(0.105, 0.125, 1.725), face);
     if fine {
-        mesh(m, &eyes, &eyes_mat, v(-0.05, -0.09, 1.575), v(0.05, -0.05, 1.61), 0.0013);
-        mesh(m, &|p| brows(p, woman), &one(HAIR), v(-0.055, -0.10, 1.585), v(0.055, -0.045, 1.625), 0.0009);
-        mesh(m, &|p| lips(p, woman), &one(LIP), v(-0.026, -0.105, 1.516), v(0.026, -0.060, 1.544), 0.0010);
+        mesh(m, &eyes, &eyes_mat, v(-0.05, -0.09, 1.575), v(0.05, -0.05, 1.61), 0.0016);
+        mesh(m, &|p| brows(p, woman), &one(HAIR), v(-0.055, -0.10, 1.585), v(0.055, -0.035, 1.625), 0.0012);
+        mesh(m, &|p| lips(p, woman), &one(LIP), v(-0.026, -0.105, 1.516), v(0.026, -0.045, 1.544), 0.0013);
     }
     if !woman {
         mesh(m, &collar, &one(CLOTH), v(-0.085, -0.075, 1.40), v(0.085, 0.10, 1.50), face);
     }
-    mesh(m, &|p| hair(p, woman), &one(HAIR), v(-0.11, -0.125, 1.36), v(0.11, 0.13, 1.735), face * 0.9);
+    mesh(m, &|p| hair(p, woman), &one(HAIR), v(-0.11, -0.125, 1.36), v(0.11, 0.13, 1.735), face * 1.15);
     let seed = if pose == Pose::Walk { 3.7 } else { 0.0 };
-    mesh(m, &|p| top(p, &s, woman, seed), &one(CLOTH), v(-0.27, -0.26, 0.85), v(0.27, 0.24, 1.50), body);
+    mesh(m, &|p| top(p, &s, woman, seed), &one(CLOTH), v(-0.28, -0.28, 0.85), v(0.28, 0.24, 1.50), body);
     if woman {
         mesh(m, &|p| skirt(p, &s), &one(DENIM), v(-0.24, -0.25, 0.50), v(0.24, 0.23, 1.06), body * 0.85);
         mesh(m, &|p| legs(p, &s).max(p.z - 0.62), &one(SKIN), v(-0.17, -0.22, 0.04), v(0.17, 0.26, 0.66), body * 0.75);
         for s in &s {
-            let (a, b) = (s.ankle - pad(0.11), s.ankle + pad(0.13));
+            let (a, b) = (s.ankle - pad(0.18), s.ankle + pad(0.16));
             mesh(m, &|p| foot(p, s), &one(SKIN), a, b, shoes);
         }
     } else {
@@ -446,11 +466,11 @@ pub fn figure(m: &mut Mesh, h: f32, half: Vec2, pose: Pose, fine: bool) {
         let sole = |p: Vec3| if !woman && shoe(p, s, woman).1 < 0.021 { WHITE } else { DARK };
         mesh(m, &|p| shoe(p, s, woman).0, &sole, c - pad(0.17), c + pad(0.17), shoes);
     }
-    // 髪の厚みまで入れると 1.72m になるので、身長に合わせて縮め、箱に収める
-    let k = h / 1.72;
-    for p in &mut m.pos[from..] {
-        *p = [(p[0] * k).clamp(-half.x, half.x), (p[1] * k).clamp(-half.y, half.y), (p[2] * k).clamp(0.0, h)];
-    }
+    // 歩く姿勢では、足の低い方を地面に着け、腰が下がった分だけ拡大して身長をそろえる
+    let (lo, hi) = m.bounds();
+    let k = TALL / (hi.z - lo.z);
+    m.pos.iter_mut().for_each(|p| *p = [p[0] * k, p[1] * k, (p[2] - lo.z) * k]);
+    out
 }
 
 #[cfg(test)]
@@ -466,7 +486,7 @@ mod tests {
                 figure(&mut m, h, Vec2::new(x, y), pose, fine);
                 let n = m.idx.len() / 3;
                 println!("{pose:?} fine={fine} 三角形 {n}  {:.0}ms", t.elapsed().as_secs_f32() * 1e3);
-                assert!(if fine { (40_000..330_000).contains(&n) } else { n < 9000 }, "{n}");
+                assert!(if fine { (40_000..160_000).contains(&n) } else { n < 9000 }, "{n}");
                 assert_eq!(m.pos.len(), m.mat.len());
                 // 体積は 40〜90 リットル。面の向きがそろっていなければ、小さくなるか負になる。
                 let v = m.volume();
@@ -480,7 +500,8 @@ mod tests {
                         *edges.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
                     }
                 }
-                assert!(edges.values().all(|n| *n == 0), "{pose:?} fine={fine} の面が閉じていない");
+                let open: Vec<_> = edges.iter().filter(|e| *e.1 != 0).take(3).map(|e| (m.pos[e.0.0 as usize], m.mat[e.0.0 as usize])).collect();
+                assert!(open.is_empty(), "{pose:?} fine={fine} の面が閉じていない: {open:?}");
             }
         }
     }

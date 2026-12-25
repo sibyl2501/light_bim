@@ -1588,7 +1588,13 @@ fn viewer(dir: &Path, out: &Path) -> Result<()> {
         Ok(t.elapsed().as_secs_f32())
     };
     ui.settle()?;
-    let time = wait(&mut ui, 60)?;
+    let first = std::time::Instant::now();
+    while ui.app().live_done().is_none_or(|d| d < 6) && first.elapsed().as_secs() < 40 {
+        ui.step(vec![])?;
+        std::thread::sleep(std::time::Duration::from_millis(8));
+    }
+    let time = first.elapsed().as_secs_f32();
+    wait(&mut ui, 60)?;
     ui.save(&out.join("40-viewer.png"))?;
     // 動かすと計算をやめ、止めるとまた始める
     let before = ui.app().panes[1].cam;
@@ -1631,7 +1637,7 @@ fn viewer(dir: &Path, out: &Path) -> Result<()> {
     let gone = crate::samples::around::clear(&ui.app().doc.data);
     ui.app().commit("周辺を消す", gone);
     ensure!(ui.app().doc.data.elements.len() == n, "周辺が残っている");
-    println!("見る画面の試験: 視点 {scenes}（{}）  材料 {paints}  高画質まで {time:.1}秒", names.join("、"));
+    println!("見る画面の試験: 視点 {scenes}（{}）  材料 {paints}  高画質の画像が出るまで {time:.1}秒", names.join("、"));
     Ok(())
 }
 

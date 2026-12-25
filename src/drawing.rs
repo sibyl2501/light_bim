@@ -299,8 +299,8 @@ fn outlines(mesh: &Mesh) -> Vec<[Vec3; 2]> {
             if e[0].is_none() { e[0] = Some(n) } else { e[1] = Some(n) }
         }
     }
-    // 植栽の葉は、外側の輪郭だけを描く
-    let leaf = |i: u32| mesh.mat.get(i as usize).is_some_and(|m| geometry::is_leaf(*m));
+    // 植栽の葉と人は、外側の輪郭だけを描く
+    let leaf = geometry::is_soft(mesh);
     let mut out: Vec<_> = faces
         .into_iter()
         .filter(|(k, n)| match n {

@@ -452,7 +452,10 @@ impl App {
             heading(ui, name);
             egui::Grid::new(("facts", k)).num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
                 for (n, v) in list {
-                    ui.add_sized(vec2(96.0, 16.0), egui::Label::new(RichText::new(n).size(11.5).color(MUTED)).halign(egui::Align::Min).wrap());
+                    ui.allocate_ui_with_layout(vec2(96.0, 16.0), egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
+                        ui.set_width(96.0);
+                        ui.label(RichText::new(n).size(11.5).color(MUTED));
+                    });
                     ui.add(egui::Label::new(RichText::new(v).size(12.0)).wrap());
                     ui.end_row();
                 }
