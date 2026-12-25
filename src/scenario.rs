@@ -1578,8 +1578,14 @@ fn viewer(dir: &Path, out: &Path) -> Result<()> {
     // 視点を止めておくと、高画質の表示に替わる
     let wait = |ui: &mut Headless, n: u32| -> Result<f32> {
         let t = std::time::Instant::now();
+        // ほかの処理がGPUを使っていると遅くなるので、かかった時間ではなく、進んでいるかで判定する
+        let mut last = (None, t);
         while ui.app().live_done().is_none_or(|d| d < n) {
-            ensure!(t.elapsed().as_secs() < 40, "高画質の表示が進まない: {:?}", ui.app().live_done());
+            let now = ui.app().live_done();
+            if now != last.0 {
+                last = (now, std::time::Instant::now());
+            }
+            ensure!(last.1.elapsed().as_secs() < 30, "高画質の表示が進まない: {now:?}");
             ui.step(vec![])?;
             std::thread::sleep(std::time::Duration::from_millis(8));
         }
