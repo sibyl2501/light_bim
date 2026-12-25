@@ -108,6 +108,7 @@ flowchart LR
 | IFC の読み込み | `ifc_read.rs` の `read` |
 | IFC の書き出し | `ifc.rs` の `write` |
 | レンダリング | `render/mod.rs` の `World::new` と `Render::new`、`render/trace.wgsl` の `path` |
+| glTF の読み込み | `gltf.rs` の `open` → `Model::pose` → `Model::make`、部品にするのは `app/models.rs` の `add_model` |
 | 図面 | `sheet.rs` の `compose`、`drawing.rs` の `draw` |
 | 立体の足し引き | `carve.rs`。計算の中身は、本体から独立した `crates/kernel`。先に [kernel-plan.md](kernel-plan.md) を読むと分かりやすい |
 
@@ -142,10 +143,10 @@ flowchart LR
 | 立体の計算 | `joint.rs` 取り合い、`derive.rs` 変更の反映、`geometry.rs` 三角形、`sash.rs` 窓とドア、`path.rs` 円弧、`roof.rs` 屋根、`region.rs` 多角形と部屋、`carve.rs` 立体の足し引き |
 | 部品と材料 | `parts/` 部品の一覧と、分類ごとの形（`figure.rs` は人）、`foliage.rs` レンダリング用の植栽、`palette.rs` 色と質感、`paint.rs` 取り込んだ材料と仕上げの対応、`layers.rs` 層の材料 |
 | 画面に描く | `scene.rs` 索引、`engine.rs` 1コマの処理、`pool.rs` 形状の用意、`occlusion.rs` 隠れた部材の判定、`pick.rs` 選択、`camera.rs` 視点、`shader.wgsl`、`shared.wgsl` 2つのシェーダーの共通部分 |
-| 操作の画面 | `app/` 以下。`shell.rs` ウィンドウ、`panels.rs` 上下と左の欄、`editor.rs` 選んだ部材と符号の編集、`options.rs` 道具の設定、`viewport.rs` 平面と3D、`viewer.rs` 見る画面、`gestures.rs` 指の操作、`theme.rs` 見た目 |
+| 操作の画面 | `app/` 以下。`shell.rs` ウィンドウ、`panels.rs` 上下と左の欄、`editor.rs` 選んだ部材と符号の編集、`options.rs` 道具の設定、`viewport.rs` 平面と3D、`viewer.rs` 見る画面、`models.rs` 3Dモデルを加える画面、`gestures.rs` 指の操作、`theme.rs` 見た目 |
 | レンダリング | `render/` 以下。`bvh.rs` 交差計算の階層、`trace.wgsl` 光の計算、`finish.wgsl` 仕上げ、`worker.rs` 専用のスレッド。`sights.rs` は視点の候補を選ぶ |
 | 図面と表 | `sheet.rs` 紙への割り付け、`drawing.rs` 切り口と見える線、`symbols.rs` 建具の記号、`tables.rs` 表 |
-| ファイルの受け渡し | `text.rs` 数の書き方と日本語フォント、`export.rs`、`pdf.rs`、`dxf.rs`、`ifc.rs` 書き出し、`step.rs`・`ifc_geom.rs`・`ifc_info.rs`・`ifc_read.rs` 読み込み |
+| ファイルの受け渡し | `text.rs` 数の書き方と日本語フォント、`export.rs`、`pdf.rs`、`dxf.rs`、`ifc.rs` 書き出し、`step.rs`・`ifc_geom.rs`・`ifc_info.rs`・`ifc_read.rs` 読み込み、`gltf.rs` glTF の3Dモデルの読み込み |
 | 確認と測定 | `scenario.rs` 操作の自動確認、`bench.rs` 速さとメモリ、`model.rs` 100万部材の検証用モデル |
 
 ## 変えたいときに触る所
@@ -175,6 +176,8 @@ flowchart LR
 - **番号を付けて、前の結果を使い回す**（`Cache`、`Scene::version`）：番号が前と同じなら、求め直さない
 - **使わなくなった形状は、まとめて捨てる**（`Model::bloated`、`renumber`）：1つずつ番号を使い回すと、別のスレッドで作りかけの形状と取り違えるおそれがある。不要な分が十分たまったときと、別の建物を開いたときに、番号を付け直す
 - **レンダリング用の形状は、GPUにだけ置く**（`World::load`）：送り終えたら、手元の並びを捨てる。視点を変えても送り直さない
+- **取り込んだ3Dモデルは、形を2つ持つ**（`Shape3::coarse`）：画面、選択、図面には、画像の色を頂点に写した粗い形（1万2千三角形まで）を使い、元の細かい形と画像はレンダリングだけで使う
+- **レンダリングの計算は、2通り用意する**（`Programs::trace`）：画像を貼った形がない建物では、画像を調べる処理を含まない方を使う。1つにまとめると、画像を使わない建物でも約5%遅くなった
 - **重い形は、1度だけ作る**（`parts/figure.rs` の `figure`）：人の形は計算が重いので、姿勢ごとに保存しておき、大きさだけを合わせる。この計算の中で rayon を使うと、同じ形を待ち合って止まることがあるので、専用のスレッドに分けている
 - **メモリを一度に確保する**（`Vec::with_capacity`、`chunks`）：何万回も呼ばれる所では、確保のやり直しが計算より重い
 

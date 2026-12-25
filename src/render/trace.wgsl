@@ -1,4 +1,5 @@
 // 光の経路を1画素ずつ追う（パストレーシング）。1回の実行で、各画素に標本を1つ加える。
+// MAPPED は、画像を貼った形があるか。render/mod.rs が、ある場合とない場合の2通りの計算を用意する。
 const PI = 3.14159265;
 const BOX = 0xffffffffu;
 const SKY = vec2u(128u, 64u);
@@ -311,13 +312,13 @@ fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>
                                 let t = f * dot(tri.e2, q);
                                 if u < 0.0 || v < 0.0 || u + v > 1.0 || t <= 1e-5 || t >= hit.t || !shown(o.z + d.z * t) { continue; }
                                 let mat = tri.mat & 255u;
-                                if i < setup.mapped && hollow(i, vec2f(u, v), mat) { continue; }
+                                if MAPPED && i < setup.mapped && hollow(i, vec2f(u, v), mat) { continue; }
                                 if shadow {
                                     if !is_glass(k, mat) { hit.item = k; return hit; }
                                     *through *= select(select(select(0.92, 0.75, mat == MAT_FROST), 0.35, mat == MAT_TINT), 0.72, mat == MAT_LOWE);
                                 } else {
                                     let n = unpack_normal(tri.mat >> 8u) * (1.0 - u - v) + unpack_normal(tri.p1) * u + unpack_normal(tri.p2) * v;
-                                    hit = Hit(t, k, normalize(cross(tri.e1, tri.e2)), mat, normalize(n), i, vec2f(u, v));
+                                    hit = Hit(t, k, normalize(cross(tri.e1, tri.e2)), mat, normalize(n), select(BOX, i, MAPPED), select(vec2f(0.0), vec2f(u, v), MAPPED));
                                 }
                             }
                         }
@@ -945,7 +946,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             let local = unturn(it.rot, p - it.center);
             s = surface(look, local, hit.normal, it.half, hit.item);
             var smoothed = hit.smooth_;
-            if hit.tri < setup.mapped && setup.white == 0u {
+            if MAPPED && hit.tri < setup.mapped && setup.white == 0u {
                 let l = looks[look];
                 let uv = place_on(hit.tri, hit.bary);
                 if l.base != 0u { s.rgb = l.rgb * image(l.base, uv, true).rgb; }

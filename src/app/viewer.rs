@@ -398,7 +398,11 @@ impl App {
                 if let Content::Shape(s) = &asset.content {
                     if s.mat.contains(&old.slot) {
                         let mut s = s.as_ref().clone();
-                        s.mat.iter_mut().filter(|m| **m == old.slot).for_each(|m| *m = slot);
+                        let swap = |mat: &mut Vec<u8>| mat.iter_mut().filter(|m| **m == old.slot).for_each(|m| *m = slot);
+                        swap(&mut s.mat);
+                        if let Some(c) = &mut s.coarse {
+                            swap(&mut std::sync::Arc::make_mut(c).mat);
+                        }
                         items.push((*a, Some(Item::Asset(crate::asset::Asset { name: asset.name.clone(), content: Content::Shape(s.into()) }))));
                     }
                 }

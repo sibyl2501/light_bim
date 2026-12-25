@@ -540,17 +540,31 @@ const SMOOTH: usize = 5;
 /// GPUで動かす計算の手順。用意に時間が掛かるので、1度だけ作り、視点を変えても使い回す。
 pub struct Programs {
     first: wgpu::BindGroupLayout,
-    trace: wgpu::ComputePipeline,
+    /// 画像を貼った形のない建物用と、ある建物用。前者は、画像を調べる処理を含まない分だけ速い。
+    trace: [std::sync::OnceLock<wgpu::ComputePipeline>; 2],
     second: wgpu::BindGroupLayout,
     finish: [wgpu::ComputePipeline; 7],
 }
 
+/// 計算の手順を1つ作る
+fn pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, entry: &str) -> wgpu::ComputePipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(layout)], immediate_size: 0 });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry),
+        layout: Some(&layout),
+        module,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+fn module(device: &wgpu::Device, label: &str, source: String) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
+}
+
 impl Programs {
     fn new(device: &wgpu::Device) -> Programs {
-        let source = crate::palette::shared() + include_str!("trace.wgsl");
-        let module = |label, source: &str| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.to_owned().into()) })
-        };
         let layout = |n: u32, writes: &[u32], image: bool| {
             let entries: Vec<_> = (0..n)
                 .map(|binding| wgpu::BindGroupLayoutEntry {
@@ -578,23 +592,20 @@ impl Programs {
                 .collect();
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries })
         };
-        let pipeline = |module: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, entry| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(layout)], immediate_size: 0 });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&layout),
-                module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
         let first = layout(12, &[7, 8], false);
-        let trace = pipeline(&module("trace", &source), &first, "main");
         let second = layout(8, &[4, 5], true);
-        let finish_module = module("finish", include_str!("finish.wgsl"));
-        let finish = ["prepare", "smooth_", "measure", "develop", "bright", "spread_x", "spread_y"].map(|e| pipeline(&finish_module, &second, e));
-        Programs { first, trace, second, finish }
+        let finish_module = module(device, "finish", include_str!("finish.wgsl").into());
+        let finish = ["prepare", "smooth_", "measure", "develop", "bright", "spread_x", "spread_y"].map(|e| pipeline(device, &finish_module, &second, e));
+        Programs { first, trace: Default::default(), second, finish }
+    }
+
+    /// 光を追う手順。初めて使うときに作る。
+    fn trace(&self, device: &wgpu::Device, mapped: bool) -> wgpu::ComputePipeline {
+        let make = || {
+            let source = crate::palette::shared() + &format!("const MAPPED = {mapped};\n") + include_str!("trace.wgsl");
+            pipeline(device, &module(device, "trace", source), &self.first, "main")
+        };
+        self.trace[mapped as usize].get_or_init(make).clone()
     }
 }
 
@@ -725,7 +736,7 @@ impl Render {
             total,
             #[cfg(test)]
             guide,
-            settings: s.clone(), setup, uniform, trace: programs.trace.clone(), trace_bind, finish: programs.finish.clone(), finish_bind, steps, texture, view,
+            settings: s.clone(), setup, uniform, trace: programs.trace(device, world.mapped > 0), trace_bind, finish: programs.finish.clone(), finish_bind, steps, texture, view,
             done: 0, row: 0, rows: 32.min(s.height), started: Instant::now(), seconds: 0.0,
         }
     }
