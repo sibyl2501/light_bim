@@ -40,10 +40,13 @@ const CITIES: [(&str, f64, f64); 8] = [
 const SEASONS: [(&str, u32, u32); 4] = [("春分", 3, 21), ("夏至", 6, 21), ("秋分", 9, 23), ("冬至", 12, 22)];
 
 impl Studio {
-    pub fn new() -> Self {
+    /// site は、取り込んだ IFC の敷地
+    pub fn new(site: Option<&crate::doc::Site>) -> Self {
         let now = Instant::now();
+        let mut settings = Settings { samples: 128, clouds: 0.45, ..Default::default() };
+        crate::sights::locate(&mut settings, site);
         Studio {
-            settings: Settings { samples: 128, clouds: 0.45, ..Default::default() },
+            settings,
             world: None, render: None, made: None, image: None, changed: now, last: None, told: false, error: None, sight: None,
         }
     }
@@ -204,7 +207,7 @@ impl App {
                 return;
             }
             if s.world.as_ref().is_none_or(|w| w.0 != key) {
-                let ground = self.doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
+                let ground = self.floor();
                 match World::new(&self.engine.scene, &self.model, look.hidden, look.clip, ground) {
                     Ok(w) => s.world = Some((key, w)),
                     Err(e) => {

@@ -165,9 +165,10 @@ enum Raw {
     Mesh { at: DVec3, angle: f64, half: f64, parts: Vec<(Tris, Option<Key>)> },
 }
 
-pub fn load(path: &Path, how: How) -> Result<Imported> {
+/// rules は、前に選び直した、材料と仕上げの対応
+pub fn load(path: &Path, how: How, rules: &Rules) -> Result<Imported> {
     let bytes = std::fs::read(path).with_context(|| format!("{} を読めない", path.display()))?;
-    let mut i = read(File::parse(bytes)?, how, &Rules::load())?;
+    let mut i = read(File::parse(bytes)?, how, rules)?;
     i.site.source = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     Ok(i)
 }

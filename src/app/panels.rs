@@ -31,10 +31,14 @@ impl App {
             Layout::Tables => self.tables(ui),
             Layout::Render => self.studio(ui, renderer),
             _ => {
-                Panel::left("left").resizable(false).exact_size(theme::TILE.x * 2.0 + 12.0).frame(side(5.0)).show(ui, |ui| {
-                    ScrollArea::vertical().show(ui, |ui| self.tools(ui));
-                });
-                Panel::right("right").default_size(278.0).frame(side(16.0)).show(ui, |ui| {
+                if !self.viewer.on {
+                    Panel::left("left").resizable(false).exact_size(theme::TILE.x * 2.0 + 12.0).frame(side(5.0)).show(ui, |ui| {
+                        ScrollArea::vertical().show(ui, |ui| self.tools(ui));
+                    });
+                }
+                // 見る画面では、右の欄の幅を決めておき、3Dの画像の大きさが変わらないようにする
+                let right = if self.viewer.on { Panel::right("viewer").resizable(false).exact_size(300.0) } else { Panel::right("right").default_size(278.0) };
+                right.frame(side(16.0)).show(ui, |ui| {
                     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                         self.right(ui);
                         ui.add_space(16.0);
@@ -42,6 +46,9 @@ impl App {
                 });
                 egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.viewports(ui, renderer));
             }
+        }
+        if !self.layout.modeling() {
+            self.drop_live(renderer);
         }
         // 作図の画面の外でのダブルタップは無視する
         self.control.smart = false;
@@ -184,6 +191,10 @@ impl App {
             }
         }
         for a in run {
+            // 見る画面では、道具の切り替えと削除のキーを働かせない
+            if self.viewer.on && matches!(a, Action::Tool(_) | Action::Delete) {
+                continue;
+            }
             self.run(a);
         }
     }
@@ -222,7 +233,7 @@ impl App {
                 }
             });
             ui.menu_button("確認", |ui| {
-                for a in [Action::Tables, Action::Quantities, Action::Check, Action::Grids] {
+                for a in [Action::Tables, Action::Quantities, Action::Check, Action::Grids, Action::SuggestViews] {
                     entry(ui, &mut run, a, label(a));
                 }
             });
@@ -284,6 +295,8 @@ impl App {
         });
         heading(ui, "3Dの範囲");
         self.ranges(ui, run);
+        ui.checkbox(&mut self.viewer.fine, "視点を止めたら高画質にする");
+        ui.checkbox(&mut self.viewer.on, "編集の道具を隠して、見る画面にする");
         heading(ui, "保存した視点");
         self.view_list(ui, None);
         heading(ui, "平面");

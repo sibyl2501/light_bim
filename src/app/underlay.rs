@@ -85,8 +85,9 @@ impl App {
     pub fn load_ifc(&mut self, path: PathBuf, how: How) {
         let (tx, rx) = channel();
         self.under.job = Some(("IFCを読み込んでいます…".into(), rx));
+        let rules = crate::paint::Rules::load(self.rules_file().as_deref());
         std::thread::spawn(move || {
-            let r = crate::ifc_read::load(&path, how);
+            let r = crate::ifc_read::load(&path, how, &rules);
             tx.send(Arrived::Ifc(path, how, r))
         });
     }
@@ -148,6 +149,10 @@ impl App {
         self.windows.report = Some(report);
         if how == How::View {
             self.run(super::Action::Layout(super::Layout::Space));
+            self.suggest_views();
+            if let Some(id) = self.doc.data.scenes.keys().next().copied() {
+                self.look_from(id);
+            }
         }
         Ok(())
     }

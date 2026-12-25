@@ -309,6 +309,19 @@ impl App {
         }
     }
 
+    /// 保存した視点に、その日時の光で切り替える
+    pub fn look_from(&mut self, id: Id) {
+        let mut light = self.viewer.light.clone();
+        self.go_view(id, Some(&mut light));
+        self.viewer.light = light;
+    }
+
+    pub fn look_from_name(&mut self, name: &str) {
+        if let Some(id) = self.doc.data.scenes.iter().find(|s| s.1.name == name).map(|s| *s.0) {
+            self.look_from(id);
+        }
+    }
+
     /// レンダリングの設定まで付いた最初の視点があれば、それに合わせる
     pub(super) fn first_view(&mut self) {
         let Some(id) = self.doc.data.scenes.iter().find(|s| s.1.shot.is_some()).map(|s| *s.0) else { return };

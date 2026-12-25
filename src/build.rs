@@ -44,7 +44,7 @@ fn design_presets() -> Vec<Type> {
 }
 
 /// 内装、外構、家具や設備の符号
-fn part_presets() -> Vec<Type> {
+pub fn part_presets() -> Vec<Type> {
     let t = |name: &str, role, material, section, finish| Type { name: name.into(), role, material, section, finish, ..Default::default() };
     use Role::*;
     let mut v = vec![

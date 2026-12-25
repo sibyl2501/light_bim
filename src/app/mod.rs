@@ -13,6 +13,7 @@ mod tables;
 mod theme;
 mod tools;
 mod underlay;
+mod viewer;
 mod viewport;
 
 pub use shell::{Headless, run};
@@ -321,6 +322,8 @@ pub enum Action {
     Ifc,
     ViewIfc,
     OpenIfc,
+    Viewer,
+    SuggestViews,
     LoadUnderlay,
     Check,
     New,
@@ -333,7 +336,7 @@ pub enum Action {
 
 impl Action {
     /// (操作, 名前, 別名, キーの表示)
-    const ALL: [(Action, &str, &str, &str); 48] = [
+    const ALL: [(Action, &str, &str, &str); 50] = [
         (Action::Undo, "元に戻す", "undo もどす", "⌘Z"),
         (Action::Redo, "やり直す", "redo やりなおす", "⇧⌘Z"),
         (Action::Delete, "削除", "delete さくじょ けす", "⌫"),
@@ -371,6 +374,8 @@ impl Action {
         (Action::Render, "レンダリング", "render パース がぞう 写真 日影 太陽", "⌘5"),
         (Action::Ifc, "IFCを書き出す…", "ifc export かきだし", ""),
         (Action::ViewIfc, "IFCを開いて見る…", "ifc open view ひらく revit archicad びゅーあ", ""),
+        (Action::Viewer, "見る画面と編集の画面を切り替える", "viewer びゅーあ みる 高画質 鑑賞", ""),
+        (Action::SuggestViews, "視点の候補を作る", "view camera してん 自動 外観 室内", ""),
         (Action::OpenIfc, "IFCを編集用に読み込む…", "ifc import よみこみ revit archicad", ""),
         (Action::LoadUnderlay, "下図を読み込む（PDF・画像・DXF）…", "underlay pdf dxf png したず よみこみ cad", ""),
         (Action::Tables, "面積表・建具表・仕上表・層構成表", "table めんせき たてぐ しあげ ひょう 断熱", "⌘4"),
@@ -567,6 +572,7 @@ pub struct App {
     pub cache: Cache,
     pub control: Control,
     notice: Notice,
+    pub viewer: viewer::Viewer,
 }
 
 /// 形状を作るスレッドの数だけの、パラメータの引き方
@@ -612,6 +618,7 @@ impl App {
             cache: Cache { regions: None, edits: 0, panels_changed: 0, lines: None, uses: None, table: None, summary: None },
             control: Control { hand: Hand::default(), settings: None, pace: Pace::default(), slow: false, fingers: false, smart: false, touched: Instant::now() },
             notice: Notice { trouble: None, checked: 0, message: None },
+            viewer: Default::default(),
         };
         if fresh {
             app.create(Template::Empty);
@@ -637,6 +644,7 @@ impl App {
         // 素材の番号はファイルごとに違うので、前の建物の画像は捨てる
         self.under = Default::default();
         self.input.picked = None;
+        self.enter_viewer();
         if !self.layout.modeling() {
             self.go(self.model_layout);
         }
@@ -957,7 +965,7 @@ impl App {
         }
         match to {
             Layout::Sheets if self.windows.drawings.is_none() => self.windows.drawings = Some(drawings::Drawings::new()),
-            Layout::Render if self.windows.studio.is_none() => self.windows.studio = Some(render::Studio::new()),
+            Layout::Render if self.windows.studio.is_none() => self.windows.studio = Some(render::Studio::new(self.doc.data.sites.values().next())),
             _ => {}
         }
         if from != Layout::Render && to == Layout::Render {
@@ -1120,6 +1128,8 @@ impl App {
             }
             Action::ViewIfc => self.pick_ifc(How::View),
             Action::OpenIfc => self.pick_ifc(How::Edit),
+            Action::Viewer => self.toggle_viewer(),
+            Action::SuggestViews => self.suggest_views(),
             Action::LoadUnderlay => self.pick_underlay(),
             Action::Drawings => self.go(Layout::Sheets),
             Action::Render => self.go(Layout::Render),

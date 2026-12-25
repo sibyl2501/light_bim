@@ -125,12 +125,17 @@ impl App {
         }
 
         self.paint(ui, renderer, pane, rect, rect);
+        if pane == 1 {
+            self.live(ui, renderer, rect);
+        }
         let screen = Screen { rect, cam: self.panes[pane].cam };
         let p = ui.painter_at(rect);
         if pane == 0 {
             self.paint_underlays(&p, &screen);
         }
-        self.overlay_grid(&p, &screen, pane);
+        if pane == 0 || !self.viewer.on {
+            self.overlay_grid(&p, &screen, pane);
+        }
         if pane == 0 {
             let line = Stroke::new(1.0, Color32::from_rgb(150, 130, 95));
             self.plan_lines();
@@ -656,8 +661,14 @@ impl App {
                 }
             }
         }
+        if self.layout == Layout::Plan {
+            self.drop_live(renderer);
+        }
         let ctx = ui.ctx().clone();
-        self.levels(&ctx, rect);
+        // 見る画面では、階で切って見るときだけ、階の一覧を出す
+        if !self.viewer.on || self.layout != Layout::Space || self.range != Range::All {
+            self.levels(&ctx, rect);
+        }
         if self.layout != Layout::Plan {
             self.range_bar(&ctx, rect);
         }

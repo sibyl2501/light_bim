@@ -9,7 +9,7 @@ use crate::geometry as g;
 use crate::palette::{self, Look, Pattern};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::Path;
 
 /// 立体の中で、ペイントを表す素材の番号の範囲。素材の表の行の番号と同じ。
 pub const FIRST: u8 = 128;
@@ -185,13 +185,9 @@ pub const GLASS: Choice = PART + g::GLASS;
 pub struct Rules(BTreeMap<String, (Choice, Option<[u8; 3]>)>);
 
 impl Rules {
-    fn file() -> Option<PathBuf> {
-        Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/LightBIM/finishes.json"))
-    }
-
     /// 前に選んだ対応。ファイルがなければ空。
-    pub fn load() -> Rules {
-        Self::file().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    pub fn load(file: Option<&Path>) -> Rules {
+        file.and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
     pub fn apply(&self, p: &mut Paint) {
@@ -204,9 +200,8 @@ impl Rules {
     }
 
     /// 対応を1つ書き加える
-    pub fn remember(p: &Paint) -> std::io::Result<()> {
-        let Some(file) = Self::file() else { return Ok(()) };
-        let mut all = Self::load();
+    pub fn remember(file: &Path, p: &Paint) -> std::io::Result<()> {
+        let mut all = Self::load(Some(file));
         all.0.insert(p.key(), (p.choice, p.tint));
         if let Some(d) = file.parent() {
             std::fs::create_dir_all(d)?;

@@ -35,6 +35,7 @@ mod render;
 mod roof;
 mod samples;
 mod sash;
+mod sights;
 mod save;
 mod scenario;
 mod scene;
@@ -103,6 +104,7 @@ pub fn main() -> Result<()> {
         Some("ui-test") if args.text("--only") == Some("solid") => scenario::run_solids(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("ui-test") if args.text("--only") == Some("group") => scenario::run_grouping(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("ui-test") if args.text("--only") == Some("render") => scenario::run_background(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
+        Some("ui-test") if args.text("--only") == Some("viewer") => scenario::run_viewer(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("ui-test") if args.text("--only") == Some("trackpad") => scenario::run_trackpad(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("ui-test") => scenario::run(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("export") => {

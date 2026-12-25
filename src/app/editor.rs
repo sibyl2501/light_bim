@@ -14,7 +14,9 @@ pub(super) const RAILS: [(u8, &str); 3] = [(0, "縦格子"), (1, "ガラス"), (
 
 impl App {
     pub(super) fn right(&mut self, ui: &mut Ui) {
-        if self.selected.is_empty() || self.tool != Tool::Select {
+        if self.viewer.on {
+            if self.selected.is_empty() { self.viewer_panel(ui) } else { self.viewer_selected(ui) }
+        } else if self.selected.is_empty() || self.tool != Tool::Select {
             self.tool_panel(ui);
         } else {
             self.properties(ui);

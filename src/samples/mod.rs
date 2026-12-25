@@ -1,6 +1,7 @@
 //! 仕上げと内装、家具、周りの環境まで入った見本の建物。長さは mm。
 //! 躯体だけの見本（build.rs）を土台にして、外装や内装を重ねるものもある。
 
+pub mod around;
 pub mod frames;
 mod chapel;
 mod house;

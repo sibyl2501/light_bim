@@ -178,9 +178,13 @@ impl World {
                 let i = &list[*k as usize];
                 let look = i.style & 255;
                 let area = i.half[0] * i.half[1] * 4.0;
-                if i.is_box() && i.category() == crate::derive::GROUND && area > site.0 {
-                    // 敷地の外側にも、同じ地面を続ける
-                    site = (area, i.center[2] + i.half[2] - 0.001, look);
+                if i.category() == crate::derive::GROUND && area > site.0 {
+                    // 敷地の外側にも、同じ地面を続ける。起伏のある地形では、いちばん低い所の高さにする。
+                    if i.is_box() {
+                        site = (area, i.center[2] + i.half[2] - 0.001, look);
+                    } else if let Some(m) = terrain(i, model) {
+                        site = (area, i.center[2] - i.half[2] + 0.001, m);
+                    }
                 }
                 if !i.is_box() {
                     let s = model.shape(i.shape);
@@ -217,9 +221,83 @@ impl World {
         std::mem::size_of_val(&self.nodes[..]) + std::mem::size_of_val(&self.items[..]) + std::mem::size_of_val(&self.triangles[..])
     }
 
+    /// 点 o から d の向きに進む光線が、最初に当たるまでの距離。far より遠ければ None。視点を選ぶときに使う。
+    pub fn reach(&self, o: Vec3, d: Vec3, far: f32) -> Option<f32> {
+        let enters = |n: &Node, o: Vec3, inv: Vec3, best: f32| {
+            let (a, b) = ((Vec3::from(n.min) - o) * inv, (Vec3::from(n.max) - o) * inv);
+            let (near, out) = (a.min(b).max_element(), a.max(b).min_element());
+            near <= out && out > 0.0 && near < best
+        };
+        // 0 で割ると、面に沿った光線で判定が乱れる
+        let safe = |d: Vec3| Vec3::from(d.to_array().map(|v| 1.0 / if v.abs() < 1e-9 { 1e-9 } else { v }));
+        let mut best = far;
+        let mut stack = vec![(0u32, None::<usize>)];
+        let inv = safe(d);
+        while let Some((n, item)) = stack.pop() {
+            let node = &self.nodes[n as usize];
+            // 部材の中では、その向きに合わせて光線を回す
+            let (lo, ld, linv) = match item {
+                None => (o, d, inv),
+                Some(i) => {
+                    let i = &self.items[i];
+                    let back = glam::Quat::from_array(i.rot).inverse();
+                    let ld = back * d;
+                    (back * (o - Vec3::from(i.center)), ld, safe(ld))
+                }
+            };
+            if !enters(node, lo, linv, best) {
+                continue;
+            }
+            if node.count == 0 {
+                stack.extend([(node.first, item), (node.first + 1, item)]);
+                continue;
+            }
+            for k in node.first..node.first + node.count {
+                match item {
+                    None => {
+                        let i = &self.items[k as usize];
+                        if i.root != BOX {
+                            stack.push((i.root, Some(k as usize)));
+                            continue;
+                        }
+                        let back = glam::Quat::from_array(i.rot).inverse();
+                        let (lo, linv, half) = (back * (o - Vec3::from(i.center)), safe(back * d), Vec3::from(i.half));
+                        let (a, b) = ((-half - lo) * linv, (half - lo) * linv);
+                        let (near, out) = (a.min(b).max_element(), a.max(b).min_element());
+                        if near <= out && out > 0.0 {
+                            best = best.min(near.max(0.0));
+                        }
+                    }
+                    Some(_) => {
+                        let t = &self.triangles[k as usize];
+                        let (e1, e2, s) = (Vec3::from(t.e1), Vec3::from(t.e2), lo - Vec3::from(t.v));
+                        let p = ld.cross(e2);
+                        let det = e1.dot(p);
+                        let (u, q) = (s.dot(p) / det, s.cross(e1));
+                        let (v, at) = (ld.dot(q) / det, e2.dot(q) / det);
+                        if det.abs() > 1e-12 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && at > 0.0 {
+                            best = best.min(at);
+                        }
+                    }
+                }
+            }
+        }
+        (best < far).then_some(best)
+    }
+
     pub fn triangles(&self) -> usize {
         self.triangles.len()
     }
+}
+
+/// 取り込んだ地形なら、表面の素材の表での位置
+fn terrain(i: &crate::scene::Instance, model: &Model) -> Option<u32> {
+    let s = model.shape(i.shape);
+    if s.kind != Kind::Mesh {
+        return None;
+    }
+    let mat = crate::asset::find(&s.params[3..]).and_then(|m| m.mat.first().copied()).unwrap_or(geometry::BASE);
+    Some(if mat == geometry::BASE { i.style & 255 } else { crate::palette::of_material(mat) })
 }
 
 /// 画面の中央に写る物までの距離（m）

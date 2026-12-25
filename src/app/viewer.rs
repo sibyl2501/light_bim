@@ -1,0 +1,488 @@
+//! 建物を見るための画面。IFC を開いたときに使う。
+//!
+//! 右の欄に、視点の候補、日時、材料と仕上げの対応、周辺、敷地、選んだ部材の情報を出す。
+//! 3Dの視点を止めると、その場でレンダリングを始めて、表示を高画質に替える（`fine`）。
+
+use super::theme::{INK, LINE, MUTED, act, heading, item, main_act, muted, row};
+use super::{Action, App, Layout, Tool};
+use crate::asset::{Content, Fact};
+use crate::camera::{Camera, FOV_Y};
+use crate::doc::*;
+use crate::engine::NO_CLIP;
+use crate::paint::{self, Choice, Paint, Rules};
+use crate::render::{Render, Settings, Worker, World};
+use crate::samples::around::{self, Around};
+use crate::sights;
+use egui::{Color32, ComboBox, Rect, RichText, Sense, Slider, Stroke, Ui, pos2, vec2};
+use glam::{DVec2, Vec2, Vec3};
+use std::time::{Duration, Instant};
+
+/// 視点が止まってから、計算を始めるまでの時間
+const REST: Duration = Duration::from_millis(300);
+/// 高画質の表示で計算する標本の数と、画素の数の上限
+const SAMPLES: u32 = 160;
+const PIXELS: f32 = 1.7e6;
+
+/// 見る画面の状態
+pub struct Viewer {
+    /// 編集の道具を隠して、見る画面にしているか
+    pub on: bool,
+    /// 3Dの視点を止めたら、高画質にするか
+    pub fine: bool,
+    /// 高画質の表示での日時、天気、敷地の位置
+    pub light: Settings,
+    live: Option<Live>,
+    /// 一覧で開いている材料
+    paint: Option<Id>,
+    /// 選んだ部材の情報
+    facts: Option<(Id, Vec<Fact>)>,
+    around: Around,
+}
+
+impl Default for Viewer {
+    fn default() -> Self {
+        Viewer { on: false, fine: false, light: base(None), live: None, paint: None, facts: None, around: Around::Garden }
+    }
+}
+
+/// 見る画面で使う、標準の日時と天気
+fn base(site: Option<&Site>) -> Settings {
+    let mut s = Settings { samples: 128, month: 5, day: 12, hour: 10.0, clouds: 0.4, ..Default::default() };
+    sights::locate(&mut s, site);
+    s
+}
+
+/// 計算の元になった値：視点、大きさ、日時など、立体の版と範囲
+type Key = (Camera, [u32; 2], Settings, (u32, u32, Vec2));
+
+/// 3Dの画面に重ねる、進行中のレンダリング
+struct Live {
+    world: Option<((u32, u32, Vec2), World)>,
+    worker: Option<Worker>,
+    made: Option<Key>,
+    image: Option<egui::TextureId>,
+    /// 最後に見た値と、それが変わった時刻
+    last: Option<Key>,
+    changed: Instant,
+    /// 画像を見せ始めた時刻
+    shown: Option<Instant>,
+}
+
+impl App {
+    /// 建物を開いたときに、見る画面にするかを決める
+    pub(super) fn enter_viewer(&mut self) {
+        let site = self.doc.data.sites.values().next();
+        let on = site.is_some();
+        self.viewer = Viewer { on, fine: on, light: base(site), ..Default::default() };
+    }
+
+    // ---- 高画質の表示 ----
+
+    /// 3Dの視点が止まっていれば計算を進め、できた画像を表示に重ねる
+    pub(super) fn live(&mut self, ui: &Ui, renderer: &mut egui_wgpu::Renderer, rect: Rect) {
+        // 部材を選んでいる間は、選んだ部材の色が見えるよう、ふだんの表示にする
+        let idle = self.viewer.fine && self.selected.is_empty() && self.tool == Tool::Select && self.panes[1].drag.is_none() && self.rendering().is_none();
+        if !idle || rect.width() < 40.0 || rect.height() < 40.0 {
+            if let Some(l) = &mut self.viewer.live {
+                (l.worker, l.made, l.last, l.shown) = (None, None, None, None);
+            }
+            return;
+        }
+        let ctx = ui.ctx();
+        let look = self.look(1);
+        let size = rect.size() * ctx.pixels_per_point();
+        let k = (PIXELS / (size.x * size.y)).sqrt().min(1.0);
+        let size = [(size.x * k).round() as u32, (size.y * k).round() as u32];
+        let shape = (self.engine.scene.version, look.hidden, look.clip);
+        let lens = 12.0 / (FOV_Y / 2.0).tan();
+        let light = Settings { width: size[0], height: size[1], samples: SAMPLES, lens, upright: false, blur: 0.0, ..self.viewer.light.clone() };
+        let now: Key = (look.cam, size, light, shape);
+        let l = self.viewer.live.get_or_insert_with(|| Live { world: None, worker: None, made: None, image: None, last: None, changed: Instant::now(), shown: None });
+        if l.last.as_ref() != Some(&now) {
+            (l.last, l.changed) = (Some(now.clone()), Instant::now());
+        }
+        if l.made.as_ref() != Some(&now) {
+            // 動かしている間は計算を止め、GPUを画面の描画に使う
+            (l.worker, l.made, l.shown) = (None, None, None);
+            let moving = self.control.touched.elapsed().min(l.changed.elapsed());
+            if moving < REST || self.panes[1].pending {
+                return ctx.request_repaint_after(REST - moving.min(REST) + Duration::from_millis(5));
+            }
+            if l.world.as_ref().is_none_or(|w| w.0 != shape) {
+                l.world = None;
+                let ground = self.floor();
+                let Some(l) = &mut self.viewer.live else { return };
+                l.world = World::new(&self.engine.scene, &self.model, look.hidden, look.clip, ground).ok().map(|w| (shape, w));
+            }
+            let Some(l) = &mut self.viewer.live else { return };
+            let Some((_, world)) = &l.world else { return };
+            let Ok(w) = Worker::new(&self.engine.gpu, Render::new(&self.engine.gpu, world, &look.cam, &now.2)) else { return };
+            w.away(self.away);
+            let (device, filter) = (&self.engine.gpu.device, wgpu::FilterMode::Linear);
+            match l.image {
+                Some(id) => renderer.update_egui_texture_from_wgpu_texture(device, &w.view, filter, id),
+                None => l.image = Some(renderer.register_native_texture(device, &w.view, filter)),
+            }
+            (l.worker, l.made) = (Some(w), Some(now));
+        }
+        let Some(l) = &mut self.viewer.live else { return };
+        let (Some(w), Some(id)) = (&l.worker, l.image) else { return };
+        w.away(self.away);
+        let waiting = w.order(self.viewer.light.tone(), false, true);
+        // 粗い画像は見せず、少し整ってから、なめらかに替える
+        if w.done() >= 6 {
+            let t = (l.shown.get_or_insert_with(Instant::now).elapsed().as_secs_f32() / 0.35).min(1.0);
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            ui.painter_at(rect).image(id, rect, uv, Color32::from_white_alpha((t * 255.0) as u8));
+            if t < 1.0 {
+                ctx.request_repaint();
+            }
+        }
+        if waiting {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else if !w.finished() {
+            ctx.request_repaint_after(Duration::from_millis(if w.done() < 6 { 30 } else { 150 }));
+        }
+    }
+
+    /// 高画質の表示を手放す。3Dを表示していない間は、メモリを使わないようにする。
+    pub(super) fn drop_live(&mut self, renderer: &mut egui_wgpu::Renderer) {
+        if let Some(id) = self.viewer.live.take().and_then(|l| l.image) {
+            renderer.free_texture(&id);
+        }
+    }
+
+    /// 高画質の計算の、終わった標本数。止まっていれば None。
+    pub fn live_done(&self) -> Option<u32> {
+        Some(self.viewer.live.as_ref()?.worker.as_ref()?.done())
+    }
+
+    /// レンダリングで、敷地のない所に続ける地面の高さ（m）
+    pub(super) fn floor(&self) -> f32 {
+        if self.doc.data.sites.is_empty() {
+            return self.doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
+        }
+        (self.ground_level() / 1000.0) as f32 - 0.02
+    }
+
+    /// 地面とみなす高さ（mm）。GL という名前の階か、0 に近い、いちばん低い階。
+    fn ground_level(&self) -> f64 {
+        let v = self.doc.data.sorted_levels();
+        let gl = v.iter().find(|l| l.1.name.to_uppercase().contains("GL"));
+        gl.or_else(|| v.iter().find(|l| l.1.z >= -300.0)).map_or(0.0, |l| l.1.z.min(0.0))
+    }
+
+    // ---- 視点の候補 ----
+
+    /// 周辺と敷地を除いた、建物の範囲（m）
+    fn building(&self) -> Option<(Vec3, Vec3)> {
+        let skip = around::members(&self.doc.data);
+        let s = &self.engine.scene;
+        let own = (0..s.chunks.len()).flat_map(|c| s.chunk_range(c)).filter(|k| {
+            let c = s.instances[*k].category();
+            c != crate::derive::GROUND && c != Role::Site as u32 && !skip.contains(&s.ids[*k])
+        });
+        let (lo, hi) = own.fold((Vec3::MAX, Vec3::MIN), |(lo, hi), k| {
+            let i = &s.instances[k];
+            (lo.min(Vec3::from(i.center) - i.world_half()), hi.max(Vec3::from(i.center) + i.world_half()))
+        });
+        (lo.x <= hi.x).then_some((lo, hi))
+    }
+
+    /// 外観と室内の視点を選び、保存した視点に加える。同じ名前の視点は置き換える。
+    pub fn suggest_views(&mut self) {
+        let Some((lo, hi)) = self.building() else { return };
+        let ground = self.floor();
+        let Ok(world) = World::new(&self.engine.scene, &self.model, 0, NO_CLIP, ground) else { return };
+        let base = base(self.doc.data.sites.values().next());
+        let mut list = sights::outside(&world, lo.with_z(lo.z.max(ground)), hi, ground, &base);
+        list.extend(sights::inside(&world, &self.doc.data, lo, hi, &base));
+        let level = self.level;
+        let mut items: crate::build::Items = vec![];
+        for (name, cam, shot) in list {
+            let old = self.doc.data.scenes.iter().find(|s| s.1.name == name).map(|s| *s.0);
+            let id = old.unwrap_or_else(|| self.doc.new_id());
+            let view = Scenery { name, eye: cam.eye.into(), yaw: cam.yaw, pitch: cam.pitch, hidden: 0, range: 0, level, shot: Some(shot) };
+            items.push((id, Some(Item::Scenery(view))));
+        }
+        if !items.is_empty() {
+            self.commit("視点の候補を作成", items);
+        }
+    }
+
+    // ---- 右の欄 ----
+
+    /// 何も選んでいないときの欄
+    pub(super) fn viewer_panel(&mut self, ui: &mut Ui) {
+        ui.add_space(14.0);
+        ui.label(RichText::new(crate::export::name(&self.doc.path)).font(super::theme::bold(16.0)).color(INK));
+        if let Some(s) = self.doc.data.sites.values().next().filter(|s| !s.source.is_empty()) {
+            ui.label(muted(format!("{}　部材 {}", s.source, crate::text::number(self.doc.data.elements.len() as f64))));
+        }
+        ui.horizontal(|ui| {
+            if ui.add(main_act("画像にする")).on_hover_text("レンダリングのタブで、大きさや時刻を決めて画像を作ります").clicked() {
+                self.run(Action::Render);
+            }
+            if ui.add(act("編集の道具を出す")).clicked() {
+                self.run(Action::Viewer);
+            }
+        });
+        ui.add_space(4.0);
+        ui.checkbox(&mut self.viewer.fine, "視点を止めたら高画質にする").on_hover_text("3Dの表示で、動かす手を止めると、光の反射や影まで計算した表示に替わります");
+        heading(ui, "視点");
+        let mut light = self.viewer.light.clone();
+        self.view_list(ui, Some(&mut light));
+        if ui.add(act("候補を作り直す")).on_hover_text("外観と室内の視点を、今の建物と周辺に合わせて選び直します").clicked() {
+            self.suggest_views();
+        }
+        heading(ui, "日時と天気");
+        // 値の欄の幅を決めておかないと、1行がはみ出して、右の欄が広がる
+        let slide = |ui: &mut Ui, s: Slider| {
+            (ui.spacing_mut().slider_width, ui.spacing_mut().interact_size.x) = (110.0, 48.0);
+            ui.add(s)
+        };
+        row(ui, "時刻", |ui| slide(ui, Slider::new(&mut light.hour, 4.0..=20.0).step_by(0.25).custom_formatter(|v, _| format!("{}:{:02}", v as i32, (v.fract() * 60.0).round() as i32))));
+        row(ui, "月", |ui| slide(ui, Slider::new(&mut light.month, 1..=12).suffix(" 月")));
+        row(ui, "雲", |ui| slide(ui, Slider::new(&mut light.clouds, 0.0..=1.0).step_by(0.05).show_value(false)));
+        row(ui, "明るさ", |ui| slide(ui, Slider::new(&mut light.exposure, -3.0..=3.0).step_by(0.1).show_value(false)));
+        self.viewer.light = light;
+        self.around_panel(ui);
+        self.paint_list(ui, None);
+        self.site_panel(ui);
+        ui.add_space(12.0);
+    }
+
+    /// 周辺を置く、消す
+    fn around_panel(&mut self, ui: &mut Ui) {
+        heading(ui, "周辺");
+        let there = self.doc.data.groups.values().any(|g| g.name == around::NAME);
+        row(ui, "種類", |ui| {
+            let now = Around::ALL.iter().find(|a| a.0 == self.viewer.around).map_or("", |a| a.1);
+            ComboBox::from_id_salt("around").selected_text(now).show_ui(ui, |ui| {
+                for (a, name, note) in Around::ALL {
+                    ui.selectable_value(&mut self.viewer.around, a, name).on_hover_text(note);
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            if ui.add(act(if there { "置き直す" } else { "まとめて置く" })).on_hover_text("地面、道路、木などを、建物の大きさに合わせて置きます").clicked() {
+                self.put_around(self.viewer.around);
+            }
+            if there && ui.add(act("消す")).clicked() {
+                self.commit("周辺を消す", around::clear(&self.doc.data));
+            }
+        });
+    }
+
+    pub fn put_around(&mut self, kind: Around) {
+        let Some((lo, hi)) = self.building() else { return };
+        let old = around::clear(&self.doc.data);
+        let terrain = self.doc.data.elements.values().any(|e| matches!(e.body, Body::Mesh { .. }) && self.doc.data.types.get(&e.ty).is_some_and(|t| t.role == Role::Site));
+        let base = self.ground_level();
+        let mm = |v: Vec3| -> DVec2 { v.truncate().as_dvec2() * 1000.0 };
+        let mut items = around::make(&mut self.doc, mm(lo), mm(hi), base, kind, terrain);
+        items.splice(0..0, old);
+        self.commit("周辺を置く", items);
+    }
+
+    /// 敷地の位置と向き
+    fn site_panel(&mut self, ui: &mut Ui) {
+        let Some((id, s)) = self.doc.data.sites.iter().next().map(|(i, s)| (*i, s.clone())) else { return };
+        heading(ui, "敷地");
+        match (s.latitude, s.longitude) {
+            (Some(a), Some(b)) => {
+                ui.label(format!("緯度 {a:.4}°　経度 {b:.4}°"));
+            }
+            _ => {
+                ui.label(muted("IFC に位置がないので、東京として日差しを計算します"));
+            }
+        }
+        if let Some(v) = row(ui, "北の向き", |ui| super::theme::field(ui, ("north", id), s.north, "°", -180.0..=180.0)) {
+            self.viewer.light.north = v;
+            self.commit("北の向きを変更", vec![(id, Some(Item::Site(Site { north: v, ..s })))]);
+        }
+    }
+
+    /// 材料と仕上げの対応。only があれば、その材料だけを並べる。
+    fn paint_list(&mut self, ui: &mut Ui, only: Option<&[Id]>) {
+        let list: Vec<(Id, Paint)> = self.doc.data.paints.iter().filter(|p| only.is_none_or(|o| o.contains(p.0))).map(|(i, p)| (*i, p.clone())).collect();
+        if list.is_empty() {
+            return;
+        }
+        heading(ui, "材料と仕上げ");
+        if only.is_none() {
+            ui.label(muted("押すと、仕上げと色を選び直せます。選んだ対応は、次に開く IFC にも使います。"));
+        }
+        for (id, p) in list {
+            let open = self.viewer.paint == Some(id);
+            let r = swatch(ui, open, &p);
+            if r.clicked() {
+                self.viewer.paint = (!open).then_some(id);
+            }
+            if open {
+                self.paint_editor(ui, id, &p);
+            }
+        }
+    }
+
+    fn paint_editor(&mut self, ui: &mut Ui, id: Id, p: &Paint) {
+        let mut next = p.clone();
+        ui.add_space(4.0);
+        row(ui, "仕上げ", |ui| {
+            ComboBox::from_id_salt(("choice", id)).width(150.0).height(360.0).selected_text(label(p.choice)).show_ui(ui, |ui| {
+                for (c, n) in paint::choices() {
+                    ui.selectable_value(&mut next.choice, c, n);
+                }
+            });
+        });
+        let key = ui.scope_id().with(("paint", id));
+        row(ui, "色", |ui| {
+            let now = p.look().rgb.map(|v| (v * 255.0).round() as u8);
+            let mut c = ui.data(|d| d.get_temp::<[u8; 3]>(key)).unwrap_or(now);
+            if ui.color_edit_button_srgb(&mut c).changed() {
+                ui.data_mut(|d| d.insert_temp(key, c));
+            }
+            // 色を選んでいる間は記録せず、指を離したときに1回だけ記録する
+            if c != now && !ui.input(|i| i.pointer.any_down()) {
+                ui.data_mut(|d| d.remove::<[u8; 3]>(key));
+                next.tint = Some(c);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if p.rgb.is_some() && p.tint != p.rgb && ui.add(act("IFCの色に戻す")).clicked() {
+                next.tint = p.rgb;
+            }
+            if p.tint.is_some() && p.choice != paint::PLAIN && ui.add(act("仕上げの標準の色")).clicked() {
+                next.tint = None;
+            }
+            if ui.add(act("使っている部材を選ぶ")).clicked() {
+                let ids = self.painted(id, p.slot);
+                self.select(ids, false);
+            }
+        });
+        ui.add_space(6.0);
+        if next != *p {
+            self.set_paint(id, next);
+        }
+    }
+
+    /// この材料を使っている部材
+    fn painted(&self, id: Id, slot: u8) -> Vec<Id> {
+        let d = &self.doc.data;
+        let shapes: std::collections::HashSet<Id> = d.assets.iter().filter(|a| matches!(&a.1.content, Content::Shape(s) if s.mat.contains(&slot))).map(|a| *a.0).collect();
+        let types: std::collections::HashSet<Id> = d.types.iter().filter(|t| t.1.paint == Some(id) || t.1.inner_paint == Some(id)).map(|t| *t.0).collect();
+        d.elements.iter().filter(|(_, e)| types.contains(&e.ty) || matches!(&e.body, Body::Mesh { shape, .. } if shapes.contains(shape))).map(|e| *e.0).collect()
+    }
+
+    /// 材料の仕上げを変え、次に開く IFC のために保存する
+    pub fn set_paint(&mut self, id: Id, mut next: Paint) {
+        let Some(old) = self.doc.data.paints.get(&id).cloned() else { return };
+        let mut items: crate::build::Items = vec![];
+        // 透けるものと透けないものは、画面での描き方が違うので、番号の範囲を移して立体に書き込み直す
+        if paint::is_glass(next.choice) != old.clear() {
+            let range = if old.clear() { paint::FIRST..=paint::CLEAR - 1 } else { paint::CLEAR..=u8::MAX };
+            let Some(slot) = range.into_iter().find(|s| self.doc.data.paints.values().all(|p| p.slot != *s)) else {
+                return self.say("この種類の仕上げは、これ以上増やせません");
+            };
+            next.slot = slot;
+            for (a, asset) in &self.doc.data.assets {
+                if let Content::Shape(s) = &asset.content {
+                    if s.mat.contains(&old.slot) {
+                        let mut s = s.as_ref().clone();
+                        s.mat.iter_mut().filter(|m| **m == old.slot).for_each(|m| *m = slot);
+                        items.push((*a, Some(Item::Asset(crate::asset::Asset { name: asset.name.clone(), content: Content::Shape(s.into()) }))));
+                    }
+                }
+            }
+        }
+        if let Some(Err(e)) = self.rules_file().map(|f| Rules::remember(&f, &next)) {
+            self.say(format!("仕上げの対応を保存できません：{e}"));
+        }
+        items.push((id, Some(Item::Paint(next))));
+        self.commit("材料の仕上げを変更", items);
+    }
+
+    /// 仕上げの対応を保存するファイル。画面を出さない試験では None。
+    pub(super) fn rules_file(&self) -> Option<std::path::PathBuf> {
+        self.control.settings.as_ref().map(|s| s.with_file_name("finishes.json"))
+    }
+
+    /// 部材を選んだときの欄：IFC の情報と、使っている材料
+    pub(super) fn viewer_selected(&mut self, ui: &mut Ui) {
+        ui.add_space(14.0);
+        let (n, one) = (self.selected.len(), self.selected.iter().next().copied());
+        let Some(id) = one.filter(|_| n == 1) else {
+            ui.label(RichText::new(format!("{} 個を選択中", crate::text::number(n as f64))).font(super::theme::bold(16.0)));
+            if ui.add(act("選択を解除")).clicked() {
+                self.selected.clear();
+            }
+            return;
+        };
+        ui.horizontal(|ui| {
+            if ui.add(act("選択を解除")).clicked() {
+                self.selected.clear();
+            }
+            if ui.add(act("編集の道具を出す")).clicked() {
+                self.run(Action::Viewer);
+            }
+        });
+        let Some(e) = self.doc.data.elements.get(&id).cloned() else { return };
+        self.facts_panel(ui, id);
+        let t = self.doc.data.types.get(&e.ty);
+        let used: Vec<u8> = match &e.body {
+            Body::Mesh { shape, .. } => self.doc.data.assets.get(shape).and_then(|a| if let Content::Shape(s) = &a.content { Some(s.mat.clone()) } else { None }).unwrap_or_default(),
+            _ => vec![],
+        };
+        let own = [t.and_then(|t| t.paint), t.and_then(|t| t.inner_paint)];
+        let list: Vec<Id> = self.doc.data.paints.iter().filter(|(i, p)| own.contains(&Some(**i)) || used.contains(&p.slot)).map(|p| *p.0).collect();
+        self.paint_list(ui, Some(&list));
+    }
+
+    /// IFC に入っていた部材の情報
+    pub(super) fn facts_panel(&mut self, ui: &mut Ui, id: Id) {
+        if self.viewer.facts.as_ref().is_none_or(|f| f.0 != id) {
+            let all = self.doc.data.assets.values().find_map(|a| if let Content::Facts(f) = &a.content { Some(f) } else { None });
+            self.viewer.facts = Some((id, all.map_or(vec![], |f| f.of(id))));
+        }
+        let Some((_, facts)) = &self.viewer.facts else { return };
+        if facts.is_empty() && self.viewer.on {
+            ui.label(muted("この部材には、IFC の情報がありません"));
+        }
+        for (k, (name, list)) in facts.iter().enumerate() {
+            heading(ui, name);
+            egui::Grid::new(("facts", k)).num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
+                for (n, v) in list {
+                    ui.add_sized(vec2(96.0, 16.0), egui::Label::new(RichText::new(n).size(11.5).color(MUTED)).halign(egui::Align::Min).wrap());
+                    ui.add(egui::Label::new(RichText::new(v).size(12.0)).wrap());
+                    ui.end_row();
+                }
+            });
+        }
+    }
+}
+
+fn label(c: Choice) -> &'static str {
+    paint::choices().find(|x| x.0 == c).map_or("", |x| x.1)
+}
+
+/// 材料の行：色の見本、名前、仕上げ
+fn swatch(ui: &mut Ui, on: bool, p: &Paint) -> egui::Response {
+    let start = ui.cursor().min;
+    let r = item(ui, on, &format!("      {}", p.name), label(p.choice)).on_hover_text(&p.name).interact(Sense::click());
+    let rgb = p.look().rgb.map(|v| (v * 255.0).round() as u8);
+    let square = Rect::from_min_size(start + vec2(4.0, 4.0), vec2(13.0, 13.0));
+    ui.painter().rect(square, 0.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]), Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+    r
+}
+
+impl App {
+    /// 見る画面と、編集の画面を切り替える
+    pub(super) fn toggle_viewer(&mut self) {
+        self.viewer.on = !self.viewer.on;
+        self.tool = Tool::Select;
+        self.input.points.clear();
+        if self.viewer.on && self.layout != Layout::Space {
+            self.go(Layout::Space);
+        }
+    }
+}

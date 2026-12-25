@@ -1547,6 +1547,94 @@ pub fn run_background(out: &Path) -> Result<()> {
     background(&mut ui, &dir, out)
 }
 
+/// 見る画面の試験だけを動かす
+pub fn run_viewer(out: &Path) -> Result<()> {
+    let dir = out.join("viewer-only");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    viewer(&dir, out)
+}
+
+/// IFC を開いて見る：色、視点の候補、高画質の表示、材料の変更、部材の情報、周辺
+fn viewer(dir: &Path, out: &Path) -> Result<()> {
+    use crate::samples::around::Around;
+    // 平屋の見本を書き出し、見るために開く
+    let mut doc = crate::doc::Doc::open(&dir.join("view-home.lbim"))?;
+    crate::build::create(&mut doc, Template::Home);
+    let mut m = crate::derive::Model::default();
+    m.rebuild(&doc.data, &mut Default::default());
+    let ifc = dir.join("view-home.ifc");
+    crate::export::write_ifc(&ifc, &doc.data, &m, "view-home", doc.uid)?;
+    let mut ui = Headless::new(&dir.join("start.lbim"), 1320.0, 820.0, 2.0)?;
+    ui.key(Key::Escape)?;
+    let i = crate::ifc_read::load(&ifc, How::View, &Default::default())?;
+    ui.app().open_ifc(&dir.join("viewed.lbim"), i, How::View)?;
+    ui.app().windows.report = None;
+    let (scenes, paints) = (ui.app().doc.data.scenes.len(), ui.app().doc.data.paints.len());
+    ensure!(ui.app().viewer.on && ui.app().layout == Layout::Space && scenes >= 5 && paints > 20, "見る画面にならない: 視点 {scenes} 材料 {paints}");
+    let names: Vec<String> = ui.app().doc.data.scenes.values().map(|s| s.name.clone()).collect();
+    // 視点を止めておくと、高画質の表示に替わる
+    let wait = |ui: &mut Headless, n: u32| -> Result<f32> {
+        let t = std::time::Instant::now();
+        while ui.app().live_done().is_none_or(|d| d < n) {
+            ensure!(t.elapsed().as_secs() < 40, "高画質の表示が進まない: {:?}", ui.app().live_done());
+            ui.step(vec![])?;
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        for _ in 0..30 {
+            ui.step(vec![])?;
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        Ok(t.elapsed().as_secs_f32())
+    };
+    ui.settle()?;
+    let time = wait(&mut ui, 60)?;
+    ui.save(&out.join("40-viewer.png"))?;
+    // 動かすと計算をやめ、止めるとまた始める
+    let before = ui.app().panes[1].cam;
+    ui.hover(500.0, 400.0)?;
+    ui.swipe(60.0, 10.0)?;
+    let (moved, done) = (ui.app().panes[1].cam != before, ui.app().live_done());
+    ensure!(moved && done.is_none_or(|d| d < 30), "視点を動かしても、前の計算が続いている: {moved} {done:?}");
+    wait(&mut ui, 8)?;
+    // 建物の上をクリックすると、IFC の情報が出る
+    ui.app().look_from_name(&names[0]);
+    ui.settle()?;
+    ui.click(560.0, 430.0)?;
+    ui.settle()?;
+    ensure!(ui.app().selected.len() == 1 && ui.find("IFCの部材", 0).is_ok(), "部材の情報が出ない: {} 個", ui.app().selected.len());
+    ui.save(&out.join("41-viewer-facts.png"))?;
+    ui.key(Key::Escape)?;
+    // 材料の仕上げを変えると、形を作り直さずに色が変わる
+    let (id, p) = ui.app().doc.data.paints.iter().find(|p| p.1.name.contains("焼杉")).map(|p| (*p.0, p.1.clone())).context("焼杉がない")?;
+    let shapes = ui.app().model.shape_count();
+    ui.app().set_paint(id, crate::paint::Paint { choice: 3, tint: None, ..p.clone() });
+    let row = ui.app().engine.scene.looks[p.slot as usize];
+    ensure!(row.pattern == crate::palette::Pattern::Brick as u32 && ui.app().model.shape_count() == shapes, "仕上げが変わらない");
+    // ガラスに変えると番号の範囲が移り、元に戻すと戻る
+    ui.app().set_paint(id, crate::paint::Paint { choice: crate::paint::GLASS, tint: None, ..p.clone() });
+    ensure!(ui.app().doc.data.paints[&id].clear(), "ガラスにならない");
+    ui.app().run(Action::Undo);
+    ui.app().run(Action::Undo);
+    ensure!(ui.app().doc.data.paints[&id] == p, "元に戻らない");
+    // 周辺を置いて、消す
+    let n = ui.app().doc.data.elements.len();
+    for (k, (kind, name, _)) in Around::ALL.into_iter().enumerate() {
+        ui.app().put_around(kind);
+        ensure!(ui.app().doc.data.elements.len() > n + 30, "{name}が置かれない");
+        ui.app().run(Action::SuggestViews);
+        ui.app().look_from_name(&names[0]);
+        ui.settle()?;
+        wait(&mut ui, 40)?;
+        ui.save(&out.join(format!("4{}-around.png", k + 2)))?;
+    }
+    let gone = crate::samples::around::clear(&ui.app().doc.data);
+    ui.app().commit("周辺を消す", gone);
+    ensure!(ui.app().doc.data.elements.len() == n, "周辺が残っている");
+    println!("見る画面の試験: 視点 {scenes}（{}）  材料 {paints}  高画質まで {time:.1}秒", names.join("、"));
+    Ok(())
+}
+
 /// 指の操作の試験だけを動かす
 pub fn run_trackpad(out: &Path) -> Result<()> {
     let dir = out.join("trackpad-only");
@@ -1789,7 +1877,7 @@ fn exchange(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ensure!(crate::doc::Doc::open(&dir.join("trace.lbim")).is_err(), "編集中のファイルを、もう1つ開けてしまう");
 
     // IFC：書き出した住宅を読み込む
-    let i = crate::ifc_read::load(&dir.join("home.ifc"), How::Edit)?;
+    let i = crate::ifc_read::load(&dir.join("home.ifc"), How::Edit, &Default::default())?;
     ui.app().open_ifc(&dir.join("from-ifc.lbim"), i, How::Edit)?;
     ui.app().run(Action::Layout(Layout::Split));
     ui.settle()?;
@@ -1806,7 +1894,7 @@ fn exchange(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
 pub fn import(file: &Path, out: &Path, how: How) -> Result<()> {
     ensure!(!out.exists(), "{} がすでにある", out.display());
     let t = std::time::Instant::now();
-    let i = crate::ifc_read::load(file, how)?;
+    let i = crate::ifc_read::load(file, how, &Default::default())?;
     let read = t.elapsed().as_secs_f32();
     i.report.iter().for_each(|l| println!("{l}"));
     let mut doc = crate::doc::Doc::open(out)?;
