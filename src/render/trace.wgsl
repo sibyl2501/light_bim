@@ -166,7 +166,8 @@ fn safe_inverse(d: vec3f) -> vec3f {
 }
 
 fn is_glass(item: u32, mat: u32) -> bool {
-    return mat == MAT_GLASS || mat == MAT_FROST || mat == MAT_TINT || mat == MAT_LOWE || (mat == MAT_BASE && looks[items[item].look & 0xffu].pattern == PAT_GLASS);
+    return mat == MAT_GLASS || mat == MAT_FROST || mat == MAT_TINT || mat == MAT_LOWE || (mat == MAT_BASE && looks[items[item].look & 0xffu].pattern == PAT_GLASS)
+        || (mat >= 128u && (looks[mat].pattern == PAT_GLASS || looks[mat].pattern == PAT_FROST));
 }
 
 // shadow が true なら、間に不透明なものがあるかだけを調べ、ガラスを通った割合を through に掛ける
@@ -841,8 +842,8 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
                 // ガラス：一部を反射し、残りはまっすぐ通す
                 let c = abs(dot(n, d));
                 // 熱線反射ガラスは、多く反射し、通す光を減らす
-                let dark = hit.mat == MAT_TINT;
-                let low = hit.mat == MAT_LOWE;
+                let dark = hit.mat == MAT_TINT || looks[look].glass == 1u;
+                let low = hit.mat == MAT_LOWE || looks[look].glass == 2u;
                 let base = select(select(0.04, 0.22, dark), 0.13, low);
                 let f = base + (1.0 - base) * pow(1.0 - c, 5.0);
                 let pick = select(rand(), choice, first);
@@ -858,7 +859,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
                 }
                 continue;
             }
-            if back && hit.mat != MAT_LEAF && !(hit.mat >= MAT_MAPLE && hit.mat <= MAT_PLUME) && (setup.clip.y < 1e8 || setup.clip.x > -1e8) {
+            if back && looks[look].pattern != PAT_LEAF && (setup.clip.y < 1e8 || setup.clip.x > -1e8) {
                 // 切断した部材の内側が見えているので、切り口として塗る
                 if first { out.rgb = vec3f(1.0); out.normal = vec3f(0.0, 0.0, 1.0); out.depth = hit.t; }
                 out.light += weight * vec3f(0.018, 0.02, 0.024) * (luminance(setup.sunlight) * 0.3 + luminance(sky(vec3f(0.0, 0.0, 1.0))) * 3.0);

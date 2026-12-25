@@ -17,11 +17,13 @@ mod group;
 mod ids;
 mod ifc;
 mod ifc_geom;
+mod ifc_info;
 mod ifc_read;
 mod joint;
 mod layers;
 mod model;
 mod occlusion;
+mod paint;
 mod palette;
 mod parts;
 mod path;
@@ -54,7 +56,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   ui-test    画面に出さずに操作を試す  --out target/ui
   window-test  ウィンドウを開き、最小化中と3Dの回転中の、レンダリングの進み方と描き直しの回数を測る  --file <ファイル>
   export     図面のPDFとIFCを書き出す   --file <ファイル>  --out target/export
-  import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>
+  import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>  --edit（窓とドアを、編集できる建具に直す）
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
   render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角  --samples 128
   ui-bench   高層ビルで編集の速さを測る
@@ -110,7 +112,8 @@ pub fn main() -> Result<()> {
         Some("import") => {
             let file = args.text("--file").map(PathBuf::from).context("--file で IFC を指定する")?;
             let out = args.text("--out").map_or_else(|| file.with_extension("lbim"), PathBuf::from);
-            scenario::import(&file, &out)
+            let how = if args.0.iter().any(|a| a == "--edit") { ifc_read::How::Edit } else { ifc_read::How::View };
+            scenario::import(&file, &out, how)
         }
         Some("catalog") => scenario::catalog(&PathBuf::from(args.text("--out").unwrap_or("target/catalog.lbim")), args.text("--only")),
         Some("sample") => scenario::sample(args.text("--name").unwrap_or("2階建ての住宅"), &PathBuf::from(args.text("--out").unwrap_or("target/sample.lbim"))),

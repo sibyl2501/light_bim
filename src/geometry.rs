@@ -156,7 +156,7 @@ pub const GLASS_MATS: [u8; 4] = [GLASS, FROST, TINT, LOWE];
 
 /// 向こう側が透けて見える素材か
 pub fn is_clear(mat: u8) -> bool {
-    matches!(mat, GLASS | TINT | LOWE)
+    matches!(mat, GLASS | TINT | LOWE) || mat >= crate::paint::CLEAR
 }
 
 pub type P2 = [f32; 2];

@@ -8,6 +8,7 @@ use crate::asset::Asset;
 use crate::build::Roof;
 use crate::ids::IdMap;
 use crate::layers::Layer;
+use crate::paint::Paint;
 use crate::parts::Part;
 use crate::path::Path as Curve;
 use crate::save::{self, Lock, Message, Record, Status};
@@ -215,6 +216,11 @@ pub struct Type {
     /// 鋼管の中にコンクリートを詰める（CFT）
     #[serde(default, skip_serializing_if = "is_default")]
     pub filled: bool,
+    /// 取り込んだ材料（Paint）の番号。あれば、仕上げの代わりに使う。inner_paint は壁の内側、床や屋根の下面。
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub paint: Option<Id>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub inner_paint: Option<Id>,
 }
 
 /// 初めの値のままなら保存しない。以前の版と同じ大きさ、同じ内容のファイルになる。
@@ -226,7 +232,7 @@ impl Default for Type {
     fn default() -> Self {
         Type {
             name: String::new(), role: Role::Object, material: Material::Panel, section: Section::Plate { t: 100.0 }, finish: 0, part: None, layers: vec![],
-            inner: 0, tint: None, joint: [0.0; 2], grade: String::new(), rebar: String::new(), core: None, filled: false,
+            inner: 0, tint: None, joint: [0.0; 2], grade: String::new(), rebar: String::new(), core: None, filled: false, paint: None, inner_paint: None,
         }
     }
 }
@@ -675,6 +681,18 @@ pub struct Scenery {
     pub shot: Option<crate::render::Settings>,
 }
 
+/// 取り込んだ IFC の、敷地の位置と向き
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Site {
+    /// 度
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    /// 建物の +y が、真北から東へ傾いている角度（度）
+    pub north: f64,
+    /// 元のファイルの名前
+    pub source: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Item {
     Level(Level),
@@ -688,6 +706,8 @@ pub enum Item {
     Underlay(Underlay),
     Group(Group),
     Scenery(Scenery),
+    Paint(Paint),
+    Site(Site),
 }
 
 impl Item {
@@ -716,6 +736,8 @@ pub struct Data {
     pub underlays: BTreeMap<Id, Underlay>,
     pub groups: BTreeMap<Id, Group>,
     pub scenes: BTreeMap<Id, Scenery>,
+    pub paints: BTreeMap<Id, Paint>,
+    pub sites: BTreeMap<Id, Site>,
 }
 
 impl Data {
@@ -731,6 +753,8 @@ impl Data {
             .or_else(|| self.underlays.get(&id).cloned().map(Item::Underlay))
             .or_else(|| self.groups.get(&id).cloned().map(Item::Group))
             .or_else(|| self.scenes.get(&id).cloned().map(Item::Scenery))
+            .or_else(|| self.paints.get(&id).cloned().map(Item::Paint))
+            .or_else(|| self.sites.get(&id).cloned().map(Item::Site))
     }
 
     /// 番号 id の項目を書き換える。item が None なら消す。
@@ -750,6 +774,8 @@ impl Data {
             Some(Item::Underlay(v)) => drop(self.underlays.insert(id, v)),
             Some(Item::Group(v)) => drop(self.groups.insert(id, v)),
             Some(Item::Scenery(v)) => drop(self.scenes.insert(id, v)),
+            Some(Item::Paint(v)) => drop(self.paints.insert(id, v)),
+            Some(Item::Site(v)) => drop(self.sites.insert(id, v)),
             None => {
                 self.levels.remove(&id);
                 self.grids.remove(&id);
@@ -762,6 +788,8 @@ impl Data {
                 self.underlays.remove(&id);
                 self.groups.remove(&id);
                 self.scenes.remove(&id);
+                self.paints.remove(&id);
+                self.sites.remove(&id);
             }
         }
     }

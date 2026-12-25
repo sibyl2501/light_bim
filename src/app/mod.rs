@@ -24,6 +24,7 @@ use crate::doc::*;
 use crate::edit;
 use crate::engine::{Config, Engine, Gpu, Look, NO_CLIP, View};
 use crate::ids::Selection;
+use crate::ifc_read::How;
 use crate::path::Path as Curve;
 use crate::region::Region;
 use crate::scene::Scene;
@@ -318,6 +319,7 @@ pub enum Action {
     Drawings,
     Render,
     Ifc,
+    ViewIfc,
     OpenIfc,
     LoadUnderlay,
     Check,
@@ -331,7 +333,7 @@ pub enum Action {
 
 impl Action {
     /// (操作, 名前, 別名, キーの表示)
-    const ALL: [(Action, &str, &str, &str); 47] = [
+    const ALL: [(Action, &str, &str, &str); 48] = [
         (Action::Undo, "元に戻す", "undo もどす", "⌘Z"),
         (Action::Redo, "やり直す", "redo やりなおす", "⇧⌘Z"),
         (Action::Delete, "削除", "delete さくじょ けす", "⌫"),
@@ -368,7 +370,8 @@ impl Action {
         (Action::Drawings, "図面（PDF・DXFの書き出し）", "drawing pdf dxf cad ずめん 平面図 断面図 立面図 伏図 印刷", "⌘3"),
         (Action::Render, "レンダリング", "render パース がぞう 写真 日影 太陽", "⌘5"),
         (Action::Ifc, "IFCを書き出す…", "ifc export かきだし", ""),
-        (Action::OpenIfc, "IFCを読み込む…", "ifc import よみこみ revit archicad", ""),
+        (Action::ViewIfc, "IFCを開いて見る…", "ifc open view ひらく revit archicad びゅーあ", ""),
+        (Action::OpenIfc, "IFCを編集用に読み込む…", "ifc import よみこみ revit archicad", ""),
         (Action::LoadUnderlay, "下図を読み込む（PDF・画像・DXF）…", "underlay pdf dxf png したず よみこみ cad", ""),
         (Action::Tables, "面積表・建具表・仕上表・層構成表", "table めんせき たてぐ しあげ ひょう 断熱", "⌘4"),
         (Action::Check, "躯体を点検…", "check てんけん 警告", ""),
@@ -1115,7 +1118,8 @@ impl App {
                 self.kind = self.kind.or(Some(crate::tables::Kind::Area));
                 self.go(Layout::Tables);
             }
-            Action::OpenIfc => self.pick_ifc(),
+            Action::ViewIfc => self.pick_ifc(How::View),
+            Action::OpenIfc => self.pick_ifc(How::Edit),
             Action::LoadUnderlay => self.pick_underlay(),
             Action::Drawings => self.go(Layout::Sheets),
             Action::Render => self.go(Layout::Render),

@@ -3,6 +3,7 @@
 use crate::doc::{Id, Material, Role, Section, Type};
 use crate::ids::IdMap;
 use crate::layers::{Layer, Stuff};
+use crate::paint::Paint;
 use std::collections::BTreeMap;
 
 /// 模様の種類。GPU側のコードには、shared() が同じ番号を PAT_名前 として渡す。
@@ -94,9 +95,10 @@ use Pattern::*;
 const GRAY: Look = look(0.60, 0.60, 0.60, 0.8, 0.0, Plain);
 
 /// 形状の中で使う素材（geometry::Mesh::mat）の番号から、表の位置を求める。BASE は部材ごとの色なので含まない。
+/// 128 以降は取り込んだ材料（paint.rs）で、番号がそのまま表の位置になる。
 /// shared.wgsl の row_of と同じ式。
 pub const fn of_material(mat: u8) -> u32 {
-    if mat <= 3 { 20 + mat as u32 } else if mat < 28 { 36 + mat as u32 } else { 64 + mat as u32 }
+    if mat <= 3 { 20 + mat as u32 } else if mat < 28 { 36 + mat as u32 } else if mat < crate::paint::FIRST { 64 + mat as u32 } else { mat as u32 }
 }
 
 /// GPU側のコード（shader.wgsl、trace.wgsl）の先頭に付ける、素材・模様・分類の番号と、素材の表の形。
@@ -270,12 +272,14 @@ pub struct Row {
     /// 壁の内側、床や屋根の下面に使う行。0 なら外側と同じ。
     pub inner: u32,
     pub relief: f32,
-    pub pad: [u32; 2],
+    /// ガラスの種類：0 透明、1 熱線反射、2 Low-E
+    pub glass: u32,
+    pub pad: u32,
 }
 
 impl Row {
     fn new(l: &Look, inner: u32) -> Row {
-        Row { rgb: l.rgb, rough: l.rough, metal: l.metal, pattern: l.pattern as u32, joint: l.joint, inner, relief: l.relief, pad: [0; 2] }
+        Row { rgb: l.rgb, rough: l.rough, metal: l.metal, pattern: l.pattern as u32, joint: l.joint, inner, relief: l.relief, glass: 0, pad: 0 }
     }
     /// 光の計算に使う色へ直した行
     pub fn linear(self) -> Row {
@@ -300,31 +304,44 @@ impl Default for Skins {
 }
 
 impl Skins {
-    /// 符号の内容だけから決まる。変更の順番によらないので、一部だけ直した結果と、全部を作り直した結果が一致する。
-    pub fn new(types: &BTreeMap<Id, Type>) -> Skins {
+    /// 符号と、取り込んだ材料の内容だけから決まる。変更の順番によらないので、一部だけ直した結果と、全部を作り直した結果が一致する。
+    pub fn new(types: &BTreeMap<Id, Type>, paints: &BTreeMap<Id, Paint>) -> Skins {
         let mut out = Skins::default();
+        let mut free = [true; SLOTS];
+        for p in paints.values() {
+            free[p.slot as usize] = false;
+            out.rows[p.slot as usize] = Row { glass: p.glass(), ..Row::new(&p.look(), 0) };
+        }
+        // 色を変えた符号は、取り込んだ材料が使わない所に入れる
+        let mut free = (FREE..SLOTS).filter(|i| free[*i]).map(|i| i as u32);
+        let slot = |p: Option<Id>| p.and_then(|p| paints.get(&p)).map(|p| p.slot as u32);
         let mut made: BTreeMap<(u32, Option<[u8; 3]>, [u32; 2], u32), u32> = BTreeMap::new();
         for (id, t) in types {
-            let (base, inner) = sides(t);
+            let (mut base, mut inner) = sides(t);
+            if let Some(s) = slot(t.paint) {
+                (base, inner) = (s, 0);
+            }
+            if let Some(s) = slot(t.inner_paint).filter(|_| two_sided(t)) {
+                inner = if s == base { 0 } else { s };
+            }
             let joint = t.joint.map(|v| (v / 1000.0) as f32);
             let plain = t.tint.is_none() && joint == [0.0; 2] && inner == 0;
             let key = (base, t.tint, joint.map(f32::to_bits), inner);
-            let next = (FREE + made.len()) as u32;
-            let at = if plain { base } else { made.get(&key).copied().unwrap_or(next) };
+            let known = if plain { Some(base) } else { made.get(&key).copied() };
             // 表がいっぱいになったら、変えない見た目で表示する
-            let at = if at as usize >= SLOTS { base } else { at };
-            if at == next && !plain {
+            let at = known.or_else(|| free.next()).unwrap_or(base);
+            if known.is_none() && at != base {
                 made.insert(key, at);
-                let mut l = LOOKS[base as usize];
+                let mut row = Row { inner, ..out.rows[base as usize] };
                 if let Some(c) = t.tint {
-                    l.rgb = c.map(|v| v as f32 / 255.0);
+                    row.rgb = c.map(|v| v as f32 / 255.0);
                 }
                 for k in 0..2 {
                     if joint[k] > 0.0 {
-                        l.joint[k] = joint[k];
+                        row.joint[k] = joint[k];
                     }
                 }
-                out.rows[at as usize] = Row::new(&l, inner);
+                out.rows[at as usize] = row;
             }
             out.of.insert(*id, at);
         }
@@ -381,7 +398,7 @@ mod tests {
         assert!((of_finish(FINISHES.len() as u8) as usize) < FREE);
         let mut t = Type { role: Role::Wall, material: Material::Timber, section: Section::Plate { t: 160.5 }, layers: crate::layers::set(0), ..Default::default() };
         let of = |t: &Type| {
-            let s = Skins::new(&[(1, t.clone())].into());
+            let s = Skins::new(&[(1, t.clone())].into(), &Default::default());
             s.rows[s.of(1) as usize]
         };
         // 層だけなら、外はサイディング、内は石こうボード
@@ -405,7 +422,17 @@ mod tests {
     #[test]
     fn too_many_variations_fall_back_to_the_base_look() {
         let types: BTreeMap<Id, Type> = (0..200).map(|i| (i, Type { finish: 1, tint: Some([i as u8, 0, 0]), ..Default::default() })).collect();
-        let s = Skins::new(&types);
+        let s = Skins::new(&types, &Default::default());
         assert_eq!((s.of(127), s.of(128), s.rows.len()), (255, of_finish(1), SLOTS));
+        // 取り込んだ材料の行は、符号のために使わない
+        let paint = |slot| Paint { name: "石".into(), slot, rgb: None, choice: 31, tint: Some([1, 2, 3]) };
+        let s = Skins::new(&types, &[(900, paint(128)), (901, paint(130))].into());
+        assert_eq!((s.of(0), s.of(1), s.of(125), s.of(126)), (129, 131, 255, of_finish(1)));
+        assert_eq!((s.rows[130].pattern, s.rows[130].rgb[2]), (Granite as u32, 3.0 / 255.0));
+        let mut two = Type { role: Role::Wall, section: Section::Plate { t: 100.0 }, paint: Some(900), inner_paint: Some(901), ..Default::default() };
+        let s = Skins::new(&[(1, two.clone())].into(), &[(900, paint(128)), (901, paint(130))].into());
+        assert_eq!((s.of(1), s.rows[s.of(1) as usize].inner), (129, 130));
+        two.inner_paint = None;
+        assert_eq!(Skins::new(&[(1, two)].into(), &[(900, paint(128))].into()).of(1), 128);
     }
 }

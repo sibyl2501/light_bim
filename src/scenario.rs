@@ -3,6 +3,7 @@
 use crate::app::{Action, Headless, Layout};
 use crate::build::{RoofKind, Template, Twist};
 use crate::doc::{Body, Id, Role};
+use crate::ifc_read::How;
 use anyhow::{Context, Result, ensure};
 use egui::{Key, Modifiers, PointerButton};
 use glam::DVec3;
@@ -1788,8 +1789,8 @@ fn exchange(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ensure!(crate::doc::Doc::open(&dir.join("trace.lbim")).is_err(), "編集中のファイルを、もう1つ開けてしまう");
 
     // IFC：書き出した住宅を読み込む
-    let i = crate::ifc_read::load(&dir.join("home.ifc"))?;
-    ui.app().open_ifc(&dir.join("from-ifc.lbim"), i)?;
+    let i = crate::ifc_read::load(&dir.join("home.ifc"), How::Edit)?;
+    ui.app().open_ifc(&dir.join("from-ifc.lbim"), i, How::Edit)?;
     ui.app().run(Action::Layout(Layout::Split));
     ui.settle()?;
     ui.app().run(Action::Fit);
@@ -1802,10 +1803,10 @@ fn exchange(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
 }
 
 /// IFC を読み込んで、新しい建物のファイルにする
-pub fn import(file: &Path, out: &Path) -> Result<()> {
+pub fn import(file: &Path, out: &Path, how: How) -> Result<()> {
     ensure!(!out.exists(), "{} がすでにある", out.display());
     let t = std::time::Instant::now();
-    let i = crate::ifc_read::load(file)?;
+    let i = crate::ifc_read::load(file, how)?;
     let read = t.elapsed().as_secs_f32();
     i.report.iter().for_each(|l| println!("{l}"));
     let mut doc = crate::doc::Doc::open(out)?;

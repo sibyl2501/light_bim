@@ -47,8 +47,8 @@ pub struct Tris {
 #[derive(Clone)]
 pub struct Piece {
     pub geo: Geo,
-    /// 色（sRGB）と透明度
-    pub color: Option<([f64; 3], f64)>,
+    /// 表面の色。Reader::skins の番号
+    pub color: Option<u32>,
     /// 屋根などで切り取られた形か
     pub clipped: bool,
     /// 立体どうしの引き算で切り取られた形か。壁や床の寸法には直せない。
@@ -61,7 +61,19 @@ pub struct Reader<'a> {
     pub unit: f64,
     /// 角度1あたりのラジアン
     pub angle: f64,
-    colors: HashMap<Ref, ([f64; 3], f64)>,
+    /// ファイルにある表面の色
+    pub skins: Vec<Skin>,
+    colors: HashMap<Ref, u32>,
+}
+
+/// 表面の色（IFCSURFACESTYLE）
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skin {
+    pub name: String,
+    /// sRGB の 0〜1
+    pub rgb: [f64; 3],
+    /// 透明度（0 で不透明）
+    pub clear: f64,
 }
 
 fn affine(o: DVec3, z: DVec3, x: DVec3) -> DAffine3 {
@@ -271,7 +283,8 @@ const DEEP: usize = 24;
 impl<'a> Reader<'a> {
     /// 長さと角度の単位、形に付いた色を先に読んでおく
     pub fn new(file: &'a File) -> Self {
-        let mut r = Reader { file, unit: 1.0, angle: 1.0, colors: HashMap::new() };
+        let mut r = Reader { file, unit: 1.0, angle: 1.0, skins: vec![], colors: HashMap::new() };
+        let mut known: HashMap<Ref, u32> = HashMap::new();
         for id in file.of("IFCPROJECT") {
             let units = file.row(*id).and_then(|p| file.row(p.link(8)?)).map(|u| u.at(0).links()).unwrap_or_default();
             for u in units.into_iter().filter_map(|u| file.row(u)) {
@@ -284,8 +297,16 @@ impl<'a> Reader<'a> {
             }
         }
         for id in file.of("IFCSTYLEDITEM") {
-            if let Some((item, c)) = file.row(*id).and_then(|s| Some((s.link(0)?, r.style(&s.at(1).links(), 0)?))) {
+            let Some(s) = file.row(*id) else { continue };
+            // 1つの要素だけを、かっこなしで書くファイルもある
+            let list = s.link(1).map_or_else(|| s.at(1).links(), |l| vec![l]);
+            let c = r.style(&list, 0, &mut known);
+            if let (Some(item), Some(c)) = (s.link(0), c) {
                 r.colors.insert(item, c);
+            }
+            // 材料に付いた色は、色の行の番号から引く
+            if let Some(c) = c {
+                r.colors.insert(*id, c);
             }
         }
         r
@@ -303,16 +324,42 @@ impl<'a> Reader<'a> {
         m.and_then(|m| m.num(0)).unwrap_or(1.0) * base
     }
 
-    fn style(&self, list: &[Ref], depth: usize) -> Option<([f64; 3], f64)> {
-        list.iter().filter_map(|i| self.file.row(*i)).find_map(|s| match s.name.as_str() {
-            "IFCPRESENTATIONSTYLEASSIGNMENT" if depth < 4 => self.style(&s.at(0).links(), depth + 1),
-            "IFCSURFACESTYLE" if depth < 4 => self.style(&s.at(2).links(), depth + 1),
-            "IFCSURFACESTYLERENDERING" | "IFCSURFACESTYLESHADING" => {
-                let c = self.file.row(s.link(0)?)?;
-                Some(([c.num(1)?, c.num(2)?, c.num(3)?], s.num(1).unwrap_or(0.0)))
+    /// 見た目の指定から、面の色を探す。known は、読み終えた IFCSURFACESTYLE の番号。
+    fn style(&mut self, list: &[Ref], depth: usize, known: &mut HashMap<Ref, u32>) -> Option<u32> {
+        for id in list {
+            if let Some(k) = known.get(id) {
+                return Some(*k);
             }
-            _ => None,
+            let Some(s) = self.file.row(*id) else { continue };
+            let found = match s.name.as_str() {
+                "IFCPRESENTATIONSTYLEASSIGNMENT" if depth < 4 => self.style(&s.at(0).links(), depth + 1, known),
+                "IFCSURFACESTYLE" => s.at(2).links().into_iter().filter_map(|i| self.file.row(i)).find(|r| r.name == "IFCSURFACESTYLERENDERING" || r.name == "IFCSURFACESTYLESHADING").and_then(|r| {
+                    let c = self.file.row(r.link(0)?)?;
+                    let skin = Skin { name: s.text(0).unwrap_or("").to_owned(), rgb: [c.num(1)?, c.num(2)?, c.num(3)?], clear: r.num(1).unwrap_or(0.0) };
+                    let k = self.skins.iter().position(|o| *o == skin).unwrap_or_else(|| {
+                        self.skins.push(skin);
+                        self.skins.len() - 1
+                    }) as u32;
+                    known.insert(*id, k);
+                    Some(k)
+                }),
+                _ => None,
+            };
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    /// 材料（IFCMATERIAL）に付いた色。Archicad などは、形ではなく材料に色を付ける。
+    pub fn material_skins(&self) -> HashMap<Ref, u32> {
+        let rows = self.file.of("IFCMATERIALDEFINITIONREPRESENTATION").iter().filter_map(|i| self.file.row(*i));
+        rows.filter_map(|m| {
+            let items = m.at(2).links().into_iter().filter_map(|r| self.file.row(r)).flat_map(|r| r.at(3).links()).collect::<Vec<_>>();
+            Some((m.link(3)?, *items.iter().find_map(|i| self.colors.get(i))?))
         })
+        .collect()
     }
 
     fn point(&self, id: Ref) -> Option<DVec3> {

@@ -61,6 +61,32 @@ pub enum Content {
     Shape(Arc<Shape3>),
     Picture(Arc<Picture>),
     Lines(Arc<Lines>),
+    /// 部材ごとの、IFC に入っていた情報
+    Facts(Arc<Facts>),
+}
+
+/// 見出しと、名前と値の並び
+pub type Fact = (String, Vec<(String, String)>);
+
+/// 部材ごとの、IFC に入っていた情報。部材を選んだときだけ読むので、512個ずつ圧縮したまま持つ。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    /// (含まれる最初の部材の番号, 圧縮した内容)
+    parts: Vec<(u32, Vec<u8>)>,
+}
+
+impl Facts {
+    /// list は番号の小さい順に並べておく
+    pub fn new(list: &[(u32, Vec<&Fact>)]) -> Facts {
+        use rayon::prelude::*;
+        Facts { parts: list.par_chunks(512).map(|c| (c[0].0, pack(&serde_json::to_vec(c).unwrap_or_default()))).collect() }
+    }
+    pub fn of(&self, id: u32) -> Vec<Fact> {
+        let k = self.parts.partition_point(|p| p.0 <= id);
+        let Some((_, z)) = k.checked_sub(1).map(|k| &self.parts[k]) else { return vec![] };
+        let list: Vec<(u32, Vec<Fact>)> = unpack(z).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        list.into_iter().find(|l| l.0 == id).map_or(vec![], |l| l.1)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -140,6 +166,10 @@ impl Serialize for Content {
             Content::Shape(m) => text("shape", &pack(&m.bytes())),
             Content::Picture(p) => text(&format!("picture,{},{}", p.w, p.h), &p.packed),
             Content::Lines(l) => text("lines", &pack(&serde_json::to_vec(l.as_ref()).map_err(serde::ser::Error::custom)?)),
+            Content::Facts(f) => {
+                let list = f.parts.iter().map(|(n, z)| format!("{n},{}", STANDARD.encode(z))).collect::<Vec<_>>();
+                format!("facts:{}", list.join(";"))
+            }
         })
     }
 }
@@ -149,6 +179,10 @@ impl<'de> Deserialize<'de> for Content {
         let s = String::deserialize(d)?;
         let bad = || D::Error::custom("素材を読めない");
         let (tag, body) = s.split_once(':').ok_or_else(bad)?;
+        if tag == "facts" {
+            let parts = body.split(';').filter(|p| !p.is_empty()).map(|p| p.split_once(',').and_then(|(n, z)| Some((n.parse().ok()?, STANDARD.decode(z).ok()?))));
+            return Ok(Content::Facts(Arc::new(Facts { parts: parts.collect::<Option<_>>().ok_or_else(bad)? })));
+        }
         let body = STANDARD.decode(body).map_err(D::Error::custom)?;
         let raw = || unpack(&body).map_err(D::Error::custom);
         Ok(match tag.split(',').collect::<Vec<_>>()[..] {

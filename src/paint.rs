@@ -1,0 +1,290 @@
+//! 取り込んだ IFC の材料と、画面での仕上げの対応。
+//!
+//! IFC の色や材料の名前の1組を `Paint` 1つで表す。取り込んだ立体は頂点ごとに `Paint::slot` を持ち、
+//! 普通の部材は符号の `Type::paint` で参照する。どちらも素材の表の同じ行を使うので、
+//! 仕上げを選び直しても、立体を作り直さずに色だけが変わる。
+
+use crate::doc::FINISHES;
+use crate::geometry as g;
+use crate::palette::{self, Look, Pattern};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+/// 立体の中で、ペイントを表す素材の番号の範囲。素材の表の行の番号と同じ。
+pub const FIRST: u8 = 128;
+/// これ以降は、透けて見えるものに使う。画面では、ガラスを別にまとめて描くため。
+pub const CLEAR: u8 = 240;
+
+/// 選べる仕上げの番号：0 は無地、1〜40 は FINISHES、50 はコンクリート、100 以降は部品の素材
+pub type Choice = u8;
+pub const PLAIN: Choice = 0;
+pub const CONCRETE: Choice = 50;
+const PART: Choice = 100;
+
+const EXTRA: [(Choice, &str); 18] = [
+    (PLAIN, "無地（塗装）"), (CONCRETE, "コンクリート"),
+    (PART + g::GLASS, "透明ガラス"), (PART + g::FROST, "すりガラス"), (PART + g::TINT, "熱線反射ガラス"), (PART + g::LOWE, "Low-Eガラス"),
+    (PART + g::CHROME, "磨いた金属"), (PART + g::MIRROR, "鏡"), (PART + g::CERAMIC, "陶器"), (PART + g::CLOTH, "布"),
+    (PART + g::LEAF, "葉"), (PART + g::MAPLE, "紅葉"), (PART + g::BLOSSOM, "花"), (PART + g::PETAL, "花びら"), (PART + g::PLUME, "草の穂"), (PART + g::BARK, "樹皮"), (PART + g::LAMP, "光る面"), (PART + g::WINDOW, "街の窓"),
+];
+
+/// 選べる仕上げの一覧：(番号, 名前)
+pub fn choices() -> impl Iterator<Item = (Choice, &'static str)> {
+    EXTRA.into_iter().chain(FINISHES.iter().enumerate().map(|(i, n)| (i as u8 + 1, *n)))
+}
+
+/// 取り込んだ材料の1つ
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Paint {
+    /// IFC での名前
+    pub name: String,
+    pub slot: u8,
+    /// IFC に入っていた色
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rgb: Option<[u8; 3]>,
+    pub choice: Choice,
+    /// 表示する色。None なら、仕上げの標準の色。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<[u8; 3]>,
+}
+
+impl Paint {
+    /// 透けて見えるものとして取り込んだか
+    pub fn clear(&self) -> bool {
+        self.slot >= CLEAR
+    }
+
+    pub fn look(&self) -> Look {
+        let row = match self.choice {
+            PLAIN => return Look { rgb: tone(self.tint.or(self.rgb).unwrap_or([170, 170, 168])), rough: 0.6, metal: 0.0, pattern: Pattern::Plain, joint: [0.0; 2], relief: 0.0 },
+            CONCRETE => 17,
+            c if c >= PART => palette::of_material(c - PART),
+            c => palette::of_finish(c),
+        };
+        let look = palette::LOOKS[row as usize % palette::LOOKS.len()];
+        Look { rgb: self.tint.map_or(look.rgb, tone), ..look }
+    }
+
+    /// レンダリングでのガラスの種類：0 透明、1 熱線反射、2 Low-E
+    pub fn glass(&self) -> u32 {
+        match self.choice.checked_sub(PART) {
+            Some(g::TINT) => 1,
+            Some(g::LOWE) => 2,
+            _ => 0,
+        }
+    }
+
+    /// 選び直した対応を、次に開く IFC のために保存するときの名前
+    fn key(&self) -> String {
+        self.name.trim().to_lowercase()
+    }
+}
+
+fn tone(c: [u8; 3]) -> [f32; 3] {
+    c.map(|v| v as f32 / 255.0)
+}
+
+/// 仕上げの名前から番号を引く
+fn finish(name: &str) -> Choice {
+    FINISHES.iter().position(|f| *f == name).map_or(PLAIN, |i| i as u8 + 1)
+}
+
+/// 名前に含まれる言葉と、選ぶ仕上げ。上から順に調べ、初めに当てはまったものを使う。
+/// 「石こう」と「石」のように、一方がもう一方を含む言葉は、長い方を先に置く。
+const RULES: &[(&[&str], &str)] = &[
+    (&["断熱", "グラスウール", "ロックウール", "insulation", "glass wool", "mineral wool", "rock wool", "eps", "xps", "urethane", "ウレタン"], "断熱材"),
+    (&["防水", "waterproof", "membrane", "シーリング", "sealant"], "吹付け塗装"),
+    (&["すりガラス", "型板", "frosted", "satin glass", "obscure"], "すりガラス"),
+    (&["熱線", "tinted", "ミラーガラス", "reflective glass"], "熱線反射ガラス"),
+    (&["low-e", "low e"], "Low-Eガラス"),
+    (&["ガラス", "硝子", "glass", "glas", "glazing", "verre", "vidrio", "polycarbonate", "ポリカ", "acrylic"], "透明ガラス"),
+    (&["焼杉", "焼き杉", "charred", "shou sugi"], "焼杉"),
+    (&["タイルカーペット", "カーペット", "絨毯", "じゅうたん", "carpet", "rug"], "カーペット"),
+    (&["畳", "tatami"], "畳"),
+    (&["石こう", "石膏", "せっこう", "gypsum", "plasterboard", "drywall", "gipskarton", "gwb", "ceiling tile", "岩綿吸音", "吸音板", "acoustic"], "石こうボード"),
+    (&["壁紙", "クロス", "wallpaper", "wallcovering", "ビニル"], "壁紙 白"),
+    (&["ブロック舗装", "インターロッキング", "paver", "paving", "平板舗装"], "ブロック舗装"),
+    (&["アスファルトシングル", "asphalt shingle", "スレート", "コロニアル", "slate", "shingle", "schiefer"], "スレート屋根"),
+    (&["アスファルト", "asphalt", "bitumen", "tarmac"], "アスファルト"),
+    (&["砂利", "砕石", "割栗", "gravel", "ballast", "kies", "crushed"], "砂利"),
+    (&["れんが", "レンガ", "煉瓦", "brick", "ziegelmauer", "klinker", "masonry"], "れんが"),
+    (&["洋瓦", "スペイン瓦", "terracotta", "clay tile", "spanish"], "洋瓦"),
+    (&["瓦", "roof tile", "dachziegel"], "和瓦"),
+    (&["芝", "緑化", "草地", "grass", "lawn", "turf", "green roof", "vegetation", "sod"], "緑化"),
+    (&["紅葉"], "紅葉"),
+    (&["樹皮", "bark"], "樹皮"),
+    (&["葉", "植栽", "leaf", "leaves", "foliage", "plant"], "葉"),
+    (&["水面", "水盤", "プール", "water", "pool"], "水面"),
+    (&["立平", "縦ハゼ", "縦はぜ", "瓦棒", "standing seam", "ガルバリウム"], "立平葺き 濃灰"),
+    (&["折板", "波板", "corrugated", "deck plate", "デッキプレート", "trapez"], "折板"),
+    (&["金属サイディング", "metal panel", "metal siding", "金属パネル", "metal cladding"], "金属サイディング"),
+    (&["サイディング", "siding", "cladding"], "サイディング"),
+    (&["コルテン", "耐候性鋼", "corten", "cor-ten", "weathering"], "コルテン鋼"),
+    (&["緑青", "patina", "銅板", "copper", "kupfer"], "緑青"),
+    (&["ステンレス", "stainless", "sus", "edelstahl"], "ステンレス"),
+    (&["クロム", "クローム", "chrome", "polished metal", "金物"], "磨いた金属"),
+    (&["亜鉛", "めっき", "メッキ", "galvan", "zinc"], "亜鉛めっき"),
+    (&["アルミ", "aluminium", "aluminum", "alu"], "アルミ"),
+    (&["鏡", "ミラー", "mirror"], "鏡"),
+    (&["陶器", "衛生陶器", "porcelain", "sanitary", "vitreous", "enamel"], "陶器"),
+    (&["石灰岩", "ライムストーン", "トラバーチン", "limestone", "travertine", "sandstone", "砂岩"], "石灰岩"),
+    (&["大理石", "marble", "marmor"], "大理石"),
+    (&["御影", "花崗岩", "granite", "granit", "terrazzo", "テラゾ"], "御影石"),
+    (&["石積", "rubble", "fieldstone", "乱積", "石垣", "擁壁石"], "石積み"),
+    (&["タイル", "tile", "fliese", "ceramic", "モザイク", "mosaic"], "濃灰タイル"),
+    (&["しっくい", "漆喰", "stucco", "plaster", "putz", "render", "珪藻土", "gips"], "しっくい"),
+    (&["吹付", "吹き付け", "リシン", "spray"], "吹付け塗装"),
+    (&["打放", "打ち放", "fair-faced", "exposed concrete", "sichtbeton", "architectural concrete"], "打放し"),
+    (&["コンクリート", "concrete", "beton", "モルタル", "mortar", "cement", "セメント", "screed", "estrich", "rc", "src", "alc", "cmu"], "コンクリート"),
+    (&["合板", "plywood", "osb", "mdf", "ベニヤ", "シナ", "ラワン", "particle"], "合板"),
+    (&["フローリング", "縁甲板", "羽目板", "板張", "デッキ材", "ウッドデッキ", "flooring", "parquet", "parkett", "decking", "floorboard", "laminate"], "板張り 明"),
+    (&["木", "wood", "timber", "lumber", "holz", "bois", "madera", "hardwood", "softwood", "oak", "pine", "cedar", "walnut", "maple", "birch", "beech", "teak", "spruce", "cherry", "larch",
+        "杉", "桧", "檜", "ひのき", "ヒノキ", "オーク", "ナラ", "ウォルナット", "チーク", "メープル", "集成材", "製材", "lvl", "clt", "土台", "垂木", "根太"], "木板"),
+    (&["布", "ファブリック", "カーテン", "fabric", "textile", "curtain", "cloth", "linen", "leather", "革"], "布"),
+    (&["光る面", "発光", "emissive", "light source", "lamp", "bulb", "電球", "luminous"], "光る面"),
+    (&["土", "地盤", "soil", "earth", "ground", "terrain", "topography", "sand"], "吹付け塗装"),
+    (&["石", "stone", "stein"], "御影石"),
+    (&["鉄", "鋼", "スチール", "steel", "stahl", "iron", "塗装", "ペンキ", "paint", "lacquer", "plastic", "樹脂", "pvc", "rubber", "ゴム"], "無地（塗装）"),
+    (&["金属", "metal"], "アルミ"),
+];
+
+/// 英数字の言葉は、単語の初めだけで比べる。「rc」が「arch」に当たるような間違いを防ぐため。
+/// 3文字以下の言葉は、単語の終わりもそろっているときだけ当たりとする。
+fn has(name: &str, key: &str) -> bool {
+    if !key.is_ascii() {
+        return name.contains(key);
+    }
+    name.match_indices(key).any(|(i, _)| {
+        let letter = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic());
+        !letter(name[..i].chars().next_back()) && (key.len() > 3 || !letter(name[i + key.len()..].chars().next()))
+    })
+}
+
+/// 材料の名前から仕上げを推測する。手がかりのない名前では None。
+pub fn guess(name: &str) -> Option<Choice> {
+    let n = name.to_lowercase();
+    let label = choices().find(|c| c.0 != PLAIN && n == c.1.to_lowercase()).map(|c| c.0);
+    label.or_else(|| {
+        let hit = RULES.iter().find(|r| r.0.iter().any(|k| has(&n, k)))?.1;
+        Some(EXTRA.iter().find(|e| e.1 == hit).map_or_else(|| finish(hit), |e| e.0))
+    })
+}
+
+/// 透けない仕上げを、透ける素材に選んだときなどに直す
+pub fn is_glass(c: Choice) -> bool {
+    [g::GLASS, g::TINT, g::LOWE].iter().any(|m| c == PART + m)
+}
+
+pub const GLASS: Choice = PART + g::GLASS;
+
+// ---- 選び直した対応の保存 ----
+
+/// 材料の名前と、選んだ仕上げ・色
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rules(BTreeMap<String, (Choice, Option<[u8; 3]>)>);
+
+impl Rules {
+    fn file() -> Option<PathBuf> {
+        Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/LightBIM/finishes.json"))
+    }
+
+    /// 前に選んだ対応。ファイルがなければ空。
+    pub fn load() -> Rules {
+        Self::file().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn apply(&self, p: &mut Paint) {
+        if let Some((choice, tint)) = self.0.get(&p.key()) {
+            // 透けるものと透けないものは描き方が違うので、またぐ対応は使わない
+            if is_glass(*choice) == p.clear() {
+                (p.choice, p.tint) = (*choice, *tint);
+            }
+        }
+    }
+
+    /// 対応を1つ書き加える
+    pub fn remember(p: &Paint) -> std::io::Result<()> {
+        let Some(file) = Self::file() else { return Ok(()) };
+        let mut all = Self::load();
+        all.0.insert(p.key(), (p.choice, p.tint));
+        if let Some(d) = file.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(file, serde_json::to_vec_pretty(&all)?)
+    }
+}
+
+// ---- 取り込むときの番号の割り当て ----
+
+/// 色と材料の組に、番号を割り当てる
+#[derive(Default)]
+pub struct Table {
+    pub list: Vec<Paint>,
+    known: HashMap<(String, Option<[u8; 3]>, bool), usize>,
+}
+
+impl Table {
+    /// 一覧での位置。番号が足りなくなったら、最も近い色のものにまとめる。
+    pub fn add(&mut self, name: &str, rgb: Option<[u8; 3]>, clear: bool, choice: Choice, rules: &Rules) -> usize {
+        let key = (name.to_owned(), rgb, clear);
+        if let Some(i) = self.known.get(&key) {
+            return *i;
+        }
+        let (from, to) = if clear { (CLEAR as usize, 256) } else { (FIRST as usize, CLEAR as usize) };
+        let used = self.list.iter().filter(|p| p.clear() == clear).count();
+        let i = if from + used < to {
+            // ガラスの色は、反射と透過の計算で決まるので、IFC の色は画面の表示だけに使う
+            let mut p = Paint { name: name.into(), slot: (from + used) as u8, rgb, choice, tint: rgb };
+            rules.apply(&mut p);
+            self.list.push(p);
+            self.list.len() - 1
+        } else {
+            let far = |p: &Paint| {
+                let (a, b) = (p.rgb.unwrap_or([170; 3]), rgb.unwrap_or([170; 3]));
+                (0..3).map(|k| (a[k] as i32 - b[k] as i32).pow(2)).sum::<i32>() + if p.choice == choice { 0 } else { 20_000 }
+            };
+            let list = self.list.iter().enumerate().filter(|(_, p)| p.clear() == clear);
+            list.min_by_key(|(_, p)| far(p)).map_or(0, |(i, _)| i)
+        };
+        self.known.insert(key, i);
+        i
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_matched_to_finishes() {
+        let name = |s: &str| guess(s).and_then(|c| choices().find(|x| x.0 == c)).map(|c| c.1);
+        for (n, want) in [
+            ("面材（焼杉）", "焼杉"), ("Brick, Common", "れんが"), ("Glass Wool Insulation", "断熱材"), ("ガラス - 透明", "透明ガラス"), ("石こうボード 12.5", "石こうボード"),
+            ("Concrete, Cast-in-Place gray", "コンクリート"), ("Paint - White", "無地（塗装）"), ("Oak Flooring", "板張り 明"), ("木質-構造材", "木板"), ("コンクリート", "コンクリート"),
+            ("RC（ブロック舗装）", "ブロック舗装"), ("面材（緑化）", "緑化"), ("Plasterboard", "石こうボード"), ("Stainless Steel", "ステンレス"), ("鉄筋コンクリート", "コンクリート"), ("RC", "コンクリート"),
+            ("大理石", "大理石"), ("Metal - Aluminum", "アルミ"), ("土台", "木板"),
+        ] {
+            assert_eq!(name(n), Some(want), "{n}");
+        }
+        // 手がかりのない名前と、別の単語の一部
+        for n in ["面材 20", "Archway", "Default", "素材 17", ""] {
+            assert_eq!(name(n), None, "{n}");
+        }
+        // 規則に書いた仕上げが、すべて一覧にある
+        assert!(RULES.iter().all(|r| choices().any(|c| c.1 == r.1)));
+    }
+
+    #[test]
+    fn slots_run_out_gracefully() {
+        let mut t = Table::default();
+        let r = Rules::default();
+        let at: Vec<usize> = (0..200u8).map(|i| t.add(&format!("色{i}"), Some([i, 0, 0]), false, PLAIN, &r)).collect();
+        assert_eq!((at[0], at[111], at[199]), (0, 111, 111));
+        assert_eq!(t.list[111].slot, CLEAR - 1);
+        let glass = t.add("ガラス", None, true, GLASS, &r);
+        assert_eq!((t.list[glass].slot, t.add("ガラス", None, true, GLASS, &r)), (CLEAR, glass));
+        assert_eq!(t.list[glass].look().pattern, Pattern::Glass);
+        assert_eq!(t.list[5].look().rgb[0], 5.0 / 255.0);
+    }
+}

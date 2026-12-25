@@ -210,7 +210,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                for a in [Action::Drawings, Action::Ifc, Action::OpenIfc, Action::LoadUnderlay] {
+                for a in [Action::Drawings, Action::Ifc, Action::ViewIfc, Action::OpenIfc, Action::LoadUnderlay] {
                     entry(ui, &mut run, a, label(a));
                 }
                 ui.separator();

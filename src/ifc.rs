@@ -8,6 +8,7 @@ use crate::derive::Model;
 use crate::doc::{Body, Data, Element, FINISHES, Fill, Id, Role, Section, Type};
 use crate::geometry::{self, BASE, DOOR, GLASS, Kind, Mesh};
 use crate::joint::Solid;
+use crate::paint::Paint;
 use crate::text::Fixed;
 use glam::{DVec2, DVec3};
 use rayon::prelude::*;
@@ -186,6 +187,13 @@ impl Writer {
 fn rgb_of(index: u32) -> [f64; 3] {
     crate::palette::LOOKS[index as usize].rgb.map(f64::from)
 }
+
+/// 部品の素材の名前。geometry.rs の番号の順で、読み込むときに、paint.rs が同じ仕上げを選べる言葉にする。
+const LABELS: [&str; geometry::MATERIALS as usize] = [
+    "部材", "枠", "ガラス", "木の扉", "陶器", "布", "樹脂 黒", "クロム", "葉", "樹皮", "光る面", "木", "画面", "鏡", "人", "車体", "ゴム", "白い塗装", "リネンの布", "石",
+    "白い枠", "アルミの枠", "ブロンズ色の枠", "すりガラス", "熱線反射ガラス", "内側", "亜鉛めっき", "赤い塗装", "Low-Eガラス", "肌", "デニムの布", "紙", "絵", "街の窓",
+    "紅葉", "花", "花びら", "草の穂", "庭石",
+];
 
 const FRAME_RGB: [f64; 3] = [0.30, 0.32, 0.34];
 const GLASS_RGB: [f64; 3] = [0.64, 0.79, 0.85];
@@ -393,7 +401,7 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> S
         let level = e.points()[0].level;
         let Some((_, storey, z, _)) = storeys.get(&level).or(storeys.get(&ground)) else { continue };
         let (storey, z) = (*storey, *z);
-        let made = element(&mut w, id, e, t, model.skins.rgb(e.ty).map(f64::from), &s, body, storey, z);
+        let made = element(&mut w, data, id, e, t, model.skins.rgb(e.ty).map(f64::from), &s, body, storey, z);
         by_type.entry((e.ty, made.class.0, made.class.1)).or_default().push(made.product);
         if let Some(s) = storeys.get_mut(&level) {
             s.3.push(made.product);
@@ -438,8 +446,7 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> S
         let extra = if *class == "IFCFURNITURE" { ".NOTDEFINED.," } else { "" };
         let r = w.add(format!("{class}TYPE({g},$,{},{},$,$,$,$,$,{extra}{kind})", text(&t.name), text(&label)));
         w.relate("IFCRELDEFINESBYTYPE", &format!("type{key}"), *id as u64, format!("{},#{r}", list(members)));
-        let finish = (t.finish as usize).checked_sub(1).and_then(|i| FINISHES.get(i));
-        let material = finish.map_or(t.material.label().to_owned(), |f| format!("{}（{f}）", t.material.label()));
+        let material = material(data, t);
         if t.layers.is_empty() {
             materials.entry(material).or_default().push(r);
             continue;
@@ -534,17 +541,29 @@ fn oblique(s: &Solid, t: &Type) -> Option<(f64, f64)> {
     (p[3] == 0.0 && p[5] == p[6] && p[5] != 0.0 && side.z.abs() < 1e-6 && cos > 0.05).then_some((p[4] as f64 * 2000.0, cos))
 }
 
+/// 材料の名前。取り込んだ材料なら元の名前、仕上げを選んであれば、それも書く。
+fn material(data: &Data, t: &Type) -> String {
+    if let Some(p) = t.paint.and_then(|p| data.paints.get(&p)) {
+        return p.name.clone();
+    }
+    let finish = (t.finish as usize).checked_sub(1).and_then(|i| FINISHES.get(i));
+    finish.map_or(t.material.label().to_owned(), |f| format!("{}（{f}）", t.material.label()))
+}
+
 /// 部材1つ：形、位置、色、数量と、壁なら開口と建具。z は階の床の高さ（mm）。
 #[allow(clippy::too_many_arguments)]
-fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, rgb: [f64; 3], s: &Solid, body: Ref, storey: Ref, z: f64) -> Made {
+fn element(w: &mut Writer, data: &Data, id: Id, e: &Element, t: &Type, rgb: [f64; 3], s: &Solid, body: Ref, storey: Ref, z: f64) -> Made {
     let class = class(t, &e.body);
     let center = s.center * 1000.0 - DVec3::Z * z;
     let (x, up) = (s.rot * DVec3::X, s.rot * DVec3::Z);
     let wall = matches!(e.body, Body::Wall { .. }).then(|| Wall::read(s)).flatten();
-    let look = format!("{} {}{}", t.material.label(), t.finish, t.tint.map_or(String::new(), |c| format!(" #{:02x}{:02x}{:02x}", c[0], c[1], c[2])));
+    let paint = |slot: u8| data.paints.values().find(|p| p.slot == slot);
+    let look = material(data, t);
+    // ガラスとして取り込んだ材料は、透けることも書く
+    let clear = t.paint.and_then(|p| data.paints.get(&p)).is_some_and(Paint::clear) as u8 as f64 * 0.6;
     let (place, mut kind, mut items) = swept(w, e, t, s, wall.as_ref(), storey, center);
     for i in &items {
-        w.paint(*i, &look, rgb, 0.0);
+        w.paint(*i, &look, rgb, clear);
     }
     let place = place.unwrap_or_else(|| w.placement(Some(storey), center, up, x));
     if items.is_empty() {
@@ -553,10 +572,14 @@ fn element(w: &mut Writer, id: Id, e: &Element, t: &Type, rgb: [f64; 3], s: &Sol
             Some((k, p)) => geometry::build(*k, p),
             None => geometry::build(Kind::Column, &(s.half * 2.0).to_array()),
         };
-        for keep in (0..geometry::MATERIALS).filter(|k| *k != geometry::INNER) {
+        let used: std::collections::BTreeSet<u8> = mesh.mat.iter().copied().chain(mesh.mat.is_empty().then_some(BASE)).map(|m| if m == geometry::INNER { BASE } else { m }).collect();
+        for keep in used {
             if let Some(i) = w.faces(&mesh, |m| m == keep || keep == BASE && m == geometry::INNER) {
-                let rgb = if keep == BASE { rgb } else { rgb_of(crate::palette::of_material(keep)) };
-                let name = if keep == BASE { look.clone() } else { format!("素材 {keep}") };
+                let (name, rgb) = match paint(keep) {
+                    _ if keep == BASE => (look.clone(), rgb),
+                    Some(p) => (p.name.clone(), p.look().rgb.map(f64::from)),
+                    None => (LABELS.get(keep as usize).map_or("素材", |l| l).to_owned(), rgb_of(crate::palette::of_material(keep))),
+                };
                 w.paint(i, &name, rgb, if geometry::is_clear(keep) { 0.6 } else { 0.0 });
                 items.push(i);
             }

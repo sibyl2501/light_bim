@@ -164,7 +164,7 @@ impl Model {
 
     /// 符号の仕上げから、素材の表を作り直す。戻り値は前の表。
     fn dress(&mut self, data: &Data, scene: &mut Scene) -> Skins {
-        let old = std::mem::replace(&mut self.skins, Skins::new(&data.types));
+        let old = std::mem::replace(&mut self.skins, Skins::new(&data.types, &data.paints));
         if scene.looks != self.skins.rows {
             scene.looks.clone_from(&self.skins.rows);
             scene.looks_version += 1;
@@ -195,7 +195,7 @@ impl Model {
             }
         }
         // 仕上げの変わった符号は、表の位置が変わったときだけ部材に書き込む
-        let paints: HashSet<Id> = if changes.iter().any(|c| matches!((&c.before, &c.after), (Some(Item::Type(_)), _) | (_, Some(Item::Type(_))))) {
+        let paints: HashSet<Id> = if changes.iter().any(|c| matches!((&c.before, &c.after), (Some(Item::Type(_) | Item::Paint(_)), _) | (_, Some(Item::Type(_) | Item::Paint(_))))) {
             let old = self.dress(data, scene);
             self.skins.moved(&old).collect()
         } else {

@@ -149,6 +149,11 @@ impl File {
         }
     }
 
+    /// 含まれる種類の名前。順番は決まっていない。
+    pub fn kinds(&self) -> impl Iterator<Item = &str> {
+        self.kinds.keys().map(String::as_str)
+    }
+
     pub fn of(&self, kind: &str) -> &[Ref] {
         self.kinds.get(kind).map_or(&[], Vec::as_slice)
     }

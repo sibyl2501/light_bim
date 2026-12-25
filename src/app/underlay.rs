@@ -4,7 +4,7 @@ use super::tools::Screen;
 use super::{App, Tool};
 use crate::asset::{Asset, Content, Lines};
 use crate::doc::*;
-use crate::ifc_read::Imported;
+use crate::ifc_read::{How, Imported};
 use crate::asset::{self, Loaded, ink};
 use anyhow::Result;
 use egui::{Color32, ComboBox, Pos2, Rect, RichText, Stroke, Ui, pos2, vec2};
@@ -18,7 +18,7 @@ use super::theme::MUTED;
 /// 裏で読み込んだ結果
 enum Arrived {
     Underlay(Result<Loaded>),
-    Ifc(PathBuf, Result<Imported>),
+    Ifc(PathBuf, How, Result<Imported>),
 }
 
 /// 読み込む前に決めること（PDF のページと、紙の縮尺）
@@ -76,18 +76,18 @@ impl App {
         std::thread::spawn(move || tx.send(Arrived::Underlay(asset::load(&path, page, paper))));
     }
 
-    pub fn pick_ifc(&mut self) {
+    pub fn pick_ifc(&mut self, how: How) {
         if let Some(p) = rfd::FileDialog::new().add_filter("IFC", &["ifc"]).pick_file() {
-            self.load_ifc(p);
+            self.load_ifc(p, how);
         }
     }
 
-    pub fn load_ifc(&mut self, path: PathBuf) {
+    pub fn load_ifc(&mut self, path: PathBuf, how: How) {
         let (tx, rx) = channel();
         self.under.job = Some(("IFCを読み込んでいます…".into(), rx));
         std::thread::spawn(move || {
-            let r = crate::ifc_read::load(&path);
-            tx.send(Arrived::Ifc(path, r))
+            let r = crate::ifc_read::load(&path, how);
+            tx.send(Arrived::Ifc(path, how, r))
         });
     }
 
@@ -111,12 +111,12 @@ impl App {
         self.under.job = None;
         match arrived {
             Arrived::Underlay(Ok(l)) => self.place_underlay(l),
-            Arrived::Ifc(path, Ok(i)) => {
-                if let Err(e) = self.new_from_ifc(&path, i) {
+            Arrived::Ifc(path, how, Ok(i)) => {
+                if let Err(e) = self.new_from_ifc(&path, i, how) {
                     self.say(format!("{e:#}"));
                 }
             }
-            Arrived::Underlay(Err(e)) | Arrived::Ifc(_, Err(e)) => self.say(format!("{e:#}")),
+            Arrived::Underlay(Err(e)) | Arrived::Ifc(.., Err(e)) => self.say(format!("{e:#}")),
         }
     }
 
@@ -131,14 +131,14 @@ impl App {
     }
 
     /// 取り込んだ IFC から、新しい建物のファイルを作る
-    fn new_from_ifc(&mut self, path: &Path, i: Imported) -> Result<()> {
+    fn new_from_ifc(&mut self, path: &Path, i: Imported, how: How) -> Result<()> {
         let name = crate::export::name(path);
         let dir = super::documents();
         let to = (1..).map(|n| dir.join(if n == 1 { format!("{name}.lbim") } else { format!("{name} {n}.lbim") })).find(|p| !p.exists()).unwrap_or_default();
-        self.open_ifc(&to, i)
+        self.open_ifc(&to, i, how)
     }
 
-    pub fn open_ifc(&mut self, to: &Path, i: Imported) -> Result<()> {
+    pub fn open_ifc(&mut self, to: &Path, i: Imported, how: How) -> Result<()> {
         let report = i.report.clone();
         self.open(to, Some(crate::build::Template::Blank))?;
         let items = i.items(&mut self.doc);
@@ -146,6 +146,9 @@ impl App {
         self.reload();
         self.enter();
         self.windows.report = Some(report);
+        if how == How::View {
+            self.run(super::Action::Layout(super::Layout::Space));
+        }
         Ok(())
     }
 
@@ -224,7 +227,7 @@ impl App {
                     self.under.textures.insert(id, p.ctx().load_texture(format!("underlay{id}"), image, egui::TextureOptions::LINEAR));
                 }
                 Content::Lines(l) => drop(self.under.boxes.insert(id, boxes(&l))),
-                Content::Shape(_) => {}
+                Content::Shape(_) | Content::Facts(_) => {}
             }
         }
         let z = self.work_z();
@@ -271,7 +274,7 @@ impl App {
                         p.add(shape);
                     }
                 }
-                Content::Shape(_) => {}
+                Content::Shape(_) | Content::Facts(_) => {}
             }
         }
     }
