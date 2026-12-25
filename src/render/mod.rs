@@ -326,7 +326,9 @@ fn mesh(s: &crate::model::Shape) -> Mesh {
     // 植栽は、葉を1枚ずつ作った形に替える
     let plant = (s.kind == Kind::Part).then(|| Part::from_u8(s.params[3] as u8)).flatten();
     let plant = plant.and_then(|p| crate::foliage::grow(p, s.params[0] / 2.0, s.params[1] / 2.0, s.params[2]));
-    pack(&plant.unwrap_or_else(|| geometry::build(s.kind, &s.params)))
+    let made = plant.unwrap_or_else(|| geometry::build(s.kind, &s.params));
+    // 取り込んだ木は、葉の塊の表面に葉を付ける
+    pack(&if s.kind == Kind::Mesh { crate::foliage::clothe(made) } else { made })
 }
 
 /// 三角形を、計算用の階層と並びにする

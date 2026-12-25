@@ -147,7 +147,7 @@ pub const MATERIALS: u8 = 39;
 
 /// 葉や花びらのように、薄くて折れ目の多い素材か。輪郭線を描かず、裏からも見える。
 pub fn is_leaf(mat: u8) -> bool {
-    mat == LEAF || (MAPLE..=PLUME).contains(&mat)
+    mat == LEAF || (MAPLE..=PLUME).contains(&mat) || (crate::paint::LEAVES..crate::paint::CLEAR).contains(&mat)
 }
 
 /// 建具とカーテンウォールで選べる、枠の色とガラスの種類。並びは doc::FRAMES、GLASSES と同じ。

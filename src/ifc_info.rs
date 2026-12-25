@@ -32,7 +32,6 @@ pub struct Part {
 pub struct Key {
     pub name: String,
     pub rgb: Option<[u8; 3]>,
-    pub clear: bool,
     pub choice: Choice,
 }
 
@@ -80,7 +79,7 @@ fn key(skin: Option<&Skin>, material: &str) -> Option<Key> {
         (s, m) => format!("{m}／{s}"),
     };
     let rgb = skin.map(|s| s.rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
-    Some(Key { name: if name.is_empty() { "名前なし".into() } else { name }, rgb, clear: paint::is_glass(choice), choice })
+    Some(Key { name: if name.is_empty() { "名前なし".into() } else { name }, rgb, choice })
 }
 
 /// 部材か型 → 材料

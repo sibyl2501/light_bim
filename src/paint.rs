@@ -13,6 +13,8 @@ use std::path::Path;
 
 /// 立体の中で、ペイントを表す素材の番号の範囲。素材の表の行の番号と同じ。
 pub const FIRST: u8 = 128;
+/// これ以降は、葉や花に使う。輪郭線を描かず、レンダリングでは葉を1枚ずつ付ける。
+pub const LEAVES: u8 = 224;
 /// これ以降は、透けて見えるものに使う。画面では、ガラスを別にまとめて描くため。
 pub const CLEAR: u8 = 240;
 
@@ -28,6 +30,17 @@ const EXTRA: [(Choice, &str); 18] = [
     (PART + g::CHROME, "磨いた金属"), (PART + g::MIRROR, "鏡"), (PART + g::CERAMIC, "陶器"), (PART + g::CLOTH, "布"),
     (PART + g::LEAF, "葉"), (PART + g::MAPLE, "紅葉"), (PART + g::BLOSSOM, "花"), (PART + g::PETAL, "花びら"), (PART + g::PLUME, "草の穂"), (PART + g::BARK, "樹皮"), (PART + g::LAMP, "光る面"), (PART + g::WINDOW, "街の窓"),
 ];
+
+/// その仕上げで使える番号の範囲。描き方の違うものを、番号だけで見分けられるようにする。
+pub fn range(c: Choice) -> std::ops::RangeInclusive<u8> {
+    if is_glass(c) {
+        CLEAR..=u8::MAX
+    } else if c >= PART && g::is_leaf(c - PART) {
+        LEAVES..=CLEAR - 1
+    } else {
+        FIRST..=LEAVES - 1
+    }
+}
 
 /// 選べる仕上げの一覧：(番号, 名前)
 pub fn choices() -> impl Iterator<Item = (Choice, &'static str)> {
@@ -192,10 +205,7 @@ impl Rules {
 
     pub fn apply(&self, p: &mut Paint) {
         if let Some((choice, tint)) = self.0.get(&p.key()) {
-            // 透けるものと透けないものは描き方が違うので、またぐ対応は使わない
-            if is_glass(*choice) == p.clear() {
-                (p.choice, p.tint) = (*choice, *tint);
-            }
+            (p.choice, p.tint) = (*choice, *tint);
         }
     }
 
@@ -216,30 +226,31 @@ impl Rules {
 #[derive(Default)]
 pub struct Table {
     pub list: Vec<Paint>,
-    known: HashMap<(String, Option<[u8; 3]>, bool), usize>,
+    known: HashMap<(String, Option<[u8; 3]>, Choice), usize>,
 }
 
 impl Table {
     /// 一覧での位置。番号が足りなくなったら、最も近い色のものにまとめる。
-    pub fn add(&mut self, name: &str, rgb: Option<[u8; 3]>, clear: bool, choice: Choice, rules: &Rules) -> usize {
-        let key = (name.to_owned(), rgb, clear);
+    pub fn add(&mut self, name: &str, rgb: Option<[u8; 3]>, choice: Choice, rules: &Rules) -> usize {
+        let key = (name.to_owned(), rgb, choice);
         if let Some(i) = self.known.get(&key) {
             return *i;
         }
-        let (from, to) = if clear { (CLEAR as usize, 256) } else { (FIRST as usize, CLEAR as usize) };
-        let used = self.list.iter().filter(|p| p.clear() == clear).count();
-        let i = if from + used < to {
-            // ガラスの色は、反射と透過の計算で決まるので、IFC の色は画面の表示だけに使う
-            let mut p = Paint { name: name.into(), slot: (from + used) as u8, rgb, choice, tint: rgb };
-            rules.apply(&mut p);
+        // 前に選び直した対応を当てはめてから、番号の範囲を決める
+        let mut p = Paint { name: name.into(), slot: 0, rgb, choice, tint: rgb };
+        rules.apply(&mut p);
+        let range = range(p.choice);
+        let used = self.list.iter().filter(|p| range.contains(&p.slot)).count();
+        let i = if used < range.clone().count() {
+            p.slot = range.start() + used as u8;
             self.list.push(p);
             self.list.len() - 1
         } else {
-            let far = |p: &Paint| {
-                let (a, b) = (p.rgb.unwrap_or([170; 3]), rgb.unwrap_or([170; 3]));
-                (0..3).map(|k| (a[k] as i32 - b[k] as i32).pow(2)).sum::<i32>() + if p.choice == choice { 0 } else { 20_000 }
+            let far = |o: &Paint| {
+                let (a, b) = (o.rgb.unwrap_or([170; 3]), rgb.unwrap_or([170; 3]));
+                (0..3).map(|k| (a[k] as i32 - b[k] as i32).pow(2)).sum::<i32>() + if o.choice == p.choice { 0 } else { 20_000 }
             };
-            let list = self.list.iter().enumerate().filter(|(_, p)| p.clear() == clear);
+            let list = self.list.iter().enumerate().filter(|(_, p)| range.contains(&p.slot));
             list.min_by_key(|(_, p)| far(p)).map_or(0, |(i, _)| i)
         };
         self.known.insert(key, i);
@@ -274,12 +285,14 @@ mod tests {
     fn slots_run_out_gracefully() {
         let mut t = Table::default();
         let r = Rules::default();
-        let at: Vec<usize> = (0..200u8).map(|i| t.add(&format!("色{i}"), Some([i, 0, 0]), false, PLAIN, &r)).collect();
-        assert_eq!((at[0], at[111], at[199]), (0, 111, 111));
-        assert_eq!(t.list[111].slot, CLEAR - 1);
-        let glass = t.add("ガラス", None, true, GLASS, &r);
-        assert_eq!((t.list[glass].slot, t.add("ガラス", None, true, GLASS, &r)), (CLEAR, glass));
+        let at: Vec<usize> = (0..200u8).map(|i| t.add(&format!("色{i}"), Some([i, 0, 0]), PLAIN, &r)).collect();
+        assert_eq!((at[0], at[95], at[199]), (0, 95, 95));
+        assert_eq!(t.list[95].slot, LEAVES - 1);
+        let glass = t.add("ガラス", None, GLASS, &r);
+        assert_eq!((t.list[glass].slot, t.add("ガラス", None, GLASS, &r)), (CLEAR, glass));
         assert_eq!(t.list[glass].look().pattern, Pattern::Glass);
+        let leaf = t.add("葉", None, PART + g::LEAF, &r);
+        assert!(t.list[leaf].slot == LEAVES && g::is_leaf(LEAVES) && !g::is_leaf(CLEAR) && !t.list[leaf].clear());
         assert_eq!(t.list[5].look().rgb[0], 5.0 / 255.0);
     }
 }

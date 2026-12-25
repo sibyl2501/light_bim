@@ -80,6 +80,74 @@ pub fn grow(part: Part, x: f32, y: f32, h: f32) -> Option<Mesh> {
     Some(m)
 }
 
+/// 葉の塊として取り込んだ木に、葉を1枚ずつ付ける。IFC の木は、球や多面体の塊で書かれていることが多い。
+/// 葉の素材の面が細かければ、葉の形まで入っているとみなして、そのまま返す。
+pub fn clothe(m: Mesh) -> Mesh {
+    use crate::geometry::is_leaf;
+    /// 1つの木に付ける葉の数の上限
+    const MOST: f32 = 70_000.0;
+    let p = |i: u32| Vec3::from(m.pos[i as usize]);
+    let green = |t: &[u32]| m.mat.get(t[0] as usize).is_some_and(|k| is_leaf(*k));
+    let faces: Vec<([Vec3; 3], u8, u32)> = m.idx.chunks_exact(3).filter(|t| green(t)).map(|t| ([p(t[0]), p(t[1]), p(t[2])], m.mat[t[0] as usize], t[0])).collect();
+    let size = |t: &[Vec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).length() * 0.5;
+    let area: f32 = faces.iter().map(|f| size(&f.0)).sum();
+    if faces.is_empty() || area / (faces.len() as f32) < 0.002 {
+        return m;
+    }
+    // つながった面ごとに、塊の中心と大きさを求める
+    let mut root: Vec<u32> = (0..m.pos.len() as u32).collect();
+    fn find(root: &mut [u32], mut i: u32) -> u32 {
+        while root[i as usize] != i {
+            root[i as usize] = root[root[i as usize] as usize];
+            i = root[i as usize];
+        }
+        i
+    }
+    for t in m.idx.chunks_exact(3) {
+        for k in [t[1], t[2]] {
+            let (a, b) = (find(&mut root, t[0]), find(&mut root, k));
+            root[a as usize] = b;
+        }
+    }
+    let mut lumps: std::collections::BTreeMap<u32, (Vec3, Vec3)> = Default::default();
+    for (t, _, v) in &faces {
+        let e = lumps.entry(find(&mut root, *v)).or_insert((Vec3::MAX, Vec3::MIN));
+        *e = t.iter().fold(*e, |e, q| (e.0.min(*q), e.1.max(*q)));
+    }
+    let balls: Vec<(u32, Vec3, Vec3)> = lumps.into_iter().map(|(k, (lo, hi))| (k, (lo + hi) / 2.0, ((hi - lo) / 2.0).max(Vec3::splat(0.02)))).collect();
+    // 葉の面積の合計を、塊の表面の約1.6倍にする
+    let count = (1.6 * area / (0.08 * 0.08 * 0.27)).clamp(400.0, MOST);
+    let len = (1.6 * area / (count * 0.27)).sqrt().clamp(0.05, 0.17);
+    let mut g = Rng(0x9E37_79B9 ^ faces.len() as u32);
+    let mut out = Mesh { pos: m.pos.clone(), idx: m.idx.chunks_exact(3).filter(|t| !green(t)).flatten().copied().collect(), mat: m.mat.clone() };
+    for (t, mat, v) in &faces {
+        let own = find(&mut root, *v);
+        let Some((_, c, r)) = balls.iter().find(|b| b.0 == own).copied() else { continue };
+        let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or(Vec3::Z);
+        // 端数は確率で切り上げ、小さな面にも偏りなく付ける
+        let want = count * size(t) / area;
+        let from = out.pos.len();
+        for _ in 0..(want + g.unit()) as usize {
+            let (a, b) = (g.unit(), g.unit());
+            let (a, b) = if a + b > 1.0 { (1.0 - a, 1.0 - b) } else { (a, b) };
+            let on = t[0] + (t[1] - t[0]) * a + (t[2] - t[0]) * b;
+            // 表面の近くに多く、奥にも少し付ける
+            let at = on.lerp(c, 0.50 * g.unit().powi(2));
+            // ほかの塊の中に隠れる所には付けない
+            if balls.iter().any(|(k, c, r)| *k != own && ((at - *c) / *r).length_squared() < 0.5) {
+                continue;
+            }
+            let out_ = ((at - c) / r).normalize_or(n).lerp(n, 0.4).normalize_or(n);
+            sprig(&mut out, &mut g, at, out_, len * 1.7, len);
+        }
+        out.mat[from..].fill(*mat);
+    }
+    // 元の範囲からはみ出すと、交差の計算から漏れる
+    let (lo, hi) = m.bounds();
+    out.pos.iter_mut().for_each(|q| *q = Vec3::from(*q).clamp(lo, hi).into());
+    out
+}
+
 /// 両端の太さが違う枝
 fn tube(m: &mut Mesh, a: Vec3, ra: f32, b: Vec3, rb: f32, n: u32) {
     let d = (b - a).normalize_or(Vec3::Z);
@@ -409,5 +477,24 @@ mod tests {
             assert_eq!(m.pos, grow(part, x, y, h).unwrap().pos);
         }
         assert!(grow(Part::Sofa, 1.0, 1.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn imported_lumps_get_leaves() {
+        // 幹と、2つの塊からなる木
+        let mut m = Mesh::default();
+        crate::parts::rod(&mut m, 0.0, 0.0, 0.1, 0.0, 2.0, BARK);
+        for (x, seed) in [(-0.8, 1), (0.8, 2)] {
+            crate::parts::blob(&mut m, [x, 0.0, 3.0], [1.4, 1.4, 1.2], seed, MAPLE);
+        }
+        let (lo, hi) = m.bounds();
+        let c = clothe(m.clone());
+        let leaves = c.idx.chunks_exact(3).filter(|t| c.mat[t[0] as usize] == MAPLE).count() / 2;
+        assert!((3000..70_000).contains(&leaves), "{leaves}");
+        assert_eq!(c.idx.chunks_exact(3).filter(|t| c.mat[t[0] as usize] == BARK).count(), m.idx.chunks_exact(3).filter(|t| m.mat[t[0] as usize] == BARK).count());
+        let (a, b) = c.bounds();
+        assert!(a.cmpge(lo - 1e-5).all() && b.cmple(hi + 1e-5).all());
+        // 葉の形まで入っているものは変えない
+        assert_eq!(clothe(c.clone()).idx.len(), c.idx.len());
     }
 }

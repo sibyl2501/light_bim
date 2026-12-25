@@ -378,10 +378,10 @@ impl App {
     pub fn set_paint(&mut self, id: Id, mut next: Paint) {
         let Some(old) = self.doc.data.paints.get(&id).cloned() else { return };
         let mut items: crate::build::Items = vec![];
-        // 透けるものと透けないものは、画面での描き方が違うので、番号の範囲を移して立体に書き込み直す
-        if paint::is_glass(next.choice) != old.clear() {
-            let range = if old.clear() { paint::FIRST..=paint::CLEAR - 1 } else { paint::CLEAR..=u8::MAX };
-            let Some(slot) = range.into_iter().find(|s| self.doc.data.paints.values().all(|p| p.slot != *s)) else {
+        // ガラスや葉は描き方が違うので、番号の範囲を移して立体に書き込み直す
+        let mut range = paint::range(next.choice);
+        if !range.contains(&old.slot) {
+            let Some(slot) = range.find(|s| self.doc.data.paints.values().all(|p| p.slot != *s)) else {
                 return self.say("この種類の仕上げは、これ以上増やせません");
             };
             next.slot = slot;

@@ -327,7 +327,7 @@ pub fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
     let mut told = Told::new(&file, g.unit);
     // 見た目の組に番号を付けてから、立体を並列に作る
     let mut table = Table::default();
-    let mut paint = |k: &Option<Key>| k.as_ref().map(|k| table.add(&k.name, k.rgb, k.clear, k.choice, rules));
+    let mut paint = |k: &Option<Key>| k.as_ref().map(|k| table.add(&k.name, k.rgb, k.choice, rules));
     let mut looks: Vec<[Option<usize>; 2]> = vec![];
     let mut slots: Vec<Vec<Option<usize>>> = vec![];
     for (raw, a, b) in made.iter().flat_map(|m| &m.3.bodies) {
