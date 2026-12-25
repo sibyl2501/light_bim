@@ -38,7 +38,7 @@ fn light(s: &mut Settings, towards: f32) {
         let d = (az - bearing + 540.0).rem_euclid(360.0) - 180.0;
         if alt < 12.0 { 1e3 } else { (d.abs() - 40.0).abs() }
     };
-    let hours = (14..=34).map(|h| h as f64 / 2.0);
+    let hours = (16..=34).map(|h| h as f64 / 2.0);
     s.hour = hours.min_by(|a, b| far(*a).total_cmp(&far(*b))).unwrap_or(10.0);
 }
 

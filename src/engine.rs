@@ -73,6 +73,8 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// レンダリングの計算の手順。初めて使うときに作る。
+    pub programs: std::sync::Arc<std::sync::OnceLock<crate::render::Programs>>,
 }
 
 impl Gpu {
@@ -86,7 +88,7 @@ impl Gpu {
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))?;
-        Ok(Gpu { adapter, device, queue })
+        Ok(Gpu { adapter, device, queue, programs: Default::default() })
     }
 
     pub fn headless() -> Result<Self> {

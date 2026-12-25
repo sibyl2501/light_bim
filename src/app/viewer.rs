@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 const REST: Duration = Duration::from_millis(300);
 /// 高画質の表示で計算する標本の数と、画素の数の上限
 const SAMPLES: u32 = 160;
-const PIXELS: f32 = 1.7e6;
+const PIXELS: f32 = 1.3e6;
 
 /// 見る画面の状態
 pub struct Viewer {
@@ -112,7 +112,10 @@ impl App {
                 l.world = None;
                 let ground = self.floor();
                 let Some(l) = &mut self.viewer.live else { return };
-                l.world = World::new(&self.engine.scene, &self.model, look.hidden, look.clip, ground).ok().map(|w| (shape, w));
+                l.world = World::new(&self.engine.scene, &self.model, look.hidden, look.clip, ground).ok().map(|mut w| {
+                    w.load(&self.engine.gpu);
+                    (shape, w)
+                });
             }
             let Some(l) = &mut self.viewer.live else { return };
             let Some((_, world)) = &l.world else { return };
@@ -131,6 +134,10 @@ impl App {
         let waiting = w.order(self.viewer.light.tone(), false, true);
         // 粗い画像は見せず、少し整ってから、なめらかに替える
         if w.done() >= 6 {
+            if l.shown.is_none() {
+                // 準備で使った作業用のメモリは、GPUへ送り終えた後に空く
+                crate::render::give_back();
+            }
             let t = (l.shown.get_or_insert_with(Instant::now).elapsed().as_secs_f32() / 0.35).min(1.0);
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             ui.painter_at(rect).image(id, rect, uv, Color32::from_white_alpha((t * 255.0) as u8));
@@ -197,6 +204,8 @@ impl App {
         let base = base(self.doc.data.sites.values().next());
         let mut list = sights::outside(&world, lo.with_z(lo.z.max(ground)), hi, ground, &base);
         list.extend(sights::inside(&world, &self.doc.data, lo, hi, &base));
+        drop(world);
+        crate::render::give_back();
         let level = self.level;
         let mut items: crate::build::Items = vec![];
         for (name, cam, shot) in list {

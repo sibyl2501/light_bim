@@ -102,6 +102,8 @@ pub struct World {
     lawn: u32,
     ground_look: u32,
     pub clip: Vec2,
+    /// GPUに送った nodes、items、triangles。送った後は、元の並びを空にする。
+    sent: Option<[wgpu::Buffer; 3]>,
 }
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -158,7 +160,10 @@ impl World {
         let boxes: Vec<_> = list.iter().map(|i| (Vec3::from(i.center) - i.world_half(), Vec3::from(i.center) + i.world_half())).collect();
         // 部材ごとに向きを変えて調べ直すので、葉には1つだけ入れる（2つより、室内で7〜9%速い）
         let (mut nodes, order) = bvh::build(&boxes, 1);
-        let mut triangles = vec![];
+        // 大きさは先に分かるので、1度で確保する
+        let (n, t) = meshes.iter().fold((nodes.len(), 0), |a, m| (a.0 + m.0.len(), a.1 + m.1.len()));
+        nodes.reserve_exact(n - nodes.len());
+        let mut triangles = Vec::with_capacity(t);
         let mut roots: HashMap<u32, u32> = HashMap::new();
         for (id, (tree, tris)) in ids.iter().zip(meshes) {
             let (n, t) = (nodes.len() as u32, triangles.len() as u32);
@@ -214,7 +219,23 @@ impl World {
         } else {
             BOX
         };
-        Ok(World { nodes, items, triangles, lights, lawn, looks: scene.looks.iter().map(|l| l.linear()).collect(), ground: site.1, ground_look: site.2, clip })
+        Ok(World { nodes, items, triangles, lights, lawn, looks: scene.looks.iter().map(|l| l.linear()).collect(), ground: site.1, ground_look: site.2, clip, sent: None })
+    }
+
+    /// 形状をGPUに送り、手元の並びを捨てる。視点を変えて何度も計算するとき、メモリの使用量が半分になり、送り直しも要らない。
+    pub fn load(&mut self, gpu: &Gpu) {
+        if self.sent.is_none() {
+            self.sent = Some(self.buffers(gpu));
+            (self.nodes, self.items, self.triangles) = (vec![], vec![], vec![]);
+            give_back();
+        }
+    }
+
+    fn buffers(&self, gpu: &Gpu) -> [wgpu::Buffer; 3] {
+        self.sent.clone().unwrap_or_else(|| {
+            let list: [(&str, &[u8]); 3] = [("nodes", bytemuck::cast_slice(&self.nodes)), ("items", bytemuck::cast_slice(&self.items)), ("triangles", bytemuck::cast_slice(&self.triangles))];
+            list.map(|(label, data)| filled(gpu, label, data))
+        })
     }
 
     pub fn bytes(&self) -> usize {
@@ -476,6 +497,86 @@ pub struct Render {
 
 const SMOOTH: usize = 5;
 
+/// GPUで動かす計算の手順。用意に時間が掛かるので、1度だけ作り、視点を変えても使い回す。
+pub struct Programs {
+    first: wgpu::BindGroupLayout,
+    trace: wgpu::ComputePipeline,
+    second: wgpu::BindGroupLayout,
+    finish: [wgpu::ComputePipeline; 7],
+}
+
+impl Programs {
+    fn new(device: &wgpu::Device) -> Programs {
+        let source = crate::palette::shared() + include_str!("trace.wgsl");
+        let module = |label, source: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.to_owned().into()) })
+        };
+        let layout = |n: u32, writes: &[u32], image: bool| {
+            let entries: Vec<_> = (0..n)
+                .map(|binding| wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: if image && binding == 6 {
+                        wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::WriteOnly,
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        }
+                    } else {
+                        wgpu::BindingType::Buffer {
+                            ty: if binding == 0 || image && binding == 7 {
+                                wgpu::BufferBindingType::Uniform
+                            } else {
+                                wgpu::BufferBindingType::Storage { read_only: !writes.contains(&binding) }
+                            },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        }
+                    },
+                    count: None,
+                })
+                .collect();
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries })
+        };
+        let pipeline = |module: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, entry| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(layout)], immediate_size: 0 });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&layout),
+                module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let first = layout(9, &[7, 8], false);
+        let trace = pipeline(&module("trace", &source), &first, "main");
+        let second = layout(8, &[4, 5], true);
+        let finish_module = module("finish", include_str!("finish.wgsl"));
+        let finish = ["prepare", "smooth_", "measure", "develop", "bright", "spread_x", "spread_y"].map(|e| pipeline(&finish_module, &second, e));
+        Programs { first, trace, second, finish }
+    }
+}
+
+/// 使い終えたメモリを、すぐにmacOSへ返す。大きな作業領域を捨てた後に呼ぶ。
+pub fn give_back() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // 引数を空にすると、すべての領域から返せるだけ返す
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+/// 内容を入れた、計算で読むバッファ
+fn filled(gpu: &Gpu, label: &str, data: &[u8]) -> wgpu::Buffer {
+    let b = gpu.buffer(label, data.len().max(64) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::UNIFORM);
+    gpu.queue.write_buffer(&b, 0, data);
+    b
+}
+
 impl Render {
     /// 視点と設定から、計算に使うバッファと手順を用意する
     pub fn new(gpu: &Gpu, world: &World, cam: &Camera, settings: &Settings) -> Self {
@@ -522,80 +623,31 @@ impl Render {
             focus: if s.focus > 0.0 { s.focus } else { 8.0 },
             glow: s.glow,
         };
-        let filled = |label: &str, data: &[u8], usage| {
-            let b = gpu.buffer(label, data.len().max(64) as u64, usage);
-            gpu.queue.write_buffer(&b, 0, data);
-            b
-        };
         let lights = if world.lights.is_empty() { vec![bytemuck::Zeroable::zeroed()] } else { world.lights.clone() };
         let pixels = s.width as u64 * s.height as u64;
         let uniform = gpu.buffer("setup", size_of::<Setup>() as u64, U::UNIFORM);
+        let [nodes, items, triangles] = world.buffers(gpu);
         let inputs = [
-            filled("nodes", bytemuck::cast_slice(&world.nodes), U::STORAGE),
-            filled("items", bytemuck::cast_slice(&world.items), U::STORAGE),
-            filled("triangles", bytemuck::cast_slice(&world.triangles), U::STORAGE),
-            filled("looks", bytemuck::cast_slice(&world.looks), U::STORAGE),
-            filled("sky", bytemuck::cast_slice(&table), U::STORAGE),
-            filled("lights", bytemuck::cast_slice(&lights), U::STORAGE),
+            nodes, items, triangles,
+            filled(gpu, "looks", bytemuck::cast_slice(&world.looks)),
+            filled(gpu, "sky", bytemuck::cast_slice(&table)),
+            filled(gpu, "lights", bytemuck::cast_slice(&lights)),
         ];
         let total = gpu.buffer("total", pixels * 16, U::STORAGE | U::COPY_SRC);
         let guide = gpu.buffer("guide", pixels * 16, U::STORAGE | U::COPY_SRC);
         // ノイズ除去をしないときは、作業用の領域を最小にする
         let work = [0, 1].map(|_| gpu.buffer("work", if s.denoise { pixels * 8 } else { (s.width.div_ceil(8) * s.height.div_ceil(8)) as u64 * 16 }, U::STORAGE));
         let meter = gpu.buffer("meter", 16, U::STORAGE);
-        let source = crate::palette::shared() + include_str!("trace.wgsl");
-        let module = |label, source: &str| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.to_owned().into()) })
-        };
-        let layout = |n: u32, writes: &[u32], image: bool| {
-            let entries: Vec<_> = (0..n)
-                .map(|binding| wgpu::BindGroupLayoutEntry {
-                    binding,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: if image && binding == 6 {
-                        wgpu::BindingType::StorageTexture {
-                            access: wgpu::StorageTextureAccess::WriteOnly,
-                            format: wgpu::TextureFormat::Rgba8Unorm,
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                        }
-                    } else {
-                        wgpu::BindingType::Buffer {
-                            ty: if binding == 0 || image && binding == 7 {
-                                wgpu::BufferBindingType::Uniform
-                            } else {
-                                wgpu::BufferBindingType::Storage { read_only: !writes.contains(&binding) }
-                            },
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        }
-                    },
-                    count: None,
-                })
-                .collect();
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries })
-        };
-        let pipeline = |module: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, entry| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(layout)], immediate_size: 0 });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&layout),
-                module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
+        let programs = gpu.programs.get_or_init(|| Programs::new(device));
+        let (first, second) = (&programs.first, &programs.second);
         let group = |layout: &wgpu::BindGroupLayout, list: Vec<wgpu::BindingResource>| {
             let entries: Vec<_> = list.into_iter().enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource }).collect();
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
         };
-        let first = layout(9, &[7, 8], false);
-        let trace_module = module("trace", &source);
-        let trace = pipeline(&trace_module, &first, "main");
         let mut list = vec![uniform.as_entire_binding()];
         list.extend(inputs.iter().map(|b| b.as_entire_binding()));
         list.extend([total.as_entire_binding(), guide.as_entire_binding()]);
-        let trace_bind = group(&first, list);
+        let trace_bind = group(first, list);
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("render"),
@@ -608,21 +660,18 @@ impl Render {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        let second = layout(8, &[4, 5], true);
-        let finish_module = module("finish", include_str!("finish.wgsl"));
-        let finish = ["prepare", "smooth_", "measure", "develop", "bright", "spread_x", "spread_y"].map(|e| pipeline(&finish_module, &second, e));
-        let steps: Vec<_> = (0..SMOOTH).map(|i| filled("step", bytemuck::cast_slice(&[1u32 << i, 0, 0, 0]), U::UNIFORM)).collect();
+        let steps: Vec<_> = (0..SMOOTH).map(|i| filled(gpu, "step", bytemuck::cast_slice(&[1u32 << i, 0, 0, 0]))).collect();
         // 組 k は work[1-k%2] を読み、work[k%2] に書く
         let finish_bind = (0..=SMOOTH)
             .map(|k| {
-                group(&second, vec![
+                group(second, vec![
                     uniform.as_entire_binding(), total.as_entire_binding(), guide.as_entire_binding(),
                     work[1 - k % 2].as_entire_binding(), work[k % 2].as_entire_binding(), meter.as_entire_binding(),
                     wgpu::BindingResource::TextureView(&view), steps[k.saturating_sub(1)].as_entire_binding(),
                 ])
             })
             .collect();
-        let final_bind = group(&second, vec![
+        let final_bind = group(second, vec![
             uniform.as_entire_binding(), total.as_entire_binding(), guide.as_entire_binding(),
             work[SMOOTH % 2].as_entire_binding(), work[1 - SMOOTH % 2].as_entire_binding(), meter.as_entire_binding(),
             wgpu::BindingResource::TextureView(&view), steps[0].as_entire_binding(),
@@ -634,7 +683,7 @@ impl Render {
             total,
             #[cfg(test)]
             guide,
-            settings: s.clone(), setup, uniform, trace, trace_bind, finish, finish_bind, steps, texture, view,
+            settings: s.clone(), setup, uniform, trace: programs.trace.clone(), trace_bind, finish: programs.finish.clone(), finish_bind, steps, texture, view,
             done: 0, row: 0, rows: 32.min(s.height), started: Instant::now(), seconds: 0.0,
         }
     }

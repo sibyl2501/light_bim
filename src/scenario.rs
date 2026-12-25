@@ -1602,7 +1602,12 @@ fn viewer(dir: &Path, out: &Path) -> Result<()> {
     ui.swipe(60.0, 10.0)?;
     let (moved, done) = (ui.app().panes[1].cam != before, ui.app().live_done());
     ensure!(moved && done.is_none_or(|d| d < 30), "視点を動かしても、前の計算が続いている: {moved} {done:?}");
-    wait(&mut ui, 8)?;
+    let t = std::time::Instant::now();
+    while ui.app().live_done().is_none_or(|d| d < 6) && t.elapsed().as_secs() < 40 {
+        ui.step(vec![])?;
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+    let again = t.elapsed().as_secs_f32();
     // 建物の上をクリックすると、IFC の情報が出る
     ui.app().look_from_name(&names[0]);
     ui.settle()?;
@@ -1637,7 +1642,7 @@ fn viewer(dir: &Path, out: &Path) -> Result<()> {
     let gone = crate::samples::around::clear(&ui.app().doc.data);
     ui.app().commit("周辺を消す", gone);
     ensure!(ui.app().doc.data.elements.len() == n, "周辺が残っている");
-    println!("見る画面の試験: 視点 {scenes}（{}）  材料 {paints}  高画質の画像が出るまで {time:.1}秒", names.join("、"));
+    println!("見る画面の試験: 視点 {scenes}（{}）  材料 {paints}  高画質の画像が出るまで {time:.1}秒、視点を変えた後 {again:.1}秒  メモリ {:.0}MB", names.join("、"), crate::bench::mb(crate::bench::footprint().0));
     Ok(())
 }
 
@@ -2080,9 +2085,10 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     }
     let ground = doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
     let t = std::time::Instant::now();
-    let world = World::new(&scene, &model, 0, crate::engine::NO_CLIP, ground)?;
+    let mut world = World::new(&scene, &model, 0, crate::engine::NO_CLIP, ground)?;
     println!("形状の準備 {:.2}秒  三角形 {}  {:.1}MB", t.elapsed().as_secs_f32(), world.triangles(), world.bytes() as f64 / 1e6);
     let gpu = crate::engine::Gpu::headless()?;
+    world.load(&gpu);
     let mut r = Render::new(&gpu, &world, &cam, &set);
     r.run(&gpu)?;
     let rays = set.width as f64 * set.height as f64 * r.done as f64 / 1e6;

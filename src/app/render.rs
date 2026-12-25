@@ -209,7 +209,10 @@ impl App {
             if s.world.as_ref().is_none_or(|w| w.0 != key) {
                 let ground = self.floor();
                 match World::new(&self.engine.scene, &self.model, look.hidden, look.clip, ground) {
-                    Ok(w) => s.world = Some((key, w)),
+                    Ok(mut w) => {
+                        w.load(&self.engine.gpu);
+                        s.world = Some((key, w));
+                    }
                     Err(e) => {
                         s.error = Some(format!("{e:#}"));
                         return;
