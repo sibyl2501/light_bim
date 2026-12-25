@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// ファイルの形式の版。前の版で読めなくなる変更（項目の種類の追加など）をしたら増やす。
-pub const FORMAT: i64 = 9;
+pub const FORMAT: i64 = 10;
+const BEFORE_URBAN: i64 = 9;
 
 /// 書けないときに、やり直すまでの間隔
 const RETRY: Duration = Duration::from_millis(400);
@@ -96,7 +97,10 @@ pub fn open(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
     )
     .with_context(|| format!("{} に書き込めない", path.display()))?;
-    db.pragma_update(None, "user_version", FORMAT)?;
+    // 開いただけで形式9のファイルを旧版から読めなくしない。
+    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? < BEFORE_URBAN {
+        db.pragma_update(None, "user_version", BEFORE_URBAN)?;
+    }
     recover(&mut db, path)?;
     Ok(db)
 }
@@ -279,6 +283,10 @@ fn json(v: &impl Serialize) -> Result<String> {
 /// 1回の操作を、履歴と一緒に1つのまとまり（トランザクション）として書く
 fn write(db: &mut Connection, r: &Record) -> Result<()> {
     let tx = db.transaction()?;
+    // Undo 後も履歴に新しい部品が残るため、版は戻さない。
+    if r.changes.iter().any(|c| matches!(&c.after, Some(crate::doc::Item::Type(t)) if t.part.is_some_and(crate::parts::Part::urban))) {
+        tx.pragma_update(None, "user_version", FORMAT)?;
+    }
     {
         let mut put = tx.prepare_cached("INSERT OR REPLACE INTO items VALUES (?, ?)")?;
         let mut del = tx.prepare_cached("DELETE FROM items WHERE id = ?")?;

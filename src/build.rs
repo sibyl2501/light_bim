@@ -58,15 +58,35 @@ pub fn part_presets() -> Vec<Type> {
         t("舗装", Site, RC, plate(120.0), 8),
         t("ウッドデッキ", Floor, WOOD, plate(40.0), 4),
     ];
-    v.extend(crate::parts::PARTS.iter().map(|p| Type {
+    v.extend(crate::parts::PARTS.iter().filter(|p| !p.part.urban()).map(part_type));
+    v
+}
+
+fn part_type(p: &crate::parts::Info) -> Type {
+    use crate::parts::Part;
+    Type {
         name: p.name.into(),
-        role: if matches!(p.group, 3 | 4) { Site } else { Object },
+        role: if p.part.urban() || matches!(p.group, 3 | 4) { Role::Site } else { Role::Object },
         material: PANEL,
         section: Section::Block { w: p.size[0], d: p.size[1], h: p.size[2] },
         part: Some(p.part),
+        tint: match p.part {
+            Part::GuidanceTile | Part::WarningTile => Some([242, 187, 28]),
+            Part::Footbridge => Some([63, 99, 108]),
+            Part::BridgePier | Part::QuayWall => Some([162, 160, 153]),
+            _ => None,
+        },
         ..Default::default()
-    }));
-    v
+    }
+}
+
+/// 都市部品は形式10で追加。旧ファイルへの自動補完には含めない。
+pub fn urban_parts() -> impl Iterator<Item = &'static crate::parts::Info> {
+    crate::parts::PARTS.iter().filter(|p| p.part.urban())
+}
+
+pub fn missing_urban(data: &Data) -> Vec<Type> {
+    urban_parts().filter(|p| data.types.values().all(|t| t.part != Some(p.part))).map(part_type).collect()
 }
 
 /// 以前の版で作った建物に足りない符号
@@ -1021,6 +1041,10 @@ pub fn create(doc: &mut Doc, template: Template) {
     };
     let mut items: Items = vec![];
     let mut types = presets();
+    // 既存の見本では部材番号（IFC の GlobalId の元）を保つため、部材の後に登録する。
+    if matches!(template, Template::Empty | Template::Blank) {
+        types.extend(urban_parts().map(part_type));
+    }
     if template.finished() {
         types.extend(crate::samples::types());
         crate::samples::dress(template, &mut types);
@@ -1052,16 +1076,18 @@ pub fn create(doc: &mut Doc, template: Template) {
         }
         t => crate::samples::raise(t, &mut b, &ty, &zs),
     }
-    let items = b.items;
-    doc.commit("見本の部材を配置", items);
-    if matches!(template, Template::Home | Template::Villa) {
+    let mut items = b.items;
+    let trim = matches!(template, Template::Home | Template::Villa);
+    if trim {
+        doc.commit("見本の部材を配置", items);
         // 壁と部屋ができてから、幅木と廻り縁を付ける
-        let mut items = vec![];
+        items = vec![];
         for (level, _) in doc.data.sorted_levels().iter().map(|l| (l.0, ())).collect::<Vec<_>>() {
             items.extend(crate::trim::room_edges(doc, level));
         }
-        doc.commit("見本の部材を配置", items);
     }
+    items.extend(urban_parts().map(|p| (doc.new_id(), Some(Item::Type(part_type(p))))));
+    doc.commit("見本の部材を配置", items);
 }
 
 /// 小屋組の設定の初期値

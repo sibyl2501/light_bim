@@ -17,8 +17,10 @@ mod osm;
 mod shell;
 mod soup;
 mod street;
+mod urban_demo;
 
 pub use kasumigaseki::command;
+pub use urban_demo::create as urban_demo;
 
 use glam::DVec2;
 
