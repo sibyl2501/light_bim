@@ -10,6 +10,7 @@ mod fixtures;
 mod furniture;
 mod outdoor;
 mod people;
+mod urban;
 mod water;
 
 use crate::geometry::*;
@@ -112,10 +113,26 @@ pub enum Part {
     Piano,
     FirePit,
     DeskLamp,
+    TrafficSignal,
+    WalkSignal,
+    NoEntry,
+    Guardrail,
+    GuidanceTile,
+    WarningTile,
+    BusShelter,
+    Delineator,
+    Grate,
+    Footbridge,
+    BridgePier,
+    Boardwalk,
+    QuayWall,
+    MooringPost,
+    DockFender,
+    PromenadeRail,
 }
 
 /// 部品の分類
-pub const GROUPS: [&str; 7] = ["家具", "水まわり", "設備・照明", "外構・植栽", "人・車", "窓まわり", "構造金物"];
+pub const GROUPS: [&str; 9] = ["家具", "水まわり", "設備・照明", "外構・植栽", "人・車", "窓まわり", "構造金物", "道路・交通", "橋・水辺"];
 
 pub struct Info {
     pub part: Part,
@@ -133,7 +150,7 @@ const fn info(part: Part, name: &'static str, group: usize, size: [f64; 3], lift
     Info { part, name, group, size, lift, wall }
 }
 
-pub const PARTS: [Info; 92] = [
+pub const PARTS: [Info; 108] = [
     info(Part::Desk, "机", 0, [1400.0, 700.0, 720.0], 0.0, true),
     info(Part::OfficeChair, "事務椅子", 0, [600.0, 600.0, 950.0], 0.0, false),
     info(Part::Table, "テーブル", 0, [1500.0, 850.0, 720.0], 0.0, false),
@@ -226,9 +243,29 @@ pub const PARTS: [Info; 92] = [
     info(Part::Piano, "グランドピアノ", 0, [1480.0, 1850.0, 1650.0], 0.0, false),
     info(Part::FirePit, "焚き火台", 3, [900.0, 900.0, 500.0], 0.0, false),
     info(Part::DeskLamp, "卓上ランプ", 2, [280.0, 280.0, 430.0], 720.0, false),
+    info(Part::TrafficSignal, "車両用信号機", 7, [1300.0, 480.0, 5200.0], 0.0, false),
+    info(Part::WalkSignal, "歩行者用信号機", 7, [350.0, 350.0, 3000.0], 0.0, false),
+    info(Part::NoEntry, "車両進入禁止標識", 7, [600.0, 120.0, 2700.0], 0.0, false),
+    info(Part::Guardrail, "ガードレール", 7, [4000.0, 240.0, 850.0], 0.0, false),
+    info(Part::GuidanceTile, "誘導ブロック", 7, [300.0, 300.0, 40.0], 0.0, false),
+    info(Part::WarningTile, "警告ブロック", 7, [300.0, 300.0, 40.0], 0.0, false),
+    info(Part::BusShelter, "バス停上屋", 7, [4200.0, 1700.0, 2700.0], 0.0, false),
+    info(Part::Delineator, "視線誘導柱", 7, [200.0, 200.0, 820.0], 0.0, false),
+    info(Part::Grate, "側溝グレーチング", 7, [1000.0, 350.0, 45.0], 0.0, false),
+    info(Part::Footbridge, "トラス歩道橋", 8, [12000.0, 3200.0, 2400.0], 0.0, false),
+    info(Part::BridgePier, "橋脚", 8, [5000.0, 1500.0, 5500.0], 0.0, false),
+    info(Part::Boardwalk, "遊歩道デッキ", 8, [4000.0, 2500.0, 320.0], 0.0, false),
+    info(Part::QuayWall, "岸壁", 8, [4000.0, 1000.0, 3000.0], 0.0, false),
+    info(Part::MooringPost, "係船柱", 8, [620.0, 450.0, 530.0], 0.0, false),
+    info(Part::DockFender, "岸壁防舷材", 8, [500.0, 300.0, 1800.0], 0.0, false),
+    info(Part::PromenadeRail, "水辺の転落防止柵", 8, [2000.0, 100.0, 1100.0], 0.0, false),
 ];
 
 impl Part {
+    pub fn urban(self) -> bool {
+        matches!(self.info().group, 7 | 8)
+    }
+
     pub fn info(self) -> &'static Info {
         &PARTS[self as usize]
     }
@@ -428,6 +465,22 @@ fn shape(m: &mut Mesh, part: Part, x: f32, y: f32, h: f32) {
         Part::Piano => furniture::piano(m, x, y, h),
         Part::FirePit => outdoor::fire_pit(m, x, h),
         Part::DeskLamp => equipment::desk_lamp(m, x, h),
+        Part::TrafficSignal => urban::signal(m, false),
+        Part::WalkSignal => urban::signal(m, true),
+        Part::NoEntry => urban::no_entry(m),
+        Part::Guardrail => urban::guardrail(m),
+        Part::GuidanceTile => urban::tile(m, false),
+        Part::WarningTile => urban::tile(m, true),
+        Part::BusShelter => urban::shelter(m),
+        Part::Delineator => urban::delineator(m),
+        Part::Grate => urban::grate(m),
+        Part::Footbridge => urban::bridge(m),
+        Part::BridgePier => urban::pier(m),
+        Part::Boardwalk => urban::deck(m),
+        Part::QuayWall => urban::quay(m),
+        Part::MooringPost => urban::mooring(m),
+        Part::DockFender => urban::fender(m),
+        Part::PromenadeRail => urban::railing(m),
     }
 }
 

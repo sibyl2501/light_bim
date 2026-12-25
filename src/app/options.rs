@@ -174,6 +174,14 @@ impl App {
         let w = ui.available_width() - 4.0;
         line_edit(ui, &mut self.filter, "名前で絞り込む", w);
         let words = self.filter.trim().to_owned();
+        if crate::build::urban_parts().any(|p| list.iter().all(|(_, t)| t.part != Some(p.part))) {
+            ui.label(muted("次の部品を加えると、前の版の LightBIM では開けない建物になります。"));
+            if ui.add(act("道路・交通と橋・水辺の部品を追加")).clicked() {
+                let items = crate::build::missing_urban(&self.doc.data).into_iter()
+                    .map(|t| (self.doc.new_id(), Some(Item::Type(t)))).collect();
+                self.commit("道路と水辺の部品を追加", items);
+            }
+        }
         let models: Vec<_> = list.iter().filter(|(_, t)| t.model.is_some() && (words.is_empty() || t.name.contains(&words))).collect();
         egui::CollapsingHeader::new("取り込んだ3Dモデル").default_open(true).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {

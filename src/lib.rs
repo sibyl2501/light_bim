@@ -61,6 +61,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   export     図面のPDFとIFCを書き出す   --file <ファイル>  --out target/export
   model      glTF のモデルを1つ置いた建物を作る  --file <glb>  --out <ファイル>  --height <mm>  --motion <番号>,<秒>  --into <建物>（いる人を置き換える）
   kasumigaseki  公開データから霞が関の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/kasumigaseki.lbim
+  urban-demo    道路と水辺の部品を並べた架空の街区を作る  --out target/urban.lbim
   navigate   3Dの視点を動かしたときの、1コマの時間を測る  --file <ファイル>
   import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>  --edit（窓とドアを、編集できる建具に直す）
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
@@ -129,6 +130,7 @@ pub fn main() -> Result<()> {
             let motion = args.text("--motion").and_then(|m| m.split_once(',')).and_then(|(a, t)| Some((a.parse().ok()?, t.parse().ok()?)));
             scenario::model(&file, &out, args.text("--height").and_then(|h| h.parse().ok()), motion, args.text("--into").map(Path::new))
         }
+        Some("urban-demo") => city::urban_demo(Path::new(args.text("--out").unwrap_or("target/urban.lbim"))),
         Some("kasumigaseki") => {
             let dir = args.text("--dir").map(PathBuf::from).context("--dir で、元のデータを入れたフォルダを指定する")?;
             city::command(&dir, &PathBuf::from(args.text("--out").unwrap_or("target/kasumigaseki.lbim")))

@@ -3,7 +3,7 @@
 //! 書けなかった変更は捨てず、書けるまで順番を保って待たせる。その間に終了しても失わないよう、
 //! 待っている変更は「建物.lbim.pending」に控えておき、次に開いたときに書き込む。
 
-use crate::doc::{Change, Id};
+use crate::doc::{Change, Id, Item};
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,17 @@ use std::time::{Duration, Instant};
 
 /// ファイルの形式の版。前の版で読めなくなる変更（項目の種類の追加など）をしたら増やす。
 pub const FORMAT: i64 = 10;
+/// 開いたファイルに付ける版。FORMAT で加えた内容（`is_new`）を書くまでは、前の版の LightBIM でも開ける。
+const BASE: i64 = 9;
+
+/// 形式10で加えた内容か：道路や水辺の部品と、敷地の出典や説明。前の版では読めないか、保存し直すと失われる。
+fn is_new(i: &Item) -> bool {
+    match i {
+        Item::Type(t) => t.part.is_some_and(crate::parts::Part::urban),
+        Item::Site(s) => !(s.note.is_empty() && s.file.is_empty() && s.project.is_empty()),
+        _ => false,
+    }
+}
 
 /// 書けないときに、やり直すまでの間隔
 const RETRY: Duration = Duration::from_millis(400);
@@ -96,7 +107,10 @@ pub fn open(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
     )
     .with_context(|| format!("{} に書き込めない", path.display()))?;
-    db.pragma_update(None, "user_version", FORMAT)?;
+    // 開いただけでは、前の版で読めなくしない
+    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? < BASE {
+        db.pragma_update(None, "user_version", BASE)?;
+    }
     recover(&mut db, path)?;
     Ok(db)
 }
@@ -279,6 +293,10 @@ fn json(v: &impl Serialize) -> Result<String> {
 /// 1回の操作を、履歴と一緒に1つのまとまり（トランザクション）として書く
 fn write(db: &mut Connection, r: &Record) -> Result<()> {
     let tx = db.transaction()?;
+    // 元に戻しても、履歴には新しい内容が残るので、版は下げない
+    if r.changes.iter().any(|c| c.after.as_ref().is_some_and(is_new)) {
+        tx.pragma_update(None, "user_version", FORMAT)?;
+    }
     {
         let mut put = tx.prepare_cached("INSERT OR REPLACE INTO items VALUES (?, ?)")?;
         let mut del = tx.prepare_cached("DELETE FROM items WHERE id = ?")?;
@@ -412,6 +430,23 @@ mod tests {
         drop(v);
         drop(a);
         assert_eq!(names(&Doc::open(&p).unwrap()), ["A"]);
+    }
+
+    /// 前の版で読めない内容を書いたときだけ、形式を上げる
+    #[test]
+    fn the_format_rises_only_with_new_contents() {
+        use crate::doc::Site;
+        let p = crate::doc::tests::temp("save-format");
+        let mut d = Doc::open(&p).unwrap();
+        let mut put = |s: Site| {
+            let id = d.new_id();
+            d.commit("敷地", vec![(id, Some(Item::Site(s)))]);
+            d.sync();
+            connect(&p).unwrap().pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap()
+        };
+        assert_eq!(put(Site { source: "出典".into(), ..Default::default() }), BASE);
+        assert_eq!(put(Site { note: "角地".into(), ..Default::default() }), FORMAT);
+        assert_eq!(put(Site::default()), FORMAT);
     }
 
     #[test]
