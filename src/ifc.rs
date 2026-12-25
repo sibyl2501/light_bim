@@ -370,12 +370,20 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> S
     let project = w.add(format!("IFCPROJECT({g},$,{},$,$,$,$,(#{context}),#{units})", text(name)));
     let at = w.placement(None, DVec3::ZERO, DVec3::Z, DVec3::X);
     let g = w.guid("site", 0);
-    // 敷地の位置と、元にしたデータの出典
+    // 敷地の位置と説明。説明がなければ、ほかのソフトでも見えるよう、元にしたデータの出典を入れる。
     let land = data.sites.values().next();
     let angle = |v: Option<f64>| v.map_or("$".to_owned(), degrees);
-    let source = land.filter(|s| !s.source.is_empty()).map_or("$".to_owned(), |s| text(&s.source));
+    let source = land.map_or("", |s| &s.source);
+    let note = land.map_or("", |s| &s.note);
+    let note = Some(if note.is_empty() { source } else { note }).filter(|n| !n.is_empty()).map_or("$".to_owned(), text);
     let (lat, lon) = (angle(land.and_then(|s| s.latitude)), angle(land.and_then(|s| s.longitude)));
-    let site = w.add(format!("IFCSITE({g},$,{},{source},$,#{at},$,$,.ELEMENT.,{lat},{lon},$,$,$)", text("敷地")));
+    let site = w.add(format!("IFCSITE({g},$,{},{note},$,#{at},$,$,.ELEMENT.,{lat},{lon},$,$,$)", text("敷地")));
+    if !source.is_empty() {
+        let v = w.add(format!("IFCPROPERTYSINGLEVALUE({},$,IFCTEXT({}),$)", text(crate::ifc_info::SOURCE.1), text(source)));
+        let g = w.guid("source", 0);
+        let set = w.add(format!("IFCPROPERTYSET({g},$,{},$,(#{v}))", text(crate::ifc_info::SOURCE.0)));
+        w.relate("IFCRELDEFINESBYPROPERTIES", "source-of", 0, format!("(#{site}),#{set}"));
+    }
     let at = w.placement(Some(at), DVec3::ZERO, DVec3::Z, DVec3::X);
     let g = w.guid("building", 0);
     let building = w.add(format!("IFCBUILDING({g},$,{},$,$,#{at},$,$,.ELEMENT.,$,$,$)", text(name)));

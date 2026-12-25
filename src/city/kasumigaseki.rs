@@ -458,7 +458,7 @@ pub fn command(dir: &Path, out: &Path) -> Result<()> {
     let levels = [("T.P. 0m", 0.0), ("桜田通り", 8000.0)].map(|(n, z)| (doc.new_id(), Some(Item::Level(Level { name: n.into(), z }))));
     doc.commit("階を作成", levels.into());
     // 出典は、建物のファイルと、書き出す IFC の両方に残る
-    let site = crate::doc::Site { latitude: Some(HERE.lat), longitude: Some(HERE.lon), north: 0.0, source: SOURCE.into() };
+    let site = crate::doc::Site { latitude: Some(HERE.lat), longitude: Some(HERE.lon), north: 0.0, source: SOURCE.into(), ..Default::default() };
     let id = doc.new_id();
     doc.commit("敷地の位置と出典を記録", vec![(id, Some(Item::Site(site)))]);
     let items = compose(&mut doc, &land, &plans, &map.trees);

@@ -16,7 +16,7 @@ use anyhow::{Result, ensure};
 use bvh::Node;
 use glam::{Vec2, Vec3};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 pub use worker::Worker;
 
@@ -152,16 +152,21 @@ impl World {
     /// hidden は隠す分類、clip は表示する高さの範囲、ground は地面の高さ（m）
     pub fn new(scene: &Scene, model: &Model, hidden: u32, clip: Vec2, ground: f32) -> Result<World> {
         // 部材と、部材ごとに決まる番号
-        let (list, tags): (Vec<_>, Vec<_>) = (0..scene.chunks.len())
+        let mut list: Vec<_> = (0..scene.chunks.len())
             .flat_map(|c| scene.chunk_range(c))
             .map(|k| (scene.instances[k], tag(scene.ids.get(k).copied().unwrap_or(k as u32))))
             .filter(|(i, _)| hidden >> i.category() & 1 == 0)
-            .unzip();
+            .collect();
         ensure!(!list.is_empty(), "描く部材がありません");
-        let mut ids: Vec<u32> = list.iter().filter(|i| !i.is_box()).map(|i| i.shape).collect();
+        let mut ids: Vec<u32> = list.iter().filter(|i| !i.0.is_box()).map(|i| i.0.shape).collect();
         ids.sort_unstable();
         ids.dedup();
         let meshes: Vec<Mesh> = ids.par_iter().map(|id| mesh(&model.shape(*id))).collect();
+        // つぶれた面だけの部材には、描く三角形がない。残すと、光線を追う処理が終わらなくなる。
+        let empty: HashSet<u32> = ids.iter().zip(&meshes).filter(|m| m.1.1.is_empty()).map(|m| *m.0).collect();
+        list.retain(|i| i.0.is_box() || !empty.contains(&i.0.shape));
+        ensure!(!list.is_empty(), "描く部材がありません");
+        let (list, tags): (Vec<_>, Vec<_>) = list.into_iter().unzip();
         let boxes: Vec<_> = list.iter().map(|i| (Vec3::from(i.center) - i.world_half(), Vec3::from(i.center) + i.world_half())).collect();
         // 部材ごとに向きを変えて調べ直すので、葉には1つだけ入れる（2つより、室内で7〜9%速い）
         let (mut nodes, order) = bvh::build(&boxes, 1);
@@ -861,6 +866,33 @@ mod tests {
 
     fn settings() -> Settings {
         Settings { width: 160, height: 120, samples: 400, bounces: 2, denoise: false, upright: false, lamps: false, hour: 11.7, ..Default::default() }
+    }
+
+    /// つぶれた面だけの部材があっても、光線を追う処理が終わる
+    #[test]
+    fn members_without_triangles_are_left_out() {
+        use crate::asset::{Asset, Content, Shape3};
+        use crate::doc::{Body, Element, Item, Point};
+        let mut d = Doc::open(&crate::doc::tests::temp("render-empty")).unwrap();
+        create(&mut d, Template::House);
+        let (level, ty) = (*d.data.levels.keys().next().unwrap(), *d.data.types.keys().next().unwrap());
+        let build = |d: &Doc| {
+            let (mut m, mut s) = (Model::default(), Scene::default());
+            m.rebuild(&d.data, &mut s);
+            World::new(&s, &m, 0, NO_CLIP, 0.0).unwrap()
+        };
+        let before = build(&d);
+        let (shape, id) = (d.new_id(), d.new_id());
+        let flat = Shape3 { pos: vec![[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]], idx: vec![0, 1, 2], ..Default::default() };
+        let body = Body::Mesh { at: Point { x: 3000.0, y: 3000.0, level, dz: 1000.0 }, angle: 0.0, flip: false, shape, cuts: vec![] };
+        d.commit("つぶれた形", vec![(shape, Some(Item::Asset(Asset { name: "x".into(), content: Content::Shape(flat.into()) }))), (id, Some(Item::Element(Element { ty, body })))]);
+        let after = build(&d);
+        assert_eq!(after.items.len(), before.items.len());
+        for k in 0..64 {
+            let a = k as f32 * 0.1;
+            let (o, dir) = (Vec3::new(3.0 - 20.0 * a.cos(), 3.0 - 20.0 * a.sin(), 1.0), Vec3::new(a.cos(), a.sin(), 0.0));
+            assert_eq!(after.reach(o, dir, f32::MAX), before.reach(o, dir, f32::MAX));
+        }
     }
 
     #[test]

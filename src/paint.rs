@@ -109,7 +109,7 @@ impl Paint {
         }
     }
 
-    /// 選び直した対応を、次に開く IFC のために保存するときの名前
+    /// ほかの建物にも使う対応を引くときの名前
     fn key(&self) -> String {
         self.name.trim().to_lowercase()
     }
@@ -215,52 +215,128 @@ pub const LAMP: Choice = PART + g::LAMP;
 
 // ---- 選び直した対応の保存 ----
 
-/// 材料の名前と、選んだ仕上げ・色
+/// 1つの材料について、選び直した仕上げと色。色が None なら、仕上げの標準の色。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Rule {
+    name: String,
+    /// IFC に入っていた色。名前が同じで色の違う材料を見分ける。
+    rgb: Option<[u8; 3]>,
+    choice: Choice,
+    tint: Option<[u8; 3]>,
+}
+
+/// ほかの建物の、同じ名前の材料にも使う対応
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Share {
+    /// 仕上げだけ。色は、それぞれの IFC のものを使う。
+    Finish(Choice),
+    /// 仕上げと色
+    Whole(Choice, Option<[u8; 3]>),
+}
+
+impl Share {
+    fn of(p: &Paint, color: bool) -> Share {
+        if color { Share::Whole(p.choice, p.tint) } else { Share::Finish(p.choice) }
+    }
+}
+
+/// 選び直した対応の全体。同じ IFC を開き直したときと、ほかの建物を開いたときに使う。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Rules(BTreeMap<String, (Choice, Option<[u8; 3]>)>);
+#[serde(deny_unknown_fields)]
+pub struct Rules {
+    /// IFC のプロジェクトごとの対応。設計を変えて書き出し直した IFC にも引き継ぐ。
+    #[serde(default)]
+    projects: BTreeMap<String, Vec<Rule>>,
+    /// 材料の名前ごとの、ほかの建物にも使う対応
+    #[serde(default)]
+    shared: BTreeMap<String, Share>,
+}
 
 impl Rules {
     /// 前に選んだ対応。ファイルがなければ空。
     pub fn load(file: Option<&Path>) -> Rules {
-        file.and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        file.and_then(|p| std::fs::read(p).ok()).and_then(|b| Self::parse(&b)).unwrap_or_default()
     }
 
-    pub fn apply(&self, p: &mut Paint) {
-        if let Some((choice, tint)) = self.0.get(&p.key()) {
-            (p.choice, p.tint) = (*choice, *tint);
+    fn parse(b: &[u8]) -> Option<Rules> {
+        if let Ok(r) = serde_json::from_slice(b) {
+            return Some(r);
+        }
+        // 前の版は、名前だけで引く対応の一覧を保存し、どの建物にも使っていた
+        let old: BTreeMap<String, (Choice, Option<[u8; 3]>)> = serde_json::from_slice(b).ok()?;
+        Some(Rules { shared: old.into_iter().map(|(n, (c, t))| (n, Share::Whole(c, t))).collect(), ..Default::default() })
+    }
+
+    /// 取り込む材料に当てはめる。この IFC のために選んだものを、ほかの建物から引き継ぐものより優先する。
+    pub fn apply(&self, project: &str, p: &mut Paint) {
+        let own = self.projects.get(project).and_then(|l| l.iter().find(|r| (&r.name, r.rgb) == (&p.name, p.rgb)));
+        if let Some(r) = own {
+            (p.choice, p.tint) = (r.choice, r.tint);
+        } else if let Some(s) = self.shared.get(&p.key()) {
+            match s {
+                Share::Finish(c) => p.choice = *c,
+                Share::Whole(c, t) => (p.choice, p.tint) = (*c, *t),
+            }
         }
     }
 
-    /// 対応を1つ書き加える
-    pub fn remember(file: &Path, p: &Paint) -> std::io::Result<()> {
-        let mut all = Self::load(Some(file));
-        all.0.insert(p.key(), (p.choice, p.tint));
+    /// 今の仕上げを、ほかの建物にも使うか。使うなら、色も含めるかを返す。
+    pub fn shares(&self, p: &Paint) -> Option<bool> {
+        let s = self.shared.get(&p.key())?;
+        [true, false].into_iter().find(|color| *s == Share::of(p, *color))
+    }
+
+    /// 同じプロジェクトの IFC を開き直したときのために、対応を1つ書き加える
+    pub fn remember(&mut self, project: &str, p: &Paint) {
+        if project.is_empty() {
+            return;
+        }
+        let list = self.projects.entry(project.to_owned()).or_default();
+        list.retain(|r| (&r.name, r.rgb) != (&p.name, p.rgb));
+        list.push(Rule { name: p.name.clone(), rgb: p.rgb, choice: p.choice, tint: p.tint });
+    }
+
+    /// ほかの建物にも使うか（色も含めるか）を決める。None なら使わない。
+    pub fn share(&mut self, p: &Paint, color: Option<bool>) {
+        match color {
+            Some(c) => drop(self.shared.insert(p.key(), Share::of(p, c))),
+            None => drop(self.shared.remove(&p.key())),
+        }
+    }
+
+    pub fn save(&self, file: &Path) -> std::io::Result<()> {
         if let Some(d) = file.parent() {
             std::fs::create_dir_all(d)?;
         }
-        std::fs::write(file, serde_json::to_vec_pretty(&all)?)
+        std::fs::write(file, serde_json::to_vec_pretty(self)?)
     }
 }
 
 // ---- 取り込むときの番号の割り当て ----
 
 /// 色と材料の組に、番号を割り当てる
-#[derive(Default)]
-pub struct Table {
+pub struct Table<'a> {
+    rules: &'a Rules,
+    /// 取り込む IFC のプロジェクト
+    project: &'a str,
     pub list: Vec<Paint>,
     known: HashMap<(String, Option<[u8; 3]>, Choice), usize>,
 }
 
-impl Table {
+impl<'a> Table<'a> {
+    pub fn new(rules: &'a Rules, project: &'a str) -> Self {
+        Table { rules, project, list: vec![], known: HashMap::new() }
+    }
+
     /// 一覧での位置。番号が足りなくなったら、最も近い色のものにまとめる。
-    pub fn add(&mut self, name: &str, rgb: Option<[u8; 3]>, choice: Choice, rules: &Rules) -> usize {
+    pub fn add(&mut self, name: &str, rgb: Option<[u8; 3]>, choice: Choice) -> usize {
         let key = (name.to_owned(), rgb, choice);
         if let Some(i) = self.known.get(&key) {
             return *i;
         }
         // 前に選び直した対応を当てはめてから、番号の範囲を決める
         let mut p = Paint { name: name.into(), slot: 0, rgb, choice, tint: rgb, rough: None, metal: None, images: None };
-        rules.apply(&mut p);
+        self.rules.apply(self.project, &mut p);
         let range = range(p.choice);
         let used = self.list.iter().filter(|p| range.contains(&p.slot)).count();
         let i = if used < range.clone().count() {
@@ -305,16 +381,52 @@ mod tests {
 
     #[test]
     fn slots_run_out_gracefully() {
-        let mut t = Table::default();
         let r = Rules::default();
-        let at: Vec<usize> = (0..200u8).map(|i| t.add(&format!("色{i}"), Some([i, 0, 0]), PLAIN, &r)).collect();
+        let mut t = Table::new(&r, "");
+        let at: Vec<usize> = (0..200u8).map(|i| t.add(&format!("色{i}"), Some([i, 0, 0]), PLAIN)).collect();
         assert_eq!((at[0], at[95], at[199]), (0, 95, 95));
         assert_eq!(t.list[95].slot, LEAVES - 1);
-        let glass = t.add("ガラス", None, GLASS, &r);
-        assert_eq!((t.list[glass].slot, t.add("ガラス", None, GLASS, &r)), (CLEAR, glass));
+        let glass = t.add("ガラス", None, GLASS);
+        assert_eq!((t.list[glass].slot, t.add("ガラス", None, GLASS)), (CLEAR, glass));
         assert_eq!(t.list[glass].look().pattern, Pattern::Glass);
-        let leaf = t.add("葉", None, PART + g::LEAF, &r);
+        let leaf = t.add("葉", None, PART + g::LEAF);
         assert!(t.list[leaf].slot == LEAVES && g::is_leaf(LEAVES) && !g::is_leaf(CLEAR) && !t.list[leaf].clear());
         assert_eq!(t.list[5].look().rgb[0], 5.0 / 255.0);
+    }
+
+    /// 同じプロジェクトでは名前と元の色で引き継ぎ、ほかの建物には、選んだときだけ引き継ぐ
+    #[test]
+    fn finishes_are_carried_over_only_where_chosen() {
+        let (dark, pale) = ([40, 40, 44], [200, 200, 196]);
+        let read = |r: &Rules, project: &str, rgb: [u8; 3]| {
+            let mut t = Table::new(r, project);
+            let i = t.add("Default", Some(rgb), PLAIN);
+            (t.list[i].choice, t.list[i].tint)
+        };
+        let mut r = Rules::default();
+        let mut p = Paint { name: "Default".into(), slot: FIRST, rgb: Some(dark), choice: PLAIN, tint: Some(dark), rough: None, metal: None, images: None };
+        (p.choice, p.tint) = (3, Some([1, 2, 3]));
+        r.remember("A", &p);
+        // 同じ名前でも、元の色が違う材料と、ほかの建物の材料は変わらない
+        assert_eq!([read(&r, "A", dark), read(&r, "A", pale), read(&r, "B", dark)], [(3, Some([1, 2, 3])), (PLAIN, Some(pale)), (PLAIN, Some(dark))]);
+        assert_eq!(r.shares(&p), None);
+        // 仕上げだけを引き継ぐと、色はそれぞれの IFC のまま
+        r.share(&p, Some(false));
+        assert_eq!((r.shares(&p), read(&r, "B", dark), read(&r, "B", pale)), (Some(false), (3, Some(dark)), (3, Some(pale))));
+        r.share(&p, Some(true));
+        assert_eq!((r.shares(&p), read(&r, "B", pale)), (Some(true), (3, Some([1, 2, 3]))));
+        // 選び直した建物では、引き継いだものより優先する
+        r.remember("B", &Paint { choice: CONCRETE, tint: None, rgb: Some(pale), ..p.clone() });
+        assert_eq!(read(&r, "B", pale), (CONCRETE, None));
+        // 保存して読み直しても同じ。前の版の一覧も読める。
+        assert_eq!(Rules::parse(&serde_json::to_vec(&r).unwrap()), Some(r.clone()));
+        r.share(&p, None);
+        assert_eq!(read(&r, "C", dark), (PLAIN, Some(dark)));
+        let old = Rules::parse("{\"default\":[3,null]}".as_bytes()).unwrap();
+        assert_eq!(read(&old, "A", dark), (3, None));
+        // プロジェクトの分からない建物の変更は、ほかの IFC に影響しない
+        let mut none = Rules::default();
+        none.remember("", &p);
+        assert_eq!(none, Rules::default());
     }
 }

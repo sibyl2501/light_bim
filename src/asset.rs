@@ -300,16 +300,22 @@ impl<'de> Deserialize<'de> for Content {
 }
 
 /// 立体を番号から引く表。形状は別のスレッドで番号だけから作るので、ここに登録しておく。
-/// 建物を閉じたら消えるよう、持ち主にはならない。
-static SHAPES: LazyLock<RwLock<HashMap<u64, Weak<Shape3>>>> = LazyLock::new(Default::default);
+/// 建物を閉じたら消えるよう、持ち主にはならない。同じ形を持つ建物を2つ開くことがあるので、番号ごとにすべての持ち主を控える。
+static SHAPES: LazyLock<RwLock<HashMap<u64, Vec<Weak<Shape3>>>>> = LazyLock::new(Default::default);
 
 impl Asset {
     /// 建物に加わったときに呼ぶ
     pub fn register(&self) {
         if let Content::Shape(m) = &self.content {
             let mut all = SHAPES.write().unwrap();
-            all.retain(|_, w| w.strong_count() > 0);
-            all.insert(m.key(), Arc::downgrade(m));
+            all.retain(|_, l| {
+                l.retain(|w| w.strong_count() > 0);
+                !l.is_empty()
+            });
+            let list = all.entry(m.key()).or_default();
+            if !list.iter().any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(m))) {
+                list.push(Arc::downgrade(m));
+            }
         }
     }
 }
@@ -321,7 +327,7 @@ pub fn split_key(k: u64) -> [f32; 4] {
 
 pub fn find(p: &[f32]) -> Option<Arc<Shape3>> {
     let k = (0..4).fold(0u64, |a, i| a | (p[i] as u64) << (i * 16));
-    SHAPES.read().unwrap().get(&k)?.upgrade()
+    SHAPES.read().unwrap().get(&k)?.iter().find_map(Weak::upgrade)
 }
 
 // ---- 下図の読み込み ----
@@ -420,6 +426,25 @@ pub fn ink(rgba: &[u8]) -> Vec<[u8; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 同じ形を持つ建物を2つ開き、どちらを先に閉じても、残った方の形は消えない
+    #[test]
+    fn shapes_stay_while_any_owner_remains() {
+        let make = || Arc::new(Shape3 { pos: vec![[0.0, 0.0, 0.0], [7.125, 0.0, 0.0], [0.0, 3.375, 0.0]], idx: vec![0, 1, 2], ..Default::default() });
+        let (a, b) = (make(), make());
+        let key = split_key(a.key());
+        for s in [&a, &b, &a] {
+            Asset { name: String::new(), content: Content::Shape(s.clone()) }.register();
+        }
+        drop(b);
+        assert!(find(&key).is_some());
+        let c = make();
+        Asset { name: String::new(), content: Content::Shape(c.clone()) }.register();
+        drop(a);
+        assert!(find(&key).is_some());
+        drop(c);
+        assert!(find(&key).is_none());
+    }
 
     #[test]
     fn contents_survive_saving() {

@@ -8,7 +8,7 @@ use crate::asset::{Asset, Content, Fact, Facts, Shape3};
 use crate::build::Items;
 use crate::doc::*;
 use crate::geometry;
-use crate::ifc_geom::{Geo, Log, Piece, Profile, Reader, Tris};
+use crate::ifc_geom::{Geo, Log, Origin, Piece, Profile, Reader, Tris};
 use crate::ifc_info::{self, Key, Stuff, Told};
 use crate::paint::{Paint, Rules, Table};
 use crate::path::bulge_through;
@@ -20,6 +20,7 @@ use glam::{DAffine3, DMat3, DVec2, DVec3, Vec3};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 /// 読み込み方
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +46,8 @@ pub struct Imported {
     facts: Vec<Fact>,
     /// 部材ごとの、facts での順番
     told: Vec<Vec<u32>>,
+    /// 三角形を作った立体の数。同じ形を参照する部材では、1度だけ作る。
+    pub built: usize,
     pub report: Vec<String>,
 }
 
@@ -154,6 +157,9 @@ struct Made {
     solid_openings: usize,
 }
 
+/// 立体を分けた部分の、三角形と見た目
+type Lump = Vec<(Tris, Option<Key>)>;
+
 /// 座標は建物全体での mm
 enum Raw {
     Member { a: DVec3, b: DVec3, roll: f64, section: Section },
@@ -162,14 +168,14 @@ enum Raw {
     /// at は上面の点
     Slab { at: DVec3, outline: Ring, holes: Vec<Ring>, slope: DVec2, t: f64 },
     /// at を原点に、z 軸まわりに angle 度回した座標での形
-    Mesh { at: DVec3, angle: f64, half: f64, parts: Vec<(Tris, Option<Key>)> },
+    Mesh { at: DVec3, angle: f64, half: f64, parts: Arc<Lump> },
 }
 
 /// rules は、前に選び直した、材料と仕上げの対応
 pub fn load(path: &Path, how: How, rules: &Rules) -> Result<Imported> {
     let bytes = std::fs::read(path).with_context(|| format!("{} を読めない", path.display()))?;
     let mut i = read(File::parse(bytes)?, how, rules)?;
-    i.site.source = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    i.site.file = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     Ok(i)
 }
 
@@ -292,13 +298,14 @@ pub fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
     products.extend(others(&file).into_iter().map(|i| (i, CLASSES.len() - 1)));
     products.sort_unstable();
     let roofed = file.of("IFCSLAB").iter().chain(file.of("IFCROOF")).any(|i| file.row(*i).is_some_and(|r| r.name == "IFCROOF" || r.text(8) == Some("ROOF")));
-    let ops = Tools { file: &file, g: &g, openings: &openings, fills: &fills, roofed, how };
+    let stuff = |id: &Ref| materials.get(id).or_else(|| materials.get(kinds.get(id)?));
+    let same = Same::new(&file, &g, &products, &stuff);
+    let ops = Tools { file: &file, g: &g, openings: &openings, fills: &fills, same: &same, roofed, how };
     let made: Vec<(Ref, usize, Row, Made)> = products
         .par_iter()
         .filter_map(|(id, k)| {
             let row = file.row(*id)?;
-            let stuff = materials.get(id).or_else(|| materials.get(kinds.get(id)?));
-            let m = ops.convert(*id, CLASSES[*k].1, &row, stuff.unwrap_or(&Stuff::default()));
+            let m = ops.convert(*id, CLASSES[*k].1, &row, stuff(id).unwrap_or(&Stuff::default()));
             Some((*id, *k, row, m))
         })
         .collect();
@@ -316,7 +323,7 @@ pub fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
     let far = lo.x.abs().max(lo.y.abs()) > 1e6 && lo.x < f64::MAX;
     let shift = if far { (lo.truncate() / 1000.0).floor() * 1000.0 } else { DVec2::ZERO };
 
-    let mut out = Imported { levels: vec![], grids: vec![], types: vec![], shapes: vec![], elements: vec![], rooms: vec![], paints: vec![], site: ifc_info::site(&file), facts: vec![], told: vec![], report: vec![] };
+    let mut out = Imported { levels: vec![], grids: vec![], types: vec![], shapes: vec![], elements: vec![], rooms: vec![], paints: vec![], site: ifc_info::site(&file), facts: vec![], told: vec![], built: 0, report: vec![] };
     out.levels = storeys.iter().map(|s| Level { name: s.1.clone(), z: s.2 }).collect();
     if out.levels.is_empty() {
         out.levels.push(Level { name: "1F".into(), z: 0.0 });
@@ -325,24 +332,34 @@ pub fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
     let mut keys: HashMap<String, usize> = HashMap::new();
     let mut keep: HashMap<u64, usize> = HashMap::new();
     let mut told = Told::new(&file, g.unit);
-    // 見た目の組に番号を付けてから、立体を並列に作る
-    let mut table = Table::default();
-    let mut paint = |k: &Option<Key>| k.as_ref().map(|k| table.add(&k.name, k.rgb, k.choice, rules));
+    // 見た目の組に番号を付けてから、立体を並列に作る。同じ三角形を使う部材は、1つの立体にまとめる。
+    let project = out.site.project.clone();
+    let mut table = Table::new(rules, &project);
+    let mut paint = |k: &Option<Key>| k.as_ref().map(|k| table.add(&k.name, k.rgb, k.choice));
     let mut looks: Vec<[Option<usize>; 2]> = vec![];
     let mut slots: Vec<Vec<Option<usize>>> = vec![];
+    let mut lumps: Vec<&Arc<Lump>> = vec![];
+    let mut seen: HashMap<*const Lump, usize> = HashMap::new();
+    // 立体のままの部材ごとの、lumps での順番
+    let mut which: Vec<usize> = vec![];
     for (raw, a, b) in made.iter().flat_map(|m| &m.3.bodies) {
         if let Raw::Mesh { parts, .. } = raw {
-            slots.push(parts.iter().map(|p| paint(&p.1)).collect());
+            which.push(*seen.entry(Arc::as_ptr(parts)).or_insert_with(|| {
+                slots.push(parts.iter().map(|p| paint(&p.1)).collect());
+                lumps.push(parts);
+                lumps.len() - 1
+            }));
         } else {
             looks.push([paint(a), paint(b)]);
         }
     }
     out.paints = table.list;
-    let lumps: Vec<&Vec<(Tris, Option<Key>)>> = made.iter().flat_map(|m| &m.3.bodies).filter_map(|b| if let Raw::Mesh { parts, .. } = &b.0 { Some(parts) } else { None }).collect();
-    let mut shapes = lumps.par_iter().zip(&slots).map(|(parts, slots)| {
+    out.built = lumps.len();
+    let mut solids: Vec<Solid> = lumps.par_iter().zip(&slots).map(|(parts, slots)| {
         let s = shape(parts, |k| slots[k].map_or(geometry::BASE, |p| out.paints[p].slot));
-        (s.key(), s, main_paint(parts, slots, |p| out.paints[p].clear()))
-    }).collect::<Vec<_>>().into_iter();
+        Solid { key: s.key(), shape: Some(s), at: 0, main: main_paint(parts, slots, |p| out.paints[p].clear()) }
+    }).collect();
+    let mut which = which.into_iter();
     let mut looks = looks.into_iter();
     let mut count: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut miss: BTreeMap<String, usize> = BTreeMap::new();
@@ -356,7 +373,7 @@ pub fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
         if hosted.contains(&id) || m.bodies.is_empty() {
             // 使わない形の分も、順番を進める
             for b in &m.bodies {
-                if matches!(b.0, Raw::Mesh { .. }) { shapes.next().map(drop) } else { looks.next().map(drop) };
+                if matches!(b.0, Raw::Mesh { .. }) { which.next().map(drop) } else { looks.next().map(drop) };
             }
             continue;
         }
@@ -411,13 +428,16 @@ pub fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
                     (Section::Plate { t }, Body::Slab { at: base(at), outline: move_ring(outline), holes, slope: slope.into() })
                 }
                 Raw::Mesh { at, angle, .. } => {
-                    let Some((key, shape, main)) = shapes.next() else { break };
-                    look = main;
-                    let n = out.shapes.len();
-                    let i = *keep.entry(key).or_insert(n);
-                    if i == n {
-                        out.shapes.push(shape);
+                    let Some(s) = which.next().map(|i| &mut solids[i]) else { break };
+                    look = s.main;
+                    // 元が別でも、できた形が同じなら共有する
+                    if let Some(shape) = s.shape.take() {
+                        s.at = *keep.entry(s.key).or_insert_with(|| {
+                            out.shapes.push(shape);
+                            out.shapes.len() - 1
+                        });
                     }
+                    let i = s.at;
                     (Section::Block { w: 1000.0, d: 1000.0, h: 1000.0 }, Body::Mesh { at: base(at), angle, flip: false, shape: i as Id, cuts: vec![] })
                 }
             };
@@ -523,11 +543,102 @@ fn refine(role: Role, class: &str, row: &Row, kind: Option<&Row>) -> Role {
     }
 }
 
+/// 三角形にした立体
+struct Solid {
+    key: u64,
+    /// 初めて置くときに、読み込んだ建物の一覧へ移す
+    shape: Option<Shape3>,
+    /// 一覧での順番
+    at: usize,
+    /// いちばん広い面の見た目
+    main: Option<usize>,
+}
+
+/// 何か所かで使われている、立体のままの形。中心を原点とし、部材の配置のうち位置だけを除いてある。
+struct Common {
+    parts: Arc<Lump>,
+    /// 元の座標での中心
+    mid: DVec3,
+    half: f64,
+    /// 押し出しの形を含まないか
+    plain: bool,
+    log: Log,
+}
+
+impl Common {
+    /// 部材の配置を、鉛直軸まわりの角度と、残りの変換 back に分けて渡す
+    fn place(&self, angle: f64, back: &DAffine3) -> Raw {
+        let at = DAffine3::from_rotation_z(angle.to_radians()).transform_point3(self.mid + back.translation);
+        Raw::Mesh { at, angle, half: self.half, parts: self.parts.clone() }
+    }
+}
+
+/// 同じ形を参照する部材を先に探し、三角形を1度だけ作っておく。
+/// 木や照明のように同じ部品が数千個ある建物では、部材ごとに作ると、時間もメモリも部材の数だけ増える。
+struct Same {
+    list: Vec<Option<Common>>,
+    /// 部材 → list での順番
+    of: HashMap<Ref, usize>,
+}
+
+impl Same {
+    fn new<'a>(file: &File, g: &Reader, products: &[(Ref, usize)], stuff: &(impl Fn(&Ref) -> Option<&'a Stuff> + Sync)) -> Same {
+        // 形の元、位置を除いた配置、材料がすべて等しければ、立体も等しい
+        type Id = (Vec<Origin>, [u64; 9], String);
+        let ids: Vec<Option<(Ref, Ref, Id)>> = products.par_iter().map(|(id, _)| {
+            let row = file.row(*id)?;
+            let shape = row.link(6)?;
+            let turn = upright(&g.placement(row.link(5))).1.matrix3;
+            let origin = g.origin(shape);
+            (!origin.is_empty()).then(|| (*id, shape, (origin, turn.to_cols_array().map(|v| (v + 0.0).to_bits()), format!("{:?}", stuff(id)))))
+        }).collect();
+        let mut groups: HashMap<&Id, Vec<(Ref, Ref)>> = HashMap::new();
+        for (id, shape, key) in ids.iter().flatten() {
+            groups.entry(key).or_default().push((*id, *shape));
+        }
+        let groups: Vec<(&Id, Vec<(Ref, Ref)>)> = groups.into_iter().filter(|g| g.1.len() > 1).collect();
+        let of = groups.iter().enumerate().flat_map(|(k, g)| g.1.iter().map(move |i| (i.0, k))).collect();
+        let list = groups.par_iter().map(|(key, members)| {
+            let (id, shape) = members[0];
+            let mut log = Log::default();
+            let turn = DAffine3::from_mat3(DMat3::from_cols_array(&key.1.map(f64::from_bits)));
+            let body = g.body(shape, &mut log);
+            let plain = body.iter().all(|p| matches!(p.geo, Geo::Mesh(_)));
+            let (parts, mid, half) = centered(lump(&body, &turn, stuff(&id).unwrap_or(&Stuff::default()), g))?;
+            Some(Common { parts, mid, half, plain, log })
+        }).collect();
+        Same { list, of }
+    }
+
+    fn get(&self, id: Ref) -> Option<&Common> {
+        self.list[*self.of.get(&id)?].as_ref()
+    }
+}
+
+/// 部材の配置を、鉛直軸まわりの角度（度）と、残りの変換に分ける。
+/// 斜めに置いた部材は、回す前の形で持つ。同じ形を共有でき、板や木目の向きもそろう。
+fn upright(place: &DAffine3) -> (f64, DAffine3) {
+    let (x, up) = (place.matrix3.x_axis, place.matrix3.z_axis.normalize_or_zero().z);
+    let angle = if up > 0.9999 { (x.y.atan2(x.x).to_degrees() * 1e6).round() / 1e6 } else { 0.0 };
+    let mut back = DAffine3::from_rotation_z(-angle.to_radians()) * *place;
+    // IFC の向きは小数6桁ほどなので、戻してもわずかに傾きが残る。残りを消して、向きの違う同じ部品の形を一致させる。
+    if back.matrix3.abs_diff_eq(DMat3::IDENTITY, 1e-5) {
+        back.matrix3 = DMat3::IDENTITY;
+    }
+    (angle, back)
+}
+
+/// 形を m で動かして三角形にし、見た目を付ける
+fn lump(list: &[Piece], m: &DAffine3, stuff: &Stuff, g: &Reader) -> Lump {
+    list.iter().map(|p| (p.geo.moved(m).tris(), stuff.keys(p.color, &g.skins, false).0)).collect()
+}
+
 struct Tools<'a> {
     file: &'a File,
     g: &'a Reader<'a>,
     openings: &'a HashMap<Ref, Vec<Ref>>,
     fills: &'a HashMap<Ref, Ref>,
+    same: &'a Same,
     /// 屋根があるか
     roofed: bool,
     how: How,
@@ -539,23 +650,31 @@ impl Tools<'_> {
         let mut m = Made { bodies: vec![], hosted: vec![], log: Log::default(), solid_openings: 0 };
         let Some(shape) = row.link(6) else { return m };
         let place = self.g.placement(row.link(5));
-        let list = self.g.body(shape, &mut m.log);
+        let (angle, back) = upright(&place);
         let holes = self.openings.get(&id).map_or(&[][..], Vec::as_slice);
+        let same = self.same.get(id).filter(|_| holes.is_empty());
+        let fitting = row.name.starts_with("IFCDOOR") || row.name.starts_with("IFCWINDOW");
+        let lumped = matches!(role, Role::Object | Role::Site | Role::Railing | Role::Stair) && row.text(8) != Some("LANDING");
+        // 種類のない部材でも、水平に広がる薄い板なら、舗装や地盤として読む
+        let named = row.name == "IFCBUILDINGELEMENTPROXY" || row.name == "IFCGEOGRAPHICELEMENT";
+        // 立体のまま取り込むと決まっている部材は、共有する形を置くだけで済む
+        if let Some(c) = same.filter(|c| fitting || lumped && (c.plain || !named)) {
+            m.log = c.log.clone();
+            m.bodies.push((c.place(angle, &back), None, None));
+            return m;
+        }
+        let list = self.g.body(shape, &mut m.log);
         let world: Vec<Piece> = list.iter().map(|p| Piece { geo: p.geo.moved(&place), ..p.clone() }).collect();
         if world.is_empty() {
             return m;
         }
-        let fitting = row.name.starts_with("IFCDOOR") || row.name.starts_with("IFCWINDOW");
         let mut done = vec![];
-        let lump = matches!(role, Role::Object | Role::Site | Role::Railing | Role::Stair) && row.text(8) != Some("LANDING");
-        // 種類のない部材でも、水平に広がる薄い板なら、舗装や地盤として読む
         let ground = |p: &Piece| {
-            let named = row.name == "IFCBUILDINGELEMENTPROXY" || row.name == "IFCGEOGRAPHICELEMENT";
             plate(&p.geo).filter(|r| named && matches!(r, Raw::Slab { outline, t, slope, .. } if *slope == DVec2::ZERO && *t < 500.0 && crate::region::size(outline) > 0.1e6))
         };
         for p in world.iter().filter(|_| !fitting) {
             let raw = match role {
-                _ if lump => ground(p),
+                _ if lumped => ground(p),
                 Role::Wall => wall(p).or_else(|| panel(p, &place)),
                 Role::Footing if row.text(8) == Some("STRIP_FOOTING") => wall(p).or_else(|| panel(p, &place)),
                 Role::Column | Role::Girder | Role::Beam | Role::Footing | Role::Trim | Role::Pipe => member(p).or_else(|| plate(&p.geo)),
@@ -589,12 +708,16 @@ impl Tools<'_> {
             }).collect();
             return m;
         }
+        if let Some(c) = same {
+            m.bodies.push((c.place(angle, &back), None, None));
+            return m;
+        }
         // 開口は、部材の座標のまま引く。斜めに置いた部材でも、丸めの誤差が増えない。
         let mut list = list;
-        let back = place.inverse();
+        let inverse = place.inverse();
         let mut blocked = false;
         for o in holes.iter().filter_map(|o| self.file.row(*o)) {
-            let to = back * self.g.placement(o.link(5));
+            let to = inverse * self.g.placement(o.link(5));
             let mut miss = Log::default();
             let tools: Vec<Tris> = o.link(6).map_or(vec![], |s| self.g.body(s, &mut miss)).iter().map(|p| p.geo.moved(&to).tris()).collect();
             blocked |= tools.is_empty() || !miss.miss.is_empty();
@@ -604,16 +727,8 @@ impl Tools<'_> {
             }
         }
         m.solid_openings += blocked as usize;
-        // 斜めに置いた部材は、回す前の形で持つ。同じ形を共有でき、板や木目の向きもそろう。
-        let (x, up) = (place.matrix3.x_axis, place.matrix3.z_axis.normalize_or_zero().z);
-        let angle = if up > 0.9999 { (x.y.atan2(x.x).to_degrees() * 1e6).round() / 1e6 } else { 0.0 };
-        let mut back = DAffine3::from_rotation_z(-angle.to_radians()) * place;
-        // IFC の向きは小数6桁ほどなので、戻してもわずかに傾きが残る。残りを消して、向きの違う同じ部品の形を一致させる。
-        if back.matrix3.abs_diff_eq(DMat3::IDENTITY, 1e-5) {
-            back.matrix3 = DMat3::IDENTITY;
-        }
-        let parts = list.iter().map(|p| (p.geo.moved(&back).tris(), stuff.keys(p.color, &self.g.skins, false).0)).collect();
-        m.bodies.extend(mesh(parts, angle).map(|r| (r, None, None)));
+        let whole = centered(lump(&list, &DAffine3::from_mat3(back.matrix3), stuff, self.g));
+        m.bodies.extend(whole.map(|(parts, mid, half)| (Common { parts, mid, half, plain: true, log: Log::default() }.place(angle, &back), None, None)));
         m
     }
 
@@ -926,8 +1041,8 @@ fn plate(g: &Geo) -> Option<Raw> {
     (outline.len() >= 3).then(|| Raw::Slab { at: p, outline, holes, slope, t: (t * 100.0).round() / 100.0 })
 }
 
-/// 三角形の集まりの中心を求め、そこを原点にする。angle は、元の向きに戻す角度（度）。
-fn mesh(mut parts: Vec<(Tris, Option<Key>)>, angle: f64) -> Option<Raw> {
+/// 三角形の集まりの中心を求め、そこを原点にする。戻り値は、動かした形、中心、中心から角までの長さ。
+fn centered(mut parts: Lump) -> Option<(Arc<Lump>, DVec3, f64)> {
     let (lo, hi) = parts.iter().flat_map(|l| &l.0.pos).fold((DVec3::MAX, DVec3::MIN), |(l, h), p| (l.min(*p), h.max(*p)));
     if lo.x > hi.x {
         return None;
@@ -935,8 +1050,7 @@ fn mesh(mut parts: Vec<(Tris, Option<Key>)>, angle: f64) -> Option<Raw> {
     // 中心は丸めない。丸めると、斜めに置いた部材では位置の端数が形に残り、同じ形どうしでも一致しなくなる。
     let mid = (lo + hi) / 2.0;
     parts.iter_mut().flat_map(|p| &mut p.0.pos).for_each(|p| *p -= mid);
-    let at = DAffine3::from_rotation_z(angle.to_radians()).transform_point3(mid);
-    Some(Raw::Mesh { at, angle, half: (hi - lo).length() / 2.0, parts })
+    Some((parts.into(), mid, (hi - lo).length() / 2.0))
 }
 
 /// 四捨五入。ちょうど半分の値は、計算の誤差で上下が入れ替わらないよう、必ず切り上げる。
@@ -947,7 +1061,7 @@ fn steady(p: DVec3) -> DVec3 {
 
 /// 立体の中で、いちばん広い面に使われている材料。遠くにある部材は箱で描くので、その箱の色になる。
 /// 材料のない面が混ざる立体では、その面まで同じ色になってしまうので決めない。透ける材料は、箱には向かないので除く。
-fn main_paint(parts: &[(Tris, Option<Key>)], slots: &[Option<usize>], clear: impl Fn(usize) -> bool) -> Option<usize> {
+fn main_paint(parts: &Lump, slots: &[Option<usize>], clear: impl Fn(usize) -> bool) -> Option<usize> {
     let mut area: BTreeMap<usize, f64> = BTreeMap::new();
     for ((t, _), slot) in parts.iter().zip(slots).filter(|p| !p.0.0.idx.is_empty()) {
         let [a, b] = [1, 2].map(|k| move |i: &[u32]| t.pos[i[k] as usize] - t.pos[i[0] as usize]);
@@ -957,7 +1071,7 @@ fn main_paint(parts: &[(Tris, Option<Key>)], slots: &[Option<usize>], clear: imp
 }
 
 /// 取り込んだ立体の形にまとめる。mat は、部分の順番から素材の番号を引く。
-fn shape(parts: &[(Tris, Option<Key>)], mat: impl Fn(usize) -> u8) -> Shape3 {
+fn shape(parts: &Lump, mat: impl Fn(usize) -> u8) -> Shape3 {
     let mut s = Shape3::default();
     for (k, (t, _)) in parts.iter().enumerate() {
         // 同じ位置の頂点をまとめ、つぶれた三角形を除く
@@ -1016,7 +1130,7 @@ mod tests {
         use crate::parts::Part;
         let mut d = Doc::open(&crate::doc::tests::temp("ifc-parts")).unwrap();
         create(&mut d, Template::Empty);
-        d.commit("敷地", vec![(9_000_000, Some(Item::Site(Site { latitude: Some(35.6742), longitude: Some(-0.7625), north: 0.0, source: "出典の例".into() })))]);
+        d.commit("敷地", vec![(9_000_000, Some(Item::Site(Site { latitude: Some(35.6742), longitude: Some(-0.7625), north: 0.0, source: "出典の例".into(), note: "角地".into(), ..Default::default() })))]);
         let find = |p: Part| *d.data.types.iter().find(|t| t.1.part == Some(p)).unwrap().0;
         let (tree, bench) = (find(Part::Tree), find(Part::Bench));
         let mut b = crate::build::Builder::new(&mut d);
@@ -1033,11 +1147,39 @@ mod tests {
         assert!(text.contains("(35,40,27,120000),(0,-45,-45,0)"), "敷地の位置");
         let i = read(File::parse(text.into()).unwrap(), How::View, &Rules::default()).unwrap();
         // 置いた位置や向きが違っても、読み込んだ後に1つの形を共有する
-        assert_eq!((i.elements.len(), i.shapes.len()), (12, 2));
+        assert_eq!((i.elements.len(), i.shapes.len(), i.built), (12, 2, 2));
         // 遠くで箱として描くときの色は、いちばん広い材料の色にする
         let names: Vec<String> = i.elements.iter().filter_map(|e| i.types[e.0].paint.map(|p| i.paints[p as usize].name.clone())).collect();
         assert_eq!((names.len(), names.iter().filter(|n| n.ends_with('葉')).count()), (12, 6), "{names:?}");
         assert_eq!(i.site.latitude.map(|v| (v * 1e6).round()), Some(35_674_200.0));
+        // 出典と説明は、別の名前のファイルから読んで書き出し直しても残る
+        let path = std::env::temp_dir().join(format!("light-bim-source-{}.IFC", std::process::id()));
+        let mut kept = Site::default();
+        for name in ["1回目", "2回目"] {
+            let text = crate::ifc::write(&d.data, &m, name, 1, "2026-01-01T00:00:00");
+            std::fs::write(&path, text).unwrap();
+            let i = load(&path, How::View, &Rules::default()).unwrap();
+            assert_eq!((i.site.source.as_str(), i.site.note.as_str()), ("出典の例", "角地"), "{name}");
+            assert!(i.site.file.ends_with(".IFC") && i.site.project.len() == 22);
+            kept = i.site;
+            d.commit("敷地", vec![(9_000_000, Some(Item::Site(kept.clone())))]);
+        }
+        std::fs::remove_file(&path).unwrap();
+        // 説明のない敷地では、説明の欄にも出典を書くが、読み戻すと出典だけになる
+        let only = |s: Site, d: &mut Doc| {
+            d.commit("敷地", vec![(9_000_000, Some(Item::Site(s)))]);
+            let text = crate::ifc::write(&d.data, &m, "x", 1, "2026-01-01T00:00:00");
+            let site = text.lines().find(|l| l.contains("=IFCSITE(")).unwrap().to_owned();
+            (site, read(File::parse(text.into()).unwrap(), How::View, &Rules::default()).unwrap().site)
+        };
+        let (line, s) = only(Site { note: String::new(), ..kept.clone() }, &mut d);
+        assert!(line.contains("\\X2\\51FA5178306E4F8B\\X0\\") && (s.source.as_str(), s.note.as_str()) == ("出典の例", ""), "{line}");
+        // ほかのソフトの説明は、出典とはみなさず、原文のまま残す
+        let (_, s) = only(Site { source: String::new(), ..kept }, &mut d);
+        assert_eq!((s.source.as_str(), s.note.as_str()), ("", "角地"));
+        // 形式9までのファイルでは、出典の欄にファイルの名前が入っていた
+        only(Site { source: "駅舎.ifc".into(), ..Default::default() }, &mut d);
+        assert_eq!((d.data.sites[&9_000_000].source.as_str(), d.data.sites[&9_000_000].file.as_str()), ("", "駅舎.ifc"));
     }
 
     #[test]
@@ -1246,6 +1388,73 @@ mod tests {
         assert!(t.elapsed().as_secs() < 5);
     }
 
+    /// 参照で置いた部品をまとめて読んでも、1つずつ読んだときと同じ形、位置、色になる
+    #[test]
+    fn shared_shapes_match_the_ones_read_alone() {
+        let head = "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n\
+            #1=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n#2=IFCUNITASSIGNMENT((#1));\n#3=IFCPROJECT('p',$,'p',$,$,$,$,(),#2);\n\
+            #4=IFCCARTESIANPOINT((0.,0.,0.));\n#5=IFCAXIS2PLACEMENT3D(#4,$,$);\n#6=IFCDIRECTION((0.,0.,1.));\n#7=IFCDIRECTION((0.6,0.8,0.));\n#8=IFCDIRECTION((0.1,-0.3,0.9));\n#9=IFCDIRECTION((1.,0.,0.));\n\
+            #10=IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(1.2,0.,0.),(0.,0.7,0.),(0.1,0.2,1.7)));\n#11=IFCTRIANGULATEDFACESET(#10,$,$,((1,3,2),(1,2,4),(2,3,4),(3,1,4)),$);\n\
+            #12=IFCSHAPEREPRESENTATION($,'Body','Tessellation',(#11));\n#13=IFCREPRESENTATIONMAP(#5,#12);\n\
+            #14=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,4.,0.2);\n#15=IFCEXTRUDEDAREASOLID(#14,#5,#6,3.);\n#16=IFCSHAPEREPRESENTATION($,'Body','SweptSolid',(#15));\n#17=IFCREPRESENTATIONMAP(#5,#16);\n\
+            #20=IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#4,$,$);\n#21=IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#4,2.,$);\n\
+            #22=IFCDIRECTION((0.,-1.,0.));\n#23=IFCCARTESIANTRANSFORMATIONOPERATOR3D(#9,#22,#4,1.,#6);\n#24=IFCCARTESIANTRANSFORMATIONOPERATOR3DNONUNIFORM($,$,#4,1.,$,0.5,3.);\n\
+            #30=IFCCOLOURRGB($,0.6,0.3,0.2);\n#31=IFCSURFACESTYLERENDERING(#30,0.,$,$,$,$,$,$,.NOTDEFINED.);\n#32=IFCSURFACESTYLE('赤',.BOTH.,(#31));\n#33=IFCMATERIAL('れんが');\n#34=IFCMATERIAL('杉');\n";
+        // 種類、参照する形、参照の変換、部材の向き、材料、参照に付ける色、開口
+        let mut list = vec![];
+        for (map, kinds) in [(13, ["IFCFURNITURE", "IFCWALL"]), (17, ["IFCBUILDINGELEMENTPROXY", "IFCWALL"])] {
+            for kind in kinds {
+                for to in [20, 21, 23, 24] {
+                    for turn in ["$,$", "#6,#7", "#8,#9"] {
+                        list.push((kind, map, to, turn, 33, false, false));
+                    }
+                }
+                list.push((kind, map, 20, "$,$", 34, false, false));
+                list.push((kind, map, 20, "$,$", 33, true, false));
+            }
+            list.push(("IFCWALL", map, 20, "$,$", 33, false, true));
+        }
+        // 同じものを、位置だけを変えて2つずつ置く
+        let all: Vec<_> = list.iter().chain(&list).copied().enumerate().collect();
+        let make = |some: &[(usize, (&str, u32, u32, &str, u32, bool, bool))]| {
+            let mut text = head.to_owned();
+            for (n, (kind, map, to, turn, material, red, hole)) in some {
+                let i = 1000 + *n as u32 * 40;
+                let at = |k: u32| i + k;
+                text += &format!("#{}=IFCCARTESIANPOINT(({:?},{:?},{:?}));\n#{}=IFCAXIS2PLACEMENT3D(#{},{turn});\n#{}=IFCLOCALPLACEMENT($,#{});\n", at(0), *n as f64 * 7.123, *n as f64 * -1.017, *n as f64 * 0.25, at(1), at(0), at(2), at(1));
+                text += &format!("#{}=IFCMAPPEDITEM(#{map},#{to});\n#{}=IFCSHAPEREPRESENTATION($,'Body','MappedRepresentation',(#{}));\n#{}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{}));\n#{}={kind}('e{n}',$,'e',$,$,#{},#{},$,$);\n", at(3), at(4), at(3), at(5), at(4), at(6), at(2), at(5));
+                text += &format!("#{}=IFCRELASSOCIATESMATERIAL('m{n}',$,$,$,(#{}),#{material});\n", at(7), at(6));
+                if *red {
+                    text += &format!("#{}=IFCSTYLEDITEM(#{},(#32),$);\n", at(8), at(3));
+                }
+                if *hole {
+                    text += &block(at(10), [0.05, -0.5, 0.2], [0.3, 2.0, 0.4]);
+                    text += &format!("#{}=IFCSHAPEREPRESENTATION($,'Body','CSG',(#{}));\n#{}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{}));\n#{}=IFCOPENINGELEMENT('o{n}',$,'o',$,$,#{},#{},$,$);\n#{}=IFCRELVOIDSELEMENT('v{n}',$,$,$,#{},#{});\n",
+                        at(14), at(10), at(15), at(14), at(16), at(2), at(15), at(17), at(6), at(16));
+                }
+            }
+            let i = read(File::parse((text + "ENDSEC;\nEND-ISO-10303-21;\n").into_bytes()).unwrap(), How::View, &Rules::default()).unwrap();
+            let paint = |p: Option<Id>| p.map(|p| { let p = &i.paints[p as usize]; (p.name.clone(), p.rgb, p.choice) });
+            let look = |slot: &u8| i.paints.iter().find(|p| p.slot == *slot).map(|p| (p.name.clone(), p.rgb, p.choice));
+            let out: Vec<String> = i.elements.iter().map(|(ty, body)| {
+                let t = &i.types[*ty];
+                let own = format!("{:?} {:?} {:?} {:?}", t.role, t.section, paint(t.paint), paint(t.inner_paint));
+                let Body::Mesh { at, angle, shape, .. } = body else { return format!("{own} {body:?}") };
+                let s = &i.shapes[*shape as usize];
+                format!("{own} {at:?} {angle} {:?} {:?} {:?}", s.pos, s.idx, s.mat.iter().map(look).collect::<Vec<_>>())
+            }).collect();
+            (out, i.built)
+        };
+        let (together, built) = make(&all);
+        let alone: Vec<String> = all.iter().flat_map(|e| make(&[*e]).0).collect();
+        assert_eq!((together.len(), alone.len()), (all.len(), all.len()));
+        for (k, (a, b)) in together.iter().zip(&alone).enumerate() {
+            assert_eq!(a, b, "{:?}", all[k]);
+        }
+        let lumps = together.iter().filter(|t| t.starts_with("Object") || t.contains("Block")).count();
+        assert!(built * 2 <= lumps + 2 && lumps > 60, "同じ形を何度も作っている: {built} / {lumps}");
+    }
+
     /// 寸法を読み取れない壁にも、開口があく
     #[test]
     fn openings_are_cut_from_lumps() {
@@ -1297,7 +1506,7 @@ mod tests {
         assert_eq!(facts[1].1, [("れんが", "100 mm"), ("断熱材", "80 mm"), ("しっくい", "20 mm")].map(|(a, b)| (a.to_owned(), b.to_owned())));
         assert_eq!(facts[2].1[1], ("ThermalTransmittance".to_owned(), "0.45 W/(m²·K)".to_owned()));
         // 選び直した対応があれば、それを使う
-        let rules: Rules = serde_json::from_str(r#"{"しっくい":[30,[1,2,3]]}"#).unwrap();
+        let rules: Rules = serde_json::from_str(r#"{"shared":{"しっくい":{"Whole":[30,[1,2,3]]}}}"#).unwrap();
         let i = read(File::parse(text.into()).unwrap(), How::View, &rules).unwrap();
         assert!(i.paints.iter().any(|p| p.name == "しっくい" && p.choice == 30 && p.tint == Some([1, 2, 3])));
     }

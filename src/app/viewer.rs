@@ -36,12 +36,14 @@ pub struct Viewer {
     paint: Option<Id>,
     /// 選んだ部材の情報
     facts: Option<(Id, Vec<Fact>)>,
+    /// 保存してある、仕上げの対応。材料の欄を開いたときに読む。
+    rules: Option<Rules>,
     around: Around,
 }
 
 impl Default for Viewer {
     fn default() -> Self {
-        Viewer { on: false, fine: false, light: base(None), live: None, paint: None, facts: None, around: Around::Garden }
+        Viewer { on: false, fine: false, light: base(None), live: None, paint: None, facts: None, rules: None, around: Around::Garden }
     }
 }
 
@@ -225,8 +227,13 @@ impl App {
     pub(super) fn viewer_panel(&mut self, ui: &mut Ui) {
         ui.add_space(14.0);
         ui.label(RichText::new(crate::export::name(&self.doc.path)).font(super::theme::bold(16.0)).color(INK));
-        if let Some(s) = self.doc.data.sites.values().next().filter(|s| !s.source.is_empty()) {
-            ui.label(muted(format!("{}　部材 {}", s.source, crate::text::number(self.doc.data.elements.len() as f64))));
+        if let Some(s) = self.doc.data.sites.values().next() {
+            let file = if s.file.is_empty() { String::new() } else { format!("{}　", s.file) };
+            let r = ui.label(muted(format!("{file}部材 {}", crate::text::number(self.doc.data.elements.len() as f64))));
+            let about: Vec<String> = origins(s).map(|(name, v)| format!("{name}：{v}")).collect();
+            if !about.is_empty() {
+                r.on_hover_text(about.join("\n"));
+            }
         }
         ui.horizontal(|ui| {
             if ui.add(main_act("画像にする")).on_hover_text("レンダリングのタブで、大きさや時刻を決めて画像を作ります").clicked() {
@@ -306,6 +313,10 @@ impl App {
                 ui.label(muted("IFC に位置がないので、東京として日差しを計算します"));
             }
         }
+        for (name, v) in origins(&s) {
+            ui.label(muted(name));
+            ui.label(v);
+        }
         if let Some(v) = row(ui, "北の向き", |ui| super::theme::field(ui, ("north", id), s.north, "°", -180.0..=180.0)) {
             self.viewer.light.north = v;
             self.commit("北の向きを変更", vec![(id, Some(Item::Site(Site { north: v, ..s })))]);
@@ -320,7 +331,8 @@ impl App {
         }
         heading(ui, "材料と仕上げ");
         if only.is_none() {
-            ui.label(muted("押すと、仕上げと色を選び直せます。選んだ対応は、次に開く IFC にも使います。"));
+            let known = self.project().is_some();
+            ui.label(muted(if known { "押すと、仕上げと色を選び直せます。同じプロジェクトの IFC を開き直したときも、選んだものを使います。" } else { "押すと、仕上げと色を選び直せます。" }));
         }
         for (id, p) in list {
             let open = self.viewer.paint == Some(id);
@@ -369,10 +381,48 @@ impl App {
                 self.select(ids, false);
             }
         });
+        self.share_editor(ui, p);
         ui.add_space(6.0);
         if next != *p {
             self.set_paint(id, next);
         }
+    }
+
+    /// 選んだ仕上げを、ほかの建物にも使うか
+    fn share_editor(&mut self, ui: &mut Ui, p: &Paint) {
+        let Some(file) = self.rules_file() else { return };
+        let now = self.viewer.rules.get_or_insert_with(|| Rules::load(Some(&file))).shares(p);
+        let (mut on, mut color) = (now.is_some(), now == Some(true));
+        ui.checkbox(&mut on, "ほかの建物にも使う").on_hover_text(format!("これから開く IFC の「{}」にも、この仕上げを使います", p.name));
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            ui.add_enabled_ui(on, |ui| ui.checkbox(&mut color, "色も合わせる").on_hover_text("外すと、仕上げだけをそろえ、色はそれぞれの IFC のものを使います"));
+        });
+        let next = on.then_some(color);
+        if next != now {
+            self.edit_rules(|r| r.share(p, next));
+        }
+    }
+
+    /// 一覧の、材料の欄を開くか閉じる
+    pub fn open_paint(&mut self, id: Option<Id>) {
+        self.viewer.paint = id;
+    }
+
+    /// 仕上げの対応を変えて保存する。別の画面で加えた対応を消さないよう、読み直してから変える。
+    pub fn edit_rules(&mut self, change: impl FnOnce(&mut Rules)) {
+        let Some(file) = self.rules_file() else { return };
+        let mut rules = Rules::load(Some(&file));
+        change(&mut rules);
+        if let Err(e) = rules.save(&file) {
+            self.say(format!("仕上げの対応を保存できません：{e}"));
+        }
+        self.viewer.rules = Some(rules);
+    }
+
+    /// 取り込んだ IFC のプロジェクト
+    fn project(&self) -> Option<&str> {
+        self.doc.data.sites.values().next().map(|s| s.project.as_str()).filter(|p| !p.is_empty())
     }
 
     /// この材料を使っている部材
@@ -383,7 +433,7 @@ impl App {
         d.elements.iter().filter(|(_, e)| types.contains(&e.ty) || matches!(&e.body, Body::Mesh { shape, .. } if shapes.contains(shape))).map(|e| *e.0).collect()
     }
 
-    /// 材料の仕上げを変え、次に開く IFC のために保存する
+    /// 材料の仕上げを変え、同じプロジェクトの IFC を開き直したときのために保存する
     pub fn set_paint(&mut self, id: Id, mut next: Paint) {
         let Some(old) = self.doc.data.paints.get(&id).cloned() else { return };
         let mut items: crate::build::Items = vec![];
@@ -408,9 +458,14 @@ impl App {
                 }
             }
         }
-        if let Some(Err(e)) = self.rules_file().map(|f| Rules::remember(&f, &next)) {
-            self.say(format!("仕上げの対応を保存できません：{e}"));
-        }
+        let project = self.project().unwrap_or("").to_owned();
+        self.edit_rules(|r| {
+            // ほかの建物にも使うと決めてあれば、そちらも新しい仕上げに替える
+            if let Some(color) = r.shares(&old) {
+                r.share(&next, Some(color));
+            }
+            r.remember(&project, &next);
+        });
         items.push((id, Some(Item::Paint(next))));
         self.commit("材料の仕上げを変更", items);
     }
@@ -475,6 +530,11 @@ impl App {
             });
         }
     }
+}
+
+/// 出典と、IFC にあった説明のうち、中身のあるもの
+fn origins(s: &Site) -> impl Iterator<Item = (&'static str, &str)> {
+    [("出典", s.source.as_str()), ("IFC にあった敷地の説明", s.note.as_str())].into_iter().filter(|v| !v.1.is_empty())
 }
 
 fn label(c: Choice) -> &'static str {

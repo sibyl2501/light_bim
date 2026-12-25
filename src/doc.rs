@@ -684,7 +684,7 @@ pub struct Scenery {
     pub shot: Option<crate::render::Settings>,
 }
 
-/// 取り込んだ IFC の、敷地の位置と向き
+/// 敷地の位置と向き、取り込んだ IFC の情報
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Site {
     /// 度
@@ -692,8 +692,27 @@ pub struct Site {
     pub longitude: Option<f64>,
     /// 建物の +y が、真北から東へ傾いている角度（度）
     pub north: f64,
-    /// 元のファイルの名前
+    /// 元にしたデータの出典。書き出す IFC にも入れる。
     pub source: String,
+    /// 取り込んだ IFC にあった、敷地の説明の原文。出典とは限らない。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// 取り込んだファイルの名前
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// 取り込んだ IFC のプロジェクトの GlobalId。設計を変えて書き出し直しても、普通は変わらない。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
+}
+
+impl Site {
+    /// 形式9までは、取り込んだファイルの名前を出典の欄に入れていた。今の欄に移す。
+    fn updated(mut self) -> Site {
+        if self.file.is_empty() && self.source.to_lowercase().ends_with(".ifc") {
+            self.file = std::mem::take(&mut self.source);
+        }
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -778,7 +797,7 @@ impl Data {
             Some(Item::Group(v)) => drop(self.groups.insert(id, v)),
             Some(Item::Scenery(v)) => drop(self.scenes.insert(id, v)),
             Some(Item::Paint(v)) => drop(self.paints.insert(id, v)),
-            Some(Item::Site(v)) => drop(self.sites.insert(id, v)),
+            Some(Item::Site(v)) => drop(self.sites.insert(id, v.updated())),
             None => {
                 self.levels.remove(&id);
                 self.grids.remove(&id);

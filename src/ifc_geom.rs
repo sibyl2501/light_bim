@@ -6,7 +6,7 @@ use glam::{DAffine2, DAffine3, DMat2, DMat3, DVec2, DVec3};
 use std::collections::HashMap;
 
 /// 形を読むときの記録
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Log {
     /// 読めなかった形と、その理由
     pub miss: Vec<String>,
@@ -65,6 +65,9 @@ pub struct Reader<'a> {
     pub skins: Vec<Skin>,
     colors: HashMap<Ref, u32>,
 }
+
+/// 形の元になる行、参照して置くときの変換、参照に付いた色。変換は、値をビットの並びのまま比べる。
+pub type Origin = (Ref, [u64; 12], Option<u32>);
 
 /// 表面の色（IFCSURFACESTYLE）
 #[derive(Clone, Debug, PartialEq)]
@@ -594,15 +597,30 @@ impl<'a> Reader<'a> {
         vec![Profile { section: section.filter(Section::valid), rings, place }]
     }
 
-    /// 部材の形。body を表す部分だけを、部材の配置を掛ける前の座標で返す。
-    pub fn body(&self, shape: Ref, miss: &mut Log) -> Vec<Piece> {
+    /// 部材の形のうち、body を表す部分の行
+    fn items(&self, shape: Ref) -> Vec<Ref> {
         let Some(s) = self.file.row(shape) else { return vec![] };
         let reps: Vec<Row> = s.at(2).links().into_iter().filter_map(|r| self.file.row(r)).collect();
         let named = |n: &[&str]| reps.iter().find(|r| r.text(1).is_some_and(|t| n.contains(&t)));
         let rep = named(&["Body", "Body-Fallback", "Facetation"]).or_else(|| {
             reps.iter().find(|r| !r.text(1).is_some_and(|t| ["Axis", "Box", "FootPrint", "Annotation", "Plan", "Clearance", "Profile", "CoG"].contains(&t)))
         });
-        rep.map_or(vec![], |r| r.at(3).links().into_iter().flat_map(|i| self.item(i, 0, miss)).collect())
+        rep.map_or(vec![], |r| r.at(3).links())
+    }
+
+    /// 部材の形。body を表す部分だけを、部材の配置を掛ける前の座標で返す。
+    pub fn body(&self, shape: Ref, miss: &mut Log) -> Vec<Piece> {
+        self.items(shape).into_iter().flat_map(|i| self.item(i, 0, miss)).collect()
+    }
+
+    /// 部材の形の元。これが等しい部材どうしは、body も等しい。三角形を作らずに調べられる。
+    pub fn origin(&self, shape: Ref) -> Vec<Origin> {
+        self.items(shape).into_iter().map(|i| {
+            let r = self.file.row(i).filter(|r| r.name == "IFCMAPPEDITEM");
+            let Some((r, map)) = r.and_then(|r| { let m = r.link(0)?; Some((r, m)) }) else { return (i, [0; 12], None) };
+            let to = r.link(1).and_then(|t| self.file.row(t)).map_or(DAffine3::IDENTITY, |t| self.operator(&t));
+            (map, to.to_cols_array().map(f64::to_bits), self.colors.get(&i).copied())
+        }).collect()
     }
 
     /// 形状1つを読む。立体の足し引きや、置いた図形は、中身をたどる。読めないものは miss に記録する。

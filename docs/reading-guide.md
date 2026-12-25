@@ -161,7 +161,8 @@ flowchart LR
 | 取り合いの決まりを変える | `joint.rs` の `Joiner`。変えたら、`derive.rs` の試験で確かめる |
 | 図面の線や記号を変える | `sheet.rs` の `compose` |
 | IFC の材料の名前から選ばれる仕上げを変える | `paint.rs` の `RULES`。上から順に調べるので、長い言葉を先に置く |
-| 読める IFC の形を増やす | `ifc_geom.rs` の `Reader::item` |
+| 読める IFC の形を増やす | `ifc_geom.rs` の `Reader::item`。形の置き方を増やしたら、同じ形を見分ける `Reader::origin` も直す |
+| 選び直した仕上げの引き継ぎ方を変える | `paint.rs` の `Rules` |
 
 保存する項目を増やすときは、`#[serde(default)]` を付けると前のファイルも読める。前の版では読めなくなる変更なら、`save.rs` の `FORMAT` を1つ上げる。
 

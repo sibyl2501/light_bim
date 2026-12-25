@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// 部材の材料
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Stuff {
     /// 層か、部分の材料
     pub parts: Vec<Part>,
@@ -19,7 +19,7 @@ pub struct Stuff {
     pub reversed: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Part {
     pub name: String,
     pub skin: Option<u32>,
@@ -128,7 +128,17 @@ fn degrees(v: &Val) -> Option<f64> {
     (!v.is_empty() && d.is_finite()).then_some((d * 1e6).round() / 1e6)
 }
 
-/// 敷地の位置と真北
+/// 出典を入れる属性の組と、属性の名前。敷地の説明だけでは、出典かどうかを見分けられないため、別に書く。
+pub const SOURCE: (&str, &str) = ("LightBIM_DataSource", "出典");
+
+/// この組で書かれた出典
+fn source(file: &File) -> Option<String> {
+    let set = file.of("IFCPROPERTYSET").iter().filter_map(|i| file.row(*i)).find(|r| r.text(2) == Some(SOURCE.0))?;
+    let v = set.at(4).links().into_iter().filter_map(|i| file.row(i)).find(|r| r.text(0) == Some(SOURCE.1))?;
+    v.text(2).map(str::to_owned)
+}
+
+/// 敷地の位置と真北、説明、出典
 pub fn site(file: &File) -> Site {
     let s = file.of("IFCSITE").first().and_then(|i| file.row(*i));
     let at = |k: usize, limit: f64| s.as_ref().and_then(|s| degrees(s.at(k))).filter(|d| d.abs() <= limit);
@@ -141,7 +151,11 @@ pub fn site(file: &File) -> Site {
         (x != 0.0 || y != 0.0).then(|| -x.atan2(y).to_degrees())
     });
     let north = north.map_or(0.0, |n| (n * 1e3).round() / 1e3 + 0.0);
-    Site { latitude: latitude.filter(|_| known), longitude: longitude.filter(|_| known), north, source: String::new() }
+    let source = source(file).unwrap_or_default();
+    // 出典と同じ説明は、書き出したときに写したもの
+    let note = s.as_ref().and_then(|s| s.text(3)).filter(|n| *n != source).unwrap_or("").to_owned();
+    let project = file.of("IFCPROJECT").first().and_then(|i| file.row(*i)).and_then(|r| r.text(0).map(str::to_owned)).unwrap_or_default();
+    Site { latitude: latitude.filter(|_| known), longitude: longitude.filter(|_| known), north, source, note, file: String::new(), project }
 }
 
 /// 値を、単位を付けた文字にする
