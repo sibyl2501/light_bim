@@ -373,3 +373,73 @@ impl App {
         });
     }
 }
+
+// ---- Swift の画面 ----
+
+impl App {
+    pub(super) fn group_page(&mut self, p: &mut super::page::Page) {
+        let list = group::whole(&self.doc.data, &self.selected);
+        let Some(&(id, n)) = list.first() else { return };
+        let mut ids: Vec<Id> = list.iter().map(|l| l.0).collect();
+        ids.dedup();
+        p.heading("グループ");
+        if ids.len() > 1 {
+            p.note(&format!("{}種類のグループを選択中", ids.len()));
+        } else {
+            let g = self.doc.data.groups[&id].clone();
+            if let Some(name) = p.text("グループの名前", &g.name, "") {
+                self.commit("グループの名前を変更", vec![(id, Some(Item::Group(crate::doc::Group { name, ..g.clone() })))]);
+            }
+            p.info("写し", &format!("{}か所　部材 {}個ずつ", g.copies.len(), g.copies[n].members.len()));
+            match p.buttons(&["中を編集", "写しをすべて選択"]) {
+                Some(0) => {
+                    self.inside = Some((id, n));
+                    self.selected.clear();
+                }
+                Some(_) => self.selected = self.doc.data.groups[&id].copies.iter().flat_map(|c| c.members.iter().copied()).collect(),
+                None => {}
+            }
+            p.help("中の1つを変えると、ほかの写しも変わります");
+        }
+        if let Some(k) = p.buttons(&["独立させる", "すべて解除"]) {
+            self.ungroup(k == 1);
+        }
+        p.help("独立：選んだ写しだけをグループから外します。すべて解除：同じグループの写しを、すべてふつうの部材に戻します");
+    }
+
+    /// 保存した視点の一覧。shot は、視点と一緒に保存する撮影の設定。
+    pub(super) fn view_rows(&mut self, p: &mut super::page::Page, mut shot: Option<&mut Settings>) {
+        let list: Vec<(Id, Scenery)> = self.doc.data.scenes.iter().map(|(i, s)| (*i, s.clone())).collect();
+        let cam = self.panes[1].cam;
+        let on = |s: &Scenery| (glam::Vec3::from(s.eye), s.yaw, s.pitch) == (cam.eye, cam.yaw, cam.pitch);
+        let current = list.iter().find(|l| on(&l.1)).cloned();
+        let lines = list.iter().map(|(_, s)| super::page::Line { text: s.name.clone(), on: on(s), ..Default::default() }).collect();
+        if let Some(super::page::Pick::Line(n)) = p.list("視点", lines) {
+            self.go_view(list[n].0, shot.as_deref_mut());
+            if !matches!(self.layout, super::Layout::Render | super::Layout::Split) {
+                self.go(super::Layout::Space);
+            }
+        }
+        if let Some((id, s)) = &current {
+            if let Some(name) = p.text("視点の名前", &s.name, "") {
+                self.commit("視点の名前を変更", vec![(*id, Some(Item::Scenery(Scenery { name, ..s.clone() })))]);
+            }
+        }
+        let mut names = vec!["今の視点を保存"];
+        if current.is_some() {
+            names.push("削除");
+            if shot.is_some() && current.as_ref().is_some_and(|c| c.1.shot.as_ref() != shot.as_deref()) {
+                names.push("設定を上書き");
+            }
+        }
+        match (p.buttons(&names), &current) {
+            (Some(0), _) => self.save_view(shot.as_deref().cloned()),
+            (Some(1), Some((id, _))) => self.commit("視点を削除", vec![(*id, None)]),
+            (Some(_), Some((id, s))) => {
+                let view = Scenery { shot: shot.as_deref().cloned(), ..s.clone() };
+                self.commit("視点の設定を変更", vec![(*id, Some(Item::Scenery(view)))]);
+            }
+            _ => {}
+        }
+    }
+}

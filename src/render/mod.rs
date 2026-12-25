@@ -767,7 +767,7 @@ impl Render {
             pass.set_bind_group(0, &self.trace_bind, &[]);
             pass.dispatch_workgroups(self.settings.width.div_ceil(8), rows.div_ceil(4), 1);
         }
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(encoder.finish());
         self.row += rows;
         if self.row < self.settings.height {
             return false;
@@ -823,7 +823,7 @@ impl Render {
             pass.set_pipeline(&self.finish[3]);
             pass.dispatch_workgroups(x, y, 1);
         }
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(encoder.finish());
     }
 
     /// 最後まで計算する（画面を使わないとき）
@@ -857,7 +857,7 @@ mod tests {
         });
         let mut e = gpu.device.create_command_encoder(&Default::default());
         e.copy_buffer_to_buffer(source, 0, &buffer, 0, source.size());
-        gpu.queue.submit([e.finish()]);
+        gpu.submit(e.finish());
         buffer.map_async(wgpu::MapMode::Read, .., |_| {});
         gpu.wait().unwrap();
         let data = buffer.get_mapped_range(..).unwrap();

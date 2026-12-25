@@ -35,8 +35,6 @@ pub struct Drawings {
     shown: usize,
     page: Option<(Sheet, Paper, f64, u32, Page)>,
     job: Option<Job>,
-    /// 図面の一覧と用紙の設定を出さず、下見だけを表示する
-    only: bool,
 }
 
 impl Drawings {
@@ -51,7 +49,6 @@ impl Drawings {
             shown: 0,
             page: None,
             job: None,
-            only: false,
         }
     }
 
@@ -135,15 +132,7 @@ impl App {
         let Some(mut d) = self.windows.drawings.take() else { return };
         d.sync(&self.doc.data, &self.model, self.cache.edits);
         d.shown = d.list.iter().position(|l| l.0 == s).unwrap_or(0);
-        d.only = true;
         self.windows.drawings = Some(d);
-    }
-
-    /// 図面の一覧と書き出しの設定も出す
-    pub(super) fn list_sheets(&mut self) {
-        if let Some(d) = &mut self.windows.drawings {
-            d.only = false;
-        }
     }
 
     /// 下見している図面
@@ -167,10 +156,10 @@ impl App {
         d.sync(&self.doc.data, &self.model, self.cache.edits);
         let mut save = None;
         let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(16, 0));
-        if !d.only {
+        if !self.native {
             egui::Panel::left("sheets").resizable(false).exact_size(278.0).frame(frame).show(ui, |ui| save = self.sheet_list(ui, &mut d));
         }
-        egui::CentralPanel::default().frame(Frame::new().fill(CANVAS).inner_margin(20)).show(ui, |ui| self.preview(ui, &mut d));
+        egui::CentralPanel::default().frame(Frame::new().fill(super::theme::pick(CANVAS, Color32::from_gray(38))).inner_margin(20)).show(ui, |ui| self.preview(ui, &mut d));
         self.windows.drawings = Some(d);
         let ctx = ui.ctx().clone();
         if save == Some(true) {
@@ -366,5 +355,81 @@ fn fill(p: &egui::Painter, rings: &[Vec<DVec2>], color: Color32, at: &impl Fn(DV
         }
         mesh.indices = tris.into_iter().map(|i| i as u32).collect();
         p.add(mesh);
+    }
+}
+
+// ---- Swift の画面 ----
+
+impl App {
+    /// 図面の一覧、用紙、断面の追加、書き出し
+    pub(super) fn sheets_page(&mut self, p: &mut super::page::Page) {
+        use super::page::{Line, Pick};
+        let Some(mut d) = self.windows.drawings.take() else { return };
+        d.sync(&self.doc.data, &self.model, self.cache.edits);
+        p.title = "図面".into();
+        p.heading("用紙");
+        let papers: Vec<(usize, &str)> = PAPERS.iter().map(|p| p.name).enumerate().collect();
+        let mut at = PAPERS.iter().position(|x| *x == d.paper).unwrap_or(0);
+        if p.choose("大きさ", &mut at, &papers) {
+            d.paper = PAPERS[at];
+        }
+        let scales = [0.0, 30.0, 50.0, 100.0, 150.0, 200.0, 300.0, 500.0].map(|s| (s, if s == 0.0 { "自動".to_owned() } else { format!("1/{s}") }));
+        p.choose("縮尺", &mut d.scale, &scales);
+        p.heading("書き出す図面");
+        if let Some(k) = p.buttons(&["すべて選ぶ", "すべて外す"]) {
+            d.list.iter_mut().for_each(|s| s.1 = k == 0);
+        }
+        let lines = d.list.iter().enumerate().map(|(i, (s, on))| Line { text: s.title(&self.doc.data), on: i == d.shown, check: Some(*on), ..Default::default() }).collect();
+        match p.list("図面", lines) {
+            Some(Pick::Line(n)) => d.shown = n,
+            Some(Pick::Check(n, on)) => d.list[n].1 = on,
+            None => {}
+        }
+        let n = d.list.iter().filter(|s| s.1).count();
+        let mut save = None;
+        if let Some(j) = &d.job {
+            let done = j.done.load(Ordering::Relaxed);
+            p.progress(&format!("{done} / {} 枚を作成中", j.total), done as f32 / j.total.max(1) as f32);
+            if p.button("中止") {
+                j.stop.store(true, Ordering::Relaxed);
+            }
+        } else {
+            if p.main(&format!("{n}枚をPDFに書き出す…")) {
+                save = Some(false);
+            }
+            p.enabled(n > 0);
+            if p.button(&format!("{n}枚をDXFに書き出す…")) {
+                save = Some(true);
+            }
+            p.help("図面ごとに1つのファイルを、選んだフォルダーに作ります。長さは実寸です");
+            p.enabled(n > 0);
+        }
+        p.heading("断面を追加");
+        p.switch("切る向き", &mut d.cut.0, &[(true, "x の位置"), (false, "y の位置")]);
+        p.number("切る位置", &mut d.cut.1, "mm", -1e7..=1e7);
+        p.number("奥行き", &mut d.cut.2, "mm", 100.0..=500_000.0);
+        if p.button("追加") {
+            let s = Sheet::Section { along_y: d.cut.0, at: d.cut.1, depth: d.cut.2 };
+            d.own.push(s);
+            d.list.push((s, true));
+            d.shown = d.list.len() - 1;
+        }
+        self.windows.drawings = Some(d);
+        if let Some(dxf) = save {
+            self.save_sheets(dxf);
+        }
+    }
+
+    /// 書き出す先を選んで始める
+    fn save_sheets(&mut self, dxf: bool) {
+        let to = if dxf {
+            rfd::FileDialog::new().set_title("DXFを保存するフォルダーを選ぶ").pick_folder()
+        } else {
+            rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}_図面.pdf", export::name(&self.doc.path))).save_file()
+        };
+        // 書き出しの進み具合は、画面の側が見に来る
+        if let Some(p) = to {
+            self.export_drawings(p, &egui::Context::default());
+        }
     }
 }

@@ -210,7 +210,7 @@ impl Native {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Occluded => return idle(-1.0),
             _ => {
-                self.surface.configure(&device, &self.config);
+                self.shell.app.engine.gpu.configure(&self.surface, &self.config);
                 return idle(0.02);
             }
         };
@@ -288,7 +288,11 @@ impl Native {
             "range": format!("{:?}", a.range),
             "nav": nav,
             "view": sheet.and_then(|s| a.views().iter().position(|v| *v == s)),
-            "table": a.kind.map(|k| k as usize).filter(|_| a.layout == Layout::Tables),
+            // 数量表は、ほかの表の次の番号で表す
+            "table": Some(a.kind.map_or(KINDS.len(), |k| k as usize)).filter(|_| a.layout == Layout::Tables),
+            "asks": a.asking(),
+            "viewer": a.viewer.on,
+            "work": a.render_state(),
             "hint": hint.0,
             "notice": hint.1,
             "trouble": a.notice.trouble,
@@ -307,7 +311,7 @@ impl Native {
             "hand": format!("{:?}", a.control.hand),
             "speed": format!("{:?}", a.control.speed),
             "pace": format!("{:?}", a.control.pace),
-            "form": format!("{} {}", a.cache.edits, a.selected.stamp()),
+            "form": a.page_stamp(),
         })
         .to_string();
         if s == self.sent {
@@ -349,16 +353,15 @@ impl Native {
                     a.run(Action::Layout(Layout::Plan));
                 }
             }
-            "levels" => {
-                a.windows.levels = !a.windows.levels;
-                if !a.layout.modeling() {
-                    a.run(Action::Layout(Layout::Plan));
-                }
-            }
+            "levels" => a.windows.levels = true,
             "view" => {
                 if let Some(s) = a.views().get(id("n") as usize).copied() {
                     a.show_sheet(s);
                 }
+            }
+            "scene" => {
+                a.go_view(id("id"), None);
+                a.go(Layout::Space);
             }
             "table" => {
                 a.kind = KINDS.get(id("n") as usize).map(|k| k.0);
@@ -367,20 +370,31 @@ impl Native {
             "role" => a.hidden ^= 1 << id("n").min(31),
             "xray" => a.xray = !a.xray,
             "fine" => a.viewer.fine = !a.viewer.fine,
+            // 設定を開く。道具を選んだときに外れた選択があれば戻す。
             "settings" => {
-                let t = tool().or_else(|| a.tool_of_selection()).unwrap_or(a.tool);
-                a.restore_selection(t);
-                let form = a.form(t);
-                return Ok(json!({ "tool": format!("{t:?}"), "form": form }));
+                if let Some(t) = tool() {
+                    a.restore_selection(t);
+                }
+                let t = tool().unwrap_or_else(|| a.tool_to_set());
+                return Ok(json!({ "tool": format!("{t:?}") }));
             }
-            "form" => return Ok(serde_json::to_value(a.form(tool().context("道具がない")?))?),
-            "own" => a.set_own(tool().context("道具がない")?, word("key"), &amount(&v)?),
-            "shared" => a.set_shared(tool().context("道具がない")?, word("key"), &amount(&v)?),
+            // 画面の項目。event があれば、[項目の名前, 値] の変更を先に済ませる。
+            "page" => {
+                let e = v["event"].as_array().and_then(|e| Some((e.first()?.as_str()?.to_owned(), e.get(1)?.clone())));
+                return a.page(word("name"), tool(), e);
+            }
+            "dismiss" => a.dismiss(word("name")),
+            "types" => return Ok(a.type_menu(tool().context("道具がない")?)),
             "type" => a.pick_type(tool().context("道具がない")?, id("id")),
-            "split" => a.split_type(tool().context("道具がない")?),
             "finishes" => return Ok(a.finishes()),
-            "finish" => a.set_finish(id("id"), v["inner"].as_bool().unwrap_or(false), id("n") as u8),
+            "finish" => a.set_finish(id("id"), &v),
+            "rows" => return Ok(a.table_rows()),
+            "csv" => a.save_table(a.kind),
+            "picture" => a.save_picture(),
+            "start" => a.start_render(),
+            "stop" => a.stop_render(),
             "open" => a.open(&PathBuf::from(word("path")), None)?,
+            "dark" => a.darken(v["on"].as_bool().unwrap_or(false)),
             "front" => a.front(v["on"].as_bool().unwrap_or(true)),
             // 部材の位置を画面の座標で返す（動作の確認用）
             "where" => {
@@ -394,14 +408,6 @@ impl Native {
         }
         Ok(Value::Null)
     }
-}
-
-/// 項目の値。数値の欄に打たれた「910*4」や全角の数字は、計算して数値にする。
-fn amount(v: &Value) -> Result<Value> {
-    let text = v["value"].as_str().filter(|_| v["key"] != "name");
-    let Some(text) = text else { return Ok(v["value"].clone()) };
-    let half: String = text.chars().map(super::panels::half_width).filter(|c| !c.is_whitespace() && *c != ',').collect();
-    super::tools::expression(&half).filter(|n| n.is_finite()).map(|n| json!(n)).with_context(|| format!("「{text}」は数値として読めません"))
 }
 
 /// 名前で呼べる操作
@@ -420,13 +426,32 @@ fn catalog() -> Value {
         "tools": tools,
         "actions": actions,
         "roles": Role::ALL.iter().map(|r| json!({ "n": *r as u32, "name": r.label() })).collect::<Vec<_>>(),
-        "tables": KINDS.iter().map(|k| k.1).collect::<Vec<_>>(),
+        "tables": KINDS.iter().map(|k| k.1).chain(["数量表"]).collect::<Vec<_>>(),
         "speeds": choices(super::Speed::ALL.iter().map(|s| (format!("{:?}", s.0), s.2)).collect()),
         "paces": choices(Pace::ALL.iter().map(|p| (format!("{:?}", p.0), p.2)).collect()),
     })
 }
 
 impl App {
+    /// 設定の画面を作り直す目印。視点は、視点の一覧を出す画面でだけ見る。
+    fn page_stamp(&self) -> String {
+        let cam = self.panes[1].cam;
+        let eye = if self.viewer.on || self.layout == Layout::Render { format!("{:?}", (cam.eye, cam.yaw, cam.pitch)) } else { String::new() };
+        let job = self.windows.drawings.as_ref().filter(|_| self.exporting()).map(|_| (self.cache.edits, Instant::now().duration_since(self.control.touched).as_millis() / 300));
+        format!("{} {} {} {job:?} {eye}", self.cache.edits, self.selected.stamp(), self.level)
+    }
+
+    /// 「一覧表」の中身
+    fn table_rows(&mut self) -> Value {
+        let t = match self.kind {
+            Some(k) => k.table(&self.doc.data, &self.model),
+            None => self.quantities().0,
+        };
+        let out = json!({ "head": t.head, "widths": t.widths, "rows": t.rows, "note": t.note });
+        self.cache.table = Some((self.cache.edits, self.kind, t));
+        out
+    }
+
     /// 階、断面図、立面図の一覧
     fn navigator(&self) -> Value {
         let d = &self.doc.data;
@@ -436,7 +461,8 @@ impl App {
             let to = if matches!(s, Sheet::Elevation(_)) { &mut elevations } else { &mut sections };
             to.push(json!({ "id": n, "name": s.title(d) }));
         }
-        json!({ "levels": levels, "sections": sections, "elevations": elevations })
+        let scenes: Vec<Value> = d.scenes.iter().map(|(i, s)| json!({ "id": i, "name": s.name })).collect();
+        json!({ "levels": levels, "sections": sections, "elevations": elevations, "scenes": scenes })
     }
 
     /// 選んだ部材の符号、長さ、体積
@@ -516,7 +542,7 @@ pub unsafe extern "C" fn lb_resize(n: *mut Native, w: f32, h: f32, scale: f32) {
     (n.size, n.scale) = (vec2(w, h), scale);
     let px = |v: f32| ((v * scale).round() as u32).max(1);
     (n.config.width, n.config.height) = (px(w), px(h));
-    n.surface.configure(&n.shell.app.engine.gpu.device, &n.config);
+    n.shell.app.engine.gpu.configure(&n.surface, &n.config);
 }
 
 /// # Safety

@@ -2,7 +2,7 @@
 
 use super::{App, Layout, Range, Tool};
 use super::gestures::{Hand, look_around, orbit};
-use super::theme::{BLUE as GUIDE, INK, LINE, RED as ACCENT};
+use super::theme::{accent, gray, guide, pick, veil};
 use super::tools::Screen;
 use crate::camera::Camera;
 use crate::doc::*;
@@ -142,7 +142,7 @@ impl App {
             self.overlay_grid(&p, &screen, pane);
         }
         if pane == 0 {
-            let line = Stroke::new(1.0, Color32::from_rgb(150, 130, 95));
+            let line = Stroke::new(1.0, pick(Color32::from_rgb(150, 130, 95), Color32::from_rgb(196, 174, 134)));
             self.plan_lines();
             for ring in self.cache.lines.iter().flat_map(|l| &l.1).filter(|_| self.xray) {
                 for i in 0..ring.len() {
@@ -154,9 +154,9 @@ impl App {
         }
         if pane == 0 {
             let mut list: Vec<(Dim, Color32)> =
-                self.doc.data.dims.values().filter(|d| d.level == self.level).map(|d| (*d, Color32::from_gray(70))).collect();
+                self.doc.data.dims.values().filter(|d| d.level == self.level).map(|d| (*d, gray(70))).collect();
             if let (Tool::Dim, [a, b], Some(s)) = (self.tool, &self.input.points[..], &self.input.snap) {
-                list.push((self.dimension(a.truncate(), b.truncate(), s.p.truncate()), ACCENT));
+                list.push((self.dimension(a.truncate(), b.truncate(), s.p.truncate()), accent()));
             }
             for (d, color) in list {
                 draw_dimension(&p, &screen, &d, color);
@@ -170,7 +170,7 @@ impl App {
             self.overlay_draft(&p, &screen, pane, cursor);
         }
         if let (Some(Drag::Box(from)), Some(to)) = (&self.panes[pane].drag, ui.input(|i| i.pointer.latest_pos())) {
-            let c = if to.x < from.x { GUIDE } else { ACCENT };
+            let c = if to.x < from.x { guide() } else { accent() };
             p.rect(Rect::from_two_pos(*from, to), 0.0, c.gamma_multiply(0.12), Stroke::new(1.0, c), StrokeKind::Inside);
         }
         self.caption(&p, rect, pane);
@@ -387,7 +387,7 @@ impl App {
         };
         let (x, y) = (range(true), range(false));
         let out = if pane == 0 { (s.cam.ortho as f64 * 140.0).clamp(800.0, 60_000.0) } else { 2500.0 };
-        let color = if pane == 0 { Color32::from_gray(120) } else { Color32::from_black_alpha(80) };
+        let color = if pane == 0 { gray(120) } else { pick(Color32::from_black_alpha(80), Color32::from_white_alpha(90)) };
         for along in [true, false] {
             let mut list: Vec<_> = data.grids.values().filter(|g| g.along_y == along).collect();
             list.sort_by(|a, b| a.pos.total_cmp(&b.pos));
@@ -400,22 +400,22 @@ impl App {
                 let (a, b) = (at(g.pos, other.0 - out), at(g.pos, other.1 + out * 0.5));
                 if let Some(l) = s.line(a, b) {
                     if pane == 0 {
-                        chain(p, l, Stroke::new(1.0, Color32::from_gray(176)));
+                        chain(p, l, Stroke::new(1.0, gray(176)));
                     } else {
                         p.line_segment(l, Stroke::new(1.0, color));
                     }
                 }
                 if let Some((c, depth)) = s.at(a).filter(|a| pane == 0 || a.1 < 250.0) {
                     let r = if pane == 0 { 12.0 } else { (200.0 / depth).clamp(6.0, 11.0) };
-                    p.circle(c, r, Color32::from_white_alpha(240), Stroke::new(1.0, color));
-                    p.text(c, Align2::CENTER_CENTER, &g.name, FontId::proportional(r * 0.85), INK);
+                    p.circle(c, r, veil(240), Stroke::new(1.0, color));
+                    p.text(c, Align2::CENTER_CENTER, &g.name, FontId::proportional(r * 0.85), gray(26));
                 }
                 // 平面では通り芯の間隔を寸法として示す
                 if let (0, Some(n)) = (pane, list.get(i + 1)) {
                     let m = s.at(at((g.pos + n.pos) / 2.0, other.0 - out * 0.72));
                     let wide = s.at(at(g.pos, 0.0)).zip(s.at(at(n.pos, 0.0))).is_some_and(|(a, b)| a.0.distance(b.0) > 44.0);
                     if let (Some((m, _)), true) = (m, wide) {
-                        p.text(m, Align2::CENTER_CENTER, number(n.pos - g.pos), FontId::proportional(11.0), Color32::from_gray(90));
+                        p.text(m, Align2::CENTER_CENTER, number(n.pos - g.pos), FontId::proportional(11.0), gray(90));
                     }
                 }
             }
@@ -434,11 +434,11 @@ impl App {
     /// 平面だけに描くもの：建具の記号、部屋の名前、動かせる点
     fn overlay_plan(&mut self, p: &egui::Painter, s: &Screen) {
         let z = self.work_z();
-        let ink = Stroke::new(1.0, Color32::from_rgb(120, 85, 55));
+        let ink = Stroke::new(1.0, pick(Color32::from_rgb(120, 85, 55), Color32::from_rgb(222, 180, 138)));
         for path in self.cache.lines.iter().flat_map(|l| &l.2) {
             p.add(egui::Shape::line(path.iter().filter_map(|q| Some(s.at(q.extend(z))?.0)).collect(), ink));
         }
-        let edge = Stroke::new(1.0, Color32::from_rgb(70, 130, 100));
+        let edge = Stroke::new(1.0, pick(Color32::from_rgb(70, 130, 100), Color32::from_rgb(120, 196, 152)));
         for room in self.doc.data.rooms.values().filter(|r| r.level == self.level) {
             if self.tool == Tool::Room {
                 p.add(egui::Shape::closed_line(room.outline.iter().filter_map(|q| Some(s.at(DVec3::new(q[0], q[1], z))?.0)).collect(), edge));
@@ -450,10 +450,10 @@ impl App {
                 continue;
             }
             for (dy, size, text) in [(-7.0, 12.0, room.name.clone()), (7.0, 10.0, format!("{:.2} m²", room.area()))] {
-                let g = p.layout_no_wrap(text, FontId::proportional(size), INK);
+                let g = p.layout_no_wrap(text, FontId::proportional(size), gray(26));
                 let r = Rect::from_center_size(c + vec2(0.0, dy), g.size());
-                p.rect_filled(r.expand(1.0), 0.0, Color32::from_white_alpha(200));
-                p.galley(r.min, g, Color32::BLACK);
+                p.rect_filled(r.expand(1.0), 0.0, veil(200));
+                p.galley(r.min, g, gray(26));
             }
         }
         let moving = match self.panes[0].drag {
@@ -465,7 +465,7 @@ impl App {
         }
         for g in self.grips() {
             if let Some((c, _)) = s.at(g) {
-                p.rect(Rect::from_center_size(c, vec2(8.0, 8.0)), 0.0, Color32::WHITE, Stroke::new(1.8, ACCENT), StrokeKind::Middle);
+                p.rect(Rect::from_center_size(c, vec2(8.0, 8.0)), 0.0, veil(255), Stroke::new(1.8, accent()), StrokeKind::Middle);
             }
         }
     }
@@ -478,7 +478,7 @@ impl App {
         let z = self.work_z();
         if let Some((_, _, line)) = &self.input.picked {
             let ends: Vec<Pos2> = line.points().iter().filter_map(|p| Some(s.at(p.extend(z))?.0)).collect();
-            painter.add(egui::Shape::line(ends, Stroke::new(3.0, GUIDE)));
+            painter.add(egui::Shape::line(ends, Stroke::new(3.0, guide())));
         }
         let (Some(id), Some(p)) = (self.hovered, self.input.pointed) else { return };
         let p = p.truncate();
@@ -493,8 +493,8 @@ impl App {
                     let step = self.opt.step.max(1.0);
                     let at = (path.nearest(p).1 / step).round() * step;
                     if let Some((c, _)) = s.at(path.point(at).extend(z)) {
-                        painter.circle(c, 5.0, Color32::WHITE, Stroke::new(2.0, GUIDE));
-                        tag(painter, c + vec2(0.0, -18.0), &format!("始点から {}　終点から {}", number(at), number(path.len() - at)), GUIDE);
+                        painter.circle(c, 5.0, veil(255), Stroke::new(2.0, guide()));
+                        tag(painter, c + vec2(0.0, -18.0), &format!("始点から {}　終点から {}", number(at), number(path.len() - at)), guide());
                     }
                 }
                 return;
@@ -509,7 +509,7 @@ impl App {
     fn overlay_draft(&mut self, painter: &egui::Painter, s: &Screen, pane: usize, cursor: Option<Pos2>) {
         let dot = |q: DVec3, c: Color32| {
             if let Some((o, _)) = s.at(q) {
-                painter.rect(Rect::from_center_size(o, vec2(8.0, 8.0)), 0.0, Color32::WHITE, Stroke::new(1.8, c), StrokeKind::Middle);
+                painter.rect(Rect::from_center_size(o, vec2(8.0, 8.0)), 0.0, veil(255), Stroke::new(1.8, c), StrokeKind::Middle);
             }
         };
         let typed = self.typed_point();
@@ -518,7 +518,7 @@ impl App {
         if let (Tool::Void, Some(q)) = (self.tool, next) {
             if let Some(ring) = self.outline(q) {
                 let ring: Vec<Pos2> = ring.iter().filter_map(|p| Some(s.at(p.extend(q.z))?.0)).collect();
-                painter.add(egui::Shape::closed_line(ring, Stroke::new(1.5, ACCENT)));
+                painter.add(egui::Shape::closed_line(ring, Stroke::new(1.5, accent())));
             }
         }
         if let Some(q) = next.filter(|_| self.tool != Tool::Select) {
@@ -541,7 +541,7 @@ impl App {
             });
             for r in &rooms {
                 let ring: Vec<Pos2> = r.outline.iter().filter_map(|p| Some(s.at(DVec3::new(p[0], p[1], q.z))?.0)).collect();
-                painter.add(egui::Shape::closed_line(ring, Stroke::new(1.5, ACCENT)));
+                painter.add(egui::Shape::closed_line(ring, Stroke::new(1.5, accent())));
             }
             let fine = elements.len() <= 60;
             for e in elements.iter().take(400) {
@@ -558,7 +558,7 @@ impl App {
             };
             for (i, w) in chain.windows(2).enumerate() {
                 if let Some(l) = s.line(w[0], w[1]) {
-                    painter.line_segment(l, Stroke::new(1.4, ACCENT));
+                    painter.line_segment(l, Stroke::new(1.4, accent()));
                     if i + 2 == chain.len() {
                         let (len, d) = (w[0].distance(w[1]), w[1] - w[0]);
                         let angle = d.truncate().to_angle().to_degrees().rem_euclid(360.0);
@@ -569,32 +569,32 @@ impl App {
                             let rise = number(bulge.abs() * len / 2.0);
                             let r = len / 4.0 * (bulge.abs() + 1.0 / bulge.abs().max(1e-6));
                             text = format!("弦 {text}  矢高 {rise}  半径 {}", if bulge == 0.0 { "-".into() } else { number(r) });
-                            tag(painter, l[0] + (l[1] - l[0]) / 2.0 + vec2(0.0, -14.0), &text, ACCENT);
+                            tag(painter, l[0] + (l[1] - l[0]) / 2.0 + vec2(0.0, -14.0), &text, accent());
                             continue;
                         }
                         if d.truncate().length() > 1.0 { text += &format!("  {}°", (angle * 10.0).round() / 10.0); }
                         if d.z.abs() > 1.0 { text += &format!("  高低差 {}", number(d.z)); }
-                        tag(painter, l[0] + (l[1] - l[0]) / 2.0 + vec2(0.0, -14.0), &text, ACCENT);
+                        tag(painter, l[0] + (l[1] - l[0]) / 2.0 + vec2(0.0, -14.0), &text, accent());
                     }
                 }
             }
         }
         for q in self.input.points.iter().chain(&self.input.arc_end) {
-            dot(*q, ACCENT);
+            dot(*q, accent());
         }
         let Some(snap) = &self.input.snap else { return };
         for (a, b) in &snap.guides {
             if let Some(l) = s.line(*a, *b) {
-                painter.extend(egui::Shape::dashed_line(&l, Stroke::new(1.0, GUIDE), 5.0, 4.0));
+                painter.extend(egui::Shape::dashed_line(&l, Stroke::new(1.0, guide()), 5.0, 4.0));
             }
         }
-        dot(typed.unwrap_or(snap.p), GUIDE);
+        dot(typed.unwrap_or(snap.p), guide());
         if let Some(c) = cursor {
-            tag(painter, c + vec2(0.0, 26.0), &snap.label, GUIDE);
+            tag(painter, c + vec2(0.0, 26.0), &snap.label, guide());
             if !self.input.typed.is_empty() {
                 let ok = typed.is_some();
                 let text = format!("{}▏{}", self.input.typed, if ok { "  Enter で確定" } else { "" });
-                tag(painter, c + vec2(0.0, 48.0), &text, if ok { ACCENT } else { Color32::from_gray(110) });
+                tag(painter, c + vec2(0.0, 48.0), &text, if ok { accent() } else { gray(110) });
             }
         }
         let _ = pane;
@@ -622,10 +622,10 @@ impl App {
         if text.is_empty() {
             return;
         }
-        let g = p.layout_no_wrap(text.join("　　"), FontId::proportional(11.5), INK);
+        let g = p.layout_no_wrap(text.join("　　"), FontId::proportional(11.5), gray(26));
         let r = Rect::from_min_size(rect.left_bottom() - vec2(0.0, g.size().y + 10.0), g.size() + vec2(20.0, 10.0));
-        p.rect_filled(r, 0.0, Color32::from_white_alpha(236));
-        p.galley(r.min + vec2(10.0, 5.0), g, INK);
+        p.rect_filled(r, 0.0, veil(236));
+        p.galley(r.min + vec2(10.0, 5.0), g, gray(26));
     }
 
     /// 3Dの右上：表示する高さの範囲
@@ -656,7 +656,7 @@ impl App {
                     k = (k + r.drag_delta().x / rect.width()).clamp(0.15, 0.85);
                     ui.data_mut(|d| d.insert_temp(id, k));
                 }
-                let c = if r.hovered() || r.dragged() { INK } else { LINE };
+                let c = if r.hovered() || r.dragged() { gray(26) } else { gray(214) };
                 ui.painter().vline(x, rect.y_range(), Stroke::new(if r.hovered() || r.dragged() { 2.0 } else { 1.0 }, c));
             }
             _ => self.viewport(ui, renderer, 0, rect),
@@ -677,7 +677,7 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         // 見る画面では、階で切って見るときだけ、階の一覧を出す
-        let show = if self.native { self.windows.levels } else { !self.viewer.on || self.layout != Layout::Space || self.range != Range::All };
+        let show = !self.native && (!self.viewer.on || self.layout != Layout::Space || self.range != Range::All);
         if show {
             self.levels(&ctx, rect);
         }
@@ -693,10 +693,12 @@ fn chain(p: &egui::Painter, l: [Pos2; 2], pen: Stroke) {
 }
 
 pub(super) fn tag(p: &egui::Painter, at: Pos2, text: &str, color: Color32) {
-    let g = p.layout_no_wrap(text.into(), FontId::proportional(12.0), Color32::WHITE);
+    // 暗い背景では地の色を明るくするので、文字は暗くする
+    let ink = pick(Color32::WHITE, Color32::from_gray(20));
+    let g = p.layout_no_wrap(text.into(), FontId::proportional(12.0), ink);
     let r = Rect::from_center_size(at, g.size() + vec2(10.0, 4.0));
     p.rect_filled(r, 0.0, color);
-    p.galley(r.min + vec2(5.0, 2.0), g, Color32::WHITE);
+    p.galley(r.min + vec2(5.0, 2.0), g, ink);
 }
 
 /// 寸法線1本
@@ -719,7 +721,7 @@ fn draw_dimension(p: &egui::Painter, s: &Screen, d: &Dim, color: Color32) {
 
 /// 立体の稜線を描く。fine なら断面の形まで、そうでなければ外接する直方体だけを描く。
 pub(super) fn draw_solid(p: &egui::Painter, s: &Screen, solid: &Solid, fine: bool) {
-    let stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.85));
+    let stroke = Stroke::new(1.0, accent().gamma_multiply(0.85));
     let at = |v: Vec3| (solid.center + solid.rot * v.as_dvec3()) * 1000.0;
     let line = |a: Vec3, b: Vec3| {
         if let Some(l) = s.line(at(a), at(b)) {

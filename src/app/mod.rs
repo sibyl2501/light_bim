@@ -1,8 +1,10 @@
 //! 編集画面。状態と操作をここにまとめ、画面の部品は panels.rs と viewport.rs に置く。
 
+mod asks;
 mod drawings;
 mod editor;
-mod form;
+mod page;
+mod pages;
 mod gestures;
 mod groups;
 mod models;
@@ -878,6 +880,7 @@ impl App {
     pub fn look(&self, pane: usize) -> Look {
         let mut l = Look::new(self.panes[pane].cam);
         l.edges = true;
+        l.dark = theme::dark();
         l.hidden = self.hidden;
         if self.hidden >> Role::Site as u32 & 1 == 1 {
             l.hidden |= 1 << crate::derive::GROUND;
@@ -885,7 +888,7 @@ impl App {
         let z = self.doc.data.levels.get(&self.level).map_or(0.0, |l| l.z);
         let (m, top) = ((z / 1000.0) as f32, (self.next_z(z) / 1000.0) as f32);
         if pane == 0 {
-            l.background = [0.985, 0.985, 0.985];
+            l.background = if l.dark { [0.105, 0.11, 0.12] } else { [0.985, 0.985, 0.985] };
             l.clip = Vec2::new(m - 1.3, m + 1.2);
             if self.tool == Tool::Beam && self.opt.upper {
                 l.clip += top - m;
@@ -894,7 +897,7 @@ impl App {
                 l.hidden |= FLOORS | 1 << crate::derive::GROUND;
             }
         } else {
-            l.background = [0.89, 0.90, 0.91];
+            l.background = if l.dark { [0.17, 0.18, 0.19] } else { [0.89, 0.90, 0.91] };
             l.clip = match self.range {
                 Range::All => NO_CLIP,
                 Range::Cut => Vec2::new(f32::MIN, m + 1.5),
@@ -1154,10 +1157,7 @@ impl App {
             Action::SuggestViews => self.suggest_views(),
             Action::LoadUnderlay => self.pick_underlay(),
             Action::LoadModel => self.pick_model(),
-            Action::Drawings => {
-                self.go(Layout::Sheets);
-                self.list_sheets();
-            }
+            Action::Drawings => self.go(Layout::Sheets),
             Action::Render => self.go(Layout::Render),
             Action::Ifc => {
                 let name = crate::export::name(&self.doc.path);

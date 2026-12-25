@@ -45,11 +45,13 @@ pub struct Look {
     pub hidden: u32,
     pub edges: bool,
     pub background: [f32; 3],
+    /// 暗い背景に合わせ、切り口と平面の輪郭線を明るくする
+    pub dark: bool,
 }
 
 impl Look {
     pub fn new(cam: Camera) -> Self {
-        Look { cam, clip: NO_CLIP, hidden: 0, edges: false, background: [0.78, 0.84, 0.90] }
+        Look { cam, clip: NO_CLIP, hidden: 0, edges: false, background: [0.78, 0.84, 0.90], dark: false }
     }
 }
 
@@ -75,6 +77,8 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     /// レンダリングの計算の手順。初めて使うときに作る。
     pub programs: std::sync::Arc<std::sync::OnceLock<crate::render::Programs>>,
+    /// 計算を送る間と、描画面を設定し直す間に取る
+    gate: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 impl Gpu {
@@ -88,7 +92,20 @@ impl Gpu {
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))?;
-        Ok(Gpu { adapter, device, queue, programs: Default::default() })
+        Ok(Gpu { adapter, device, queue, programs: Default::default(), gate: Default::default() })
+    }
+
+    /// 計算を送る。別のスレッドから送るときに使う。
+    pub fn submit(&self, commands: wgpu::CommandBuffer) {
+        let _gate = self.gate.lock().unwrap();
+        self.queue.submit([commands]);
+    }
+
+    /// 描画面の大きさなどを設定し直す。GPUの処理がすべて終わるのを待つので、
+    /// その間に別のスレッドが計算を送ると wgpu が失敗と判断し、アプリが終了してしまう。
+    pub fn configure(&self, surface: &wgpu::Surface, config: &wgpu::SurfaceConfiguration) {
+        let _gate = self.gate.lock().unwrap();
+        surface.configure(&self.device, config);
     }
 
     pub fn headless() -> Result<Self> {
@@ -493,7 +510,7 @@ impl Engine {
             dir: look.cam.axes().0,
             edges: look.edges as u32 as f32,
             clip: look.clip,
-            pad: Vec2::ZERO,
+            pad: Vec2::new(look.dark as u8 as f32, 0.0),
         };
         queue.write_buffer(&view.camera, 0, bytemuck::bytes_of(&uniform));
         (stats.boxes, stats.clusters) = (boxes.len(), entries.len());

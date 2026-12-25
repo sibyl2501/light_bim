@@ -8,7 +8,8 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
     static let shared = Launch()
     var window: NSWindow!
     private var panels: [String: NSPanel] = [:]
-    private let form = FormModel()
+    private let form = PageModel("tool")
+    let sheets = PageModel("sheets"), studio = PageModel("render"), viewer = PageModel("viewer")
     private var model: Model { Engine.shared.model }
 
     // ---- 建物を開く ----
@@ -40,7 +41,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
     // ---- ウィンドウ ----
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        NSApp.appearance = NSAppearance(named: .aqua)
+        look(Settings.look)
         let host = NSHostingController(rootView: RootView(model: model))
         host.sceneBridgingOptions = [.toolbars]
         window = NSWindow(contentViewController: host)
@@ -53,6 +54,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         window.setFrameAutosaveName("main")
         window.delegate = self
         title()
+        follow()
         #if TEST
         Trial.shared.begin(window)
         #else
@@ -67,6 +69,13 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
     }
     func applicationDidBecomeActive(_ n: Notification) { Engine.shared.ask(["do": "front", "on": true]) }
     func applicationDidResignActive(_ n: Notification) { Engine.shared.ask(["do": "front", "on": false]) }
+
+    /// 外観。auto なら macOS の設定に合わせる。
+    private func look(_ s: String) {
+        Settings.look = s
+        NSApp.appearance = switch s { case "light": NSAppearance(named: .aqua); case "dark": NSAppearance(named: .darkAqua); default: nil }
+    }
+    @objc func look(item i: NSMenuItem) { look(i.representedObject as? String ?? "auto") }
 
     /// 題名の横に建物のファイルを示す。⌘を押しながらクリックすると、入っているフォルダが分かる。
     private func title() {
@@ -97,15 +106,39 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
 
     /// 道具の設定。その道具で作る部材を選んでいれば、選んだ部材の設定になる。
     func settings(_ tool: String?) {
-        guard let j = Engine.shared.ask(["do": "settings", "tool": tool ?? ""]) as? JSON, let f = j["form"] as? JSON else { return }
+        guard let j = Engine.shared.ask(["do": "settings", "tool": tool ?? ""]) as? JSON else { return }
         form.tool = j["tool"] as? String ?? ""
-        form.take(f)
-        panel("form", form.title, NSSize(width: 350, height: 470)) { FormView(form: form, model: model) }.orderFront(nil)
+        form.load()
+        panel("form", form.title, NSSize(width: 350, height: 520)) { PageView(page: form, model: model).frame(minWidth: 330, minHeight: 300) }.orderFront(nil)
         rename()
     }
     private func rename() {
         withObservationTracking { panels["form"]?.title = form.title } onChange: { DispatchQueue.main.async { Launch.shared.rename() } }
     }
+    /// 補助の画面。Rust の側で開いた画面をウィンドウで出し、閉じたら Rust に知らせる。
+    private func follow() {
+        let sizes: [String: NSSize] = ["new": NSSize(width: 470, height: 560), "checks": NSSize(width: 440, height: 460), "levels": NSSize(width: 340, height: 480), "model": NSSize(width: 380, height: 380), "report": NSSize(width: 440, height: 360)]
+        let now = withObservationTracking { model.asks } onChange: { DispatchQueue.main.async { Launch.shared.follow() } }
+        for id in now where panels[id]?.isVisible != true {
+            let page = PageModel(id)
+            page.load()
+            panels[id] = nil
+            let p = panel(id, page.title, sizes[id] ?? NSSize(width: 370, height: 340)) { PageView(page: page, model: model).frame(minWidth: 320, minHeight: 200) }
+            p.identifier = .init(id)
+            p.delegate = self
+            #if TEST
+            p.orderFrontRegardless()
+            #else
+            p.makeKeyAndOrderFront(nil)
+            #endif
+        }
+        for id in ["new", "grids", "copyup", "checks", "report", "model", "underlay", "levels"] where !now.contains(id) { panels[id]?.close() }
+    }
+    func windowWillClose(_ n: Notification) {
+        guard let id = (n.object as? NSPanel)?.identifier?.rawValue, model.asks.contains(id) else { return }
+        Engine.shared.ask(["do": "dismiss", "name": id])
+    }
+
     @objc func openSettings() { settings(model.selected > 0 || model.tool == "Select" ? nil : model.tool) }
     @objc func finishes() { panel("finish", "材料と仕上げ", NSSize(width: 600, height: 460)) { FinishView(model: model) }.makeKeyAndOrderFront(nil) }
     @objc func search() {
@@ -193,6 +226,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
             sub("3Dの範囲", [act("全体", "Range(All)"), act("この階で切断", "Range(Cut)", "y"), act("この階だけ", "Range(Only)")]),
             sub("分類ごとの表示", model.roles.map { r in let i = app(r.name, #selector(role(_:)), own: true); i.tag = r.bit; return i } + [line(), act("すべて表示", "ShowAll")]),
             app("平面で床を透かす", #selector(flag(_:)), own: true), app("3Dで視点を止めたら高画質にする", #selector(flag(_:)), own: true), act("見る画面", "Viewer"), line(),
+            sub("外観", [("macOSに合わせる", "auto"), ("ライト", "light"), ("ダーク", "dark")].map { n, k in let i = app(n, #selector(look(item:)), own: true); i.representedObject = k; return i }),
             act("全体表示", "Fit", "0"), app("ナビゲータ", #selector(navigator), "0", [.command, .option], own: true), app("道具や機能を探す…", #selector(search), "k", own: true), line(),
             app("フルスクリーン", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ])
@@ -206,7 +240,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         ])
         add("図面", [
             act("図面の下見と書き出し（PDF・DXF）", "Drawings", "3"), line(),
-            sub("一覧表", model.tables.enumerated().map { n, t in let i = app(t, #selector(table(_:)), own: true); i.tag = n; return i }), act("数量表", "Quantities"), line(),
+            sub("一覧表", model.tables.enumerated().map { n, t in let i = app(t, #selector(table(_:)), own: true); i.tag = n; return i }), line(),
             act("レンダリング", "Render", "5"), act("今の3Dの視点を保存", "SaveView"), act("視点の候補を作る", "SuggestViews"),
         ])
         add("ウィンドウ", [app("しまう", #selector(NSWindow.performMiniaturize(_:)), "m"), app("拡大／縮小", #selector(NSWindow.performZoom(_:)))])
@@ -237,6 +271,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         switch i.action {
         case #selector(role(_:)): i.state = m.hidden >> i.tag & 1 == 0 ? .on : .off
         case #selector(flag(_:)): i.state = (i.title.hasPrefix("平面") ? m.xray : m.fine) ? .on : .off
+        case #selector(look(item:)): i.state = id == Settings.look ? .on : .off
         case #selector(haptic(_:)): i.state = Settings.haptic ? .on : .off
         case #selector(navigator): i.state = m.navigator ? .on : .off
         case #selector(run(_:)):

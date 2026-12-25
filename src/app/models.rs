@@ -245,6 +245,71 @@ pub fn standing(at: &Point, angle: f64, flip: bool, model: Id, height: f64) -> B
     Body::Mesh { at: Point { dz: at.dz + height / 2.0, ..*at }, angle, flip, shape: model, cuts: vec![] }
 }
 
+// ---- Swift の画面 ----
+
+impl App {
+    /// 加える前に、大きさと姿勢を決める画面
+    pub(super) fn model_page(&mut self, p: &mut super::page::Page) {
+        p.title = "3Dモデルを加える".into();
+        let Some(mut a) = self.windows.model.take() else { return };
+        let people = self.doc.data.elements.values().filter(|e| self.doc.data.types.get(&e.ty).is_some_and(person)).count();
+        p.info("名前", &a.model.name);
+        p.info("三角形", &crate::text::number(a.posed.triangles() as f64));
+        if !a.model.moves.is_empty() {
+            let mut now = a.motion;
+            let mut at = now.map_or(0, |m| m.0 + 1);
+            let list: Vec<(usize, String)> = std::iter::once("初めの姿勢".to_owned()).chain(a.model.moves.iter().map(|m| m.0.clone())).enumerate().collect();
+            if p.choose("姿勢", &mut at, &list) {
+                now = (at > 0).then(|| (at - 1, 0.0));
+            }
+            if let Some((i, t)) = &mut now {
+                let shown = format!("{t:.2} 秒");
+                p.slide("時刻", t, 0.0..=a.model.moves[*i].1.max(0.01), 0.01, &shown, true);
+            }
+            if now != a.motion {
+                a.motion = now;
+                match a.model.pose(now) {
+                    Ok(x) => a.posed = x,
+                    Err(e) => a.trouble = Some(format!("{e:#}")),
+                }
+            }
+        }
+        p.number("高さ", &mut a.height, "mm", 1.0..=200_000.0);
+        let s = a.posed.size().as_dvec3();
+        let k = a.height / (s.z * 1000.0).max(1e-6);
+        p.info("幅と奥行き", &format!("{:.0} × {:.0} mm", s.x * k * 1000.0, s.y * k * 1000.0));
+        if people > 0 {
+            p.check(&format!("建物にいる人（{people}人）を、このモデルに置き換える"), &mut a.replace);
+        }
+        if let Some(t) = &a.trouble {
+            p.warn(t);
+        }
+        p.note("画像の質感は、レンダリングと高画質の表示に出ます。ふだんの3Dでは、画像の色を写した軽い形で表示します。");
+        if p.main("加える") {
+            self.make_model(a);
+        } else {
+            self.windows.model = Some(a);
+        }
+    }
+
+    /// 符号が取り込んだ3Dモデルなら、その説明と操作
+    pub(super) fn model_kind(&mut self, p: &mut super::page::Page, id: Id, t: &Type) {
+        let (Some(model), Section::Block { w, d, h }) = (t.model, t.section) else { return };
+        p.info("3Dモデル", &format!("{w:.0} × {d:.0} × 高さ {h:.0} mm"));
+        let people = self.doc.data.elements.values().filter(|e| self.doc.data.types.get(&e.ty).is_some_and(person)).count();
+        if people > 0 && p.button(&format!("建物にいる人（{people}人）をこのモデルに置き換える")) {
+            let mut items = vec![];
+            self.swap_people(id, model, h, &mut items);
+            self.commit("人を3Dモデルに置き換え", items);
+        }
+        let kinds = self.doc.data.types.values().filter(|t| human(t).is_some()).count();
+        if human(t).is_some() && kinds > 1 && p.button(&format!("建物の人に、人のモデル{kinds}種を順番に割り当てる")) {
+            let n = self.mix_people();
+            self.say(format!("{n}人に{kinds}種を割り当てました"));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

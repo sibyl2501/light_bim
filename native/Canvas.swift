@@ -35,6 +35,8 @@ final class Canvas: NSView, NSTextInputClient {
 
     // ---- 大きさと描画 ----
 
+    private var opening = false
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let window else { link?.invalidate(); link = nil; return }
@@ -48,9 +50,15 @@ final class Canvas: NSView, NSTextInputClient {
     /// 大きさが決まってから、建物を開く
     private func start() {
         guard engine.core == nil, window != nil, bounds.width > 50, bounds.height > 50 else { return }
-        Launch.open(metal, bounds.size, scale)
-        window?.makeFirstResponder(self)
-        wake()
+        // 画面の配置の途中で状態を書き換えると、ナビゲータの一覧の処理と重なるので、配置が終わってから開く
+        guard !opening else { return }
+        opening = true
+        DispatchQueue.main.async { [self] in
+            Launch.open(metal, bounds.size, scale)
+            shade()
+            window?.makeFirstResponder(self)
+            wake()
+        }
     }
 
     override func setFrameSize(_ s: NSSize) {
@@ -58,6 +66,10 @@ final class Canvas: NSView, NSTextInputClient {
         if engine.core == nil { return start() }
         resize()
     }
+    /// ライトとダークの切り替えに、作図面の色も合わせる
+    override func viewDidChangeEffectiveAppearance() { shade() }
+    func shade() { engine.ask(["do": "dark", "on": effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua]) }
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         metal.contentsScale = scale

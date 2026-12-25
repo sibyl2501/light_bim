@@ -562,3 +562,149 @@ impl App {
         }
     }
 }
+
+// ---- Swift の画面 ----
+
+impl App {
+    /// IFC に入っていた部材の情報：まとまりの名前と、項目の名前と値
+    pub(super) fn facts(&mut self, id: Id) -> Vec<Fact> {
+        if self.viewer.facts.as_ref().is_none_or(|f| f.0 != id) {
+            let all = self.doc.data.assets.values().find_map(|a| if let Content::Facts(f) = &a.content { Some(f) } else { None });
+            self.viewer.facts = Some((id, all.map_or(vec![], |f| f.of(id))));
+        }
+        self.viewer.facts.as_ref().map_or(vec![], |f| f.1.clone())
+    }
+
+    /// 見る画面の設定。部材を選んでいれば、その部材の情報。
+    pub(super) fn viewer_page(&mut self, p: &mut super::page::Page) {
+        p.title = crate::export::name(&self.doc.path);
+        if p.button("編集の道具を出す") {
+            return self.run(Action::Viewer);
+        }
+        if !self.selected.is_empty() {
+            return self.viewed(p);
+        }
+        if let Some(s) = self.doc.data.sites.values().next() {
+            if !s.file.is_empty() {
+                p.info("ファイル", &s.file);
+            }
+        }
+        p.check("視点を止めたら高画質にする", &mut self.viewer.fine);
+        p.help("3Dの表示で、動かす手を止めると、光の反射や影まで計算した表示に替わります");
+        let mut light = self.viewer.light.clone();
+        p.fold("保存した視点", true, |p| {
+            self.view_rows(p, Some(&mut light));
+            if p.button("候補を作り直す") {
+                self.suggest_views();
+            }
+            p.help("外観と室内の視点を、今の建物と周辺に合わせて選び直します");
+        });
+        p.fold("日時と天気", false, |p| {
+            super::render::hour_row(p, &mut light.hour);
+            light.month = p.whole("月", light.month as i64, "月", 1..=12).map_or(light.month, |n| n as u32);
+            p.slide("雲", &mut light.clouds, 0.0..=1.0, 0.05, "", true);
+            p.slide("明るさ", &mut light.exposure, -3.0..=3.0, 0.1, "", true);
+        });
+        self.viewer.light = light;
+        p.fold("周辺", false, |p| {
+            let there = self.doc.data.groups.values().any(|g| g.name == around::NAME);
+            p.choose("種類", &mut self.viewer.around, &Around::ALL.map(|a| (a.0, a.1)));
+            let names: &[&str] = if there { &["置き直す", "消す"] } else { &["まとめて置く"] };
+            match p.buttons(names) {
+                Some(0) => self.put_around(self.viewer.around),
+                Some(_) => self.commit("周辺を消す", around::clear(&self.doc.data)),
+                None => {}
+            }
+            p.help("地面、道路、木などを、建物の大きさに合わせて置きます");
+        });
+        self.paint_rows(p, None);
+        if let Some((id, s)) = self.doc.data.sites.iter().next().map(|(i, s)| (*i, s.clone())) {
+            p.fold("敷地", false, |p| {
+                match (s.latitude, s.longitude) {
+                    (Some(a), Some(b)) => p.info("位置", &format!("緯度 {a:.4}°　経度 {b:.4}°")),
+                    _ => p.note("IFC に位置がないので、東京として日差しを計算します"),
+                }
+                origins(&s).for_each(|(n, v)| p.info(n, v));
+                let mut north = s.north;
+                if p.number("北の向き", &mut north, "°", -180.0..=180.0) {
+                    self.viewer.light.north = north;
+                    self.commit("北の向きを変更", vec![(id, Some(Item::Site(Site { north, ..s.clone() })))]);
+                }
+            });
+        }
+    }
+
+    /// 選んだ部材の、IFC の情報と材料
+    fn viewed(&mut self, p: &mut super::page::Page) {
+        p.title = format!("{} 個を選択中", crate::text::number(self.selected.len() as f64));
+        let one = self.selected.iter().next().copied().filter(|_| self.selected.len() == 1);
+        if p.button("選択を解除") {
+            return self.selected.clear();
+        }
+        let Some(id) = one else { return };
+        let Some(e) = self.doc.data.elements.get(&id).cloned() else { return };
+        let facts = self.facts(id);
+        if facts.is_empty() {
+            p.note("この部材には、IFC の情報がありません");
+        }
+        for (name, list) in &facts {
+            p.fold(name, true, |p| list.iter().for_each(|(n, v)| p.info(n, v)));
+        }
+        let t = self.doc.data.types.get(&e.ty);
+        let used: Vec<u8> = match &e.body {
+            Body::Mesh { shape, .. } => self.doc.data.assets.get(shape).and_then(|a| if let Content::Shape(s) = &a.content { Some(s.mat.clone()) } else { None }).unwrap_or_default(),
+            _ => vec![],
+        };
+        let own = [t.and_then(|t| t.paint), t.and_then(|t| t.inner_paint)];
+        let list: Vec<Id> = self.doc.data.paints.iter().filter(|(i, p)| own.contains(&Some(**i)) || used.contains(&p.slot)).map(|p| *p.0).collect();
+        self.paint_rows(p, Some(&list));
+    }
+
+    /// 取り込んだ材料と仕上げの対応。only があれば、その材料だけを並べる。
+    pub(super) fn paint_rows(&mut self, p: &mut super::page::Page, only: Option<&[Id]>) {
+        let list: Vec<(Id, Paint)> = self.doc.data.paints.iter().filter(|q| only.is_none_or(|o| o.contains(q.0))).map(|(i, q)| (*i, q.clone())).collect();
+        if list.is_empty() {
+            return;
+        }
+        p.heading("材料と仕上げ");
+        let choices: Vec<(Choice, &str)> = paint::choices().collect();
+        for (id, q) in list {
+            let mut next = q.clone();
+            let mut pick = false;
+            let share = self.rules_file().map(|f| self.viewer.rules.get_or_insert_with(|| Rules::load(Some(&f))).shares(&q));
+            let mut to = share;
+            p.fold_as(&format!("材料{id}"), &format!("{}　{}", q.name, label(q.choice)), only.is_some(), |p| {
+                p.choose("仕上げ", &mut next.choice, &choices);
+                if let Some(c) = p.color("色", q.look().rgb.map(|v| (v * 255.0).round() as u8)) {
+                    next.tint = Some(c);
+                }
+                if q.rgb.is_some() && q.tint != q.rgb && p.button("IFCの色に戻す") {
+                    next.tint = q.rgb;
+                }
+                if q.tint.is_some() && q.choice != paint::PLAIN && p.button("仕上げの標準の色") {
+                    next.tint = None;
+                }
+                pick = p.button("使っている部材を選ぶ");
+                if let Some(now) = share {
+                    let (mut on, mut color) = (now.is_some(), now == Some(true));
+                    p.check("ほかの建物にも使う", &mut on);
+                    p.help("これから開く IFC の同じ名前の材料にも、この仕上げを使います");
+                    if on {
+                        p.check("色も合わせる", &mut color);
+                    }
+                    to = Some(on.then_some(color));
+                }
+            });
+            if pick {
+                let ids = self.painted(id, q.slot);
+                self.select(ids, false);
+            }
+            if let (Some(to), true) = (to, to != share) {
+                self.edit_rules(|r| r.share(&q, to));
+            }
+            if next != q {
+                self.set_paint(id, next);
+            }
+        }
+    }
+}

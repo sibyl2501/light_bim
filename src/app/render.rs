@@ -20,6 +20,10 @@ pub struct Studio {
     last: Option<(crate::camera::Camera, Settings, WorldKey)>,
     /// 計算が終わったことを、画面の側で確かめたか
     told: bool,
+    /// 開始のボタンが押されて、まだ計算を始めていない（Swift の画面）
+    go: bool,
+    /// 今の画像が、今の視点や設定と違う
+    stale: bool,
     error: Option<String>,
     /// ほかのタブを見ている間に控えておく、この画像の視点
     pub(super) sight: Option<super::Sight>,
@@ -47,7 +51,7 @@ impl Studio {
         crate::sights::locate(&mut settings, site);
         Studio {
             settings,
-            world: None, render: None, made: None, image: None, changed: now, last: None, told: false, error: None, sight: None,
+            world: None, render: None, made: None, image: None, changed: now, last: None, told: false, go: false, stale: true, error: None, sight: None,
         }
     }
 
@@ -71,13 +75,15 @@ impl App {
     pub(super) fn studio(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer) {
         let Some(mut s) = self.windows.studio.take() else { return };
         let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(16, 0));
-        egui::Panel::right("studio").resizable(false).exact_size(278.0).frame(frame).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                self.studio_panel(ui, &mut s);
-                ui.add_space(16.0);
+        if !self.native {
+            egui::Panel::right("studio").resizable(false).exact_size(278.0).frame(frame).show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    self.studio_panel(ui, &mut s);
+                    ui.add_space(16.0);
+                });
             });
-        });
-        egui::CentralPanel::default().frame(Frame::new().fill(CANVAS).inner_margin(20)).show(ui, |ui| self.picture(ui, renderer, &mut s));
+        }
+        egui::CentralPanel::default().frame(Frame::new().fill(super::theme::pick(CANVAS, egui::Color32::from_gray(38))).inner_margin(20)).show(ui, |ui| self.picture(ui, renderer, &mut s));
         self.windows.studio = Some(s);
     }
 
@@ -195,10 +201,12 @@ impl App {
             s.last = Some(now);
             s.changed = Instant::now();
         }
-        if s.world.as_ref().is_none_or(|w| w.0 != key) || s.made.as_ref() != Some(&(look.cam, same.clone())) {
+        s.stale = s.world.as_ref().is_none_or(|w| w.0 != key) || s.made.as_ref() != Some(&(look.cam, same.clone()));
+        // Swift の画面では、開始のボタンを押すまで計算しない
+        if if self.native { s.go } else { s.stale } {
             // 視点を動かしている間は待ち、止まってから始める
             let wait = Duration::from_millis(if s.render.is_none() { 0 } else { 250 });
-            if s.changed.elapsed() < wait {
+            if !s.go && s.changed.elapsed() < wait {
                 // どうせ作り直すので、その間は前の計算を休む
                 if let Some(r) = &s.render {
                     r.order(s.settings.tone(), true, true);
@@ -206,6 +214,7 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(60));
                 return;
             }
+            s.go = false;
             if s.world.as_ref().is_none_or(|w| w.0 != key) {
                 let ground = self.floor();
                 match World::new(&self.engine.scene, &self.model, look.hidden, look.clip, ground) {
@@ -233,7 +242,7 @@ impl App {
                 Some(id) => renderer.update_egui_texture_from_wgpu_texture(device, &render.view, filter, id),
                 None => s.image = Some(renderer.register_native_texture(device, &render.view, filter)),
             }
-            (s.render, s.made, s.error, s.told) = (Some(render), Some((look.cam, same)), None, false);
+            (s.render, s.made, s.error, s.told, s.stale) = (Some(render), Some((look.cam, same)), None, false, false);
         }
         s.follow(ctx, true);
         s.told = s.finished();
@@ -355,4 +364,141 @@ impl App {
         ui.checkbox(&mut o.lamps, "照明を点ける");
         ui.checkbox(&mut o.white, "白い模型にする");
     }
+}
+
+// ---- Swift の画面 ----
+
+impl App {
+    /// 今の計算の、終わった割合、説明、押せるボタン（なければ空）、計算中か
+    pub(super) fn render_state(&self) -> Option<(f32, String, &'static str, bool)> {
+        let s = self.windows.studio.as_ref().filter(|_| self.layout == super::Layout::Render)?;
+        let Some(r) = &s.render else { return Some((0.0, "構図と設定を決めてから始めます".into(), "レンダリングを開始", false)) };
+        let (done, total) = (r.done(), r.samples());
+        let busy = !s.finished();
+        let halted = !busy && total < s.settings.samples;
+        let part = done as f32 / if halted { s.settings.samples } else { total }.max(1) as f32;
+        let text = if busy {
+            format!("計算中　{done} / {total}")
+        } else if halted {
+            format!("{done} / {} で中止", s.settings.samples)
+        } else {
+            format!("完了　{:.0}秒", r.seconds())
+        };
+        Some(match s.stale {
+            true => (part, format!("{text}（視点か設定が変わりました）"), "今の設定で作り直す", busy),
+            false => (part, text, if halted { "続きを計算" } else { "" }, busy),
+        })
+    }
+
+    /// 開始のボタン。中止した計算と条件が同じなら、続きから計算する。
+    pub(super) fn start_render(&mut self) {
+        let Some(s) = &mut self.windows.studio else { return };
+        match &s.render {
+            Some(r) if !s.stale => r.limit(s.settings.samples),
+            _ => s.go = true,
+        }
+    }
+
+    /// 計算をやめ、そこまでの画像を残す
+    pub(super) fn stop_render(&mut self) {
+        if let Some(r) = self.windows.studio.as_ref().and_then(|s| s.render.as_ref()) {
+            r.limit(r.done().max(1));
+        }
+    }
+
+    pub(super) fn save_picture(&mut self) {
+        let Some(r) = self.windows.studio.as_ref().and_then(|s| s.render.as_ref()).filter(|r| r.done() > 0) else { return self.say("まだ画像がありません") };
+        let name = format!("{}.png", crate::export::name(&self.doc.path));
+        let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name(name).save_file() else { return };
+        self.say(match crate::bench::save(&self.engine.gpu, &r.texture, &p) {
+            Ok(()) => format!("保存しました：{}", p.display()),
+            Err(e) => format!("保存できません：{e:#}"),
+        });
+    }
+
+    /// レンダリングの設定
+    pub(super) fn render_page(&mut self, p: &mut super::page::Page) {
+        let Some(mut s) = self.windows.studio.take() else { return };
+        p.title = "レンダリング".into();
+        if let Some(e) = &s.error {
+            p.warn(e);
+        }
+        if let Some(space) = self.parked {
+            let now = self.sight();
+            // 3Dを一度も表示していなければ、どちらも全体表示とみなして比べる
+            let same = if space.fitted { space.same(&now) } else { now.home == Some(now.cam) };
+            if !same {
+                match p.buttons(&["3Dの視点に合わせる", "3Dをこの視点にする"]) {
+                    Some(0) => self.see(space),
+                    Some(_) => self.parked = Some(now),
+                    None => {}
+                }
+                p.help("3Dのタブとは違う視点です");
+            }
+        }
+        if let Some(cam) = s.made.as_ref().map(|m| m.0).filter(|c| *c != self.panes[1].cam) {
+            if p.button("前の画像の視点に戻す") {
+                self.panes[1].cam = cam;
+            }
+        }
+        let o = &mut s.settings;
+        p.heading("画像");
+        let mut at = SIZES.iter().position(|v| (v.1, v.2) == (o.width, o.height)).unwrap_or(usize::MAX);
+        if p.choose("大きさ", &mut at, &SIZES.iter().map(|v| v.0).enumerate().collect::<Vec<_>>()) {
+            (o.width, o.height) = (SIZES[at].1, SIZES[at].2);
+        }
+        p.choose("品質", &mut o.samples, &QUALITY.map(|q| (q.1, q.0)));
+        p.check("ノイズを除去する", &mut o.denoise);
+        p.heading("カメラ");
+        let shown = format!("{:.0} mm", o.lens);
+        p.slide("レンズ", &mut o.lens, 12.0..=85.0, 1.0, &shown, true);
+        let shown = format!("{:+.1} 段", o.exposure);
+        p.slide("明るさ", &mut o.exposure, -3.0..=3.0, 0.1, &shown, true);
+        p.slide("ぼけ", &mut o.blur, 0.0..=1.0, 0.05, "", true);
+        if o.blur > 0.0 {
+            let mut f = o.focus as f64;
+            if p.number("ピント", &mut f, "m", 0.0..=200.0) {
+                o.focus = f as f32;
+            }
+            p.help("ピントを合わせる距離。0 にすると、画面の中央に写る物に合わせます");
+        }
+        p.check("縦の線を平行にそろえる", &mut o.upright);
+        p.help("見上げても、柱や壁が内側へ傾きません");
+        p.fold("日時と場所", false, |p| {
+            let mut season = SEASONS.iter().position(|q| (q.1, q.2) == (o.month, o.day)).unwrap_or(usize::MAX);
+            if p.switch("季節", &mut season, &SEASONS.iter().map(|q| q.0).enumerate().collect::<Vec<_>>()) {
+                (o.month, o.day) = (SEASONS[season].1, SEASONS[season].2);
+            }
+            let mut city = CITIES.iter().position(|c| (c.1, c.2) == (o.latitude, o.longitude)).unwrap_or(usize::MAX);
+            if p.choose("場所", &mut city, &CITIES.iter().map(|c| c.0).enumerate().collect::<Vec<_>>()) {
+                (o.latitude, o.longitude) = (CITIES[city].1, CITIES[city].2);
+            }
+            o.month = p.whole("月", o.month as i64, "月", 1..=12).map_or(o.month, |n| n as u32);
+            o.day = p.whole("日", o.day as i64, "日", 1..=31).map_or(o.day, |n| n as u32);
+            hour_row(p, &mut o.hour);
+            let mut north = o.north as f64;
+            if p.number("北の向き", &mut north, "°", -180.0..=180.0) {
+                o.north = north as _;
+            }
+            p.help("建物の上（+y）が、真北から東へ傾いている角度");
+            p.slide("かすみ", &mut o.haze, 0.2..=6.0, 0.1, "", true);
+            p.slide("雲", &mut o.clouds, 0.0..=1.0, 0.05, "", true);
+            let (alt, az) = o.sun();
+            p.note(&if alt > 0.0 { format!("太陽の高度 {alt:.1}°　方位 {az:.1}°（北から東回り）") } else { "太陽は沈んでいます".into() });
+        });
+        p.fold("見せ方", false, |p| {
+            p.slide("光のにじみ", &mut o.glow, 0.0..=1.0, 0.05, "", true);
+            p.check("照明を点ける", &mut o.lamps);
+            p.check("白い模型にする", &mut o.white);
+        });
+        p.fold("保存した視点", false, |p| self.view_rows(p, Some(&mut s.settings)));
+        p.note("画像の上で視点を動かせます。明るさと光のにじみは、作り直さずに反映されます。ほかのタブを見ている間も計算は続きます。");
+        self.windows.studio = Some(s);
+    }
+}
+
+/// 時刻のつまみ
+pub(super) fn hour_row(p: &mut super::page::Page, h: &mut f64) {
+    let shown = format!("{}:{:02}", *h as i32, (h.fract() * 60.0).round() as i32);
+    p.slide("時刻", h, 4.0..=20.0, 0.25, &shown, true);
 }

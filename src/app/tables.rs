@@ -54,7 +54,7 @@ impl App {
         });
     }
 
-    fn save_table(&mut self, kind: Option<Kind>) {
+    pub(super) fn save_table(&mut self, kind: Option<Kind>) {
         let name = kind.map_or("数量表", Kind::title);
         let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(format!("{name}.csv")).save_file() else { return };
         let csv = if kind.is_none() { self.quantities().1 } else { self.cache.table.as_ref().map_or(String::new(), |t| Table::csv(&t.2)) };

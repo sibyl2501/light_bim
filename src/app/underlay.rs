@@ -57,6 +57,13 @@ fn boxes(l: &Lines) -> Vec<[f32; 4]> {
 }
 
 impl App {
+    /// 作図面の背景を、暗い色か明るい色に替える
+    pub fn darken(&mut self, on: bool) {
+        super::theme::set_dark(on);
+        // 下図の画像は背景に合わせて色を入れ替えているので、作り直す
+        self.under.textures.clear();
+    }
+
     /// ファイルを選んで読み込む
     pub fn pick_underlay(&mut self) {
         let types = ["pdf", "dxf", "png", "jpg", "jpeg", "bmp", "webp"];
@@ -257,7 +264,9 @@ impl App {
         for (id, c) in need {
             match c {
                 Content::Picture(pic) => {
-                    let pixels = ink(&pic.rgba()).into_iter().map(|c| Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3])).collect();
+                    // 暗い背景では、黒い線が見えるように明暗を入れ替える
+                    let flip = |v: u8, a: u8| if super::theme::dark() { a.saturating_sub(v) } else { v };
+                    let pixels = ink(&pic.rgba()).into_iter().map(|c| Color32::from_rgba_premultiplied(flip(c[0], c[3]), flip(c[1], c[3]), flip(c[2], c[3]), c[3])).collect();
                     let image = egui::ColorImage::new([pic.w as usize, pic.h as usize], pixels);
                     self.under.textures.insert(id, p.ctx().load_texture(format!("underlay{id}"), image, egui::TextureOptions::LINEAR));
                 }
@@ -283,7 +292,7 @@ impl App {
                 }
                 Content::Lines(l) => {
                     let Some(boxes) = self.under.boxes.get(&u.asset) else { continue };
-                    let ink = Stroke::new(1.0, Color32::from_rgb(20, 90, 170).gamma_multiply(u.alpha as f32));
+                    let ink = Stroke::new(1.0, super::theme::pick(Color32::from_rgb(20, 90, 170), Color32::from_rgb(110, 176, 240)).gamma_multiply(u.alpha as f32));
                     // 画面に入る線を選び、多すぎるときは小さく見えるものから省く
                     let to = |p: [f32; 2]| at(u.place(DVec2::new(p[0] as f64, p[1] as f64)));
                     let px = to([1000.0, 0.0]).distance(to([0.0, 0.0])) / 1000.0;
@@ -433,6 +442,83 @@ impl App {
             if open {
                 self.windows.report = Some(report);
             }
+        }
+    }
+}
+
+// ---- Swift の画面 ----
+
+impl App {
+    /// 作業中の階の下図の一覧と設定
+    pub(super) fn underlay_page(&mut self, p: &mut super::page::Page) {
+        use super::page::{Line, Pick};
+        if p.button("下図を読み込む…") {
+            self.pick_underlay();
+        }
+        p.note("PDF、DXF、PNG、JPEGなど。作業中の階の平面に敷きます。");
+        let list: Vec<(Id, Underlay)> = self.doc.data.underlays.iter().filter(|u| u.1.level == self.level).map(|(i, u)| (*i, u.clone())).collect();
+        if self.under.current.is_none_or(|c| !list.iter().any(|l| l.0 == c)) {
+            self.under.current = list.first().map(|l| l.0);
+        }
+        let name = |u: &Underlay| self.doc.data.assets.get(&u.asset).map_or(String::new(), |a| a.name.clone());
+        let lines = list.iter().map(|(i, u)| Line { text: name(u), on: self.under.current == Some(*i), check: Some(u.shown), ..Default::default() }).collect();
+        match p.list("下図", lines) {
+            Some(Pick::Check(n, shown)) => self.commit("下図の表示を切り替え", vec![(list[n].0, Some(Item::Underlay(Underlay { shown, ..list[n].1.clone() })))]),
+            Some(Pick::Line(n)) => self.under.current = Some(list[n].0),
+            None => {}
+        }
+        let Some((id, u)) = list.into_iter().find(|l| Some(l.0) == self.under.current) else { return };
+        p.heading("選んだ下図");
+        p.switch("2点の使い方", &mut self.under.moving, &[(false, "縮尺を合わせる"), (true, "位置を合わせる")]);
+        p.note(if self.under.moving { "下図の上の点、動かしたい先（通り芯の交点など）の順にクリックします" } else { "寸法の分かる線の両端をクリックし、長さ（mm）を打って Enter" });
+        let mut next = u.clone();
+        let [x, y] = &mut next.at;
+        p.numbers("位置", [x, y], ["x", "y"], -1e8..=1e8);
+        p.number("向き", &mut next.angle, "°", -360.0..=360.0);
+        let mut alpha = u.alpha as f32;
+        if p.slide("濃さ", &mut alpha, 0.1..=1.0, 0.05, "", false) {
+            next.alpha = alpha as f64;
+        }
+        if let Some(Content::Lines(l)) = self.doc.data.assets.get(&u.asset).map(|a| a.content.clone()) {
+            p.fold(&format!("レイヤー　{}", l.layers.len()), false, |p| {
+                for (i, name) in l.layers.iter().enumerate() {
+                    let i = i as u16;
+                    let mut on = !u.off.contains(&i);
+                    if p.check(name, &mut on) {
+                        if on { next.off.retain(|k| *k != i) } else { next.off.push(i) }
+                    }
+                }
+            });
+        }
+        if next != u {
+            self.commit("下図の設定を変更", vec![(id, Some(Item::Underlay(next)))]);
+        }
+        if p.button("この下図を削除") {
+            // ほかの下図で使っていなければ、素材も消す
+            let shared = self.doc.data.underlays.iter().any(|(i, o)| *i != id && o.asset == u.asset);
+            let mut items = vec![(id, None)];
+            if !shared {
+                items.push((u.asset, None));
+            }
+            self.commit("下図を削除", items);
+        }
+    }
+
+    /// PDF のページと縮尺を決める画面
+    pub(super) fn pdf_page(&mut self, p: &mut super::page::Page) {
+        p.title = "PDFを下図にする".into();
+        let Some(mut a) = self.under.ask.take() else { return };
+        p.info("ファイル", &a.path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
+        if let Some(n) = p.whole("ページ", a.page as i64 + 1, &format!("/ {}", a.pages), 1..=a.pages as i64) {
+            a.page = n as usize - 1;
+        }
+        let list = [1.0, 10.0, 20.0, 30.0, 50.0, 100.0, 150.0, 200.0, 250.0, 300.0, 500.0, 600.0].map(|s| (s, format!("1/{s}")));
+        p.choose("図面の縮尺", &mut a.paper, &list);
+        p.note("紙に縮小して印刷したPDFなどは、読み込んだ後に2点の長さで縮尺を合わせられます。");
+        if p.main("読み込む") {
+            self.load_underlay(a.path, a.page, a.paper);
+        } else {
+            self.under.ask = Some(a);
         }
     }
 }

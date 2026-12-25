@@ -68,7 +68,7 @@ impl Shell {
                     view: target,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::WHITE), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(if super::theme::dark() { wgpu::Color { r: 0.1, g: 0.1, b: 0.105, a: 1.0 } } else { wgpu::Color::WHITE }), store: wgpu::StoreOp::Store },
                 })],
                 ..Default::default()
             });
@@ -451,12 +451,11 @@ impl Running {
         self.wake = None;
         el.set_control_flow(ControlFlow::Wait);
         let start = Instant::now();
-        let device = self.shell.app.engine.gpu.device.clone();
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Occluded => return,
             _ => {
-                self.surface.configure(&device, &self.config);
+                self.shell.app.engine.gpu.configure(&self.surface, &self.config);
                 self.window.request_redraw();
                 return;
             }
@@ -523,7 +522,7 @@ impl ApplicationHandler<Wake> for Main {
             WindowEvent::RedrawRequested => return r.redraw(el),
             WindowEvent::Resized(s) => {
                 (r.config.width, r.config.height) = (s.width.max(1), s.height.max(1));
-                r.surface.configure(&r.shell.app.engine.gpu.device, &r.config);
+                r.shell.app.engine.gpu.configure(&r.surface, &r.config);
                 r.window.request_redraw();
             }
             // 隠れている間は描画を省くので、見えるようになったら描き直す

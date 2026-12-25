@@ -416,7 +416,7 @@ impl App {
 
     /// つかんでいる部材の行き先と、動かした距離を描く
     pub(super) fn overlay_carry(&mut self, p: &egui::Painter, s: &Screen, copy: bool) {
-        use super::theme::{BLUE, RED};
+        use super::theme::{accent, gray, guide, veil};
         let mark = |p: &egui::Painter, a: DVec3, b: DVec3, color: Color32| {
             if let Some(l) = s.line(a, b) {
                 p.line_segment(l, Stroke::new(1.4, color));
@@ -434,18 +434,18 @@ impl App {
             }
             for (a, b) in self.input.snap.iter().flat_map(|s| &s.guides) {
                 if let Some(l) = s.line(*a, *b) {
-                    p.extend(egui::Shape::dashed_line(&l, Stroke::new(1.0, BLUE), 5.0, 4.0));
+                    p.extend(egui::Shape::dashed_line(&l, Stroke::new(1.0, guide()), 5.0, 4.0));
                 }
             }
             let to = c.base + by.extend(0.0);
-            mark(p, c.base, to, RED);
+            mark(p, c.base, to, accent());
             if let Some((q, _)) = s.at(to) {
-                p.circle(q, 4.0, Color32::WHITE, Stroke::new(1.8, BLUE));
+                p.circle(q, 4.0, veil(255), Stroke::new(1.8, guide()));
                 let name = if copy { "複写" } else { "移動" };
                 let text = if self.input.typed.is_empty() { format!("{name} {}", describe(by)) } else { format!("{name} {}▏", self.input.typed) };
-                tag(p, q + vec2(0.0, -24.0), &text, RED);
+                tag(p, q + vec2(0.0, -24.0), &text, accent());
                 if let Some(snap) = self.input.snap.as_ref().filter(|_| self.input.typed.is_empty()) {
-                    tag(p, q + vec2(0.0, 24.0), &snap.label, BLUE);
+                    tag(p, q + vec2(0.0, 24.0), &snap.label, guide());
                 }
             }
             return;
@@ -457,12 +457,12 @@ impl App {
         let Some((q, _)) = s.at(n.at) else { return };
         let name = if n.copy { "複写" } else { "移動" };
         if self.input.typed.is_empty() {
-            tag(p, q + vec2(0.0, -24.0), &format!("{name} {}　数字を打つと直せます", describe(n.by)), Color32::from_gray(110));
+            tag(p, q + vec2(0.0, -24.0), &format!("{name} {}　数字を打つと直せます", describe(n.by)), gray(110));
         } else {
             let to = typed_shift(&self.input.typed, n.by);
             if let Some(by) = to {
                 let base = n.at - n.by.extend(0.0);
-                mark(p, base, base + by.extend(0.0), RED);
+                mark(p, base, base + by.extend(0.0), accent());
                 // 今の位置からの差だけずらして、直した後の位置を先に見せる
                 let list = self.selected.iter().filter_map(|i| self.doc.data.elements.get(i)).take(400);
                 for solid in list.filter_map(|e| self.model.preview(&self.doc.data, &moved(e, |q| q + by - n.by))) {
@@ -470,7 +470,7 @@ impl App {
                 }
             }
             let text = format!("{name} {}▏{}", self.input.typed, if to.is_some() { "  Enter で決定" } else { "" });
-            tag(p, q + vec2(0.0, -24.0), &text, if to.is_some() { RED } else { Color32::from_gray(110) });
+            tag(p, q + vec2(0.0, -24.0), &text, if to.is_some() { accent() } else { gray(110) });
         }
     }
 }

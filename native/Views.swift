@@ -8,11 +8,15 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                ToolPalette(model: model)
+                if let p = side { SidePage(page: p, model: model).id(p.name) } else { ToolPalette(model: model) }
                 Divider()
                 VStack(spacing: 0) {
                     TabStrip(model: model)
-                    CanvasView()
+                    // 表を出している間も作図面は残し、戻ったときにすぐ描けるようにする
+                    ZStack {
+                        CanvasView()
+                        if model.layout == "Tables" { TablePage(model: model) }
+                    }
                 }
                 if model.navigator {
                     Divider()
@@ -23,6 +27,16 @@ struct RootView: View {
             StatusBar(model: model)
         }
         .toolbar { bar }
+    }
+
+    /// 部材を描かない画面では、左に道具の代わりにその画面の設定を出す
+    private var side: PageModel? {
+        switch model.layout {
+        case "Sheets": Launch.shared.sheets
+        case "Render": Launch.shared.studio
+        case "Tables": nil
+        default: model.viewer ? Launch.shared.viewer : nil
+        }
     }
 
     @ToolbarContentBuilder private var bar: some ToolbarContent {
@@ -96,11 +110,11 @@ struct ToolClick: NSViewRepresentable {
             if e.clickCount == 2, id != "Select" { Launch.shared.settings(id) } else if e.clickCount == 1 { Engine.shared.run("Tool(\(id))") }
         }
         override func rightMouseDown(with e: NSEvent) {
-            guard let form = Engine.shared.ask(["do": "form", "tool": id]) as? JSON, let t = (form["types"] as? JSON).map(Field.init) else { return }
+            guard let list = Engine.shared.ask(["do": "types", "tool": id]) as? [JSON], !list.isEmpty else { return }
             let menu = NSMenu()
-            for o in t.options {
-                let i = NSMenuItem(title: o.name, action: #selector(choose(_:)), keyEquivalent: "")
-                (i.target, i.tag, i.state) = (self, o.id, !t.mixed && o.id == t.value as? Int ? .on : .off)
+            for o in list {
+                let i = NSMenuItem(title: o["name"] as? String ?? "", action: #selector(choose(_:)), keyEquivalent: "")
+                (i.target, i.tag, i.state) = (self, o["id"] as? Int ?? 0, o["on"] as? Bool == true ? .on : .off)
                 menu.addItem(i)
             }
             NSMenu.popUpContextMenu(menu, with: e, for: self)
@@ -166,7 +180,10 @@ struct Navigator: View {
             Section("平面図") { ForEach(model.levels) { Text($0.name).tag("level \($0.id)") } }
             Section("断面図", isExpanded: $sections) { ForEach(model.sections) { Text($0.name).tag("view \($0.id)") } }
             Section("立面図", isExpanded: $elevations) { ForEach(model.elevations) { Text($0.name).tag("view \($0.id)") } }
-            Section("3D") { Text("建物全体").tag("3D") }
+            Section("3D") {
+                Text("建物全体").tag("3D")
+                ForEach(model.scenes) { Text($0.name).tag("scene \($0.id)") }
+            }
             Section("一覧表", isExpanded: $tables) { ForEach(Array(model.tables.enumerated()), id: \.offset) { Text($1).tag("table \($0)") } }
         }
         .listStyle(.sidebar).environment(\.sidebarRowSize, .small)
@@ -176,6 +193,7 @@ struct Navigator: View {
         switch p[0] {
         case "level": Engine.shared.ask(["do": "level", "id": Int(p[1]) ?? 0])
         case "view": Engine.shared.ask(["do": "view", "n": Int(p[1]) ?? 0])
+        case "scene": Engine.shared.ask(["do": "scene", "id": Int(p[1]) ?? 0])
         case "table": Engine.shared.ask(["do": "table", "n": Int(p[1]) ?? 0])
         default: Engine.shared.run("Layout(Space)")
         }

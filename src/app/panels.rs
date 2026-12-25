@@ -29,10 +29,12 @@ impl App {
             Panel::bottom("bottom").exact_size(26.0).frame(side(12.0)).show(ui, |ui| self.bottom(ui));
         }
         match self.layout {
+            // Swift の画面では、一覧表は Swift が表示する
+            Layout::Tables if self.native => {}
             Layout::Sheets => self.sheets(ui),
             Layout::Tables => self.tables(ui),
             Layout::Render => self.studio(ui, renderer),
-            _ if self.native && !self.viewer.on => drop(egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.viewports(ui, renderer))),
+            _ if self.native => drop(egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.viewports(ui, renderer))),
             _ => {
                 if !self.viewer.on {
                     Panel::left("left").resizable(false).exact_size(theme::TILE.x * 2.0 + 12.0).frame(side(5.0)).show(ui, |ui| {
@@ -57,10 +59,12 @@ impl App {
         self.control.smart = false;
         self.finish_export();
         self.rest(ui.ctx(), renderer);
-        self.dialogs(ui);
         let ctx = ui.ctx().clone();
-        self.underlay_dialogs(&ctx);
-        self.model_dialog(&ctx);
+        if !self.native {
+            self.dialogs(ui);
+            self.underlay_dialogs(&ctx);
+            self.model_dialog(&ctx);
+        }
         self.receive(&ctx);
         let before = self.engine.scene.dirty.len();
         self.model.highlight(&mut self.engine.scene, &self.selected, self.hovered);
@@ -634,7 +638,7 @@ impl App {
     }
 
     /// 部材を選択し、見える位置へ視点を動かす
-    fn show(&mut self, id: Id) {
+    pub(super) fn show(&mut self, id: Id) {
         self.go(self.model_layout);
         self.set_tool(Tool::Select);
         self.selected = [id].into();

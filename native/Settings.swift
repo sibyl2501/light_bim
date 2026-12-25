@@ -1,34 +1,16 @@
-// 部材の設定と、材料と仕上げのウィンドウ。項目は Rust から受け取り、順に並べる。
+// 値を打つ欄、材料と仕上げのウィンドウ、検索
 
 import AppKit
 import SwiftUI
 
 enum Settings {
+    static var look: String {
+        get { UserDefaults.standard.string(forKey: "look") ?? "auto" }
+        set { UserDefaults.standard.set(newValue, forKey: "look") }
+    }
     static var haptic: Bool {
         get { UserDefaults.standard.object(forKey: "haptic") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "haptic") }
-    }
-}
-
-struct Field: Identifiable {
-    let key, label, kind, unit: String
-    let value: Any
-    let options: [(id: Int, name: String)]
-    let more, mixed: Bool
-    var id: String { key + label }
-    init(_ j: JSON) {
-        key = j["key"] as? String ?? ""
-        label = j["label"] as? String ?? ""
-        kind = j["kind"] as? String ?? ""
-        unit = j["unit"] as? String ?? ""
-        value = j["value"] ?? ""
-        options = (j["options"] as? [[Any]] ?? []).map { ($0[0] as? Int ?? 0, $0[1] as? String ?? "") }
-        more = j["more"] as? Bool ?? false
-        mixed = j["mixed"] as? Bool ?? false
-    }
-    var number: String {
-        let v = value as? Double ?? 0
-        return v == v.rounded() ? String(Int(v)) : String(format: "%g", (v * 1000).rounded() / 1000)
     }
 }
 
@@ -74,97 +56,9 @@ struct Entry: NSViewRepresentable {
     }
 }
 
-@Observable @MainActor
-final class FormModel {
-    var tool = ""
-    var title = ""
-    var selection = false
-    var own: [Field] = []
-    var shared: [Field] = []
-    var types: Field?
-    var name = ""
-    var used = 0
-    var more = false
-
-    func take(_ j: JSON) {
-        title = j["title"] as? String ?? ""
-        selection = j["selection"] as? Bool ?? false
-        own = (j["own"] as? [JSON] ?? []).map(Field.init)
-        shared = (j["shared"] as? [JSON] ?? []).map(Field.init)
-        types = (j["types"] as? JSON).map(Field.init)
-        name = j["name"] as? String ?? ""
-        used = j["used"] as? Int ?? 0
-    }
-    func reload() { if let j = Engine.shared.ask(["do": "form", "tool": tool]) as? JSON { take(j) } }
-    func send(_ what: String, _ j: JSON) {
-        Engine.shared.ask(j.merging(["do": what, "tool": tool]) { a, _ in a })
-        reload()
-    }
-}
-
-struct FieldRow: View {
-    let field: Field
-    let send: (Any) -> Void
-    var body: some View {
-        LabeledContent(field.label) {
-            switch field.kind {
-            case "switch":
-                Toggle(field.label, isOn: Binding(get: { field.value as? Bool ?? false }, set: { send($0) })).labelsHidden()
-            case "choice":
-                Picker(field.label, selection: Binding(get: { field.mixed ? -1 : field.value as? Int ?? 0 }, set: { send($0) })) {
-                    if field.mixed { Text("（複数）").tag(-1) }
-                    ForEach(field.options, id: \.id) { Text($0.name).tag($0.id) }
-                }.labelsHidden().fixedSize()
-            case "note":
-                Text(field.value as? String ?? "").foregroundStyle(.secondary)
-            default:
-                HStack(spacing: 4) {
-                    Entry(text: field.mixed ? "" : field.kind == "number" ? field.number : field.value as? String ?? "", placeholder: field.mixed ? "複数" : "", numeric: field.kind == "number") { send($0) }
-                        .frame(width: field.kind == "number" ? 92 : 170)
-                        .accessibilityLabel(field.label)
-                    Text(field.unit.isEmpty ? " " : field.unit).foregroundStyle(.secondary).frame(width: 26, alignment: .leading)
-                }
-            }
-        }
-    }
-}
-
-struct FormView: View {
-    @Bindable var form: FormModel
-    let model: Model
-    var body: some View {
-        Form {
-            if let t = form.types {
-                Section { FieldRow(field: t) { form.send("type", ["id": $0]) } }
-            }
-            if !form.own.isEmpty {
-                Section(form.selection ? "この部材だけ" : "次に描く部材") {
-                    ForEach(form.own.filter { !$0.more }) { f in FieldRow(field: f) { form.send("own", ["key": f.key, "value": $0]) } }
-                    if form.own.contains(where: \.more) {
-                        DisclosureGroup("詳しい設定", isExpanded: $form.more) {
-                            ForEach(form.own.filter(\.more)) { f in FieldRow(field: f) { form.send("own", ["key": f.key, "value": $0]) } }
-                        }
-                    }
-                }
-            }
-            if !form.shared.isEmpty {
-                Section {
-                    ForEach(form.shared) { f in FieldRow(field: f) { form.send("shared", ["key": f.key, "value": $0]) } }
-                    Button(form.selection ? "選んだ部材だけ別の符号にする" : "この符号を複製") { form.send("split", [:]) }
-                } header: { Text("符号 \(form.name)（\(form.used)か所に反映）") }
-            }
-        }
-        .formStyle(.grouped)
-        .controlSize(.small)
-        .onChange(of: model.form) { form.reload() }
-        .onChange(of: model.tool) { if model.tool != "Select", model.tool != form.tool { form.tool = model.tool }; form.reload() }
-        .frame(minWidth: 330, minHeight: 300)
-    }
-}
-
 /// 材料と仕上げ
 struct FinishView: View {
-    struct Row: Identifiable, Hashable { let id: Int; let name, role: String; let two: Bool; let outer, inner: Int }
+    struct Row: Identifiable, Hashable { let id: Int; let name, role: String; let two, tinted, curtain, layered: Bool; let outer, inner: Int; let rgb: [Int]; let joint: [Double] }
     let model: Model
     @State private var rows: [Row] = []
     @State private var list: [(id: Int, name: String, color: Color)] = []
@@ -194,6 +88,20 @@ struct FinishView: View {
                         ForEach(list.filter { word.isEmpty || $0.name.localizedStandardContains(word) }, id: \.id) { swatch($0.id, $0.name, $0.color) }
                     }
                 }
+                if let r = current {
+                    Divider()
+                    HStack(spacing: 12) {
+                        Swatch(label: "色", rgb: r.rgb) { set(["rgb": $0]) }.fixedSize()
+                        Button("標準の色に戻す") { set(["rgb": []]) }.disabled(!r.tinted)
+                        ForEach(Array(r.joint.enumerated()), id: \.offset) { k, v in
+                            HStack(spacing: 4) {
+                                Text(k == 0 ? "目地の間隔" : "段の間隔").foregroundStyle(.secondary)
+                                Entry(text: plain(v), placeholder: "", numeric: true) { if let n = Double($0) { set(["joint": k, "value": n]) } }.frame(width: 56)
+                                Text("mm").foregroundStyle(.secondary)
+                            }
+                        }
+                    }.controlSize(.small)
+                }
             }.padding(12).frame(minWidth: 300)
         }
         .frame(minWidth: 520, minHeight: 360)
@@ -207,9 +115,7 @@ struct FinishView: View {
     private func swatch(_ n: Int, _ name: String, _ color: Color) -> some View {
         let on = current.map { (inner ? $0.inner : $0.outer) == n } ?? false
         return Button {
-            guard let row else { return }
-            Engine.shared.ask(["do": "finish", "id": row, "inner": inner, "n": n])
-            load()
+            set(["inner": inner, "n": n])
         } label: {
             HStack(spacing: 6) {
                 Rectangle().fill(color).border(.separator).frame(width: 20, height: 20)
@@ -218,13 +124,18 @@ struct FinishView: View {
             }.padding(4).background(on ? Color.accentColor.opacity(0.22) : .clear).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
     }
+    private func set(_ j: JSON) {
+        guard let row else { return }
+        Engine.shared.ask(j.merging(["do": "finish", "id": row]) { a, _ in a })
+        load()
+    }
     private func load() {
         guard let j = Engine.shared.ask(["do": "finishes"]) as? JSON else { return }
-        rows = (j["rows"] as? [JSON] ?? []).map { Row(id: $0["id"] as? Int ?? 0, name: $0["name"] as? String ?? "", role: $0["role"] as? String ?? "", two: $0["two"] as? Bool ?? false, outer: $0["outer"] as? Int ?? 0, inner: $0["inner"] as? Int ?? 0) }
+        rows = (j["rows"] as? [JSON] ?? []).map { Row(id: $0["id"] as? Int ?? 0, name: $0["name"] as? String ?? "", role: $0["role"] as? String ?? "", two: $0["two"] as? Bool ?? false, tinted: $0["tinted"] as? Bool ?? false, curtain: $0["curtain"] as? Bool ?? false, layered: $0["layered"] as? Bool ?? false, outer: $0["outer"] as? Int ?? 0, inner: $0["inner"] as? Int ?? 0, rgb: $0["rgb"] as? [Int] ?? [0, 0, 0], joint: $0["joint"] as? [Double] ?? []) }
         if list.isEmpty {
             list = (j["finishes"] as? [JSON] ?? []).map {
                 let c = $0["rgb"] as? [Int] ?? [0, 0, 0]
-                return ($0["id"] as? Int ?? 0, $0["name"] as? String ?? "", Color(red: Double(c[0]) / 255, green: Double(c[1]) / 255, blue: Double(c[2]) / 255))
+                return ($0["id"] as? Int ?? 0, $0["name"] as? String ?? "", Color(rgb: c))
             }
         }
         if !rows.contains(where: { $0.id == row }) { row = rows.first?.id }

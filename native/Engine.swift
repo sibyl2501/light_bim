@@ -18,6 +18,8 @@ struct Item: Identifiable, Hashable {
     }
 }
 
+struct Work: Equatable { let done: Double; let text, button: String; let busy: Bool }
+
 /// 画面に出す状態。項目ごとに、変わったときだけ書き換えて、関係のない部品を作り直さないようにする。
 @Observable @MainActor
 final class Model {
@@ -28,6 +30,8 @@ final class Model {
     var levels: [Item] = []
     var sections: [Item] = []
     var elevations: [Item] = []
+    /// 保存した視点
+    var scenes: [Item] = []
     var tables: [String] = []
     var view: Int?
     var table: Int?
@@ -51,6 +55,13 @@ final class Model {
     var pace = ""
     /// 設定の画面を作り直す目印
     var form = ""
+    /// メニューなどから操作を呼ぶたびに増やし、開いている設定の画面を作り直す
+    var tick = 0
+    /// 開いている補助の画面
+    var asks: [String] = []
+    var viewer = false
+    /// レンダリングの終わった割合と説明
+    var work: Work?
     /// 開いたことのある図面と表。タブに出す。
     var lastView: Int?
     var lastTable: Int?
@@ -70,10 +81,11 @@ final class Model {
         func set<T: Equatable>(_ k: ReferenceWritableKeyPath<Model, T>, _ v: T) { if self[keyPath: k] != v { self[keyPath: k] = v } }
         func text(_ k: String) -> String { j[k] as? String ?? "" }
         set(\.tool, text("tool")); set(\.layout, text("layout")); set(\.range, text("range"))
-        set(\.level, j["level"] as? Int ?? 0)
+        // レンダリングの間は、保存した視点の階に一時的に替わるので、平面のタブの階は変えない
+        if layout != "Render" { set(\.level, j["level"] as? Int ?? 0) }
         if let nav = j["nav"] as? JSON {
             let list = { (k: String) in (nav[k] as? [JSON] ?? []).map(Item.init) }
-            set(\.levels, list("levels")); set(\.sections, list("sections")); set(\.elevations, list("elevations"))
+            set(\.levels, list("levels")); set(\.sections, list("sections")); set(\.elevations, list("elevations")); set(\.scenes, list("scenes"))
         }
         set(\.view, j["view"] as? Int); set(\.table, j["table"] as? Int)
         if view != nil { set(\.lastView, view) }
@@ -88,6 +100,9 @@ final class Model {
         set(\.xray, j["xray"] as? Bool ?? false); set(\.fine, j["fine"] as? Bool ?? false)
         set(\.hand, text("hand")); set(\.speed, text("speed")); set(\.pace, text("pace"))
         set(\.form, text("form"))
+        set(\.asks, j["asks"] as? [String] ?? [])
+        set(\.viewer, j["viewer"] as? Bool ?? false)
+        set(\.work, (j["work"] as? [Any]).flatMap { w in w.count == 4 ? Work(done: w[0] as? Double ?? 0, text: w[1] as? String ?? "", button: w[2] as? String ?? "", busy: w[3] as? Bool ?? false) : nil })
     }
 }
 
@@ -151,6 +166,7 @@ final class Engine {
         var j: JSON = ["do": "run", "name": name]
         if name == "Paste" { j["text"] = NSPasteboard.general.string(forType: .string) ?? "" }
         ask(j)
+        model.tick += 1
         canvas?.focus()
     }
 }

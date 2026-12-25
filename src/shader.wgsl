@@ -2,7 +2,7 @@ struct Camera {
     view_proj: mat4x4f,
     eye: vec3f, ortho: f32,
     dir: vec3f, edges: f32,
-    clip: vec2f, pad: vec2f,
+    clip: vec2f, dark: f32, pad: f32,
 }
 struct Instance { center: vec3f, shape: u32, half: vec3f, style: u32, rot: vec4f }
 
@@ -170,12 +170,15 @@ fn shade(in: Varying, front: bool) -> vec4f {
     if !front {
         // 切断面から見える裏面は塗りつぶし、切り口として見せる。選んだ部材は赤のまま塗り、平面でも見分けられるようにする。
         if (in.style & 0x100u) != 0u { return vec4f(base * 0.9, 1.0); }
+        // 暗い背景では、切り口が背景に紛れないよう明るく塗る
+        if camera.dark > 0.0 { return vec4f(mix(base * 0.6, vec3f(0.86, 0.88, 0.92), 0.6), 1.0); }
         return vec4f(mix(base * 0.35, vec3f(0.12, 0.14, 0.18), 0.5), 1.0);
     }
     let sun = max(dot(n, normalize(vec3f(-0.4, -0.7, 0.8))), 0.0);
     let sky = 0.5 + 0.5 * n.z;
     let color = base * (0.30 + 0.25 * sky + 0.55 * sun);
-    return vec4f(mix(color, color * 0.25, line * camera.edges), 1.0);
+    let edge = select(color * 0.25, color * 0.35 + 0.42, camera.dark > 0.0 && camera.ortho > 0.0);
+    return vec4f(mix(color, edge, line * camera.edges), 1.0);
 }
 
 @fragment

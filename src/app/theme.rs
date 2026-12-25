@@ -22,6 +22,36 @@ pub const BLUE: Color32 = Color32::from_rgb(0, 98, 158);
 
 const TEXT: f32 = 12.5;
 
+/// 作図面を暗い背景にしているか。Swift の画面が、macOS の外観に合わせて切り替える。
+static DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn dark() -> bool {
+    DARK.load(std::sync::atomic::Ordering::Relaxed)
+}
+pub fn set_dark(on: bool) {
+    DARK.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+/// 明るい背景と暗い背景で使い分ける色
+pub fn pick(light: Color32, dim: Color32) -> Color32 {
+    if dark() { dim } else { light }
+}
+/// 作図面に重ねる線と文字の灰色。暗い背景では明暗を入れ替える。
+pub fn gray(n: u8) -> Color32 {
+    pick(Color32::from_gray(n), Color32::from_gray((240.0 - 0.77 * n as f32) as u8))
+}
+/// 文字の下に敷く、少し透ける背景の色
+pub fn veil(alpha: u8) -> Color32 {
+    pick(Color32::from_white_alpha(alpha), Color32::from_rgba_unmultiplied(30, 32, 36, alpha))
+}
+/// 描いている部材や、動かした先を示す色
+pub fn accent() -> Color32 {
+    pick(RED, Color32::from_rgb(255, 112, 88))
+}
+/// 吸着と補助線の色
+pub fn guide() -> Color32 {
+    pick(BLUE, Color32::from_rgb(92, 186, 245))
+}
+
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
