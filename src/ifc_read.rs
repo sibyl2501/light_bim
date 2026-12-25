@@ -341,7 +341,7 @@ pub fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
     let lumps: Vec<&Vec<(Tris, Option<Key>)>> = made.iter().flat_map(|m| &m.3.bodies).filter_map(|b| if let Raw::Mesh { parts, .. } = &b.0 { Some(parts) } else { None }).collect();
     let mut shapes = lumps.par_iter().zip(&slots).map(|(parts, slots)| {
         let s = shape(parts, |k| slots[k].map_or(geometry::BASE, |p| out.paints[p].slot));
-        (s.key(), s)
+        (s.key(), s, main_paint(parts, slots, |p| out.paints[p].clear()))
     }).collect::<Vec<_>>().into_iter();
     let mut looks = looks.into_iter();
     let mut count: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
@@ -411,7 +411,8 @@ pub fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
                     (Section::Plate { t }, Body::Slab { at: base(at), outline: move_ring(outline), holes, slope: slope.into() })
                 }
                 Raw::Mesh { at, angle, .. } => {
-                    let Some((key, shape)) = shapes.next() else { break };
+                    let Some((key, shape, main)) = shapes.next() else { break };
+                    look = main;
                     let n = out.shapes.len();
                     let i = *keep.entry(key).or_insert(n);
                     if i == n {
@@ -428,7 +429,7 @@ pub fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
                 (_, Role::Ceiling | Role::Curtain) => Material::Panel,
                 _ => Material::Concrete,
             });
-            // 立体のままの部材は、種類ごとに1つの符号にまとめる
+            // 立体のままの部材は、種類と、主な材料ごとに1つの符号にまとめる
             let name = if lump { format!("取込 {label}") } else { name.clone() };
             let role = if role == Role::Curtain && !lump { Role::Wall } else { role };
             // 塗り分けられない形では、内側の見た目を使わない
@@ -944,6 +945,17 @@ fn steady(p: DVec3) -> DVec3 {
     (p + 0.5 + 1e-5).floor()
 }
 
+/// 立体の中で、いちばん広い面に使われている材料。遠くにある部材は箱で描くので、その箱の色になる。
+/// 材料のない面が混ざる立体では、その面まで同じ色になってしまうので決めない。透ける材料は、箱には向かないので除く。
+fn main_paint(parts: &[(Tris, Option<Key>)], slots: &[Option<usize>], clear: impl Fn(usize) -> bool) -> Option<usize> {
+    let mut area: BTreeMap<usize, f64> = BTreeMap::new();
+    for ((t, _), slot) in parts.iter().zip(slots).filter(|p| !p.0.0.idx.is_empty()) {
+        let [a, b] = [1, 2].map(|k| move |i: &[u32]| t.pos[i[k] as usize] - t.pos[i[0] as usize]);
+        *area.entry((*slot)?).or_default() += t.idx.chunks_exact(3).map(|i| a(i).cross(b(i)).length()).sum::<f64>();
+    }
+    area.into_iter().filter(|a| !clear(a.0)).max_by(|a, b| a.1.total_cmp(&b.1)).map(|a| a.0)
+}
+
 /// 取り込んだ立体の形にまとめる。mat は、部分の順番から素材の番号を引く。
 fn shape(parts: &[(Tris, Option<Key>)], mat: impl Fn(usize) -> u8) -> Shape3 {
     let mut s = Shape3::default();
@@ -1022,6 +1034,9 @@ mod tests {
         let i = read(File::parse(text.into()).unwrap(), How::View, &Rules::default()).unwrap();
         // 置いた位置や向きが違っても、読み込んだ後に1つの形を共有する
         assert_eq!((i.elements.len(), i.shapes.len()), (12, 2));
+        // 遠くで箱として描くときの色は、いちばん広い材料の色にする
+        let names: Vec<String> = i.elements.iter().filter_map(|e| i.types[e.0].paint.map(|p| i.paints[p as usize].name.clone())).collect();
+        assert_eq!((names.len(), names.iter().filter(|n| n.ends_with('葉')).count()), (12, 6), "{names:?}");
         assert_eq!(i.site.latitude.map(|v| (v * 1e6).round()), Some(35_674_200.0));
     }
 
