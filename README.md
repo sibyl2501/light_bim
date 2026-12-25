@@ -1,31 +1,45 @@
 # light-bim
 
-木造・RC・鉄骨の躯体から、曲面の外装、建具、家具までを組み立て、図面・IFC・レンダリング画像を作れるBIMの試作。大規模なモデルを少ないメモリで扱うことと、操作の快適さを重視している。Rust、wgpu、egui で書いている。
+IFC の建物をリアルに見ることと、木造・RC・鉄骨の建物を自分で組み立てることができる、BIMの試作。大規模なモデルを少ないメモリで扱うことと、操作の快適さを重視している。Rust、wgpu、egui で書いている。
+
+- **見る**：IFC を開くと、色と材料の名前から仕上げを選び、実際の日差しと周辺を加えて表示する
+- **作る**：躯体、曲面の外装、建具、家具を組み立て、図面、IFC、レンダリング画像にする
 
 ![見本の図書館のレンダリング](docs/images/library-dusk.jpg)
 
-- 設計案：[docs/design.md](docs/design.md)
-- コードの読み方：[docs/reading-guide.md](docs/reading-guide.md)
-- 検証1（100万部材の表示）：[docs/verification-1.md](docs/verification-1.md)
-- 検証2（高さ100mのビルの編集）：[docs/verification-2.md](docs/verification-2.md)
-- 検証3（曲面のあるビルの編集）：[docs/verification-3.md](docs/verification-3.md)
-- 検証4（図面とIFCの書き出し）：[docs/verification-4.md](docs/verification-4.md)
-- 検証5（部品とレンダリング）：[docs/verification-5.md](docs/verification-5.md)
-- 検証6（住宅を描く機能、設計の情報、DXFとIFCの受け渡し）：[docs/verification-6.md](docs/verification-6.md)
-- 検証7（保存の安全性と、約10万部材での速さ）：[docs/verification-7.md](docs/verification-7.md)
-- 検証8（画面の作り直し）：[docs/verification-8.md](docs/verification-8.md)
-- 検証9（仕上げ、納まり、断面、部品の追加）：[docs/verification-9.md](docs/verification-9.md)
-- 検証10（見本の建物の作り直し）：[docs/verification-10.md](docs/verification-10.md)
-- 検証11（樹木、芝生、舗装、木目の作り直し）：[docs/verification-11.md](docs/verification-11.md)
-- 検証12（グループ、等間隔の複写と回転、視点の保存）：[docs/verification-12.md](docs/verification-12.md)
-- 検証13（トラックパッドの指の操作）：[docs/verification-13.md](docs/verification-13.md)
-- 検証14（ほかのタブを見ている間のレンダリング）：[docs/verification-14.md](docs/verification-14.md)
-- 検証15（ウィンドウが隠れている間のレンダリング）：[docs/verification-15.md](docs/verification-15.md)
-- 検証16（画面を描き直す頻度）：[docs/verification-16.md](docs/verification-16.md)
-- 検証17（幾何カーネルを使った見本と、レンダリングの表現）：[docs/verification-17.md](docs/verification-17.md)
-- 検証18（処理の効率化と、コードの整理）：[docs/verification-18.md](docs/verification-18.md)
-- 検証19（長い関数の分割と、処理の重さの記録）：[docs/verification-19.md](docs/verification-19.md)
-- 改善点の一覧：[docs/improvements.md](docs/improvements.md)
+| 文書 | 内容 |
+|---|---|
+| [コードの読み方](docs/reading-guide.md) | 処理の流れの図、読む順番、ファイルの分担 |
+| [設計案](docs/design.md) | 目標、メモリの使い方、UIの方針 |
+| [改善点の一覧](docs/improvements.md) | 見つかった問題と、対応の状況 |
+
+<details>
+<summary>検証の記録（20件）</summary>
+
+| 番号 | 内容 |
+|---|---|
+| [1](docs/verification-1.md) | 100万部材の表示 |
+| [2](docs/verification-2.md) | 高さ100mのビルの編集 |
+| [3](docs/verification-3.md) | 曲面のあるビルの編集 |
+| [4](docs/verification-4.md) | 図面とIFCの書き出し |
+| [5](docs/verification-5.md) | 部品とレンダリング |
+| [6](docs/verification-6.md) | 住宅を描く機能、設計の情報、DXFとIFCの受け渡し |
+| [7](docs/verification-7.md) | 保存の安全性と、約10万部材での速さ |
+| [8](docs/verification-8.md) | 画面の作り直し |
+| [9](docs/verification-9.md) | 仕上げ、納まり、断面、部品の追加 |
+| [10](docs/verification-10.md) | 見本の建物の作り直し |
+| [11](docs/verification-11.md) | 樹木、芝生、舗装、木目の作り直し |
+| [12](docs/verification-12.md) | グループ、等間隔の複写と回転、視点の保存 |
+| [13](docs/verification-13.md) | トラックパッドの指の操作 |
+| [14](docs/verification-14.md) | ほかのタブを見ている間のレンダリング |
+| [15](docs/verification-15.md) | ウィンドウが隠れている間のレンダリング |
+| [16](docs/verification-16.md) | 画面を描き直す頻度 |
+| [17](docs/verification-17.md) | 幾何カーネルを使った見本と、レンダリングの表現 |
+| [18](docs/verification-18.md) | 処理の効率化と、コードの整理 |
+| [19](docs/verification-19.md) | 長い関数の分割と、処理の重さの記録 |
+| [20](docs/verification-20.md) | IFC の見た目の取り込み、見る画面、人のモデル |
+
+</details>
 
 ## 起動
 
@@ -41,6 +55,23 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 もう一度 `scripts/bundle.sh desktop` を実行すると、`LightBIM_内部` が新しくなる。`LightBIM.app` は、アイコンや設定が変わったときだけ入れ替わる。前の版は `target/dist/前の版` に1つ残るので、戻したいときはその中身を使う。
 
 建物は `~/Documents/LightBIM/` に `.lbim`（SQLite）として保存する。変更は操作のたびに自動で保存され、開き直した後も元に戻せる。保存できないときは、画面の下に知らせを出し、保存できるまでやり直す。同じ建物は、1つの画面でだけ開ける。
+
+## IFC を開いて見る
+
+![見る画面](docs/images/ui-viewer.jpg)
+
+「ファイル」の「IFCを開いて見る…」で開く。IFC2X3 と IFC4 に対応し、新しい建物のファイルを作るので、元の IFC は変わらない。
+
+- **仕上げ**：IFC の色はそのまま使い、「焼杉」「Brick」のような材料の名前から、木目や目地などの質感を選ぶ。違っていたら、右の欄の「材料と仕上げ」で直す。直した対応は保存され、次に開く IFC にも使われる
+- **高画質の表示**：視点を止めると、光の反射と影まで計算した表示に替わる。動かすと、すぐにふだんの表示に戻る
+- **視点**：外観と部屋ごとの候補が、開いたときに作られる
+- **日差し**：IFC の緯度、経度、真北から求める。時刻と月は右の欄で変えられる
+- **周辺**：「庭のある住宅地」「街なか」「草原と木立」から選んで、まとめて置ける
+- **部材の情報**：部材をクリックすると、名前、材料、性能などが右の欄に出る
+
+窓やドアは、IFC の形のまま表示する。大きさや種類を変えたいときは、「IFCを編集用に読み込む…」を選ぶ。
+
+![同じ IFC を、前の版（左）と今の版（右）で開いたもの](docs/images/ifc-before-after.jpg)
 
 ## 画面
 
@@ -146,6 +177,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 
 - **ぼけ**：「カメラ」の「ぼけ」を上げると、ピントから外れた物がぼける。ピントは、距離を入れなければ画面の中央の物に合う
 - **光のにじみ**：「見せ方」にある。照明など、とくに明るい部分の光が周りへ広がる
+- **人**：立つ、歩くなどの3種類。レンダリングでは、目鼻や指、服のしわまで作った形になる
 - **見本の構図**：「新しい建物」の見本には、時刻とレンズまで決めた視点が入っている
 
 ![室内](docs/images/library-inside.jpg)
@@ -171,7 +203,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 
 - **図面（⌘3）**：平面図、伏図（梁と柱の符号入り）、断面図、立面図、表を、PDF か DXF にする。通り芯と階高の寸法は自動で入る
 - **寸法ツール（M）**：2点と寸法線の位置をクリックすると、平面に寸法を書き込める。図面にも載る
-- **IFC**：「ファイル」から IFC4 で書き出す。読み込みは IFC2X3 と IFC4 に対応し（立体どうしの引き算を含む）、新しい建物のファイルを作る
+- **IFC**：「ファイル」から IFC4 で書き出す。読み込みは「[IFC を開いて見る](#ifc-を開いて見る)」のとおり。立体どうしの引き算を含む形も読める
 
 ![図面の下見](docs/images/ui-sheets.jpg)
 
@@ -187,7 +219,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 
 ## ソースの構成
 
-どこから読めばよいか、ファイルの分担、単位などの約束、変えたいときに触る所は、[docs/reading-guide.md](docs/reading-guide.md) にまとめた。
+処理の流れの図、読む順番、ファイルの分担、単位などの約束は、[コードの読み方](docs/reading-guide.md) にまとめた。
 
 ## テスト
 
@@ -204,7 +236,7 @@ cargo run --release -- export --file 建物.lbim    # 画面を開かずに図�
 ```
 
 ```bash
-cargo run --release -- import --file 建物.ifc --out 建物.lbim    # IFC を建物のファイルに直す
+cargo run --release -- import --file 建物.ifc --out 建物.lbim    # IFC を建物のファイルに直す（--edit で、窓とドアを編集できる建具にする）
 ```
 
 `tools/` には、IFC を調べる `check_ifc.py`、読み込みの試験用に IFC を作る `make_ifc.py`、2つの IFC を比べる `compare_ifc.py`（どれも IfcOpenShell を使う）と、DXF を調べる `check_dxf.py`（ezdxf を使う）がある。

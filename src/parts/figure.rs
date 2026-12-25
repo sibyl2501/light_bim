@@ -6,7 +6,6 @@
 
 use crate::geometry::{CLOTH, DARK, DENIM, HAIR, LIP, Mesh, SKIN, WHITE};
 use glam::{Vec2, Vec3};
-use rayon::prelude::*;
 use std::sync::OnceLock;
 
 const fn v(x: f32, y: f32, z: f32) -> Vec3 {
@@ -363,7 +362,20 @@ fn mesh(m: &mut Mesh, f: &(dyn Fn(Vec3) -> f32 + Sync), mat: &dyn Fn(Vec3) -> u8
     let (nx, ny, nz) = (n.x as usize, n.y as usize, n.z as usize);
     let at = |i: usize, j: usize, k: usize| lo + v(i as f32, j as f32, k as f32) * cell;
     let index = |i: usize, j: usize, k: usize| (k * ny + j) * nx + i;
-    let far: Vec<f32> = (0..nz).into_par_iter().flat_map_iter(|k| (0..ny).flat_map(move |j| (0..nx).map(move |i| f(at(i, j, k))))).collect();
+    // ここで rayon を使うと、待っている間に、同じ人の形を求める別の仕事を引き受けて、互いに待ち合って止まる。
+    // そのため、専用のスレッドで高さごとに分けて計算する。
+    let mut far = vec![0.0f32; nx * ny * nz];
+    let threads = if far.len() < 60_000 { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()).min(8) };
+    std::thread::scope(|scope| {
+        for (t, part) in far.chunks_mut(nx * ny * nz.div_ceil(threads)).enumerate() {
+            let mut work = move || {
+                for (n, d) in part.iter_mut().enumerate() {
+                    *d = f(at(n % nx, n / nx % ny, t * nz.div_ceil(threads) + n / (nx * ny)));
+                }
+            };
+            if threads == 1 { work() } else { drop(scope.spawn(work)) }
+        }
+    });
     const CORNERS: [[usize; 3]; 8] = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
     const EDGES: [[usize; 2]; 12] = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
     let mut made: std::collections::HashMap<usize, u32> = Default::default();
@@ -476,6 +488,19 @@ fn model(pose: Pose, fine: bool) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// たくさんのスレッドから同時に求めても、互いに待ち合って止まらない
+    #[test]
+    fn many_threads_can_ask_at_once() {
+        use rayon::prelude::*;
+        let n: usize = (0..4000).into_par_iter().map(|i| {
+            let mut m = Mesh::default();
+            figure(&mut m, 1.7, Vec2::new(0.3, 0.4), [Pose::Stand, Pose::Walk, Pose::Stroll][i % 3], i % 500 == 0);
+            // 中でも並列に計算する、ほかの仕事を挟む
+            (0..64).into_par_iter().map(|k| m.idx.len() + k).max().unwrap_or(0)
+        }).sum();
+        assert!(n > 0);
+    }
 
     #[test]
     fn figures_are_closed_and_look_human() {

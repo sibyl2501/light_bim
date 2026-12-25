@@ -67,6 +67,7 @@ pub fn run(out: &Path) -> Result<()> {
     editing(&mut ui, &dir, out)?;
     background(&mut ui, &dir, out)?;
     trackpad(&mut ui, &dir, out)?;
+    viewer(&dir, out)?;
     grouping(&mut ui, &dir, out)?;
     exchange(&mut ui, &dir, out)?;
     println!("操作の確認はすべて成功  画像: {}", out.display());

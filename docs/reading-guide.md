@@ -1,35 +1,93 @@
 # コードの読み方
 
-約4万1千行のコードを、どこから、どの順に読めばよいかをまとめる。関数名は、エディタの検索でそのまま探せる。
+約4万4千行のコードを、どこから、どの順に読めばよいかをまとめる。関数名は、エディタの検索でそのまま探せる。
+
+| 知りたいこと | 読む所 |
+|---|---|
+| 全体のつながり | [全体の流れ](#全体の流れ) |
+| どのファイルから読むか | [読む順番](#読む順番) |
+| 単位、座標、変数名の決まり | [約束](#約束) |
+| ある機能がどのファイルにあるか | [ファイルの地図](#ファイルの地図) |
+| 機能を足したいとき | [変えたいときに触る所](#変えたいときに触る所) |
+| 遅い所を探したいとき | [遅い所の調べ方](#遅い所の調べ方) |
 
 ## 全体の流れ
 
-柱を1本動かしたとき、次の順に処理が進む。この流れを追うと、主なファイルを一通り通る。
+### 部材を1つ動かしたとき
 
-```text
-クリックやキー
-   │  app/viewport.rs（クリックとドラッグ）、app/tools.rs（入力した点から部材を作る）
-   ▼
-App::commit ─── app/mod.rs
-   │
-   ├─▶ Doc::commit ─── doc.rs         データを書き換え、変更の前後を Change として記録する
-   │       └─▶ save.rs（別スレッド）    同じ Change を SQLite に書く
-   ▼
-Model::update ─── derive.rs            変わった部材と、隣の部材を選ぶ
-   │       ├─▶ joint.rs                取り合いを考えて、部材1つずつの立体を求める
-   │       └─▶ geometry.rs             立体を三角形にする（pool.rs の別スレッド）
-   ▼
-Scene ─── scene.rs                     全部材の位置と寸法を並べた索引（1部材48バイト）
-   ▼
-Engine::render ─── engine.rs           見える部材を選び、GPUに描かせる（shader.wgsl）
+柱を1本動かすと、次の順に処理が進む。この流れを追うと、主なファイルを一通り通る。
+
+```mermaid
+flowchart TD
+    input["クリックやキー<br/>app/viewport.rs、app/tools.rs"]
+    commit["App::commit<br/>app/mod.rs"]
+    doc["Doc::commit<br/>データを書き換える<br/>doc.rs"]
+    save[("SQLite のファイル<br/>save.rs")]
+    update["Model::update<br/>影響を受ける部材を選ぶ<br/>derive.rs"]
+    joint["部材1つずつの立体を求める<br/>joint.rs"]
+    geometry["立体を三角形にする<br/>geometry.rs"]
+    scene["Scene<br/>全部材の位置と寸法の索引<br/>scene.rs"]
+    engine["Engine::render<br/>見える部材を選んで描く<br/>engine.rs、shader.wgsl"]
+
+    input -->|部材の番号と新しい内容| commit --> doc
+    doc -.->|Change を別のスレッドで保存| save
+    doc -->|Change の並び| update
+    update --> joint -->|位置、寸法、形状の番号| scene --> engine
+    engine -.->|足りない形状を別のスレッドで作る| geometry
+    geometry -.->|できた形状| engine
 ```
+
+実線は順に進む処理、点線は別のスレッドで進む処理を表す。
 
 大事な点は2つある。
 
 - **保存するのは、寸法や位置などのパラメータだけ**。立体は、必要になるたびに計算する。そのため、元に戻す操作も、パラメータを前の値に戻すだけで済む
 - **変更は `Change` の1種類だけ**。保存、元に戻す、立体の更新、部屋の輪郭の追従が、すべて同じ `Change` の並びを受け取る
 
+### IFC を開いて見るとき
+
+```mermaid
+flowchart TD
+    file["IFC のファイル"]
+    step["行に分ける<br/>step.rs"]
+    geom["形と、面の色を読む<br/>ifc_geom.rs"]
+    info["材料、層、敷地の位置、性能の情報を読む<br/>ifc_info.rs"]
+    read["部材に直す<br/>read<br/>ifc_read.rs"]
+    paint["名前から仕上げを選ぶ<br/>guess<br/>paint.rs"]
+    doc["新しい建物のファイル<br/>doc.rs"]
+    sights["視点の候補を選ぶ<br/>sights.rs"]
+    viewer["見る画面<br/>app/viewer.rs"]
+
+    file --> step
+    step --> geom --> read
+    step --> info --> read
+    read <-->|色と材料の名前| paint
+    read --> doc --> sights --> viewer
+```
+
+まっすぐな壁や柱は、寸法を読み取って普通の部材にする。読み取れない形は、三角形の立体（`Body::Mesh`）のまま取り込む。色と材料は、どちらも `Paint` という項目を参照するので、仕上げを選び直しても、立体は作り直さない。
+
+### レンダリングするとき
+
+```mermaid
+flowchart LR
+    scene["Scene と Model"]
+    fine["細かい形に差し替える<br/>foliage.rs、parts/figure.rs"]
+    world["World<br/>光線との交差を速く求める階層<br/>render/mod.rs、render/bvh.rs"]
+    worker["Worker<br/>専用のスレッドで計算を送る<br/>render/worker.rs"]
+    trace["光の経路を計算する<br/>render/trace.wgsl"]
+    finish["ノイズを除き、画像にする<br/>render/finish.wgsl"]
+
+    scene --> world --> worker --> trace --> finish
+    fine --> world
+    trace -->|標本を足していく| worker
+```
+
+「レンダリング」のタブは `app/render.rs`、3Dの視点を止めたときに表示を替える処理は `app/viewer.rs` の `live` にある。どちらも同じ `World` と `Worker` を使う。
+
 ## 読む順番
+
+初めて読むときは、次の順をお勧めする。1〜3で、データがどう立体になるかが分かる。
 
 | 順 | ファイル | 見る所 |
 |---|---|---|
@@ -38,10 +96,20 @@ Engine::render ─── engine.rs           見える部材を選び、GPUに�
 | 3 | `derive.rs` | `Model::update`、`Model::place` |
 | 4 | `geometry.rs` | `Kind`、`build`、`solid`（断面を押し出す）、`clusters` |
 | 5 | `scene.rs`、`engine.rs` | `Instance`、`Engine::cull`、`Engine::render` |
-| 6 | `app/mod.rs` | `App`（`Input` 入力の途中、`Cache` 前に求めた結果、`Control` 操作の設定、`Notice` 知らせ）、`Action`、`App::run`、`App::commit` |
+| 6 | `app/mod.rs` | `App`、`Action`、`App::run`、`App::commit` |
 | 7 | `app/viewport.rs`、`app/tools.rs` | `viewport`、`snap`、`draft` |
 
-ここまで読めば、残りは必要な所だけ拾い読みできる。レンダリングは `render/mod.rs` → `render/trace.wgsl` の `path`、図面は `sheet.rs` の `compose` → `drawing.rs` の `draw`、IFC は `ifc.rs` の `write` と `ifc_read.rs` の `read` から入る。幾何カーネル（`crates/kernel`）は本体から独立していて、[kernel-plan.md](kernel-plan.md) を先に読むと分かりやすい。
+`App` の項目は、`Input`（入力の途中）、`Cache`（前に求めた結果）、`Control`（操作の設定）、`Notice`（知らせ）、`Viewer`（見る画面）に分けてある。
+
+残りは、必要な所だけを読めばよい。入口は次のとおり。
+
+| 分野 | 入口 |
+|---|---|
+| IFC の読み込み | `ifc_read.rs` の `read` |
+| IFC の書き出し | `ifc.rs` の `write` |
+| レンダリング | `render/mod.rs` の `World::new` と `Render::new`、`render/trace.wgsl` の `path` |
+| 図面 | `sheet.rs` の `compose`、`drawing.rs` の `draw` |
+| 立体の足し引き | `carve.rs`。計算の中身は、本体から独立した `crates/kernel`。先に [kernel-plan.md](kernel-plan.md) を読むと分かりやすい |
 
 ## 約束
 
@@ -70,14 +138,14 @@ Engine::render ─── engine.rs           見える部材を選び、GPUに�
 | 分担 | ファイル |
 |---|---|
 | 編集データ | `doc.rs` データと履歴、`save.rs` 保存、`ids.rs` 番号を鍵にする表、`asset.rs` 取り込んだ画像・線・立体と下図 |
-| 部材を作る、直す | `build.rs` 一括配置と小屋組、`edit.rs` 延長・切断・分割、`group.rs` グループ、`trim.rs` 端の納まり、`samples/` 見本の建物 |
+| 部材を作る、直す | `build.rs` 一括配置と小屋組、`edit.rs` 延長・切断・分割、`group.rs` グループ、`trim.rs` 端の納まり、`samples/` 見本の建物（`around.rs` は、取り込んだ建物の周辺） |
 | 立体の計算 | `joint.rs` 取り合い、`derive.rs` 変更の反映、`geometry.rs` 三角形、`sash.rs` 窓とドア、`path.rs` 円弧、`roof.rs` 屋根、`region.rs` 多角形と部屋、`carve.rs` 立体の足し引き |
-| 部品と材料 | `parts/` 部品の一覧と、分類ごとの形、`foliage.rs` レンダリング用の植栽、`palette.rs` 色と質感、`layers.rs` 層の材料 |
+| 部品と材料 | `parts/` 部品の一覧と、分類ごとの形（`figure.rs` は人）、`foliage.rs` レンダリング用の植栽、`palette.rs` 色と質感、`paint.rs` 取り込んだ材料と仕上げの対応、`layers.rs` 層の材料 |
 | 画面に描く | `scene.rs` 索引、`engine.rs` 1コマの処理、`pool.rs` 形状の用意、`occlusion.rs` 隠れた部材の判定、`pick.rs` 選択、`camera.rs` 視点、`shader.wgsl`、`shared.wgsl` 2つのシェーダーの共通部分 |
-| 操作の画面 | `app/` 以下。`shell.rs` ウィンドウ、`panels.rs` 上下と左の欄、`editor.rs` 選んだ部材と符号の編集、`options.rs` 道具の設定、`viewport.rs` 平面と3D、`gestures.rs` 指の操作、`theme.rs` 見た目 |
-| レンダリング | `render/` 以下。`bvh.rs` 交差計算の階層、`trace.wgsl` 光の計算、`finish.wgsl` 仕上げ、`worker.rs` 専用のスレッド |
+| 操作の画面 | `app/` 以下。`shell.rs` ウィンドウ、`panels.rs` 上下と左の欄、`editor.rs` 選んだ部材と符号の編集、`options.rs` 道具の設定、`viewport.rs` 平面と3D、`viewer.rs` 見る画面、`gestures.rs` 指の操作、`theme.rs` 見た目 |
+| レンダリング | `render/` 以下。`bvh.rs` 交差計算の階層、`trace.wgsl` 光の計算、`finish.wgsl` 仕上げ、`worker.rs` 専用のスレッド。`sights.rs` は視点の候補を選ぶ |
 | 図面と表 | `sheet.rs` 紙への割り付け、`drawing.rs` 切り口と見える線、`symbols.rs` 建具の記号、`tables.rs` 表 |
-| ファイルの受け渡し | `text.rs` 数の書き方と日本語フォント、`export.rs`、`pdf.rs`、`dxf.rs`、`ifc.rs` 書き出し、`ifc_read.rs`・`ifc_geom.rs`・`step.rs` 読み込み |
+| ファイルの受け渡し | `text.rs` 数の書き方と日本語フォント、`export.rs`、`pdf.rs`、`dxf.rs`、`ifc.rs` 書き出し、`step.rs`・`ifc_geom.rs`・`ifc_info.rs`・`ifc_read.rs` 読み込み |
 | 確認と測定 | `scenario.rs` 操作の自動確認、`bench.rs` 速さとメモリ、`model.rs` 100万部材の検証用モデル |
 
 ## 変えたいときに触る所
@@ -90,6 +158,8 @@ Engine::render ─── engine.rs           見える部材を選び、GPUに�
 | 道具を増やす | `app/mod.rs` の `Tool`、`app/tools.rs` の `draft`、設定の欄は `app/options.rs`、記号は `app/theme.rs` の `marks` |
 | 取り合いの決まりを変える | `joint.rs` の `Joiner`。変えたら、`derive.rs` の試験で確かめる |
 | 図面の線や記号を変える | `sheet.rs` の `compose` |
+| IFC の材料の名前から選ばれる仕上げを変える | `paint.rs` の `RULES`。上から順に調べるので、長い言葉を先に置く |
+| 読める IFC の形を増やす | `ifc_geom.rs` の `Reader::item` |
 
 保存する項目を増やすときは、`#[serde(default)]` を付けると前のファイルも読める。前の版では読めなくなる変更なら、`save.rs` の `FORMAT` を1つ上げる。
 
@@ -104,6 +174,8 @@ Engine::render ─── engine.rs           見える部材を選び、GPUに�
 - **遠くは直方体で描く**（`DETAIL_PX`）：画面で小さく見える部材には、正確な形を使わない
 - **番号を付けて、前の結果を使い回す**（`Cache`、`Scene::version`）：番号が前と同じなら、求め直さない
 - **使わなくなった形状は、まとめて捨てる**（`Model::bloated`、`renumber`）：1つずつ番号を使い回すと、別のスレッドで作りかけの形状と取り違えるおそれがある。不要な分が十分たまったときと、別の建物を開いたときに、番号を付け直す
+- **レンダリング用の形状は、GPUにだけ置く**（`World::load`）：送り終えたら、手元の並びを捨てる。視点を変えても送り直さない
+- **重い形は、1度だけ作る**（`parts/figure.rs` の `figure`）：人の形は計算が重いので、姿勢ごとに保存しておき、大きさだけを合わせる。この計算の中で rayon を使うと、同じ形を待ち合って止まることがあるので、専用のスレッドに分けている
 - **メモリを一度に確保する**（`Vec::with_capacity`、`chunks`）：何万回も呼ばれる所では、確保のやり直しが計算より重い
 
 ## 遅い所の調べ方
