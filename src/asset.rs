@@ -53,7 +53,7 @@ impl PartialEq for Stamp {
     }
 }
 
-/// 立体に貼る画像。元の JPEG や PNG のまま持ち、レンダリングのときだけ画素に戻す。
+/// 立体に貼る画像。JPEG や PNG に圧縮したまま持ち、レンダリングのときだけ画素に戻す。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Texture {
     bytes: Vec<u8>,
@@ -65,7 +65,20 @@ impl Texture {
     pub fn new(bytes: &[u8], most: u32) -> Result<Texture> {
         let size = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?.into_dimensions().context("画像として読めない")?;
         anyhow::ensure!(size.0 > 0 && size.1 > 0 && size.0.max(size.1) <= 16_384, "画像が大きすぎる");
-        Ok(Texture { bytes: bytes.to_vec(), most })
+        if size.0.max(size.1) <= most {
+            return Ok(Texture { bytes: bytes.to_vec(), most });
+        }
+        // 大きな画像は、使う大きさに縮めて持つ。使うたびに元の画像を開くと、一時的に多くのメモリを使う。
+        let (w, h, px) = Texture { bytes: bytes.to_vec(), most }.pixels(most)?;
+        let mut out = std::io::Cursor::new(vec![]);
+        let rgba = image::RgbaImage::from_raw(w, h, px).context("画像を縮められない")?;
+        if rgba.pixels().all(|p| p[3] == 255) {
+            let rgb = image::DynamicImage::ImageRgba8(rgba).to_rgb8();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 93).encode_image(&rgb)?;
+        } else {
+            rgba.write_to(&mut out, image::ImageFormat::Png)?;
+        }
+        Ok(Texture { bytes: out.into_inner(), most })
     }
     /// 白い1画素
     pub fn blank() -> Texture {
@@ -421,6 +434,25 @@ mod tests {
         let m = Arc::new(shape);
         Asset { name: String::new(), content: Content::Shape(m.clone()) }.register();
         assert_eq!(find(&split_key(m.key())).as_deref(), Some(&*m));
+    }
+
+    #[test]
+    fn large_textures_are_stored_at_the_size_they_are_used() {
+        let png = |alpha: u8| {
+            let mut out = std::io::Cursor::new(vec![]);
+            image::RgbaImage::from_fn(600, 300, |x, _| image::Rgba([if x < 300 { 200 } else { 20 }, 90, 40, if x < 300 { 255 } else { alpha }])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        // 透ける所のない画像は JPEG に、ある画像は PNG にする
+        for (alpha, head) in [(255, &b"\xff\xd8"[..]), (0, &b"\x89PNG"[..])] {
+            let t = Texture::new(&png(alpha), 200).unwrap();
+            assert!(t.bytes.starts_with(head));
+            let (w, h, px) = t.full().unwrap();
+            assert_eq!((w, h), (200, 100));
+            assert!(px[0].abs_diff(200) < 6 && px[(199 * 4) as usize].abs_diff(20) < 6 && px[199 * 4 + 3] == alpha);
+        }
+        // 小さい画像は、元のまま持つ
+        assert_eq!(Texture::new(&png(0), 2048).unwrap().bytes, png(0));
     }
 
     #[test]

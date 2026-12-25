@@ -27,9 +27,7 @@ pub struct Ask {
 impl Ask {
     pub fn new(model: Model) -> Result<Ask> {
         let posed = model.pose(None)?;
-        let h = posed.size().z as f64 * 1000.0;
-        // cm や mm を単位にして書かれたモデルは、そのままでは大きすぎるので、桁を直しておく
-        let height = [1.0, 0.01, 0.001].into_iter().map(|k| h * k).find(|h| *h < 30_000.0).unwrap_or(1000.0);
+        let height = guess(posed.size().as_dvec3() * 1000.0);
         Ok(Ask { model: model.into(), posed, motion: None, height: (height * 10.0).round() / 10.0, replace: false, trouble: None })
     }
 }
@@ -40,9 +38,25 @@ impl Ask {
     }
 }
 
+/// 高さの見当（mm）。size は、1 を 1m とみなした大きさ。
+/// cm や mm を単位にして書かれたモデルは、そのままでは大きすぎるか小さすぎるので、桁を直す。
+pub fn guess(size: glam::DVec3) -> f64 {
+    let h = size.z;
+    // 立った人のように細長く、桁を直すと人の身長になるなら、その大きさにする
+    let slim = size.x.max(size.y) < h * 0.75;
+    let person = [1.0, 0.1, 10.0, 0.01, 100.0, 0.001, 1000.0].into_iter().map(|k| h * k).find(|h| slim && (1350.0..2050.0).contains(h));
+    person.or_else(|| [1.0, 0.01, 0.001].into_iter().map(|k| h * k).find(|h| *h < 30_000.0)).unwrap_or(1000.0)
+}
+
 /// 人の部品か
 fn person(t: &Type) -> bool {
     matches!(t.part, Some(Part::Person | Part::Walker | Part::Woman))
+}
+
+/// 人の大きさをした、取り込んだ3Dモデルか。戻り値は (立体の番号, 高さ mm)。
+fn human(t: &Type) -> Option<(Id, f64)> {
+    let Section::Block { w, d, h } = t.section else { return None };
+    ((1350.0..2050.0).contains(&h) && w.max(d) < h * 0.75).then_some((t.model?, h))
 }
 
 impl App {
@@ -182,6 +196,31 @@ impl App {
         items.len() - from
     }
 
+    /// 建物にいる人に、人のモデルを順番に割り当てる。すでに置き換えた人も、割り当て直す。戻り値は人数。
+    pub fn mix_people(&mut self) -> usize {
+        let types = &self.doc.data.types;
+        let models: Vec<(Id, Id, f64)> = types.iter().filter_map(|(i, t)| human(t).map(|(m, h)| (*i, m, h))).collect();
+        if models.is_empty() {
+            return 0;
+        }
+        let mut list: Vec<(Id, Point, f64, bool)> = self.doc.data.elements.iter().filter_map(|(id, e)| {
+            let t = types.get(&e.ty)?;
+            match &e.body {
+                Body::Object { at, angle, flip } if person(t) => Some((*id, *at, *angle, *flip)),
+                Body::Mesh { at, angle, flip, .. } => human(t).map(|(_, h)| (*id, Point { dz: at.dz - h / 2.0, ..*at }, *angle, *flip)),
+                _ => None,
+            }
+        }).collect();
+        // 番号の順に並べ、何度押しても同じ割り当てになるようにする
+        list.sort_by_key(|p| p.0);
+        let items = list.iter().enumerate().map(|(k, (id, at, angle, flip))| {
+            let (ty, m, h) = models[k % models.len()];
+            (*id, Some(Item::Element(Element { ty, body: standing(at, *angle, *flip, m, h) })))
+        }).collect();
+        self.commit("人のモデルを順番に割り当て", items);
+        list.len()
+    }
+
     /// 符号の欄に出す、モデルの説明と操作
     pub(super) fn model_rows(&mut self, ui: &mut egui::Ui, id: Id, t: &Type) {
         let Some(model) = t.model else { return };
@@ -193,10 +232,33 @@ impl App {
             self.swap_people(id, model, h, &mut items);
             self.commit("人を3Dモデルに置き換え", items);
         }
+        let kinds = self.doc.data.types.values().filter(|t| human(t).is_some()).count();
+        if human(t).is_some() && kinds > 1 && ui.add(act(format!("建物の人に、人のモデル{kinds}種を順番に割り当てる"))).clicked() {
+            let n = self.mix_people();
+            self.say(format!("{n}人に{kinds}種を割り当てました"));
+        }
     }
 }
 
 /// 足もとが at に来るように置いたモデル
 pub fn standing(at: &Point, angle: f64, flip: bool, model: Id, height: f64) -> Body {
     Body::Mesh { at: Point { dz: at.dz + height / 2.0, ..*at }, angle, flip, shape: model, cuts: vec![] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::DVec3;
+
+    #[test]
+    fn units_are_guessed_from_the_size() {
+        // 1mm を 0.0001 と書いた人、cm で書いた人、m で書いた人
+        for (h, w) in [(172.7, 64.0), (172_700.0, 64_000.0), (1727.0, 640.0)] {
+            assert!((guess(DVec3::new(w, w * 0.8, h)) - 1727.0).abs() < 1e-6, "{h}");
+        }
+        // 椅子や木は、書かれた大きさのまま。mm で書かれた木は m に直す。
+        assert_eq!(guess(DVec3::new(500.0, 520.0, 800.0)), 800.0);
+        assert_eq!(guess(DVec3::new(6000.0, 6000.0, 8000.0)), 8000.0);
+        assert_eq!(guess(DVec3::new(6e6, 6e6, 8e6)), 8000.0);
+    }
 }

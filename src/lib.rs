@@ -48,7 +48,7 @@ mod text;
 mod trim;
 
 use anyhow::{Context, Result, bail};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const USAGE: &str = "使い方: light-bim [コマンド] [設定]
@@ -58,7 +58,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   ui-test    画面に出さずに操作を試す  --out target/ui
   window-test  ウィンドウを開き、最小化中と3Dの回転中の、レンダリングの進み方と描き直しの回数を測る  --file <ファイル>
   export     図面のPDFとIFCを書き出す   --file <ファイル>  --out target/export
-  model      glTF のモデルを1つ置いた建物を作る  --file <glb>  --out <ファイル>  --height <mm>  --motion <番号>,<秒>
+  model      glTF のモデルを1つ置いた建物を作る  --file <glb>  --out <ファイル>  --height <mm>  --motion <番号>,<秒>  --into <建物>（いる人を置き換える）
   import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>  --edit（窓とドアを、編集できる建具に直す）
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
   render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角  --samples 128
@@ -124,7 +124,7 @@ pub fn main() -> Result<()> {
             let file = args.text("--file").map(PathBuf::from).context("--file で glTF を指定する")?;
             let out = args.text("--out").map_or_else(|| file.with_extension("lbim"), PathBuf::from);
             let motion = args.text("--motion").and_then(|m| m.split_once(',')).and_then(|(a, t)| Some((a.parse().ok()?, t.parse().ok()?)));
-            scenario::model(&file, &out, args.text("--height").and_then(|h| h.parse().ok()), motion)
+            scenario::model(&file, &out, args.text("--height").and_then(|h| h.parse().ok()), motion, args.text("--into").map(Path::new))
         }
         Some("catalog") => scenario::catalog(&PathBuf::from(args.text("--out").unwrap_or("target/catalog.lbim")), args.text("--only")),
         Some("sample") => scenario::sample(args.text("--name").unwrap_or("2階建ての住宅"), &PathBuf::from(args.text("--out").unwrap_or("target/sample.lbim"))),

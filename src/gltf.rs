@@ -20,7 +20,8 @@ const MOST: usize = 4_000_000;
 const COARSE: usize = 12_000;
 /// 色の画像と、凹凸やつやの画像の、長い辺の画素数の上限
 const COLOR: u32 = 2048;
-const DETAIL: u32 = 1024;
+const DETAIL: u32 = 2048;
+const GLOSS: u32 = 1024;
 
 /// 読み終えたファイル
 pub struct Model {
@@ -31,6 +32,38 @@ pub struct Model {
     images: Vec<Vec<u8>>,
     /// 動きの (名前, 長さ（秒）)
     pub moves: Vec<(String, f32)>,
+    /// glTF には書かれていないが、同じ所に置かれていた画像
+    pub beside: Beside,
+}
+
+/// 一緒に配られた画像のうち、glTF から参照されていないもの。スキャンした人のモデルなどでは、
+/// 凹凸とつやの画像だけが、名前をそろえた別のファイルになっていることがある。
+#[derive(Default)]
+pub struct Beside {
+    pub normal: Option<Vec<u8>>,
+    pub rough: Option<Vec<u8>>,
+}
+
+impl Beside {
+    /// ファイル名が stem で始まり、「_normal」「_roughness」のような言葉を含む画像を探す
+    fn find(path: &Path) -> Beside {
+        let mut out = Beside::default();
+        let (Some(dir), Some(stem)) = (path.parent(), path.file_stem().map(|s| s.to_string_lossy().to_lowercase())) else { return out };
+        let mut files: Vec<_> = ["", "tex", "textures", "maps"].iter().filter_map(|d| std::fs::read_dir(dir.join(d)).ok()).flat_map(|d| d.flatten().map(|f| f.path())).collect();
+        files.sort();
+        for f in files {
+            let name = f.file_name().map_or(String::new(), |n| n.to_string_lossy().to_lowercase());
+            let Some((rest, kind)) = name.strip_prefix(&stem).and_then(|r| r.rsplit_once('.')) else { continue };
+            if !matches!(kind, "jpg" | "jpeg" | "png" | "webp") {
+                continue;
+            }
+            let slot = if rest.contains("normal") { &mut out.normal } else if rest.contains("rough") { &mut out.rough } else { continue };
+            if slot.is_none() {
+                *slot = std::fs::read(&f).ok();
+            }
+        }
+        out
+    }
 }
 
 /// 姿勢を決めて並べた三角形。位置は m、向きはこのアプリの向き。
@@ -108,7 +141,9 @@ fn resource(uri: &str, dir: &Path) -> Result<Vec<u8>> {
 pub fn open(path: &Path) -> Result<Model> {
     let bytes = std::fs::read(path).with_context(|| format!("{} を読めない", path.display()))?;
     let name = path.file_stem().map_or("モデル".into(), |n| n.to_string_lossy().into_owned());
-    parse(&bytes, path.parent().unwrap_or(Path::new(".")), name)
+    let mut m = parse(&bytes, path.parent().unwrap_or(Path::new(".")), name)?;
+    m.beside = Beside::find(path);
+    Ok(m)
 }
 
 /// 1つにまとめた .glb の中身を読む
@@ -154,7 +189,7 @@ fn parse(bytes: &[u8], dir: &Path, name: String) -> Result<Model> {
             None => own.take().context("形のデータが入っていない")?.to_vec(),
         });
     }
-    let mut m = Model { name, json, buffers, images: vec![], moves: vec![] };
+    let mut m = Model { name, json, buffers, images: vec![], moves: vec![], beside: Beside::default() };
     let mut images = vec![];
     for i in list(&m.json, "images") {
         images.push(match (i.get("uri").and_then(Value::as_str), num(i, "bufferView")) {
@@ -469,7 +504,21 @@ impl Model {
             };
             let color = keep(tex, COLOR);
             let bumps = keep(json.get("normalTexture"), DETAIL).filter(|_| color.is_some() || !posed.uv.is_empty());
-            let gloss = if old.is_none() { keep(pbr.get("metallicRoughnessTexture"), DETAIL) } else { None };
+            let gloss = if old.is_none() { keep(pbr.get("metallicRoughnessTexture"), GLOSS) } else { None };
+            // 別のファイルの画像は、材料が1つで、どの面の画像かに迷わないときだけ使う
+            let (mut bumps, mut gloss, mut rough) = (bumps, gloss, None);
+            if used.len() == 1 && color.is_some() {
+                let mut put = |b: &Option<Vec<u8>>, most: u32| {
+                    images.push(Texture::new(b.as_ref()?, most).ok()?);
+                    Some((images.len() as u32 - 1, [0.0, 0.0, 0.0, 1.0, 1.0]))
+                };
+                bumps = bumps.or_else(|| put(&self.beside.normal, DETAIL));
+                if gloss.is_none() {
+                    gloss = put(&self.beside.rough, GLOSS);
+                    // 粗さは画像の値をそのまま使い、灰色の画像の青を金属らしさと読み違えないようにする
+                    rough = gloss.map(|_| (1.0, 0.0));
+                }
+            }
             let mode = json.get("alphaMode").and_then(Value::as_str).unwrap_or("OPAQUE");
             let through = json.pointer("/extensions/KHR_materials_transmission/transmissionFactor").and_then(Value::as_f64).unwrap_or(0.0) > 0.3;
             // 画像がなく、全体が透けるものは、ガラスとみなす
@@ -495,8 +544,8 @@ impl Model {
                 rgb: Some(rgb),
                 choice,
                 tint: Some(rgb),
-                rough: Some(real(pbr, "roughnessFactor", if old.is_some() { 0.7 } else { 1.0 }).clamp(0.04, 1.0)),
-                metal: Some(if old.is_some() { 0.0 } else { real(pbr, "metallicFactor", 1.0).clamp(0.0, 1.0) }),
+                rough: rough.map(|r| r.0).or(Some(real(pbr, "roughnessFactor", if old.is_some() { 0.7 } else { 1.0 }).clamp(0.04, 1.0))),
+                metal: rough.map(|r| r.1).or(Some(if old.is_some() { 0.0 } else { real(pbr, "metallicFactor", 1.0).clamp(0.0, 1.0) })),
                 images: (any && choice == paint::PLAIN).then(|| Images { base: color.map(|c| c.0), normal: bumps.map(|c| c.0), gloss: gloss.map(|c| c.0), cut }),
             });
         }
@@ -735,6 +784,23 @@ mod tests {
         // 向きがそろったまま、体積もほとんど変わらない
         let v = |s: &Shape3| crate::geometry::Mesh { pos: s.pos.clone(), idx: s.idx.clone(), ..Default::default() }.volume();
         assert!((v(c) / v(&r.shape) - 1.0).abs() < 0.03, "{} {}", v(c), v(&r.shape));
+    }
+
+    /// 参照されていない凹凸とつやの画像を、名前から見つけて使う
+    #[test]
+    fn images_beside_the_file_are_used() {
+        let dir = std::env::temp_dir().join(format!("light-bim-gltf-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("tex")).unwrap();
+        std::fs::write(dir.join("Person_01.glb"), board()).unwrap();
+        for n in ["tex/Person_01_normals.png", "tex/Person_01_Roughness.png", "tex/Person_02_roughness.png", "Person_01_preview.png"] {
+            std::fs::write(dir.join(n), dots()).unwrap();
+        }
+        let m = open(&dir.join("Person_01.glb")).unwrap();
+        let r = m.make(&m.pose(None).unwrap(), None).unwrap();
+        let p = &r.paints[0];
+        let i = p.images.as_ref().unwrap();
+        assert_eq!((i.base, i.normal, i.gloss, p.rough, p.metal, r.images.len()), (Some(0), Some(1), Some(2), Some(1.0), Some(0.0), 3));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// 壊れたファイルを読んでも、異常終了せずに終わる

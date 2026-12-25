@@ -1713,22 +1713,44 @@ fn models(dir: &Path, out: &Path) -> Result<()> {
     let ty = ui.app().add_model("人の代わり", ready, true)?;
     let swapped = ui.app().doc.data.elements.values().filter(|e| e.ty == ty).count();
     ensure!(!who.is_empty() && swapped == who.len(), "置き換えた数が違う: {swapped} / {}", who.len());
-    ui.app().run(Action::Undo);
+    // もう1種を加えると、順番に割り当てられ、足もとの高さは変わらない。初めに置いた高さ2mの板も、人の大きさなので数に入る。
+    let ready = model.make(&model.pose(None)?, Some(1800.0))?;
+    let other = ui.app().add_model("もう1人", ready, false)?;
+    ui.key(Key::Escape)?;
+    let n = ui.app().mix_people();
+    let d = &ui.app().doc.data;
+    let share = d.elements.values().filter(|e| e.ty == other).count();
+    let feet = d.elements.values().filter(|e| e.ty == other || e.ty == ty).all(|e| {
+        let (Body::Mesh { at, .. }, crate::doc::Section::Block { h, .. }) = (&e.body, d.types[&e.ty].section) else { return false };
+        (at.dz - h / 2.0).abs() < 0.1
+    });
+    ensure!(n == swapped + 1 && share == n / 3 && feet, "割り当てが違う: {n}人のうち {share}人  足もと {feet}");
+    for _ in 0..3 {
+        ui.app().run(Action::Undo);
+    }
     ensure!(ui.app().doc.data.elements.values().filter(|e| who.contains(&e.ty)).count() == who.len(), "元に戻らない");
     println!("3Dモデルの試験: 成功（人 {swapped}人を置き換え）");
     Ok(())
 }
 
-/// glTF のモデルを1つ置いた建物を作る
-pub fn model(file: &Path, out: &Path, height: Option<f64>, motion: Option<(usize, f32)>) -> Result<()> {
+/// glTF のモデルを1つ置いた建物を作る。into があれば、その建物にいる人をすべてモデルに置き換える。
+pub fn model(file: &Path, out: &Path, height: Option<f64>, motion: Option<(usize, f32)>, into: Option<&Path>) -> Result<()> {
     ensure!(!out.exists(), "{} がすでにある", out.display());
     let t = std::time::Instant::now();
     let m = crate::gltf::open(file)?;
     let p = m.pose(motion)?;
     println!("三角形 {}  大きさ {:.2} m  動き {:?}", p.triangles(), p.size(), m.moves);
-    let r = m.make(&p, height)?;
+    let r = m.make(&p, Some(height.unwrap_or_else(|| crate::app::guess(p.size().as_dvec3() * 1000.0))))?;
     println!("材料 {}  画像 {}  画面用の三角形 {}  {:.2}秒", r.paints.len(), r.images.len(), r.shape.coarse.as_ref().map_or(r.shape.idx.len(), |c| c.idx.len()) / 3, t.elapsed().as_secs_f32());
     let mut ui = Headless::new(out, 1320.0, 820.0, 1.0)?;
+    if let Some(b) = into {
+        ui.app().open(b, None)?;
+        let n = ui.app().doc.data.elements.len();
+        let ty = ui.app().add_model(&m.name, r, true)?;
+        let count = ui.app().doc.data.elements.values().filter(|e| e.ty == ty).count();
+        println!("{n} 部材のうち、{count}人を置き換え");
+        return Ok(());
+    }
     ui.app().open(&out.with_extension("model.lbim"), Some(Template::Empty))?;
     let h = r.size[2];
     let ty = ui.app().add_model(&m.name, r, false)?;

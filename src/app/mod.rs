@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 pub use gestures::Hand;
-pub use models::standing;
+pub use models::{guess, standing};
 pub use pace::Pace;
 use tools::{FLOORS, Snap};
 
