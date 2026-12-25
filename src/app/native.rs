@@ -394,6 +394,16 @@ impl Native {
             "start" => a.start_render(),
             "stop" => a.stop_render(),
             "open" => a.open(&PathBuf::from(word("path")), None)?,
+            // 種類に応じてファイルを読み込む。Finder から作図面へドラッグしたときに使う。
+            "load" => {
+                let p = PathBuf::from(word("path"));
+                match p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
+                    Some("lbim") => a.open(&p, None)?,
+                    Some("ifc") => a.load_ifc(p, crate::ifc_read::How::View),
+                    Some("glb" | "gltf") => a.load_model(p),
+                    _ => a.ask_underlay(&p),
+                }
+            }
             "dark" => a.darken(v["on"].as_bool().unwrap_or(false)),
             "front" => a.front(v["on"].as_bool().unwrap_or(true)),
             // 部材の位置を画面の座標で返す（動作の確認用）

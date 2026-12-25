@@ -137,9 +137,7 @@ impl App {
         let p = ui.painter_at(rect);
         if pane == 0 {
             self.paint_underlays(&p, &screen);
-        }
-        if pane == 0 || !self.viewer.on {
-            self.overlay_grid(&p, &screen, pane);
+            self.overlay_grid(&p, &screen);
         }
         if pane == 0 {
             let line = Stroke::new(1.0, pick(Color32::from_rgb(150, 130, 95), Color32::from_rgb(196, 174, 134)));
@@ -377,8 +375,8 @@ impl App {
         ui.painter_at(rect).image(*id, to, uv, Color32::WHITE);
     }
 
-    /// 通り芯と、その名前。平面では間隔の寸法も描く。
-    fn overlay_grid(&self, p: &egui::Painter, s: &Screen, pane: usize) {
+    /// 平面に描く通り芯と、その名前、間隔の寸法。3Dでは建物が見やすいよう、描かない。
+    fn overlay_grid(&self, p: &egui::Painter, s: &Screen) {
         let z = self.work_z();
         let data = &self.doc.data;
         let range = |along: bool| {
@@ -386,8 +384,7 @@ impl App {
             (v.iter().copied().fold(f64::MAX, f64::min), v.iter().copied().fold(f64::MIN, f64::max))
         };
         let (x, y) = (range(true), range(false));
-        let out = if pane == 0 { (s.cam.ortho as f64 * 140.0).clamp(800.0, 60_000.0) } else { 2500.0 };
-        let color = if pane == 0 { gray(120) } else { pick(Color32::from_black_alpha(80), Color32::from_white_alpha(90)) };
+        let out = (s.cam.ortho as f64 * 140.0).clamp(800.0, 60_000.0);
         for along in [true, false] {
             let mut list: Vec<_> = data.grids.values().filter(|g| g.along_y == along).collect();
             list.sort_by(|a, b| a.pos.total_cmp(&b.pos));
@@ -399,19 +396,14 @@ impl App {
             for (i, g) in list.iter().enumerate() {
                 let (a, b) = (at(g.pos, other.0 - out), at(g.pos, other.1 + out * 0.5));
                 if let Some(l) = s.line(a, b) {
-                    if pane == 0 {
-                        chain(p, l, Stroke::new(1.0, gray(176)));
-                    } else {
-                        p.line_segment(l, Stroke::new(1.0, color));
-                    }
+                    chain(p, l, Stroke::new(1.0, gray(176)));
                 }
-                if let Some((c, depth)) = s.at(a).filter(|a| pane == 0 || a.1 < 250.0) {
-                    let r = if pane == 0 { 12.0 } else { (200.0 / depth).clamp(6.0, 11.0) };
-                    p.circle(c, r, veil(240), Stroke::new(1.0, color));
-                    p.text(c, Align2::CENTER_CENTER, &g.name, FontId::proportional(r * 0.85), gray(26));
+                if let Some((c, _)) = s.at(a) {
+                    p.circle(c, 12.0, veil(240), Stroke::new(1.0, gray(120)));
+                    p.text(c, Align2::CENTER_CENTER, &g.name, FontId::proportional(10.2), gray(26));
                 }
-                // 平面では通り芯の間隔を寸法として示す
-                if let (0, Some(n)) = (pane, list.get(i + 1)) {
+                // 通り芯の間隔を寸法として示す
+                if let Some(n) = list.get(i + 1) {
                     let m = s.at(at((g.pos + n.pos) / 2.0, other.0 - out * 0.72));
                     let wide = s.at(at(g.pos, 0.0)).zip(s.at(at(n.pos, 0.0))).is_some_and(|(a, b)| a.0.distance(b.0) > 44.0);
                     if let (Some((m, _)), true) = (m, wide) {

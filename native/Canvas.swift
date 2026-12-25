@@ -33,6 +33,19 @@ final class Canvas: NSView, NSTextInputClient {
 
     var scale: CGFloat { window?.backingScaleFactor ?? 2 }
 
+    // ---- Finder からのドラッグ ----
+
+    private func file(_ s: NSDraggingInfo) -> URL? {
+        let list = s.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        return list?.first { ["lbim", "ifc", "glb", "gltf", "pdf", "dxf", "png", "jpg", "jpeg", "bmp", "webp"].contains($0.pathExtension.lowercased()) }
+    }
+    override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation { file(s) == nil ? [] : .copy }
+    override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
+        guard let u = file(s) else { return false }
+        engine.ask(["do": "load", "path": u.path(percentEncoded: false)])
+        return true
+    }
+
     // ---- 大きさと描画 ----
 
     private var opening = false
@@ -41,6 +54,7 @@ final class Canvas: NSView, NSTextInputClient {
         super.viewDidMoveToWindow()
         guard let window else { link?.invalidate(); link = nil; return }
         metal.contentsScale = scale
+        registerForDraggedTypes([.fileURL])
         link = displayLink(target: self, selector: #selector(tick))
         link?.add(to: .main, forMode: .common)
         NotificationCenter.default.addObserver(self, selector: #selector(seen), name: NSWindow.didChangeOcclusionStateNotification, object: window)
