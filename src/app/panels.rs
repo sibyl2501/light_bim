@@ -24,12 +24,15 @@ impl App {
         self.nudging();
         let fill = ui.visuals().panel_fill;
         let side = |w: f32| Frame::new().fill(fill).inner_margin(Margin::symmetric(w as i8, 0));
-        Panel::top("top").exact_size(40.0).frame(side(10.0)).show(ui, |ui| self.top(ui));
-        Panel::bottom("bottom").exact_size(26.0).frame(side(12.0)).show(ui, |ui| self.bottom(ui));
+        if !self.native {
+            Panel::top("top").exact_size(40.0).frame(side(10.0)).show(ui, |ui| self.top(ui));
+            Panel::bottom("bottom").exact_size(26.0).frame(side(12.0)).show(ui, |ui| self.bottom(ui));
+        }
         match self.layout {
             Layout::Sheets => self.sheets(ui),
             Layout::Tables => self.tables(ui),
             Layout::Render => self.studio(ui, renderer),
+            _ if self.native && !self.viewer.on => drop(egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.viewports(ui, renderer))),
             _ => {
                 if !self.viewer.on {
                     Panel::left("left").resizable(false).exact_size(theme::TILE.x * 2.0 + 12.0).frame(side(5.0)).show(ui, |ui| {
@@ -734,7 +737,7 @@ pub(super) fn label(a: Action) -> &'static str {
     Action::ALL.iter().find(|x| x.0 == a).map_or("", |x| x.1)
 }
 
-fn half_width(c: char) -> char {
+pub(super) fn half_width(c: char) -> char {
     match c {
         '！'..='～' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
         '、' => ',',

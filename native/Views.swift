@@ -1,0 +1,201 @@
+// 道具、タブ、ナビゲータ、下の帯
+
+import AppKit
+import SwiftUI
+
+struct RootView: View {
+    let model: Model
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ToolPalette(model: model)
+                Divider()
+                VStack(spacing: 0) {
+                    TabStrip(model: model)
+                    CanvasView()
+                }
+                if model.navigator {
+                    Divider()
+                    Navigator(model: model).frame(width: 190)
+                }
+            }
+            Divider()
+            StatusBar(model: model)
+        }
+        .toolbar { bar }
+    }
+
+    @ToolbarContentBuilder private var bar: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            Button("元に戻す", systemImage: "arrow.uturn.backward") { Engine.shared.run("Undo") }.disabled(model.undo.isEmpty).help("元に戻す　⌘Z")
+            Button("やり直す", systemImage: "arrow.uturn.forward") { Engine.shared.run("Redo") }.disabled(model.redo.isEmpty).help("やり直す　⇧⌘Z")
+        }
+        ToolbarItemGroup {
+            Picker("3Dの範囲", selection: Binding(get: { model.range }, set: { Engine.shared.run("Range(\($0))") })) {
+                Text("全体").tag("All"); Text("この階で切断").tag("Cut"); Text("この階だけ").tag("Only")
+            }.pickerStyle(.menu).disabled(model.layout == "Plan").help("3Dで表示する高さの範囲")
+            Button("全体表示", systemImage: "arrow.up.left.and.arrow.down.right") { Engine.shared.run("Fit") }.help("全体が入るように表示　⌘0")
+            Button("平面と3Dを並べる", systemImage: "rectangle.split.2x1") { Engine.shared.run(model.layout == "Split" ? "Layout(Plan)" : "Layout(Split)") }.help("平面と3Dを並べる　F1")
+        }
+        ToolbarSpacer(.fixed)
+        ToolbarItemGroup {
+            Button("検索", systemImage: "magnifyingglass") { Launch.shared.search() }.help("道具や機能を名前で探す　⌘K")
+            Button("ナビゲータ", systemImage: "sidebar.right") { model.navigator.toggle() }.help("ナビゲータの表示を切り替える　⌥⌘0")
+        }
+    }
+}
+
+// ---- 左の道具 ----
+
+let TOOLS: [(String, [String])] = [
+    ("", ["Select"]),
+    ("躯体", ["Column", "Beam", "Wall", "Slab", "Roof", "Stair", "Footing", "Slant", "Spread", "Void"]),
+    ("建具と部品", ["Opening", "Curtain", "Railing", "Object"]),
+    ("記入", ["Room", "Dim", "Underlay"]),
+]
+
+struct ToolPalette: View {
+    let model: Model
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(TOOLS, id: \.0) { group in
+                    if !group.0.isEmpty { Text(group.0).font(.system(size: 10)).foregroundStyle(.secondary).padding(.top, 8).padding(.leading, 3) }
+                    LazyVGrid(columns: [GridItem(.fixed(50), spacing: 2), GridItem(.fixed(50), spacing: 2)], alignment: .leading, spacing: 2) {
+                        ForEach(group.1, id: \.self) { tile($0) }
+                    }
+                }
+            }.padding(6)
+        }.scrollIndicators(.never).frame(width: 114).background(.background.secondary)
+    }
+    private func tile(_ id: String) -> some View {
+        let on = model.tool == id
+        let item = model.tools.first { $0.id == id }
+        return VStack(spacing: 3) {
+            ToolIcon(id: id).stroke(style: StrokeStyle(lineWidth: 1.1, lineCap: .round, lineJoin: .round)).frame(width: 21, height: 21)
+            Text(item?.name ?? id).font(.system(size: 10.5)).lineLimit(1).minimumScaleFactor(0.8)
+        }
+            .frame(width: 50, height: 43)
+            .foregroundStyle(on ? Color(nsColor: .alternateSelectedControlTextColor) : .primary)
+            .background(on ? Color.accentColor : Color.clear)
+            .overlay(ToolClick(id: id))
+            .help("\(item?.name ?? "")　\(item?.key ?? "")\n\(id == "Select" ? "" : "ダブルクリックで設定、2本指のクリックで符号の一覧")")
+            .accessibilityElement().accessibilityLabel(item?.name ?? id).accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { Engine.shared.run("Tool(\(id))") }
+            .accessibilityAction(named: "設定を開く") { Launch.shared.settings(id) }
+    }
+}
+
+/// クリックで道具を選び、ダブルクリックで設定を開く。1回目のクリックに待ち時間を入れないよう、AppKit で受け取る。
+struct ToolClick: NSViewRepresentable {
+    let id: String
+    final class Catcher: NSView {
+        var id = ""
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with e: NSEvent) {
+            if e.clickCount == 2, id != "Select" { Launch.shared.settings(id) } else if e.clickCount == 1 { Engine.shared.run("Tool(\(id))") }
+        }
+        override func rightMouseDown(with e: NSEvent) {
+            guard let form = Engine.shared.ask(["do": "form", "tool": id]) as? JSON, let t = (form["types"] as? JSON).map(Field.init) else { return }
+            let menu = NSMenu()
+            for o in t.options {
+                let i = NSMenuItem(title: o.name, action: #selector(choose(_:)), keyEquivalent: "")
+                (i.target, i.tag, i.state) = (self, o.id, !t.mixed && o.id == t.value as? Int ? .on : .off)
+                menu.addItem(i)
+            }
+            NSMenu.popUpContextMenu(menu, with: e, for: self)
+        }
+        @objc func choose(_ i: NSMenuItem) {
+            Engine.shared.ask(["do": "type", "tool": id, "id": i.tag])
+            // 選んだ部材の符号を替えたときは、選択を保つために道具を切り替えない
+            if Engine.shared.model.selected == 0 { Engine.shared.run("Tool(\(id))") }
+        }
+    }
+    func makeNSView(context: Context) -> Catcher { let v = Catcher(); v.id = id; return v }
+    func updateNSView(_ v: Catcher, context: Context) { v.id = id }
+}
+
+// ---- 中央のタブ ----
+
+struct TabStrip: View {
+    let model: Model
+    private var now: String { model.layout == "Split" ? "Plan" : model.layout }
+    var body: some View {
+        Picker("表示", selection: Binding(get: { now }, set: go)) {
+            Text(model.layout == "Split" ? "\(model.levelName)｜3D" : model.levelName).tag("Plan")
+            Text("3D").tag("Space")
+            if model.lastView != nil || now == "Sheets" { Text(viewName).tag("Sheets") }
+            if model.lastTable != nil { Text(model.lastTable.map { model.tables[$0] } ?? "一覧表").tag("Tables") }
+            if model.rendered { Text(model.rendering.isEmpty ? "レンダリング" : model.rendering).tag("Render") }
+        }
+        .pickerStyle(.tabs).labelsHidden().padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
+    }
+    private var viewName: String { (model.sections + model.elevations).first { $0.id == model.lastView.map(String.init) }?.name ?? "図面" }
+    private func go(_ t: String) {
+        switch t {
+        case "Sheets":
+            if let n = model.lastView { Engine.shared.ask(["do": "view", "n": n]) } else { Engine.shared.run("Drawings") }
+        case "Tables": Engine.shared.ask(["do": "table", "n": model.lastTable ?? 0])
+        case "Render": Engine.shared.run("Render")
+        default: Engine.shared.run("Layout(\(t))")
+        }
+    }
+}
+
+// ---- 右のナビゲータ ----
+
+struct Navigator: View {
+    let model: Model
+    @AppStorage("nav.sections") private var sections = true
+    @AppStorage("nav.elevations") private var elevations = true
+    @AppStorage("nav.tables") private var tables = true
+    private var now: String? {
+        switch model.layout {
+        case "Plan", "Split": "level \(model.level)"
+        case "Space": "3D"
+        case "Sheets": model.view.map { "view \($0)" }
+        case "Tables": model.table.map { "table \($0)" }
+        default: nil
+        }
+    }
+    var body: some View {
+        List(selection: Binding(get: { now }, set: { s in
+            // 一覧の処理の途中で内容を書き換えないよう、終わってから開く
+            if let s { DispatchQueue.main.async { go(s) } }
+        })) {
+            Section("平面図") { ForEach(model.levels) { Text($0.name).tag("level \($0.id)") } }
+            Section("断面図", isExpanded: $sections) { ForEach(model.sections) { Text($0.name).tag("view \($0.id)") } }
+            Section("立面図", isExpanded: $elevations) { ForEach(model.elevations) { Text($0.name).tag("view \($0.id)") } }
+            Section("3D") { Text("建物全体").tag("3D") }
+            Section("一覧表", isExpanded: $tables) { ForEach(Array(model.tables.enumerated()), id: \.offset) { Text($1).tag("table \($0)") } }
+        }
+        .listStyle(.sidebar).environment(\.sidebarRowSize, .small)
+    }
+    private func go(_ s: String) {
+        let p = s.split(separator: " ")
+        switch p[0] {
+        case "level": Engine.shared.ask(["do": "level", "id": Int(p[1]) ?? 0])
+        case "view": Engine.shared.ask(["do": "view", "n": Int(p[1]) ?? 0])
+        case "table": Engine.shared.ask(["do": "table", "n": Int(p[1]) ?? 0])
+        default: Engine.shared.run("Layout(Space)")
+        }
+        Engine.shared.canvas?.focus()
+    }
+}
+
+// ---- 下の帯 ----
+
+struct StatusBar: View {
+    let model: Model
+    var body: some View {
+        HStack(spacing: 14) {
+            if !model.trouble.isEmpty { Text(model.trouble).foregroundStyle(.red) }
+            Text(model.notice.isEmpty ? model.hint : model.notice).foregroundStyle(model.notice.isEmpty ? Color.primary : Color.accentColor).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 12)
+            if !model.chosen.isEmpty { Text(model.chosen).fixedSize() }
+            if !model.rendering.isEmpty, model.layout != "Render" { Text(model.rendering).fixedSize() }
+            Text("\(model.levelName)　\(model.parts)　\(model.meter)").foregroundStyle(.secondary).fixedSize()
+        }
+        .font(.system(size: 11)).monospacedDigit().padding(.horizontal, 12).frame(height: 24)
+    }
+}

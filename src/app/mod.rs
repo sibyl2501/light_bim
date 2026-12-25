@@ -2,9 +2,11 @@
 
 mod drawings;
 mod editor;
+mod form;
 mod gestures;
 mod groups;
 mod models;
+mod native;
 mod options;
 mod pace;
 mod panels;
@@ -585,6 +587,10 @@ pub struct App {
     pub control: Control,
     notice: Notice,
     pub viewer: viewer::Viewer,
+    /// Swift の画面から使っているか。メニューや道具は Swift が表示し、ここでは作図面だけを描く。
+    native: bool,
+    /// 道具を選んだときに外れた選択と、その時刻。道具のダブルクリックで設定を開くときに戻す。
+    dropped: Option<(Selection, Instant)>,
 }
 
 /// 形状を作るスレッドの数だけの、パラメータの引き方
@@ -631,6 +637,8 @@ impl App {
             control: Control { hand: Hand::default(), speed: Speed::default(), settings: None, pace: Pace::default(), slow: false, fingers: false, smart: false, touched: Instant::now() },
             notice: Notice { trouble: None, checked: 0, message: None },
             viewer: Default::default(),
+            native: false,
+            dropped: None,
         };
         if fresh {
             app.create(Template::Empty);
@@ -813,7 +821,9 @@ impl App {
         self.input.typed.clear();
         self.hovered = None;
         if !matches!(tool, Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror | Tool::Select) {
-            self.selected.clear();
+            if !self.selected.is_empty() {
+                self.dropped = Some((std::mem::take(&mut self.selected), Instant::now()));
+            }
         }
     }
 
@@ -1144,7 +1154,10 @@ impl App {
             Action::SuggestViews => self.suggest_views(),
             Action::LoadUnderlay => self.pick_underlay(),
             Action::LoadModel => self.pick_model(),
-            Action::Drawings => self.go(Layout::Sheets),
+            Action::Drawings => {
+                self.go(Layout::Sheets);
+                self.list_sheets();
+            }
             Action::Render => self.go(Layout::Render),
             Action::Ifc => {
                 let name = crate::export::name(&self.doc.path);

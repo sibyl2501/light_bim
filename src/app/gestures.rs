@@ -236,7 +236,7 @@ impl App {
         // 選んだ部材の1つを指していれば、選択の全体に合わせる
         let target = hit.and_then(|id| if self.selected.contains(&id) { self.extent(|i| self.selected.contains(i)) } else { self.extent(|i| *i == id) });
         let Some((lo, hi)) = target else {
-            self.fit_pane(pane, if pane == 0 { super::panels::LEVELS } else { 0.0 });
+            self.fit_pane(pane, self.inset(pane));
             self.panes[pane].before = Some((self.panes[pane].cam, now));
             return;
         };

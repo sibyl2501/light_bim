@@ -352,18 +352,7 @@ impl App {
                 });
             });
             if let Some(ty) = pick {
-                let block = |t: Id| types.get(&t).and_then(|t| Some((t.model?, if let Section::Block { h, .. } = t.section { h } else { 0.0 })));
-                let items = self.selected.iter().filter_map(|i| {
-                    let e = self.doc.data.elements.get(i)?;
-                    let mut body = e.body.clone();
-                    // 3Dモデルでは立体も替え、足もとの高さをそろえる
-                    if let (Body::Mesh { shape, at, .. }, Some((m, h)), Some((_, old))) = (&mut body, block(ty), block(e.ty)) {
-                        *shape = m;
-                        at.dz += (h - old) / 2.0;
-                    }
-                    Some((*i, Some(Item::Element(Element { ty, body }))))
-                }).collect();
-                self.commit("符号を付け替え", items);
+                self.retype(self.selected.iter().copied().collect(), ty);
             }
         }
         if let Some(r) = roof {
@@ -375,6 +364,23 @@ impl App {
         if counts.len() == 1 {
             self.type_editor(ui, first, true);
         }
+    }
+
+    /// 部材の符号を付け替える
+    pub(super) fn retype(&mut self, ids: Vec<Id>, ty: Id) {
+        let types = &self.doc.data.types;
+        let block = |t: Id| types.get(&t).and_then(|t| Some((t.model?, if let Section::Block { h, .. } = t.section { h } else { 0.0 })));
+        let items = ids.iter().filter_map(|i| {
+            let e = self.doc.data.elements.get(i)?;
+            let mut body = e.body.clone();
+            // 3Dモデルでは立体も替え、足もとの高さをそろえる
+            if let (Body::Mesh { shape, at, .. }, Some((m, h)), Some((_, old))) = (&mut body, block(ty), block(e.ty)) {
+                *shape = m;
+                at.dz += (h - old) / 2.0;
+            }
+            Some((*i, Some(Item::Element(Element { ty, body }))))
+        }).collect();
+        self.commit("符号を付け替え", items);
     }
 
     /// 小屋組全体の設定。変えると、部材をすべて作り直す。

@@ -35,6 +35,8 @@ pub struct Drawings {
     shown: usize,
     page: Option<(Sheet, Paper, f64, u32, Page)>,
     job: Option<Job>,
+    /// 図面の一覧と用紙の設定を出さず、下見だけを表示する
+    only: bool,
 }
 
 impl Drawings {
@@ -49,6 +51,7 @@ impl Drawings {
             shown: 0,
             page: None,
             job: None,
+            only: false,
         }
     }
 
@@ -120,6 +123,35 @@ impl App {
         self.windows.drawings = Some(d);
     }
 
+    /// 断面図と立面図の一覧。標準の図面に、自分で追加した断面を加える。
+    pub(super) fn views(&self) -> Vec<Sheet> {
+        let own = self.windows.drawings.iter().flat_map(|d| d.own.iter().copied());
+        export::standard(&self.doc.data).into_iter().chain(own).filter(|s| matches!(s, Sheet::Section { .. } | Sheet::Elevation(_))).collect()
+    }
+
+    /// 「図面」のタブを開き、その図面を下見する
+    pub(super) fn show_sheet(&mut self, s: Sheet) {
+        self.go(super::Layout::Sheets);
+        let Some(mut d) = self.windows.drawings.take() else { return };
+        d.sync(&self.doc.data, &self.model, self.cache.edits);
+        d.shown = d.list.iter().position(|l| l.0 == s).unwrap_or(0);
+        d.only = true;
+        self.windows.drawings = Some(d);
+    }
+
+    /// 図面の一覧と書き出しの設定も出す
+    pub(super) fn list_sheets(&mut self) {
+        if let Some(d) = &mut self.windows.drawings {
+            d.only = false;
+        }
+    }
+
+    /// 下見している図面
+    pub(super) fn shown_sheet(&self) -> Option<Sheet> {
+        let d = self.windows.drawings.as_ref()?;
+        d.list.get(d.shown).map(|s| s.0)
+    }
+
     /// 書き出しの途中か
     pub fn exporting(&self) -> bool {
         self.windows.drawings.as_ref().is_some_and(|d| d.job.is_some())
@@ -135,7 +167,9 @@ impl App {
         d.sync(&self.doc.data, &self.model, self.cache.edits);
         let mut save = None;
         let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(16, 0));
-        egui::Panel::left("sheets").resizable(false).exact_size(278.0).frame(frame).show(ui, |ui| save = self.sheet_list(ui, &mut d));
+        if !d.only {
+            egui::Panel::left("sheets").resizable(false).exact_size(278.0).frame(frame).show(ui, |ui| save = self.sheet_list(ui, &mut d));
+        }
         egui::CentralPanel::default().frame(Frame::new().fill(CANVAS).inner_margin(20)).show(ui, |ui| self.preview(ui, &mut d));
         self.windows.drawings = Some(d);
         let ctx = ui.ctx().clone();

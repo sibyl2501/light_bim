@@ -1,0 +1,156 @@
+// Rust の本体を呼び出し、受け取った状態を画面の部品に渡す。
+
+import AppKit
+import Observation
+
+typealias JSON = [String: Any]
+
+struct Item: Identifiable, Hashable {
+    let id: String
+    let name: String
+    var key = ""
+    var alias = ""
+    init(_ j: JSON) {
+        id = (j["id"] as? String) ?? "\(j["id"] ?? "")"
+        name = j["name"] as? String ?? ""
+        key = j["key"] as? String ?? ""
+        alias = j["alias"] as? String ?? ""
+    }
+}
+
+/// 画面に出す状態。項目ごとに、変わったときだけ書き換えて、関係のない部品を作り直さないようにする。
+@Observable @MainActor
+final class Model {
+    var tool = "Select"
+    var layout = "Plan"
+    var level = 0
+    var range = "All"
+    var levels: [Item] = []
+    var sections: [Item] = []
+    var elevations: [Item] = []
+    var tables: [String] = []
+    var view: Int?
+    var table: Int?
+    var hint = ""
+    var notice = ""
+    var trouble = ""
+    var building = ""
+    var path = ""
+    var parts = ""
+    var chosen = ""
+    var selected = 0
+    var meter = ""
+    var rendering = ""
+    var undo = ""
+    var redo = ""
+    var hidden = 0
+    var xray = true
+    var fine = false
+    var hand = ""
+    var speed = ""
+    var pace = ""
+    /// 設定の画面を作り直す目印
+    var form = ""
+    /// 開いたことのある図面と表。タブに出す。
+    var lastView: Int?
+    var lastTable: Int?
+    var rendered = false
+    var navigator = true
+
+    var tools: [Item] = []
+    var actions: [Item] = []
+    var roles: [(bit: Int, name: String)] = []
+    var speeds: [Item] = []
+    var paces: [Item] = []
+
+    func name(of tool: String) -> String { tools.first { $0.id == tool }?.name ?? "" }
+    var levelName: String { levels.first { $0.id == "\(level)" }?.name ?? "" }
+
+    func take(_ j: JSON) {
+        func set<T: Equatable>(_ k: ReferenceWritableKeyPath<Model, T>, _ v: T) { if self[keyPath: k] != v { self[keyPath: k] = v } }
+        func text(_ k: String) -> String { j[k] as? String ?? "" }
+        set(\.tool, text("tool")); set(\.layout, text("layout")); set(\.range, text("range"))
+        set(\.level, j["level"] as? Int ?? 0)
+        if let nav = j["nav"] as? JSON {
+            let list = { (k: String) in (nav[k] as? [JSON] ?? []).map(Item.init) }
+            set(\.levels, list("levels")); set(\.sections, list("sections")); set(\.elevations, list("elevations"))
+        }
+        set(\.view, j["view"] as? Int); set(\.table, j["table"] as? Int)
+        if view != nil { set(\.lastView, view) }
+        if table != nil { set(\.lastTable, table) }
+        if layout == "Render" { set(\.rendered, true) }
+        set(\.hint, text("hint")); set(\.notice, text("notice")); set(\.trouble, text("trouble"))
+        set(\.building, text("building")); set(\.path, text("path")); set(\.parts, text("parts"))
+        set(\.chosen, text("chosen")); set(\.selected, j["selected"] as? Int ?? 0)
+        set(\.meter, text("meter")); set(\.rendering, text("rendering"))
+        set(\.undo, text("undo")); set(\.redo, text("redo"))
+        set(\.hidden, j["hidden"] as? Int ?? 0)
+        set(\.xray, j["xray"] as? Bool ?? false); set(\.fine, j["fine"] as? Bool ?? false)
+        set(\.hand, text("hand")); set(\.speed, text("speed")); set(\.pace, text("pace"))
+        set(\.form, text("form"))
+    }
+}
+
+/// Rust の本体。呼び出しの途中でファイルを選ぶ画面などが開くと、待っている間に次の呼び出しが来るので、重ねて呼ばないようにする。
+@MainActor
+final class Engine {
+    static let shared = Engine()
+    let model = Model()
+    private(set) var core: OpaquePointer?
+    private var busy = false
+    weak var canvas: Canvas?
+
+    func open(_ path: String, layer: CAMetalLayer, size: CGSize, scale: CGFloat) -> String? {
+        core = lb_open(path, Unmanaged.passUnretained(layer).toOpaque(), Float(size.width), Float(size.height), Float(scale)) {
+            // 図面の書き出しなど、別のスレッドから届く
+            DispatchQueue.main.async { MainActor.assumeIsolated { Engine.shared.canvas?.wake() } }
+        }
+        guard core != nil else { return take(lb_error()) ?? "開けません" }
+        if let c = ask(["do": "catalog"]) as? JSON {
+            let list = { (k: String) in (c[k] as? [JSON] ?? []).map(Item.init) }
+            (model.tools, model.actions, model.speeds, model.paces) = (list("tools"), list("actions"), list("speeds"), list("paces"))
+            model.roles = (c["roles"] as? [JSON] ?? []).map { ($0["n"] as? Int ?? 0, $0["name"] as? String ?? "") }
+            model.tables = c["tables"] as? [String] ?? []
+        }
+        refresh()
+        return nil
+    }
+
+    func close() {
+        if let c = core, !busy { lb_close(c); core = nil }
+    }
+
+    private func take(_ p: UnsafeMutablePointer<CChar>?) -> String? {
+        guard let p else { return nil }
+        defer { lb_free(p) }
+        return String(cString: p)
+    }
+
+    /// 本体を呼ぶ。すでに呼び出しの途中なら、何もせず nil を返す。
+    func enter<T>(_ f: (OpaquePointer) -> T) -> T? {
+        guard let core, !busy else { return nil }
+        busy = true
+        defer { busy = false }
+        return f(core)
+    }
+
+    @discardableResult
+    func ask(_ j: JSON) -> Any? {
+        guard let data = try? JSONSerialization.data(withJSONObject: j), let s = String(data: data, encoding: .utf8) else { return nil }
+        let out = enter { take(lb_command($0, s)) } ?? nil
+        canvas?.wake()
+        return out.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8), options: .fragmentsAllowed) }
+    }
+
+    func refresh() {
+        guard let s = enter({ take(lb_state($0)) }) ?? nil, let j = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? JSON else { return }
+        model.take(j)
+    }
+
+    func run(_ name: String) {
+        var j: JSON = ["do": "run", "name": name]
+        if name == "Paste" { j["text"] = NSPasteboard.general.string(forType: .string) ?? "" }
+        ask(j)
+        canvas?.focus()
+    }
+}

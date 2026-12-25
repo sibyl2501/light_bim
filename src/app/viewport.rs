@@ -32,6 +32,11 @@ impl App {
         Screen { rect: self.panes[pane].rect, cam: self.panes[pane].cam }
     }
 
+    /// 階の一覧で隠れる、左側の幅。Swift の画面では、階の一覧を右のナビゲータに出すので隠れない。
+    pub(super) fn inset(&self, pane: usize) -> f32 {
+        if pane == 0 && !self.native { super::panels::LEVELS } else { 0.0 }
+    }
+
     /// 表示領域1つ分。pane は 0 が平面、1 が3D。
     pub fn viewport(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer, pane: usize, rect: Rect) {
         if rect.width() < 8.0 || rect.height() < 8.0 {
@@ -45,7 +50,7 @@ impl App {
         }
         self.panes[pane].rect = rect;
         if !self.panes[pane].fitted {
-            self.fit_pane(pane, if pane == 0 { super::panels::LEVELS } else { 0.0 });
+            self.fit_pane(pane, self.inset(pane));
         }
         self.navigate(ui, &r, pane);
         let screen = Screen { rect, cam: self.panes[pane].cam };
@@ -672,10 +677,11 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         // 見る画面では、階で切って見るときだけ、階の一覧を出す
-        if !self.viewer.on || self.layout != Layout::Space || self.range != Range::All {
+        let show = if self.native { self.windows.levels } else { !self.viewer.on || self.layout != Layout::Space || self.range != Range::All };
+        if show {
             self.levels(&ctx, rect);
         }
-        if self.layout != Layout::Plan {
+        if self.layout != Layout::Plan && !self.native {
             self.range_bar(&ctx, rect);
         }
     }

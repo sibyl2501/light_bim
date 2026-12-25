@@ -15,10 +15,10 @@ use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
-struct Shell {
-    ctx: Context,
+pub(super) struct Shell {
+    pub ctx: Context,
     renderer: egui_wgpu::Renderer,
-    app: App,
+    pub app: App,
     /// 直前のフレームで画面に出した文字と、その位置（操作の自動確認用）
     texts: Option<Vec<(String, egui::Rect)>>,
 }
@@ -38,7 +38,7 @@ fn texts(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rec
 }
 
 impl Shell {
-    fn new(gpu: Gpu, format: wgpu::TextureFormat, path: &Path) -> Result<Self> {
+    pub fn new(gpu: Gpu, format: wgpu::TextureFormat, path: &Path) -> Result<Self> {
         let ctx = Context::default();
         style(&ctx);
         let renderer = egui_wgpu::Renderer::new(&gpu.device, format, Default::default());
@@ -46,7 +46,7 @@ impl Shell {
     }
 
     /// 1フレーム分のUIを処理して描く。次に描き直すまでの時間を返す。
-    fn frame(&mut self, input: RawInput, target: &wgpu::TextureView, size: [u32; 2]) -> (egui::PlatformOutput, Duration) {
+    pub fn frame(&mut self, input: RawInput, target: &wgpu::TextureView, size: [u32; 2]) -> (egui::PlatformOutput, Duration) {
         let out = self.ctx.run_ui(input, |ui| self.app.ui(ui, &mut self.renderer));
         if let Some(list) = &mut self.texts {
             list.clear();
