@@ -23,6 +23,8 @@ struct Writer {
     next: Ref,
     /// 点や向きなど、同じ内容を何度も使う行
     shared: HashMap<String, Ref>,
+    /// 部品の形。(符号, 立体のパラメータ) ごとに1回だけ書き、置いた所からは参照する。
+    parts: HashMap<(Id, Vec<u32>), Ref>,
     seed: u64,
 }
 
@@ -182,6 +184,12 @@ impl Writer {
         let g = self.guid(use_, id);
         self.add(format!("{entity}({g},$,$,$,{tail})"));
     }
+}
+
+/// 緯度や経度を、度、分、秒、100万分の1秒の整数で書く。負の値では、どの数も負にする。
+fn degrees(v: f64) -> String {
+    let n = (v * 3.6e9).round() as i64;
+    format!("({},{},{},{})", n / 3_600_000_000, n / 60_000_000 % 60, n / 1_000_000 % 60, n % 1_000_000)
 }
 
 fn rgb_of(index: u32) -> [f64; 3] {
@@ -349,7 +357,7 @@ impl Wall {
 
 /// 建物を IFC4 の文章にする。seed は GlobalId の元になる、建物ごとの番号。
 pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> String {
-    let mut w = Writer { out: String::new(), next: 0, shared: HashMap::new(), seed };
+    let mut w = Writer { out: String::new(), next: 0, shared: HashMap::new(), parts: HashMap::new(), seed };
     let origin = w.axes(DVec3::ZERO, DVec3::Z, DVec3::X);
     let context = w.add(format!("IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#{origin},$)"));
     let body = w.add(format!("IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#{context},$,.MODEL_VIEW.,$)"));
@@ -362,7 +370,12 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> S
     let project = w.add(format!("IFCPROJECT({g},$,{},$,$,$,$,(#{context}),#{units})", text(name)));
     let at = w.placement(None, DVec3::ZERO, DVec3::Z, DVec3::X);
     let g = w.guid("site", 0);
-    let site = w.add(format!("IFCSITE({g},$,{},$,$,#{at},$,$,.ELEMENT.,$,$,$,$,$)", text("敷地")));
+    // 敷地の位置と、元にしたデータの出典
+    let land = data.sites.values().next();
+    let angle = |v: Option<f64>| v.map_or("$".to_owned(), degrees);
+    let source = land.filter(|s| !s.source.is_empty()).map_or("$".to_owned(), |s| text(&s.source));
+    let (lat, lon) = (angle(land.and_then(|s| s.latitude)), angle(land.and_then(|s| s.longitude)));
+    let site = w.add(format!("IFCSITE({g},$,{},{source},$,#{at},$,$,.ELEMENT.,{lat},{lon},$,$,$)", text("敷地")));
     let at = w.placement(Some(at), DVec3::ZERO, DVec3::Z, DVec3::X);
     let g = w.guid("building", 0);
     let building = w.add(format!("IFCBUILDING({g},$,{},$,$,#{at},$,$,.ELEMENT.,$,$,$)", text(name)));
@@ -566,7 +579,10 @@ fn element(w: &mut Writer, data: &Data, id: Id, e: &Element, t: &Type, rgb: [f64
         w.paint(*i, &look, rgb, clear);
     }
     let place = place.unwrap_or_else(|| w.placement(Some(storey), center, up, x));
-    if items.is_empty() {
+    // 同じ部品を何本も置くとファイルが大きくなるので、形は1回だけ書く
+    let part = s.params.as_ref().filter(|p| p.0 == Kind::Part).map(|p| (e.ty, p.1.iter().map(|v| v.to_bits()).collect::<Vec<u32>>()));
+    let known = part.as_ref().and_then(|k| w.parts.get(k).copied());
+    if items.is_empty() && known.is_none() {
         kind = "Tessellation";
         let mesh = match &s.params {
             Some((k, p)) => geometry::build(*k, p),
@@ -584,6 +600,19 @@ fn element(w: &mut Writer, data: &Data, id: Id, e: &Element, t: &Type, rgb: [f64
                 items.push(i);
             }
         }
+    }
+    if let Some(key) = part {
+        let map = known.unwrap_or_else(|| {
+            let r = w.add(format!("IFCSHAPEREPRESENTATION(#{body},'Body','{kind}',{})", list(&items)));
+            let o = w.axes(DVec3::ZERO, DVec3::Z, DVec3::X);
+            let map = w.add(format!("IFCREPRESENTATIONMAP(#{o},#{r})"));
+            w.parts.insert(key, map);
+            map
+        });
+        let o = w.point(DVec3::ZERO);
+        let to = w.share(format!("IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{o},$,$)"));
+        items = vec![w.add(format!("IFCMAPPEDITEM(#{map},#{to})"))];
+        kind = "MappedRepresentation";
     }
     let shape = w.shape(body, kind, &items);
     let g = w.guid("element", id as u64);

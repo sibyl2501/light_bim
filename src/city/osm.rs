@@ -1,0 +1,119 @@
+//! OpenStreetMap から、建物の輪郭と階数、樹木の位置を読む。Overpass API の「out body geom」で得た JSON を使う。
+
+use super::Frame;
+use anyhow::{Context, Result};
+use glam::DVec2;
+use serde_json::Value;
+
+#[derive(Clone, Debug, Default)]
+pub struct Building {
+    pub name: String,
+    /// 分からなければ 0
+    pub storeys: u32,
+    /// 測った高さ（m）。分からなければ None。
+    pub height: Option<f64>,
+    /// 外周は反時計回り、穴は時計回り。長さは m。
+    pub outline: Vec<DVec2>,
+    pub holes: Vec<Vec<DVec2>>,
+}
+
+#[derive(Default)]
+pub struct Map {
+    pub buildings: Vec<Building>,
+    pub trees: Vec<DVec2>,
+}
+
+fn area(r: &[DVec2]) -> f64 {
+    crate::roof::area(r)
+}
+
+fn turned(mut r: Vec<DVec2>, ccw: bool) -> Vec<DVec2> {
+    if (area(&r) > 0.0) != ccw {
+        r.reverse();
+    }
+    r
+}
+
+/// 端のつながる線をつなぎ、閉じた輪にする
+fn chain(mut lines: Vec<Vec<DVec2>>) -> Vec<Vec<DVec2>> {
+    let mut out = vec![];
+    while let Some(mut r) = lines.pop() {
+        while r.first() != r.last() {
+            let end = r[r.len() - 1];
+            let Some(i) = lines.iter().position(|l| l.first() == Some(&end) || l.last() == Some(&end)) else { break };
+            let mut next = lines.swap_remove(i);
+            if next.first() != Some(&end) {
+                next.reverse();
+            }
+            r.extend(&next[1..]);
+        }
+        if r.len() > 3 && r.first() == r.last() {
+            r.pop();
+            out.push(r);
+        }
+    }
+    out
+}
+
+pub fn parse(text: &str, frame: &Frame) -> Result<Map> {
+    let v: Value = serde_json::from_str(text)?;
+    let point = |p: &Value| Some(frame.plane(p["lat"].as_f64()?, p["lon"].as_f64()?));
+    let line = |v: &Value| -> Vec<DVec2> { v["geometry"].as_array().into_iter().flatten().filter_map(point).collect() };
+    let mut out = Map::default();
+    for e in v["elements"].as_array().context("OpenStreetMap のデータではない")? {
+        let tag = |k: &str| e["tags"][k].as_str();
+        if e["type"] == "node" {
+            out.trees.extend(point(e));
+            continue;
+        }
+        // 柱だけの屋根は、箱にすると実際と違って見えるので使わない
+        if tag("building").is_none_or(|b| b == "roof") {
+            continue;
+        }
+        let (mut outer, mut inner) = (vec![], vec![]);
+        if e["type"] == "way" {
+            outer.push(line(e));
+        }
+        for m in e["members"].as_array().into_iter().flatten() {
+            if m["role"] == "inner" { inner.push(line(m)) } else if m["role"] == "outer" { outer.push(line(m)) }
+        }
+        let holes = chain(inner);
+        let height = tag("height").and_then(|h| h.trim_end_matches('m').trim().parse().ok());
+        let storeys = tag("building:levels").and_then(|n| n.parse::<f64>().ok()).map_or(0, |n| n as u32);
+        for ring in chain(outer) {
+            let ring = turned(ring, true);
+            let shape: Vec<[f64; 2]> = ring.iter().map(|p| (*p * 1000.0).into()).collect();
+            let holes = holes.iter().filter(|h| crate::region::inside(h[0] * 1000.0, &shape)).map(|h| turned(h.clone(), false)).collect();
+            out.buildings.push(Building { name: tag("name").unwrap_or("").into(), storeys, height, outline: ring, holes });
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn courtyards_and_heights_are_read() {
+        let p = |a: f64, b: f64| format!(r#"{{"lat":{},"lon":{}}}"#, 35.0 + a / 1e4, 139.0 + b / 1e4);
+        let line = |v: &[(f64, f64)]| v.iter().map(|q| p(q.0, q.1)).collect::<Vec<_>>().join(",");
+        // 外周は2本の線に分かれ、片方は逆向き
+        let text = format!(
+            r#"{{"elements":[{{"type":"node","lat":35.0,"lon":139.0,"tags":{{"natural":"tree"}}}},
+            {{"type":"way","geometry":[{}],"tags":{{"building":"roof"}}}},
+            {{"type":"relation","tags":{{"building":"public","building:levels":"5","height":"23.5 m","name":"本庁舎"}},"members":[
+              {{"role":"outer","geometry":[{}]}},{{"role":"outer","geometry":[{}]}},{{"role":"inner","geometry":[{}]}}]}}]}}"#,
+            line(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0)]),
+            line(&[(0.0, 0.0), (0.0, 9.0), (9.0, 9.0)]),
+            line(&[(0.0, 0.0), (9.0, 0.0), (9.0, 9.0)]),
+            line(&[(3.0, 3.0), (3.0, 6.0), (6.0, 6.0), (6.0, 3.0), (3.0, 3.0)]),
+        );
+        let m = parse(&text, &Frame { lat: 35.0, lon: 139.0 }).unwrap();
+        assert_eq!((m.trees.len(), m.buildings.len()), (1, 1));
+        let b = &m.buildings[0];
+        assert_eq!((b.name.as_str(), b.storeys, b.height, b.outline.len(), b.holes.len()), ("本庁舎", 5, Some(23.5), 4, 1));
+        assert!(area(&b.outline) > 0.0 && area(&b.holes[0]) < 0.0);
+        assert!(parse("[]", &Frame { lat: 0.0, lon: 0.0 }).is_err());
+    }
+}

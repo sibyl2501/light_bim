@@ -877,7 +877,8 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
         }
         // 遠くの物は、空気の分だけ地平線の空の色に近づける
         if first && hit.t > 60.0 {
-            let far = 1.0 - exp(-(hit.t - 60.0) / 2600.0);
+            // かすみの設定は、太陽の周りのにじみの大きさ（mod.rs の sun_size）に入っている
+            let far = 1.0 - exp(-(hit.t - 60.0) / 2600.0 * clamp(setup.sun_size / 0.0047 - 1.0, 0.0, 4.0));
             out.light += weight * far * sky(normalize(vec3f(d.xy, 0.03)));
             weight *= 1.0 - far;
         }

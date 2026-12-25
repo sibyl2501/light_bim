@@ -14,7 +14,7 @@ IFC の建物をリアルに見ることと、木造・RC・鉄骨の建物を�
 | [改善点の一覧](docs/improvements.md) | 見つかった問題と、対応の状況 |
 
 <details>
-<summary>検証の記録（21件）</summary>
+<summary>検証の記録（22件）</summary>
 
 | 番号 | 内容 |
 |---|---|
@@ -39,6 +39,7 @@ IFC の建物をリアルに見ることと、木造・RC・鉄骨の建物を�
 | [19](docs/verification-19.md) | 長い関数の分割と、処理の重さの記録 |
 | [20](docs/verification-20.md) | IFC の見た目の取り込み、見る画面、人のモデル |
 | [21](docs/verification-21.md) | glTF の3Dモデルの読み込み |
+| [22](docs/verification-22.md) | 実在する街並み（霞が関の官庁街）の再現 |
 
 </details>
 

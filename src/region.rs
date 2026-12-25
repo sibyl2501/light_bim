@@ -102,10 +102,16 @@ pub fn subtract(outline: &Ring, holes: &[Ring], cut: &[Ring]) -> Vec<Region> {
     tidy(subject.overlay_as::<i64>(&cut, OverlayRule::Difference, FillRule::NonZero))
 }
 
+/// 板（外周と穴）のうち、b と重なる部分
+pub fn common(outline: &Ring, holes: &[Ring], b: &Ring) -> Vec<Region> {
+    let mut subject = vec![turned(outline, true)];
+    subject.extend(holes.iter().map(|h| turned(h, false)));
+    tidy(subject.overlay_as::<i64>(&vec![turned(b, true)], OverlayRule::Intersect, FillRule::NonZero))
+}
+
 /// 2つの板の重なる面積（mm²）
 pub fn overlap(a: &Ring, b: &Ring) -> f64 {
-    let (a, b) = (vec![turned(a, true)], vec![turned(b, true)]);
-    tidy(a.overlay_as::<i64>(&b, OverlayRule::Intersect, FillRule::NonZero)).iter().map(Region::area).sum()
+    common(a, &[], b).iter().map(Region::area).sum()
 }
 
 struct Wall {

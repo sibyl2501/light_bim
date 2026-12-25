@@ -16,7 +16,7 @@ use crate::region::Ring;
 use crate::roof::{area, simplify};
 use crate::step::{File, Ref, Row};
 use anyhow::{Context, Result};
-use glam::{DAffine3, DVec2, DVec3, Vec3};
+use glam::{DAffine3, DMat3, DVec2, DVec3, Vec3};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -606,7 +606,11 @@ impl Tools<'_> {
         // 斜めに置いた部材は、回す前の形で持つ。同じ形を共有でき、板や木目の向きもそろう。
         let (x, up) = (place.matrix3.x_axis, place.matrix3.z_axis.normalize_or_zero().z);
         let angle = if up > 0.9999 { (x.y.atan2(x.x).to_degrees() * 1e6).round() / 1e6 } else { 0.0 };
-        let back = DAffine3::from_rotation_z(-angle.to_radians()) * place;
+        let mut back = DAffine3::from_rotation_z(-angle.to_radians()) * place;
+        // IFC の向きは小数6桁ほどなので、戻してもわずかに傾きが残る。残りを消して、向きの違う同じ部品の形を一致させる。
+        if back.matrix3.abs_diff_eq(DMat3::IDENTITY, 1e-5) {
+            back.matrix3 = DMat3::IDENTITY;
+        }
         let parts = list.iter().map(|p| (p.geo.moved(&back).tris(), stuff.keys(p.color, &self.g.skins, false).0)).collect();
         m.bodies.extend(mesh(parts, angle).map(|r| (r, None, None)));
         m
@@ -927,11 +931,17 @@ fn mesh(mut parts: Vec<(Tris, Option<Key>)>, angle: f64) -> Option<Raw> {
     if lo.x > hi.x {
         return None;
     }
-    // 中心を1mm単位にそろえると、同じ形どうしで値が一致しやすい
-    let mid = ((lo + hi) / 2.0).round();
+    // 中心は丸めない。丸めると、斜めに置いた部材では位置の端数が形に残り、同じ形どうしでも一致しなくなる。
+    let mid = (lo + hi) / 2.0;
     parts.iter_mut().flat_map(|p| &mut p.0.pos).for_each(|p| *p -= mid);
     let at = DAffine3::from_rotation_z(angle.to_radians()).transform_point3(mid);
     Some(Raw::Mesh { at, angle, half: (hi - lo).length() / 2.0, parts })
+}
+
+/// 四捨五入。ちょうど半分の値は、計算の誤差で上下が入れ替わらないよう、必ず切り上げる。
+/// IFC の座標は 0.001mm 単位で書かれることが多く、0.01mm 単位に丸めるときに、半分の値がよく現れる。
+fn steady(p: DVec3) -> DVec3 {
+    (p + 0.5 + 1e-5).floor()
 }
 
 /// 取り込んだ立体の形にまとめる。mat は、部分の順番から素材の番号を引く。
@@ -941,7 +951,7 @@ fn shape(parts: &[(Tris, Option<Key>)], mat: impl Fn(usize) -> u8) -> Shape3 {
         // 同じ位置の頂点をまとめ、つぶれた三角形を除く
         let mut at: HashMap<[u32; 3], u32> = HashMap::new();
         let map: Vec<u32> = t.pos.iter().map(|p| {
-            let q = ((*p * 100.0).round() / 1e5).as_vec3() + Vec3::ZERO;
+            let q = (steady(*p * 100.0) / 1e5).as_vec3() + Vec3::ZERO;
             *at.entry(q.to_array().map(f32::to_bits)).or_insert_with(|| {
                 s.pos.push(q.into());
                 s.mat.push(mat(k));
@@ -987,6 +997,32 @@ mod tests {
         let items = i.items(&mut e);
         e.commit("読み込み", items);
         (d, e, report)
+    }
+
+    #[test]
+    fn repeated_parts_are_written_once() {
+        use crate::parts::Part;
+        let mut d = Doc::open(&crate::doc::tests::temp("ifc-parts")).unwrap();
+        create(&mut d, Template::Empty);
+        d.commit("敷地", vec![(9_000_000, Some(Item::Site(Site { latitude: Some(35.6742), longitude: Some(-0.7625), north: 0.0, source: "出典の例".into() })))]);
+        let find = |p: Part| *d.data.types.iter().find(|t| t.1.part == Some(p)).unwrap().0;
+        let (tree, bench) = (find(Part::Tree), find(Part::Bench));
+        let mut b = crate::build::Builder::new(&mut d);
+        for i in 0..6 {
+            b.object(tree, DVec3::new(i as f64 * 5123.0 - 300_001.0, i as f64 * 917.0, 7.0 * i as f64), 35.0 * i as f64);
+            b.object(bench, DVec3::new(i as f64 * 5000.0, 3000.0, 0.0), 0.0);
+        }
+        let items = b.items;
+        d.commit("部品", items);
+        let mut m = Model::default();
+        m.rebuild(&d.data, &mut Scene::default());
+        let text = crate::ifc::write(&d.data, &m, "parts", 1, "2026-01-01T00:00:00");
+        assert_eq!([text.matches("=IFCREPRESENTATIONMAP(").count(), text.matches("=IFCMAPPEDITEM(").count()], [2, 12]);
+        assert!(text.contains("(35,40,27,120000),(0,-45,-45,0)"), "敷地の位置");
+        let i = read(File::parse(text.into()).unwrap(), How::View, &Rules::default()).unwrap();
+        // 置いた位置や向きが違っても、読み込んだ後に1つの形を共有する
+        assert_eq!((i.elements.len(), i.shapes.len()), (12, 2));
+        assert_eq!(i.site.latitude.map(|v| (v * 1e6).round()), Some(35_674_200.0));
     }
 
     #[test]
