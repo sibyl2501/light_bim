@@ -20,7 +20,11 @@ struct RootView: View {
                 }
                 if model.navigator {
                     Divider()
-                    Navigator(model: model).frame(width: 190)
+                    // 図の一覧とレイヤー。境目をドラッグして高さを変えられる。
+                    VSplitView {
+                        Navigator(model: model).frame(minHeight: 120, idealHeight: 420)
+                        LayerPane(model: model).frame(minHeight: 120, idealHeight: 300)
+                    }.frame(width: 200)
                 }
             }
             Divider()
@@ -62,10 +66,10 @@ struct RootView: View {
 // ---- 左の道具 ----
 
 let TOOLS: [(String, [String])] = [
-    ("", ["Select"]),
+    ("", ["Select", "Trim"]),
     ("躯体", ["Column", "Beam", "Wall", "Slab", "Roof", "Stair", "Footing", "Slant", "Spread", "Void"]),
     ("建具と部品", ["Opening", "Curtain", "Railing", "Object"]),
-    ("記入", ["Room", "Dim", "Underlay"]),
+    ("記入", ["Room", "Dim", "Line", "Underlay"]),
 ]
 
 struct ToolPalette: View {
@@ -177,7 +181,21 @@ struct Navigator: View {
             // 一覧の処理の途中で内容を書き換えないよう、終わってから開く
             if let s { DispatchQueue.main.async { go(s) } }
         })) {
-            Section("平面図") { ForEach(model.levels) { Text($0.name).tag("level \($0.id)") } }
+            Section {
+                ForEach(model.levels) { l in
+                    HStack {
+                        Text(l.name)
+                        Spacer(minLength: 4)
+                        Text(l.key).font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary).help("階高（上の階の床までの高さ）")
+                    }.tag("level \(l.id)").contextMenu { Button("階の高さと名前…") { Launch.shared.levels() } }
+                }
+            } header: {
+                HStack {
+                    Text("平面図")
+                    Spacer()
+                    Button("階の設定", systemImage: "slider.horizontal.3") { Launch.shared.levels() }.labelStyle(.iconOnly).buttonStyle(.borderless).help("階ごとの高さと名前、階の追加と削除")
+                }
+            }
             Section("断面図", isExpanded: $sections) { ForEach(model.sections) { Text($0.name).tag("view \($0.id)") } }
             Section("立面図", isExpanded: $elevations) { ForEach(model.elevations) { Text($0.name).tag("view \($0.id)") } }
             Section("3D") {

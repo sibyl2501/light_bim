@@ -5,6 +5,8 @@ import SwiftUI
 /// 書き方は SVG の path と同じ。使えるのは M、L、H、V、Q、Z（すべて絶対座標）。
 let ICONS: [String: String] = [
     "Select": "M6 3 L6 19 L10.2 15.2 L12.8 21 L15.4 19.9 L12.8 14.2 L18.4 14 Z",
+    "Trim": "M15 2 V22 M2 8 H15 M2 16 H8 M17.5 5.5 L22 10 M22 5.5 L17.5 10",
+    "Line": "M6 18 L18 6 M3.5 18 H6 V20.5 H3.5 Z M18 3.5 H20.5 V6 H18 Z",
     "Column": "M12 2 L16 4 L12 6 L8 4 Z M8 4 V20 L12 22 L16 20 V4 M12 6 V22",
     "Beam": "M3 13 L7 15 V20 L3 18 Z M3 13 L17 5 L21 7 L7 15 M21 7 V12 L7 20",
     "Wall": "M4 7.5 L7 9 L21 4.5 L18 3 Z M4 7.5 V19.5 L7 21 V9 M7 21 L21 16.5 V4.5",

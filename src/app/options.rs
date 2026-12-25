@@ -58,7 +58,7 @@ impl App {
             let text = if hints.len() > 1 { format!("{}　{h}", i + 1) } else { h.to_string() };
             ui.label(RichText::new(text).color(if now { INK } else { MUTED }));
         }
-        if self.opt.arc && matches!(self.tool, Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Slab | Tool::Railing) {
+        if self.opt.arc && matches!(self.tool, Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Slab | Tool::Railing | Tool::Line) {
             ui.label(RichText::new(ARC_HINT).color(if arc { INK } else { MUTED }));
         }
         ui.add_space(4.0);
@@ -108,6 +108,15 @@ impl App {
                     }
                 });
             }
+            Tool::Line => {
+                ui.checkbox(&mut o.arc, "円弧にする");
+                ui.horizontal(|ui| {
+                    for (v, n) in super::lines::DASHES {
+                        choice(ui, &mut o.line.0, v, n);
+                    }
+                });
+                amount(ui, "太さ", &mut o.line.1, " mm", 0.05..=2.0);
+            }
             Tool::Object => {
                 amount(ui, "向き", &mut o.angle, "°", -360.0..=360.0);
                 amount(ui, "床からの高さ", &mut o.lift, " mm", -5000.0..=20_000.0);
@@ -133,7 +142,7 @@ impl App {
             amount(ui, "刻み", &mut o.step, " mm", 1.0..=10_000.0);
             ui.label(RichText::new("Shift：向きを固定　Alt：スナップなし").small().color(MUTED));
         }
-        let picks = !matches!(self.tool, Tool::Select | Tool::Opening | Tool::Roof | Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror | Tool::Dim | Tool::Room | Tool::Void | Tool::Trim | Tool::Parallel | Tool::Split | Tool::Underlay);
+        let picks = !matches!(self.tool, Tool::Select | Tool::Opening | Tool::Roof | Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror | Tool::Dim | Tool::Room | Tool::Void | Tool::Trim | Tool::Parallel | Tool::Split | Tool::Underlay | Tool::Line);
         if picks {
             heading(ui, "符号");
             let current = self.current_type(self.tool);

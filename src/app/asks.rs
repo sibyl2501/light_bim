@@ -25,9 +25,9 @@ impl App {
         p.title = "階".into();
         let list: Vec<(Id, Level)> = self.doc.data.sorted_levels().into_iter().map(|(i, l)| (i, l.clone())).collect();
         let mut edit: Option<(&str, Items)> = None;
-        p.note("階高を変えると、それより上の階がまとめて動きます。");
+        p.note("階高（その階の床から上の階の床まで）を変えると、それより上の階がまとめて動きます。床の高さを変えると、その階だけが動きます。壁、柱、梁、屋根は階に合わせて動き、天井、開口、家具は床からの高さを保ちます。");
         for (n, (id, l)) in list.iter().enumerate().rev() {
-            p.heading(&format!("{}　高さ {} mm", l.name, number(l.z)));
+            p.heading(&format!("{}{}", l.name, if *id == self.level { "　作業中" } else { "" }));
             p.scoped(&id.to_string(), |p| {
                 if let Some(name) = p.text("名前", &l.name, "").filter(|n| !n.is_empty()) {
                     edit = Some(("階の名前を変更", vec![(*id, Some(Item::Level(Level { name, ..l.clone() })))]));
@@ -36,9 +36,16 @@ impl App {
                     let mut h = up.z - l.z;
                     let old = h;
                     if p.number("階高", &mut h, "mm", 200.0..=50_000.0) {
-                        let items = list[n + 1..].iter().map(|(i, l)| (*i, Some(Item::Level(Level { z: l.z + h - old, ..l.clone() })))).collect();
-                        edit = Some(("階高を変更", items));
+                        let new: Vec<(Id, f64)> = list[n + 1..].iter().map(|(i, l)| (*i, l.z + h - old)).collect();
+                        edit = Some(("階高を変更", build::set_levels(&self.doc.data, &new)));
                     }
+                }
+                // 上下の階を越えない範囲で、この階だけを動かす
+                let low = n.checked_sub(1).map_or(-1e6, |k| list[k].1.z + 200.0);
+                let high = list.get(n + 1).map_or(1e6, |u| u.1.z - 200.0);
+                let mut z = l.z;
+                if low <= high && p.number("床の高さ", &mut z, "mm", low..=high) {
+                    edit = Some(("床の高さを変更", build::set_levels(&self.doc.data, &[(*id, z)])));
                 }
                 let used = self.doc.data.elements.values().any(|e| e.points().iter().any(|p| p.level == *id));
                 if !used && list.len() > 1 && p.button("この階を削除") {

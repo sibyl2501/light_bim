@@ -7,6 +7,7 @@ mod page;
 mod pages;
 mod gestures;
 mod groups;
+mod lines;
 mod models;
 mod native;
 mod options;
@@ -73,6 +74,7 @@ pub enum Tool {
     Underlay,
     Turn,
     Mirror,
+    Line,
 }
 
 /// 道具の並べ方
@@ -80,12 +82,12 @@ const GROUPS: [(&str, &[Tool]); 4] = [
     ("編集", &[Tool::Select, Tool::Move, Tool::Copy, Tool::Turn, Tool::Mirror, Tool::Parallel, Tool::Trim, Tool::Split]),
     ("躯体", &[Tool::Column, Tool::Beam, Tool::Wall, Tool::Slab, Tool::Slant, Tool::Footing, Tool::Stair, Tool::Roof, Tool::Spread, Tool::Void]),
     ("建具と部品", &[Tool::Opening, Tool::Curtain, Tool::Railing, Tool::Object]),
-    ("記入", &[Tool::Room, Tool::Dim, Tool::Underlay]),
+    ("記入", &[Tool::Room, Tool::Dim, Tool::Line, Tool::Underlay]),
 ];
 
 impl Tool {
     /// (ツール, 名前, キー, 別名, 点ごとの案内)
-    const ALL: [(Tool, &str, egui::Key, &str, &[&str]); 25] = {
+    const ALL: [(Tool, &str, egui::Key, &str, &[&str]); 26] = {
         use egui::Key::*;
         [
             (Tool::Select, "選択", V, "select せんたく", &["クリックで選択、ドラッグで範囲選択（左から右：完全に入るもの／右から左：掛かるもの）"]),
@@ -107,12 +109,13 @@ impl Tool {
             (Tool::Railing, "手すり", H, "railing てすり 柵", &["始点をクリック", "終点をクリック、または長さを入力して Enter"]),
             (Tool::Room, "部屋", Z, "room へや 面積 部屋名", &["部屋の角をクリック（壁の芯で測ります）", "反対側の角をクリック（多角形では順にクリックし、Enter で閉じます）"]),
             (Tool::Void, "床の穴", U, "void hole ふきぬけ 吹き抜け 床の開口 ゆかのあな", &["穴の角をクリック（この階の床と天井にあきます）", "反対側の角をクリック（多角形では順にクリックし、Enter で閉じます）"]),
-            (Tool::Trim, "延長切断", I, "trim extend えんちょう せつだん トリム 角", &["境界にする部材か通り芯をクリック", "延ばすか切る部材の、残す側をクリック"]),
+            (Tool::Trim, "トリム", I, "trim extend えんちょう せつだん 延長切断 延長 切断 角", &["境界にする部材か通り芯をクリック", "延ばすか切る部材の、残す側をクリック"]),
             (Tool::Parallel, "平行", Num1, "offset parallel へいこう オフセット 平行複写", &["部材の、写したい側をクリック"]),
             (Tool::Split, "分割", Num2, "split ぶんかつ 分ける", &["部材を分ける位置をクリック"]),
             (Tool::Underlay, "下図", Num3, "underlay したず 画像 PDF DXF なぞる 縮尺", &["下図の上で、長さの分かる線の端をクリック", "反対側の端をクリックし、実際の長さを入力して Enter"]),
             (Tool::Turn, "回転", Num4, "rotate turn かいてん 角度 円形 配列 回す", &["回転の中心をクリック"]),
             (Tool::Mirror, "反転", Num5, "mirror flip はんてん 鏡 対称", &["対称の軸の1点目をクリック", "軸の2点目をクリック"]),
+            (Tool::Line, "線", E, "line せん 作図線 補助線 破線 一点鎖線", &["始点をクリック", "終点をクリック、または長さを入力して Enter（続けて描けます。Esc で終わります）"]),
         ]
     };
 
@@ -136,6 +139,7 @@ impl Tool {
             Tool::Footing => t.role == Footing && matches!(t.section, Section::Rect { .. } | Section::Round { .. }),
             Tool::Stair => t.role == Stair && plate,
             Tool::Curtain => t.role == Curtain,
+            Tool::Line => t.role == Line,
             _ => true,
         }
     }
@@ -187,6 +191,8 @@ pub struct Options {
     /// らせん階段が上るまでに回る角度（度）
     pub turn: f64,
     pub rail_style: u8,
+    /// 平面に描く線の種類と、紙の上での太さ（mm）
+    pub line: (u8, f64),
     /// 部品の向き（度）、左右反転、床からの高さ、壁に沿わせるか
     pub angle: f64,
     pub mirror: bool,
@@ -246,7 +252,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             step: 10.0, upper: false, shape: Shape::Rect, arc: false, rise: 0.0, curtain: (1500.0, 1500.0), depth: 800.0, offset: 0.0, stair: 1200.0, stair_shape: StairShape::Straight, stair_left: true, stair_rail: true, turn: 300.0,
-            rail_style: 0, angle: 0.0, mirror: false, lift: 0.0, hug: true, slab_dz: 0.0,
+            rail_style: 0, line: (0, 0.25), angle: 0.0, mirror: false, lift: 0.0, hug: true, slab_dz: 0.0,
             opening: (1600.0, 1200.0, 900.0), fill: Fill::Sliding, flip: 0, pitch: 455.0, ends: true, copies: 1, divide: false, rows: 1, row_gap: 5000.0, turn_angle: 90.0, turn_points: false, keep: false, circle: false,
             roof: RoofKind::Gable, roof_polygon: false, vault_rise: 2000.0, rib_pitch: 1820.0, ridge_x: true, slope: 4.0, eaves: 600.0, verge: 455.0,
             gable: true, shed_flip: false, attach: false, stair_void: true, corner: false, distance: 910.0, room_auto: true, skylight: false, edges: [true; 3],
@@ -508,8 +514,10 @@ pub struct Cache {
     pub edits: u64,
     /// edits のうち、床や壁、階、符号が変わった回数
     pub panels_changed: u64,
+    /// 平面に描いた線の番号と、それを調べたときの編集の回数
+    pub strokes: Option<(u64, Vec<Id>)>,
     /// 平面に重ねる床の輪郭と建具の記号、それを求めたときの条件
-    pub lines: Option<((u64, Id, u32, [u32; 2]), Vec<Vec<DVec3>>, Vec<Vec<DVec2>>)>,
+    pub     lines: Option<((u64, Id, (u32, u32), [u32; 2]), Vec<Vec<DVec3>>, Vec<Vec<DVec2>>)>,
     /// 符号ごとの使用数と、それを数えたときの編集の回数
     pub uses: Option<(u64, HashMap<Id, usize>)>,
     /// 表示中の表と、それを求めたときの編集の回数
@@ -635,7 +643,7 @@ impl App {
             windows: Windows { new: fresh, ..Default::default() }, marks: 0, edit_ms: 0.0,
             parked: None, away: false,
             input: Input { points: vec![], arc_end: None, snap: None, snap_plan: true, picked: None, pointed: None, typed: String::new(), nudge: None },
-            cache: Cache { regions: None, edits: 0, panels_changed: 0, lines: None, uses: None, table: None, summary: None },
+            cache: Cache { regions: None, edits: 0, panels_changed: 0, strokes: None, lines: None, uses: None, table: None, summary: None },
             control: Control { hand: Hand::default(), speed: Speed::default(), settings: None, pace: Pace::default(), slow: false, fingers: false, smart: false, touched: Instant::now() },
             notice: Notice { trouble: None, checked: 0, message: None },
             viewer: Default::default(),
@@ -659,6 +667,7 @@ impl App {
         self.input.points.clear();
         self.hovered = None;
         self.hidden = 0;
+        self.model.veiled.clear();
         self.range = Range::All;
         self.notice.message = None;
         (self.windows.drawings, self.windows.checks, self.windows.studio, self.windows.model) = (None, None, None, None);
@@ -718,6 +727,38 @@ impl App {
             self.cache.uses = Some((self.cache.edits, n));
         }
         self.cache.uses.as_ref().and_then(|u| u.1.get(&ty)).copied().unwrap_or(0)
+    }
+
+    /// 符号 ty の部材を、分類か符号のどちらかで隠しているか
+    pub(crate) fn hides(&self, ty: Id) -> bool {
+        self.model.veiled.contains(&ty) || self.doc.data.types.get(&ty).is_some_and(|t| self.hidden >> t.role as u32 & 1 == 1)
+    }
+
+    /// 隠す分類と符号を替える。見えなくなった部材は、気付かずに消したり動かしたりしないよう、選択から外す。
+    pub(crate) fn set_layers(&mut self, hidden: u32, types: HashSet<Id>) {
+        self.hidden = hidden;
+        self.model.veil(&self.doc.data, &mut self.engine.scene, types);
+        let gone: Vec<Id> = self.selected.iter().copied().filter(|i| self.doc.data.elements.get(i).is_some_and(|e| self.hides(e.ty))).collect();
+        for i in gone {
+            self.selected.remove(&i);
+        }
+    }
+
+    /// 隠している部材と同じ種類を新しく描いたら、描いたものが見えるように表示する
+    fn reveal(&mut self, items: &Items) {
+        // 初めて描く線では、符号も同時に作る
+        let made = items.iter().filter_map(|i| if let Some(Item::Type(t)) = &i.1 { Some(1u32 << t.role as u32) } else { None }).fold(0, |m, b| m | b);
+        if self.hidden & made != 0 {
+            self.set_layers(self.hidden & !made, self.model.veiled.clone());
+        }
+        let types: HashSet<Id> = items.iter().filter_map(|i| if let Some(Item::Element(e)) = &i.1 { Some(e.ty) } else { None }).filter(|t| self.hides(*t)).collect();
+        if types.is_empty() {
+            return;
+        }
+        let roles = types.iter().filter_map(|t| self.doc.data.types.get(t)).fold(0, |m, t| m | 1 << t.role as u32);
+        let left = self.model.veiled.difference(&types).copied().collect();
+        self.set_layers(self.hidden & !roles, left);
+        self.say("隠していた種類の部材を描いたので、表示に戻しました");
     }
 
     fn say(&mut self, text: impl Into<String>) {
@@ -881,7 +922,7 @@ impl App {
         let mut l = Look::new(self.panes[pane].cam);
         l.edges = true;
         l.dark = theme::dark();
-        l.hidden = self.hidden;
+        l.hidden = self.hidden | 1 << crate::scene::VEILED;
         if self.hidden >> Role::Site as u32 & 1 == 1 {
             l.hidden |= 1 << crate::derive::GROUND;
         }
@@ -1128,7 +1169,10 @@ impl App {
             }
             Action::Layout(l) => self.go(l),
             Action::Range(r) => self.range = r,
-            Action::ShowAll => (self.hidden, self.range) = (0, Range::All),
+            Action::ShowAll => {
+                self.range = Range::All;
+                self.set_layers(0, HashSet::new());
+            }
             Action::Fit => self.fit(),
             Action::LevelUp | Action::LevelDown => {
                 if let Some(l) = self.doc.data.level_above(self.level, if a == Action::LevelUp { 1 } else { -1 }) {

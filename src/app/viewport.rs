@@ -64,7 +64,9 @@ impl App {
                 self.input.snap = None;
                 let (o, d) = screen.ray(c);
                 let look = self.look(pane);
-                let hit = pick::pick(&self.engine.scene, &self.model, &look, o, d);
+                // 平面では、手前に描いている線を先に選ぶ
+                let line = if pane == 0 && self.tool != Tool::Opening { self.line_at(&screen, c) } else { None };
+                let hit = line.map(|(i, p)| (i, (p / 1000.0).as_vec3())).or_else(|| pick::pick(&self.engine.scene, &self.model, &look, o, d));
                 self.hovered = hit.map(|h| h.0);
                 self.input.pointed = hit.map(|h| h.1.as_dvec3() * 1000.0);
                 if r.clicked() && lines {
@@ -121,7 +123,10 @@ impl App {
             if r.drag_stopped() {
                 self.panes[pane].drag = None;
                 let to = ui.input(|i| i.pointer.latest_pos()).unwrap_or(from);
-                let ids = pick::pick_rect(&self.engine.scene, &self.look(pane), screen.aspect(), screen.ndc(from), screen.ndc(to), to.x < from.x);
+                let mut ids = pick::pick_rect(&self.engine.scene, &self.look(pane), screen.aspect(), screen.ndc(from), screen.ndc(to), to.x < from.x);
+                if pane == 0 {
+                    ids.extend(self.lines_in(&screen, Rect::from_two_pos(from, to), to.x < from.x));
+                }
                 let ids = crate::group::expand(&self.doc.data, ids, self.inside);
                 self.select(ids, mods.shift || mods.command);
             }
@@ -151,6 +156,7 @@ impl App {
             }
         }
         if pane == 0 {
+            self.overlay_strokes(&p, &screen);
             let mut list: Vec<(Dim, Color32)> =
                 self.doc.data.dims.values().filter(|d| d.level == self.level).map(|d| (*d, gray(70))).collect();
             if let (Tool::Dim, [a, b], Some(s)) = (self.tool, &self.input.points[..], &self.input.snap) {
@@ -417,9 +423,9 @@ impl App {
     /// 床の輪郭と建具の記号を用意する。編集や表示の条件が変わるまでは、前に求めたものを使う。
     fn plan_lines(&mut self) {
         let clip = self.look(0).clip;
-        let key = (self.cache.panels_changed, self.level, self.hidden, clip.to_array().map(f32::to_bits));
+        let key = (self.cache.panels_changed, self.level, (self.hidden, self.engine.scene.veils), clip.to_array().map(f32::to_bits));
         if self.cache.lines.as_ref().is_none_or(|l| l.0 != key) {
-            self.cache.lines = Some((key, self.floor_outlines(), crate::symbols::openings(&self.doc.data, self.level)));
+            self.cache.lines = Some((key, self.floor_outlines(), crate::symbols::openings(&self.doc.data, self.level, |t| !self.hides(t))));
         }
     }
 
@@ -452,8 +458,8 @@ impl App {
             Some(Drag::Grip(n, Some(to))) => self.with_grip(n, to),
             _ => None,
         };
-        if let Some(solid) = moving.and_then(|(_, e)| self.model.preview(&self.doc.data, &e)) {
-            draw_solid(p, s, &solid, true);
+        if let Some((_, e)) = moving {
+            self.ghost(p, s, &e, true);
         }
         for g in self.grips() {
             if let Some((c, _)) = s.at(g) {
@@ -492,9 +498,7 @@ impl App {
                 return;
             }
         };
-        for solid in made.iter().filter_map(|e| self.model.preview(&self.doc.data, e)) {
-            draw_solid(painter, s, &solid, true);
-        }
+        made.iter().for_each(|e| self.ghost(painter, s, e, true));
     }
 
     /// 入力中のもの：吸着した点、描きかけの部材、案内の文字
@@ -537,9 +541,7 @@ impl App {
             }
             let fine = elements.len() <= 60;
             for e in elements.iter().take(400) {
-                if let Some(solid) = self.model.preview(&self.doc.data, e) {
-                    draw_solid(painter, s, &solid, fine);
-                }
+                self.ghost(painter, s, e, fine);
             }
             // 入力した点を結ぶ線と長さ
             // 円弧の通過点を決めている間は、両端を結ぶ弦を示す
@@ -607,9 +609,13 @@ impl App {
             Range::Only if pane == 1 => text.push(format!("{level} だけを表示中")),
             _ => {}
         }
-        let hidden: Vec<_> = Role::ALL.iter().filter(|r| self.hidden >> **r as u32 & 1 == 1).map(|r| r.label()).collect();
+        let mut hidden: Vec<&str> = Role::ALL.iter().filter(|r| self.hidden >> **r as u32 & 1 == 1).map(|r| r.label()).collect();
+        let types = &self.doc.data.types;
+        hidden.extend(self.model.veiled.iter().filter_map(|i| types.get(i)).filter(|t| self.hidden >> t.role as u32 & 1 == 0).map(|t| t.name.as_str()));
+        let more = hidden.len().saturating_sub(6);
+        hidden.truncate(6);
         if !hidden.is_empty() {
-            text.push(format!("非表示：{}", hidden.join("、")));
+            text.push(format!("非表示：{}{}", hidden.join("、"), if more > 0 { format!(" ほか{more}") } else { String::new() }));
         }
         if text.is_empty() {
             return;

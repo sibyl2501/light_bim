@@ -48,6 +48,9 @@ final class Model {
     var undo = ""
     var redo = ""
     var hidden = 0
+    /// 隠している符号と、編集の回数。レイヤーの一覧に使う。
+    var veiled: [Int] = []
+    var edits = 0
     var xray = true
     var fine = false
     var hand = ""
@@ -96,7 +99,7 @@ final class Model {
         set(\.chosen, text("chosen")); set(\.selected, j["selected"] as? Int ?? 0)
         set(\.meter, text("meter")); set(\.rendering, text("rendering"))
         set(\.undo, text("undo")); set(\.redo, text("redo"))
-        set(\.hidden, j["hidden"] as? Int ?? 0)
+        set(\.hidden, j["hidden"] as? Int ?? 0); set(\.veiled, j["veiled"] as? [Int] ?? []); set(\.edits, j["edits"] as? Int ?? 0)
         set(\.xray, j["xray"] as? Bool ?? false); set(\.fine, j["fine"] as? Bool ?? false)
         set(\.hand, text("hand")); set(\.speed, text("speed")); set(\.pace, text("pace"))
         set(\.form, text("form"))

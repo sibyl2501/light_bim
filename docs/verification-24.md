@@ -7,7 +7,7 @@
 - `native/`：Swift の画面。起動用のアプリ（`scripts/launcher.c`）は、今と同じ名前の関数を呼ぶ
 - `src/app/native.rs`：Swift から呼ぶ C の関数。入力と描画は構造体、操作と状態は JSON で渡す
 - `src/app/page.rs`：設定などの項目を順に並べる部品。`pages.rs`（道具と部材）、`asks.rs`（小さなウィンドウ）と、図面やレンダリングの各ファイルの末尾が、これを使って項目を並べる
-- `sh scripts/trial.sh 出力先`：今のアプリとは別の「LightBIM 試作.app」を作る
+- 試作の間は、別のアプリとして作っていた。標準にしてからは `scripts/bundle.sh` で作る（[検証25](verification-25.md)）
 
 作図面に重ねる線と文字（通り芯、寸法、スナップの記号）は、建物と同じコマで描くため Rust に残した。
 

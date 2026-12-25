@@ -12,7 +12,7 @@ use crate::model::Shape;
 use crate::palette::Skins;
 use crate::pool::Source;
 use crate::roof::Cover;
-use crate::scene::{BOX, CATEGORY_SHIFT, HOVERED, Instance, SELECTED, Scene, TONED, group_key};
+use crate::scene::{BOX, CATEGORY_SHIFT, HOVERED, Instance, SELECTED, Scene, TONED, VEILED, group_key};
 use glam::{DVec2, DVec3, Vec3};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -25,11 +25,11 @@ const SPARE: usize = 4096;
 pub const GROUND: u32 = Role::ALL.len() as u32;
 
 /// 素材の表の位置と、表示を切り替えるための分類
-fn style(skins: &Skins, data: &Data, e: &Element) -> Option<u32> {
+fn style(skins: &Skins, veiled: &HashSet<Id>, data: &Data, e: &Element) -> Option<u32> {
     let t = data.types.get(&e.ty)?;
     // 敷地の面は、植栽とは別に表示を切り替える
     let ground = t.role == Role::Site && matches!(e.body, Body::Slab { .. });
-    let category = if ground { GROUND } else { t.role as u32 };
+    let category = if veiled.contains(&e.ty) { VEILED } else if ground { GROUND } else { t.role as u32 };
     // 頂点が色を持つのは、開口をあけていない、画像付きの立体だけ
     let toned = matches!(&e.body, Body::Mesh { shape, cuts, .. } if cuts.is_empty() && matches!(data.assets.get(shape), Some(Asset { content: Content::Shape(s), .. }) if !s.tone.is_empty()));
     Some(skins.of(e.ty) | category << CATEGORY_SHIFT | if toned { TONED } else { 0 })
@@ -53,6 +53,8 @@ pub struct Model {
     shown: u64,
     hovered: Option<Id>,
     pub skins: Skins,
+    /// 隠している符号
+    pub veiled: HashSet<Id>,
 }
 
 impl Model {
@@ -236,12 +238,17 @@ impl Model {
         // 屋根が変わったら、上端を屋根に合わせている壁も求め直す
         let mut roofs = vec![];
         // 大半の部材が変わるなら、隣を探さずに全部材を求め直す
-        let most = moves.len() * 3 > data.elements.len();
+        let solid = |m: &(Id, Option<&Element>, Option<&Element>)| [m.1, m.2].into_iter().flatten().any(|e| !e.is_line());
+        let most = moves.iter().filter(|m| solid(m)).count() * 3 > data.elements.len();
         if most {
             touched.extend(data.elements.keys());
         }
-        for (id, before, after) in &moves {
-            touched.insert(*id);
+        for m in &moves {
+            let (id, before, after) = m;
+            // 平面の線には立体がないので、索引だけを直す
+            if solid(m) {
+                touched.insert(*id);
+            }
             // 高さだけが変わった部材は、平面の索引はそのままでよい
             let still = !direct.contains(id) && after.is_some_and(|e| !types.contains_key(&e.ty));
             if still && most && self.plan.roofs.is_empty() {
@@ -299,7 +306,7 @@ impl Model {
             for k in range.clone() {
                 let Some(e) = Some(scene.ids[k]).filter(|i| ids.contains(i)).and_then(|i| data.elements.get(&i)) else { continue };
                 let s = &mut scene.instances[k].style;
-                *s = *s & !0xFF | style(&self.skins, data, e).unwrap_or(0) & 0xFF;
+                *s = *s & !0xFF | style(&self.skins, &self.veiled, data, e).unwrap_or(0) & 0xFF;
             }
             scene.dirty.push(range.start as u32..range.end as u32);
             scene.version += 1;
@@ -326,7 +333,7 @@ impl Model {
                 .par_iter()
                 .filter_map(|id| {
                     let e = data.elements.get(id)?;
-                    Some((*id, joiner.solid(*id, e)?, style(&self.skins, data, e)?))
+                    Some((*id, joiner.solid(*id, e)?, style(&self.skins, &self.veiled, data, e)?))
                 })
                 .collect();
             for (id, s, style) in made {
@@ -401,6 +408,33 @@ impl Model {
         }
     }
 
+    /// 隠す符号を替える。形はそのままで、部材の分類番号だけを書き換える。
+    pub fn veil(&mut self, data: &Data, scene: &mut Scene, types: HashSet<Id>) {
+        if types == self.veiled {
+            return;
+        }
+        let changed: HashSet<Id> = self.veiled.symmetric_difference(&types).copied().collect();
+        self.veiled = types;
+        for c in 0..scene.chunks.len() {
+            let range = scene.chunk_range(c);
+            let mut hit = false;
+            for k in range.clone() {
+                let Some(e) = data.elements.get(&scene.ids[k]).filter(|e| changed.contains(&e.ty)) else { continue };
+                let mask = 31 << CATEGORY_SHIFT;
+                let s = &mut scene.instances[k].style;
+                *s = *s & !mask | style(&self.skins, &self.veiled, data, e).unwrap_or(0) & mask;
+                hit = true;
+            }
+            if hit {
+                scene.dirty.push(range.start as u32..range.end as u32);
+            }
+        }
+        // 隠した部材の奥が見えるよう、隠れた部材の判定を初めからやり直させる
+        (scene.version, scene.veils) = (scene.version + 1, scene.veils + 1);
+        scene.vacated.clear();
+        scene.forgotten = scene.version;
+    }
+
     fn flag(&self, id: Id) -> u32 {
         let hovered = if self.hovered == Some(id) { HOVERED } else { 0 };
         self.flags.get(&id).copied().unwrap_or(0) | hovered
@@ -457,6 +491,9 @@ impl Model {
             .par_iter()
             .filter_map(|(id, e)| {
                 let name = &data.types.get(&e.ty)?.name;
+                if e.is_line() {
+                    return None;
+                }
                 if !self.net.contains_key(id) {
                     return Some((*id, format!("{name}：長さや面積が0、または他の部材に隠れて形がない")));
                 }
@@ -705,6 +742,56 @@ mod tests {
         f.data.elements.insert(1, Element { ty: t, body: Body::Shell { a: p(0.0), b: p(8000.0), width: 6000.0, arch: 0.5 } });
         let (lo, hi) = f.range(1);
         assert_eq!((hi[2], lo[1], hi[1]), (2150, -3000, 3000));
+    }
+
+    /// 平面の線は索引で見つかり、立体と3Dの表示には影響しない
+    #[test]
+    fn plan_lines_are_found_but_make_no_solid() {
+        let mut f = Fixture::new();
+        let w = f.ty(Role::Column, WOOD, Section::Rect { b: 120.0, h: 120.0 });
+        let t = f.ty(Role::Line, WOOD, Section::Rect { b: 0.0, h: 0.0 });
+        f.bar(w, [0.0, 0.0, 0.0], [0.0, 0.0, 3000.0]);
+        let (mut model, mut scene) = (Model::default(), Scene::default());
+        model.rebuild(&f.data, &mut scene);
+        let before = scene.version;
+        let p = |x, y| Point { x, y, level: 1, dz: 0.0 };
+        let line = |a, b| Element { ty: t, body: Body::Line { a, b, bulge: 0.0, style: 0, width: 0.25 } };
+        for (id, e) in [(900, line(p(0.0, 0.0), p(4000.0, 0.0))), (901, line(p(2500.0, -900.0), p(2500.0, 900.0)))] {
+            f.data.elements.insert(id, e.clone());
+            model.update(&f.data, &mut scene, &[Change { id, before: None, after: Some(Item::Element(e)) }]);
+        }
+        assert_eq!((scene.version, model.net.len()), (before, 1), "線を描いただけでは、3Dやレンダリングを作り直さない");
+        assert!(model.near(DVec2::new(3500.0, 0.0), 50.0).unwrap().contains(&900));
+        assert!(model.check(&f.data).iter().all(|c| c.0 < 900), "線は点検の対象にしない");
+        // もう1本の線までトリムする
+        let border = f.data.elements[&901].path().unwrap();
+        let cut = crate::edit::trim(&f.data, 900, DVec2::new(500.0, 0.0), &border).unwrap();
+        assert_eq!(cut.path().unwrap().b, DVec2::new(2500.0, 0.0));
+        // 短い線を延ばす
+        f.data.elements.insert(900, line(p(0.0, 0.0), p(1000.0, 0.0)));
+        assert_eq!(crate::edit::trim(&f.data, 900, DVec2::new(500.0, 0.0), &border).unwrap().path().unwrap().len(), 2500.0);
+    }
+
+    /// 符号ごとに隠し、編集した後も隠れたままで、出せば元と同じになる
+    #[test]
+    fn hidden_types_stay_hidden_through_edits() {
+        let mut f = Fixture::new();
+        let (a, b) = (f.ty(Role::Column, WOOD, Section::Rect { b: 120.0, h: 120.0 }), f.ty(Role::Column, WOOD, Section::Rect { b: 90.0, h: 90.0 }));
+        let one = f.bar(a, [0.0, 0.0, 0.0], [0.0, 0.0, 3000.0]);
+        let two = f.bar(b, [1000.0, 0.0, 0.0], [1000.0, 0.0, 3000.0]);
+        let (mut model, mut scene) = (Model::default(), Scene::default());
+        model.rebuild(&f.data, &mut scene);
+        let styles = |s: &Scene| { let mut v: Vec<_> = (0..s.chunks.len()).flat_map(|c| s.chunk_range(c)).map(|k| (s.ids[k], s.instances[k].category())).collect(); v.sort(); v };
+        let first = styles(&scene);
+        model.veil(&f.data, &mut scene, HashSet::from([b]));
+        assert_eq!(styles(&scene), [(one, Role::Column as u32), (two, VEILED)]);
+        let before = f.data.elements[&two].clone();
+        f.data.elements.get_mut(&two).unwrap().map_xy(|p| p + DVec2::X * 500.0);
+        let after = f.data.elements[&two].clone();
+        model.update(&f.data, &mut scene, &[Change { id: two, before: Some(Item::Element(before)), after: Some(Item::Element(after)) }]);
+        assert_eq!(styles(&scene)[1], (two, VEILED));
+        model.veil(&f.data, &mut scene, HashSet::new());
+        assert_eq!(styles(&scene), first);
     }
 
     #[test]

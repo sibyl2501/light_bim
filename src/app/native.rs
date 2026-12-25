@@ -306,6 +306,9 @@ impl Native {
             "undo": a.doc.undo_label(),
             "redo": a.doc.redo_label(),
             "hidden": a.hidden,
+            // レイヤーの一覧を作り直す目印と、符号ごとに隠しているもの
+            "edits": a.cache.edits,
+            "veiled": a.model.veiled.iter().collect::<std::collections::BTreeSet<_>>(),
             "xray": a.xray,
             "fine": a.viewer.fine,
             "hand": format!("{:?}", a.control.hand),
@@ -367,7 +370,18 @@ impl Native {
                 a.kind = KINDS.get(id("n") as usize).map(|k| k.0);
                 a.go(Layout::Tables);
             }
-            "role" => a.hidden ^= 1 << id("n").min(31),
+            "role" => a.set_layers(a.hidden ^ 1 << id("n").min(20), a.model.veiled.clone()),
+            "layers" => return Ok(a.layers()),
+            "layer" => a.set_layer(v["role"].as_u64(), v["type"].as_u64().map(|t| t as Id), v["on"].as_bool().unwrap_or(true), v["solo"].as_bool().unwrap_or(false)),
+            "layers.all" => a.set_layers(0, Default::default()),
+            // レイヤーの部材をすべて選ぶ
+            "pick" => {
+                let (role, ty) = (v["role"].as_u64(), v["type"].as_u64());
+                let d = &a.doc.data;
+                let fits = |t: Id| Some(t as u64) == ty || ty.is_none() && d.types.get(&t).is_some_and(|t| Some(t.role as u64) == role);
+                let ids: Vec<Id> = d.elements.iter().filter(|e| fits(e.1.ty)).map(|e| *e.0).collect();
+                a.select(ids, false);
+            }
             "xray" => a.xray = !a.xray,
             "fine" => a.viewer.fine = !a.viewer.fine,
             // 設定を開く。道具を選んだときに外れた選択があれば戻す。
@@ -451,6 +465,57 @@ impl App {
         format!("{} {} {} {job:?} {eye}", self.cache.edits, self.selected.stamp(), self.level)
     }
 
+    /// レイヤーの一覧：部材のある分類と、その中の符号
+    fn layers(&mut self) -> Value {
+        self.used(0);
+        let Some((_, uses)) = &self.cache.uses else { return json!([]) };
+        let types = &self.doc.data.types;
+        let list: Vec<Value> = Role::ALL.iter().filter_map(|r| {
+            let mut rows: Vec<(&str, Id, usize)> = uses.iter().filter_map(|(i, n)| types.get(i).filter(|t| t.role == *r).map(|t| (t.name.as_str(), *i, *n))).collect();
+            if rows.is_empty() {
+                return None;
+            }
+            rows.sort_unstable();
+            let inner: Vec<Value> = rows.iter().map(|(name, i, n)| json!({ "id": i, "name": name, "count": n, "on": !self.model.veiled.contains(i) })).collect();
+            let total: usize = rows.iter().map(|r| r.2).sum();
+            Some(json!({ "role": *r as u32, "name": r.label(), "count": total, "on": self.hidden >> *r as u32 & 1 == 0, "types": inner }))
+        }).collect();
+        json!(list)
+    }
+
+    /// レイヤーの表示を切り替える。solo なら、それだけを表示する。
+    fn set_layer(&mut self, role: Option<u64>, ty: Option<Id>, on: bool, solo: bool) {
+        let types = &self.doc.data.types;
+        let of = |i: Id| types.get(&i).map(|t| t.role as u64);
+        let Some(role) = role.or_else(|| of(ty?)).filter(|r| *r < Role::ALL.len() as u64) else { return };
+        let bit = 1u32 << role;
+        let (mut hidden, mut veiled) = (self.hidden, self.model.veiled.clone());
+        // 同じ分類の、ほかの符号
+        let rest = |t: Id| types.iter().filter(move |x| x.1.role as u64 == role && *x.0 != t).map(|x| *x.0);
+        match (ty, solo) {
+            (None, true) => {
+                hidden = (1 << Role::ALL.len()) - 1 & !bit;
+                veiled.retain(|i| of(*i) != Some(role));
+            }
+            (Some(t), true) => {
+                hidden = (1 << Role::ALL.len()) - 1 & !bit;
+                veiled.extend(rest(t));
+                veiled.remove(&t);
+            }
+            (None, false) => hidden = if on { hidden & !bit } else { hidden | bit },
+            (Some(t), false) if on => {
+                // 分類ごと隠しているときは、この符号だけが出るようにする
+                if hidden & bit != 0 {
+                    veiled.extend(rest(t));
+                    hidden &= !bit;
+                }
+                veiled.remove(&t);
+            }
+            (Some(t), false) => drop(veiled.insert(t)),
+        }
+        self.set_layers(hidden, veiled);
+    }
+
     /// 「一覧表」の中身
     fn table_rows(&mut self) -> Value {
         let t = match self.kind {
@@ -465,7 +530,10 @@ impl App {
     /// 階、断面図、立面図の一覧
     fn navigator(&self) -> Value {
         let d = &self.doc.data;
-        let levels: Vec<Value> = d.sorted_levels().iter().rev().map(|(i, l)| json!({ "id": i, "name": l.name, "z": l.z })).collect();
+        let sorted = d.sorted_levels();
+        // key は、上の階までの高さ（階高）
+        let tall = |n: usize| sorted.get(n + 1).map_or(String::new(), |u| number((u.1.z - sorted[n].1.z).round()));
+        let levels: Vec<Value> = sorted.iter().enumerate().rev().map(|(n, (i, l))| json!({ "id": i, "name": l.name, "key": tall(n) })).collect();
         let (mut sections, mut elevations) = (vec![], vec![]);
         for (n, s) in self.views().iter().enumerate() {
             let to = if matches!(s, Sheet::Elevation(_)) { &mut elevations } else { &mut sections };
@@ -479,7 +547,13 @@ impl App {
     fn describe(&self) -> String {
         let d = &self.doc.data;
         let Some(first) = self.selected.iter().next() else { return String::new() };
-        let volume: f64 = self.selected.iter().filter_map(|i| self.model.net.get(i)).map(|n| n.volume).sum();
+        // 線だけを選んでいるときは、体積の代わりに長さを示す
+        let lines: Vec<f64> = self.selected.iter().filter_map(|i| d.elements.get(i)).filter(|e| e.is_line()).filter_map(|e| Some(e.path()?.len())).collect();
+        if lines.len() == self.selected.len() {
+            let head = if lines.len() > 1 { format!("線を {} 本選択", lines.len()) } else { "作図線".into() };
+            return format!("{head}　長さ {} mm", number(lines.iter().sum::<f64>().round()));
+        }
+        let volume: f64 = self.selected.iter().filter_map(|i| self.model.net.get(i)).map(|n| n.volume).sum::<f64>().max(0.0);
         if self.selected.len() > 1 {
             return format!("{} 個を選択　体積 {volume:.3} m³", number(self.selected.len() as f64));
         }

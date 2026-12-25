@@ -899,6 +899,49 @@ impl Twist {
     }
 }
 
+/// 階の高さを変える。new は (階, 新しい高さ)。
+/// 点の高さは、その点より下で最も近い階からの差で保存している。上の階のすぐ下にある梁や柱の端、軒先は、
+/// そのままだと上の階を動かしたときに置いていかれるので、先に上の階からの差に書き直す。
+/// 天井、家具、照明、開口は、床からの高さを保つ。
+pub fn set_levels(data: &Data, new: &[(Id, f64)]) -> Items {
+    /// 上の階に付いていくとみなす、上の階までの距離の上限
+    const FRAME: f64 = 400.0;
+    const TRIM: f64 = 120.0;
+    let sorted = data.sorted_levels();
+    let above: HashMap<Id, (Id, f64)> = sorted.windows(2).map(|w| (w[0].0, (w[1].0, w[1].1.z))).collect();
+    let round = |v: f64| (v * 1e4).round() / 1e4;
+    // 小屋組は、桁の高さの階にそろえて、形を保ったまま動かす
+    let roofs: HashMap<Id, (Id, f64)> = data.roofs.values().flat_map(|r| {
+        let to = (r.at.level, data.levels.get(&r.at.level).map_or(0.0, |l| l.z));
+        r.members.iter().map(move |m| (*m, to))
+    }).collect();
+    let mut items: Items = vec![];
+    for (id, e) in &data.elements {
+        let Some(role) = data.types.get(&e.ty).map(|t| t.role) else { continue };
+        let limit = match role {
+            _ if e.is_line() => continue,
+            Role::Ceiling | Role::Object | Role::Site | Role::Pipe => 0.0,
+            Role::Trim => TRIM,
+            _ => FRAME,
+        };
+        let mut next = e.clone();
+        for p in next.points_mut() {
+            let (Some((up, top)), z) = (above.get(&p.level), data.z(p)) else { continue };
+            if top - z <= limit && top - z < p.dz {
+                (p.level, p.dz) = (*up, round(z - top));
+            } else if let Some((level, base)) = roofs.get(id).filter(|r| r.0 == *up && r.1 - z < p.dz) {
+                (p.level, p.dz) = (*level, round(z - base));
+            }
+        }
+        if next != *e {
+            items.push((*id, Some(Item::Element(next))));
+        }
+    }
+    items.sort_by_key(|i| i.0);
+    items.extend(new.iter().filter_map(|(id, z)| Some((*id, Some(Item::Level(Level { z: *z, ..data.levels.get(id)?.clone() }))))));
+    items
+}
+
 /// 選択した部材を、from 階上から to 階上まで複写する。行き先の階がない部材は飛ばす。
 /// twist があれば、base の階を起点に、点ごとの階に応じて回転・拡大する。元の部材も同じ規則で変形する。
 pub fn copy_levels(doc: &mut Doc, ids: &[Id], from: i32, to: i32, base: Id, twist: Twist) -> Items {
@@ -925,7 +968,7 @@ pub fn copy_levels(doc: &mut Doc, ids: &[Id], from: i32, to: i32, base: Id, twis
                             p.set_xy(round(twist.at(p.xy(), step(p))));
                         }
                     }
-                    Body::Stair { a, b, .. } | Body::Shell { a, b, .. } | Body::Railing { a, b, .. } => {
+                    Body::Stair { a, b, .. } | Body::Shell { a, b, .. } | Body::Railing { a, b, .. } | Body::Line { a, b, .. } => {
                         for p in [a, b] {
                             p.set_xy(round(twist.at(p.xy(), step(p))));
                         }
@@ -1145,6 +1188,43 @@ mod tests {
         let mut d = Doc::open(&path).unwrap();
         create(&mut d, t);
         d
+    }
+
+    /// 階高を変えても、小屋組は形を保ち、梁や柱は上の階に付いていく
+    #[test]
+    fn changing_a_storey_keeps_the_frame_together() {
+        for (k, t) in [Template::Home, Template::Villa, Template::HighRise].into_iter().enumerate() {
+            let mut d = Doc::open(&crate::doc::tests::temp(&format!("build-storey-{k}"))).unwrap();
+            create(&mut d, t);
+            let place = |d: &Doc| -> (Model, HashMap<Id, [f32; 3]>) {
+                let (mut m, mut s) = (Model::default(), Scene::default());
+                m.rebuild(&d.data, &mut s);
+                let at = (0..s.chunks.len()).flat_map(|c| s.chunk_range(c)).map(|k| (s.ids[k], s.instances[k].center)).collect();
+                (m, at)
+            };
+            let (m, before) = place(&d);
+            let faults = m.check(&d.data).len();
+            // 高さを変えなければ、基準の階を書き直しても位置は変わらない
+            let items = set_levels(&d.data, &[]);
+            // 高層ビルの見本では、梁も柱も階の高さちょうどにあるので、書き直すものがない
+            assert_eq!(items.is_empty(), t == Template::HighRise, "{t:?}");
+            d.commit("書き直し", items);
+            let (_, same) = place(&d);
+            assert!(before.iter().all(|(i, p)| (0..3).all(|n| (p[n] - same[i][n]).abs() < 1e-3)), "{t:?}");
+            assert!(set_levels(&d.data, &[]).is_empty(), "2回目に書き直すものはない");
+            let levels: Vec<(Id, f64)> = d.data.sorted_levels().iter().map(|l| (l.0, l.1.z)).collect();
+            let new: Vec<(Id, f64)> = levels[2..].iter().map(|l| (l.0, l.1 + 450.0)).collect();
+            d.commit("階高を変更", set_levels(&d.data, &new));
+            let (m, after) = place(&d);
+            let now = m.check(&d.data).len();
+            assert!(now <= faults, "{t:?}: 点検の指摘が {faults} 件から {now} 件に増えた");
+            for r in d.data.roofs.values().filter(|r| levels[2..].iter().any(|l| l.0 == r.at.level)) {
+                for i in r.members.iter().filter(|i| !matches!(d.data.elements[*i].points()[..], [a, b, ..] if a.xy().distance(b.xy()) < 1.0)) {
+                    let rise = after[i][2] - before[i][2];
+                    assert!((rise - 0.45).abs() < 1e-3, "{t:?}: 小屋組の部材 {i} が {rise} 動いた");
+                }
+            }
+        }
     }
 
     #[test]

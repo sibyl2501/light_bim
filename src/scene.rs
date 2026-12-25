@@ -28,6 +28,8 @@ const INNER: u32 = 1 << 11;
 pub const TONED: u32 = 1 << 12;
 /// 16bit目から5bitは、表示を切り替えるための分類
 pub const CATEGORY_SHIFT: u32 = 16;
+/// 符号ごとに隠した部材の分類番号。作図の画面では、いつもこの分類を隠す。
+pub const VEILED: u32 = 31;
 
 impl Instance {
     pub fn is_box(&self) -> bool {
@@ -90,6 +92,8 @@ pub struct Scene {
     pub dirty: Vec<Range<u32>>,
     /// 内容が変わるたびに増える番号
     pub version: u32,
+    /// version のうち、部材を隠すか出しただけの回数
+    pub veils: u32,
     /// 動かしたか消した部材が、前にあった範囲：(そのときの version, 最小, 最大)
     pub vacated: VecDeque<(u32, Vec3, Vec3)>,
     /// これより前の version については、vacated が残っていない
@@ -104,7 +108,7 @@ pub struct Scene {
 impl Default for Scene {
     fn default() -> Self {
         let looks = crate::palette::Skins::default().rows;
-        Scene { instances: vec![], ids: vec![], chunks: vec![], dirty: vec![], version: 0, vacated: VecDeque::new(), forgotten: 0, looks, looks_version: 1, images: vec![] }
+        Scene { instances: vec![], ids: vec![], chunks: vec![], dirty: vec![], version: 0, veils: 0, vacated: VecDeque::new(), forgotten: 0, looks, looks_version: 1, images: vec![] }
     }
 }
 

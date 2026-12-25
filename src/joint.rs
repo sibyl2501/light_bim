@@ -62,12 +62,16 @@ pub fn section_size(e: &Element, data: &Data) -> (f64, f64) {
 
 /// 部材の軸が通る区画。断面の幅だけ広めに採る。
 pub fn cells(e: &Element, (w, h): (f64, f64)) -> HashSet<(i32, i32), Build> {
-    let mut out = HashSet::default();
     let path = match (&e.body, e.path()) {
         (Body::Member { .. } | Body::Wall { .. } | Body::Curtain { .. }, Some(p)) => p,
-        _ => return out,
+        _ => return HashSet::default(),
     };
-    let r = w.max(h) + 10.0;
+    along(&path, w.max(h) + 10.0)
+}
+
+/// 線 path の、幅 r の範囲が掛かる区画
+fn along(path: &Path, r: f64) -> HashSet<(i32, i32), Build> {
+    let mut out = HashSet::default();
     let len = path.len();
     let n = (len / (CELL / 2.0)).ceil().max(1.0) as i32;
     for i in 0..=n {
@@ -104,6 +108,13 @@ pub fn spots(e: &Element) -> HashSet<(i32, i32), Build> {
         Body::Slab { outline, slope: [0.0, 0.0], .. } => out.extend(outline.iter().map(|p| cell((*p).into()))),
         Body::Stair { a, b, .. } | Body::Shell { a, b, .. } => out.extend([a.xy(), b.xy(), (a.xy() + b.xy()) / 2.0].map(cell)),
         Body::Member { .. } | Body::Wall { .. } | Body::Curtain { .. } => out.extend(e.path().and_then(|p| p.center()).map(cell)),
+        // 平面の線はほかの部材と取り合わないので、cells には入れず、ここに全長を入れる
+        Body::Line { .. } => {
+            if let Some(p) = e.path() {
+                out = along(&p, 10.0);
+                out.extend(p.center().map(cell));
+            }
+        }
         _ => {}
     }
     out
@@ -615,6 +626,7 @@ impl<'a> Joiner<'a> {
             Body::Shell { .. } => self.shell(e, ty),
             Body::Slab { .. } => self.slab(e, ty, slice),
             Body::Stair { .. } => self.stair(e, ty),
+            Body::Line { .. } => None,
         }
     }
 

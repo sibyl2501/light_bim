@@ -24,6 +24,8 @@ pub struct Studio {
     go: bool,
     /// 今の画像が、今の視点や設定と違う
     stale: bool,
+    /// 計算を始めたときの、モデルの版（隠すか出しただけの回数を除く）
+    base: u32,
     error: Option<String>,
     /// ほかのタブを見ている間に控えておく、この画像の視点
     pub(super) sight: Option<super::Sight>,
@@ -51,7 +53,7 @@ impl Studio {
         crate::sights::locate(&mut settings, site);
         Studio {
             settings,
-            world: None, render: None, made: None, image: None, changed: now, last: None, told: false, go: false, stale: true, error: None, sight: None,
+            world: None, render: None, made: None, image: None, changed: now, last: None, told: false, go: false, stale: true, base: 0, error: None, sight: None,
         }
     }
 
@@ -92,9 +94,10 @@ impl App {
         if self.layout == super::Layout::Render {
             return;
         }
-        let version = self.engine.scene.version;
+        // 部材を隠すか出しただけなら、できた画像は残す
+        let version = self.engine.scene.version - self.engine.scene.veils;
         let Some(s) = self.windows.studio.as_mut() else { return };
-        if s.world.as_ref().is_some_and(|w| w.0.0 != version) {
+        if s.world.is_some() && s.base != version {
             (s.world, s.render, s.made) = (None, None, None);
             if let Some(id) = s.image.take() {
                 renderer.free_texture(&id);
@@ -221,6 +224,7 @@ impl App {
                     Ok(mut w) => {
                         w.load(&self.engine.gpu);
                         s.world = Some((key, w));
+                        s.base = self.engine.scene.version - self.engine.scene.veils;
                     }
                     Err(e) => {
                         s.error = Some(format!("{e:#}"));

@@ -423,8 +423,8 @@ impl App {
                             ui.spacing_mut().interact_size.x = 80.0;
                             if let Some(h) = field(&mut ui, ("storey", id), up.z - l.z, "", 200.0..=50_000.0) {
                                 let d = h - (up.z - l.z);
-                                let items = list[n + 1..].iter().map(|(i, l)| (*i, Some(Item::Level(Level { z: l.z + d, ..l.clone() })))).collect();
-                                edit = Some(("階高を変更", items));
+                                let new: Vec<(Id, f64)> = list[n + 1..].iter().map(|(i, l)| (*i, l.z + d)).collect();
+                                edit = Some(("階高を変更", crate::build::set_levels(&self.doc.data, &new)));
                             }
                         }
                     }

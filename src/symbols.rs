@@ -37,10 +37,10 @@ pub fn placed(data: &Data, e: &Element) -> Vec<Placed> {
 }
 
 /// 高さ z で切った平面に現れる開口の記号（折れ線の集まり）
-pub fn openings(data: &Data, level: Id) -> Vec<Vec<DVec2>> {
+pub fn openings(data: &Data, level: Id, shown: impl Fn(Id) -> bool) -> Vec<Vec<DVec2>> {
     let z = data.levels.get(&level).map_or(0.0, |l| l.z) + 1200.0;
     let mut out = vec![];
-    for e in data.elements.values() {
+    for e in data.elements.values().filter(|e| shown(e.ty)) {
         for p in placed(data, e) {
             let sill = p.base + p.opening.sill;
             if sill <= z && sill + p.opening.h >= z - 700.0 {

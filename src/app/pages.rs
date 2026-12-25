@@ -1,6 +1,7 @@
 //! Swift の画面のうち、道具の設定と、選んだ部材・符号の設定。
 
 use super::editor::RAILS;
+use super::lines::DASHES;
 use super::options::{FITTINGS, ROOFS};
 use super::page::{Line, Page, Pick};
 use super::{Action, App, Options, Shape, Tool};
@@ -164,6 +165,15 @@ fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool)
             }
             height(p, levels, "始点", a);
             height(p, levels, "終点", b);
+            curve(p, "円弧の矢高", bulge, chord);
+        }
+        Body::Line { a, b, bulge, style, width } => {
+            let chord = a.xy().distance(b.xy());
+            line_rows(p, style, width);
+            if !many {
+                place(p, "始点", a);
+                place(p, "終点", b);
+            }
             curve(p, "円弧の矢高", bulge, chord);
         }
         Body::Object { at, angle, flip } | Body::Mesh { at, angle, flip, .. } => {
@@ -568,6 +578,11 @@ impl App {
                 p.switch("種類", &mut o.rail_style, &RAILS);
                 p.check("円弧にする", &mut o.arc);
             }
+            Tool::Line => {
+                line_rows(p, &mut o.line.0, &mut o.line.1);
+                p.check("円弧にする", &mut o.arc);
+                p.note("線は、描いた階の平面図にだけ表れます。3D、数量、IFCには出ません。");
+            }
             Tool::Object => {
                 p.number("向き", &mut o.angle, "°", -360.0..=360.0);
                 p.number("床からの高さ", &mut o.lift, "mm", -5000.0..=20_000.0);
@@ -593,7 +608,7 @@ impl App {
             p.help("Shift：向きを固定　Option：スナップなし");
         }
         match tool {
-            Tool::Opening | Tool::Roof | Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror | Tool::Void | Tool::Trim | Tool::Parallel | Tool::Split => {}
+            Tool::Opening | Tool::Roof | Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror | Tool::Void | Tool::Trim | Tool::Parallel | Tool::Split | Tool::Line => {}
             Tool::Underlay => self.underlay_page(p),
             Tool::Room => self.rooms(p),
             Tool::Dim => self.dimensions(p),
@@ -731,7 +746,9 @@ impl App {
                 p.fold(&name, false, |p| list.iter().for_each(|(n, v)| p.info(n, v)));
             }
         }
-        if kinds.len() == 1 {
+        // 線の符号には、断面も仕上げもない
+        let line = self.doc.data.types.get(&ty).is_some_and(|t| t.role == Role::Line);
+        if kinds.len() == 1 && !line {
             self.type_rows(p, ty, ids, Tool::Select);
         }
     }
@@ -772,6 +789,9 @@ impl App {
                 body(&mut q, &mut e.clone(), &levels, d, true);
                 p.mix(start, &q.rows);
             }
+        }
+        if let (false, true, Some(path)) = (many, first.is_line(), first.path()) {
+            p.info("長さ", &format!("{} mm", number(path.len().round())));
         }
         if !many {
             if let Some(net) = self.model.net.get(&ids[0]) {
@@ -975,4 +995,11 @@ impl App {
             self.commit("仕上げを変更", vec![(id, Some(Item::Type(t)))]);
         }
     }
+}
+
+/// 平面に描く線の種類と太さ
+fn line_rows(p: &mut Page, style: &mut u8, width: &mut f64) {
+    p.switch("種類", style, &DASHES);
+    p.number("太さ", width, "mm", 0.05..=2.0);
+    p.help("図面のPDFに印刷するときの太さです");
 }

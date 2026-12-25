@@ -15,16 +15,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// ファイルの形式の版。前の版で読めなくなる変更（項目の種類の追加など）をしたら増やす。
-pub const FORMAT: i64 = 10;
-/// 開いたファイルに付ける版。FORMAT で加えた内容（`is_new`）を書くまでは、前の版の LightBIM でも開ける。
+pub const FORMAT: i64 = 11;
+/// 開いたファイルに付ける版。新しい形式で加えた内容（`version`）を書くまでは、前の版の LightBIM でも開ける。
 const BASE: i64 = 9;
 
-/// 形式10で加えた内容か：道路や水辺の部品と、敷地の出典や説明。前の版では読めないか、保存し直すと失われる。
-fn is_new(i: &Item) -> bool {
+/// 内容を読める最も古い形式。それより前の版では、読めないか、保存し直すと失われる。
+/// 形式10は道路や水辺の部品と敷地の出典や説明、形式11は平面に描く線を加えた。
+fn version(i: &Item) -> i64 {
     match i {
-        Item::Type(t) => t.part.is_some_and(crate::parts::Part::urban),
-        Item::Site(s) => !(s.note.is_empty() && s.file.is_empty() && s.project.is_empty()),
-        _ => false,
+        Item::Type(t) if t.role == crate::doc::Role::Line => 11,
+        Item::Element(e) if e.is_line() => 11,
+        Item::Type(t) if t.part.is_some_and(crate::parts::Part::urban) => 10,
+        Item::Site(s) if !(s.note.is_empty() && s.file.is_empty() && s.project.is_empty()) => 10,
+        _ => BASE,
     }
 }
 
@@ -294,8 +297,9 @@ fn json(v: &impl Serialize) -> Result<String> {
 fn write(db: &mut Connection, r: &Record) -> Result<()> {
     let tx = db.transaction()?;
     // 元に戻しても、履歴には新しい内容が残るので、版は下げない
-    if r.changes.iter().any(|c| c.after.as_ref().is_some_and(is_new)) {
-        tx.pragma_update(None, "user_version", FORMAT)?;
+    let need = r.changes.iter().filter_map(|c| c.after.as_ref()).map(version).max().unwrap_or(BASE);
+    if need > BASE && need > tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
+        tx.pragma_update(None, "user_version", need)?;
     }
     {
         let mut put = tx.prepare_cached("INSERT OR REPLACE INTO items VALUES (?, ?)")?;
@@ -438,15 +442,18 @@ mod tests {
         use crate::doc::Site;
         let p = crate::doc::tests::temp("save-format");
         let mut d = Doc::open(&p).unwrap();
-        let mut put = |s: Site| {
+        let mut put = |i: Item| {
             let id = d.new_id();
-            d.commit("敷地", vec![(id, Some(Item::Site(s)))]);
+            d.commit("内容", vec![(id, Some(i))]);
             d.sync();
             connect(&p).unwrap().pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap()
         };
-        assert_eq!(put(Site { source: "出典".into(), ..Default::default() }), BASE);
-        assert_eq!(put(Site { note: "角地".into(), ..Default::default() }), FORMAT);
-        assert_eq!(put(Site::default()), FORMAT);
+        assert_eq!(put(Item::Site(Site { source: "出典".into(), ..Default::default() })), BASE);
+        assert_eq!(put(Item::Site(Site { note: "角地".into(), ..Default::default() })), 10);
+        let at = crate::doc::Point { x: 0.0, y: 0.0, level: 1, dz: 0.0 };
+        let line = crate::doc::Body::Line { a: at, b: at, bulge: 0.0, style: 1, width: 0.25 };
+        assert_eq!(put(Item::Element(crate::doc::Element { ty: 0, body: line })), 11);
+        assert_eq!(put(Item::Site(Site::default())), 11);
     }
 
     #[test]

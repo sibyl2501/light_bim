@@ -76,7 +76,7 @@ fn part(data: &Data, e: &Element, s0: f64, s1: f64) -> Result<Element, String> {
     let mut out = e.clone();
     match &mut out.body {
         Body::Member { arch, .. } if *arch != 0.0 => return Err("上へ反らせた梁は、切ったり延ばしたりできません".into()),
-        Body::Member { a, b, bulge, .. } | Body::Railing { a, b, bulge, .. } => {
+        Body::Member { a, b, bulge, .. } | Body::Railing { a, b, bulge, .. } | Body::Line { a, b, bulge, .. } => {
             let (z0, z1) = (height(a, b, s0), height(a, b, s1));
             let (h0, h1) = (data.z(a), data.z(b));
             a.set_xy(p);

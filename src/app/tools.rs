@@ -1,5 +1,6 @@
 //! 作図ツール：スナップ、点の入力、部材の配置。
 
+use super::lines::line_type;
 use super::{App, Shape, Tool};
 use crate::asset::Content;
 use crate::build::{Builder, Items, Roof, RoofKind, StairShape, Stairs, close_gables, corners, cut_floors, default_roof, new_roof, stair_void, type_ids};
@@ -174,6 +175,9 @@ impl App {
             let near = raw.filter(|_| plan).and_then(|c| self.model.near(c.truncate(), self.reach(screen, cursor, 12.0)));
             for e in self.listed(&near, moving) {
                 let role = data.types.get(&e.ty).map_or(0, |t| t.role as u32);
+                if self.model.veiled.contains(&e.ty) {
+                    continue;
+                }
                 match &e.body {
                     // 平面では床を透かして見せるので、床の角にはいつでも合わせられる
                     Body::Slab { at, outline, slope: [0.0, 0.0], .. } => {
@@ -182,7 +186,7 @@ impl App {
                             outline.iter().for_each(|p| node(DVec3::new(p[0], p[1], z), "床の角", 1.0));
                         }
                     }
-                    Body::Member { a, b, .. } | Body::Wall { a, b, .. } | Body::Stair { a, b, .. } | Body::Curtain { a, b, .. } | Body::Shell { a, b, .. } if look.hidden >> role & 1 == 0 => {
+                    Body::Member { a, b, .. } | Body::Wall { a, b, .. } | Body::Stair { a, b, .. } | Body::Curtain { a, b, .. } | Body::Shell { a, b, .. } | Body::Line { a, b, .. } if look.hidden >> role & 1 == 0 && (plan || !e.is_line()) => {
                         let (a, b) = (data.at(a), data.at(b));
                         for p in [a, b] {
                             if seen(p.z) {
@@ -252,7 +256,10 @@ impl App {
             }
             let near = Some(at).filter(|_| plan).and_then(|c| self.model.near(c, self.reach(screen, cursor, 9.0)));
             for e in self.listed(&near, moving) {
-                let (Body::Member { a, .. } | Body::Wall { a, .. } | Body::Curtain { a, .. }) = &e.body else { continue };
+                let (Body::Member { a, .. } | Body::Wall { a, .. } | Body::Curtain { a, .. } | Body::Line { a, .. }) = &e.body else { continue };
+                if e.is_line() && (!plan || self.hides(e.ty)) {
+                    continue;
+                }
                 if (data.z(a) - z).abs() > 1.0 || near.is_none() && data.elements.len() > 200_000 {
                     continue;
                 }
@@ -260,7 +267,7 @@ impl App {
                 let (_, t) = path.nearest(at);
                 if t > 0.0 && t < path.len() {
                     // 円弧では、最も近い点での接線に合わせる
-                    push(&mut lines, path.point(t), path.tangent(t), "部材の軸線".into(), limit);
+                    push(&mut lines, path.point(t), path.tangent(t), if e.is_line() { "線" } else { "部材の軸線" }.into(), limit);
                 }
             }
         }
@@ -316,7 +323,7 @@ impl App {
     /// 円弧の通過点を入力する段階なら、円弧の両端
     pub fn arc_ends(&self) -> Option<(DVec3, DVec3)> {
         match (self.tool, &self.input.points[..]) {
-            (Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing, [a, b]) if self.opt.arc => Some((*a, *b)),
+            (Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing | Tool::Line, [a, b]) if self.opt.arc => Some((*a, *b)),
             (Tool::Slab | Tool::Room | Tool::Void, [.., a]) if self.polygon() => Some((*a, self.input.arc_end?)),
             _ => None,
         }
@@ -436,6 +443,21 @@ impl App {
             let (label, steps, copy) = self.steps(p)?;
             return Some((label, self.transfer(steps, copy)));
         }
+        if self.tool == Tool::Line {
+            let (from, to, bulge) = arc(&self.input.points, p)?;
+            let mut items = vec![];
+            let ty = self.current_type(Tool::Line).unwrap_or_else(|| {
+                let id = self.doc.new_id();
+                items.push((id, Some(Item::Type(line_type()))));
+                id
+            });
+            // 作業中の階の平面に描く。高さは持たせない。
+            let at = |p: DVec3| Point { x: p.x, y: p.y, level: self.level, dz: 0.0 };
+            let (style, width) = self.opt.line;
+            let body = Body::Line { a: at(from), b: at(to), bulge, style, width };
+            items.push((self.doc.new_id(), Some(Item::Element(Element { ty, body }))));
+            return Some(("線を描く", items));
+        }
         let ty = self.current_type(self.tool)?;
         let first = self.input.points.first().copied();
         let last = self.input.points.last().copied();
@@ -552,7 +574,7 @@ impl App {
                 }
                 return Some(("小屋組を作成", items));
             }
-            Tool::Select | Tool::Opening | Tool::Dim | Tool::Room | Tool::Void | Tool::Trim | Tool::Parallel | Tool::Split | Tool::Underlay | Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror => return None,
+            Tool::Select | Tool::Opening | Tool::Dim | Tool::Room | Tool::Void | Tool::Trim | Tool::Parallel | Tool::Split | Tool::Underlay | Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror | Tool::Line => return None,
         };
         Some((label, b.items))
     }
@@ -588,7 +610,7 @@ impl App {
                 self.input.points.clear();
                 return;
             }
-            Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing if self.opt.arc => 3,
+            Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing | Tool::Line if self.opt.arc => 3,
             _ if self.polygon() => {
                 if self.opt.arc && self.tool != Tool::Roof && !self.input.points.is_empty() {
                     let Some(end) = self.input.arc_end else {
@@ -645,11 +667,12 @@ impl App {
             let rings = stair_void(&self.doc.data, &items, top);
             items.extend(cut_floors(&mut self.doc, &rings, low + 1500.0, top));
         }
+        self.reveal(&items);
         self.commit(label, items);
         let end = if need == 3 { self.input.points[1] } else { p };
         // 梁と壁は、続けて描けるよう終点を次の始点にする
         self.input.points = match self.tool {
-            Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing => vec![end],
+            Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing | Tool::Line => vec![end],
             _ => vec![],
         };
         // 元を残さない変換は、1回で選択に戻る
@@ -679,7 +702,10 @@ impl App {
         if self.polygon() && self.input.points.len() >= 3 {
             let last = self.input.points[self.input.points.len() - 1];
             match self.draft(last, true) {
-                Some((label, items)) => self.commit(label, items),
+                Some((label, items)) => {
+                    self.reveal(&items);
+                    self.commit(label, items);
+                }
                 None => self.say("輪郭が交差しているか、軒の出が大きすぎます"),
             }
         }
@@ -855,8 +881,7 @@ impl App {
         for e in self.doc.data.elements.values() {
             let Body::Slab { at, outline, holes, .. } = &e.body else { continue };
             let z = self.doc.data.z(at);
-            let role = self.doc.data.types.get(&e.ty).map_or(0, |t| t.role as u32);
-            if z < clip.x as f64 || z > clip.y as f64 || self.hidden >> role & 1 == 1 {
+            if z < clip.x as f64 || z > clip.y as f64 || self.hides(e.ty) {
                 continue;
             }
             for r in std::iter::once(outline).chain(holes) {

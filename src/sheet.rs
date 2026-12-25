@@ -56,6 +56,8 @@ pub enum Dash {
     Solid,
     /// 一点鎖線
     Chain,
+    /// 破線
+    Dashed,
 }
 
 /// 紙に描くもの
@@ -320,6 +322,31 @@ pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number:
         }
     }
     if let Sheet::Plan(l) = sheet {
+        let mut lines = data.elements.values().filter(|e| e.is_line() && e.points()[0].level == l).peekable();
+        if lines.peek().is_some() {
+            c.layer("作図線");
+        }
+        for e in lines {
+            let (Body::Line { style, width, .. }, Some(path)) = (&e.body, e.path()) else { continue };
+            let dash = [Dash::Solid, Dash::Dashed, Dash::Chain][(*style).min(2) as usize];
+            if path.theta == 0.0 {
+                c.prims.push(Prim::Line { a: c.at(path.a / 1000.0), b: c.at(path.b / 1000.0), width: *width, dash });
+                continue;
+            }
+            // 円弧は短い線分に分けるので、破線の途切れる位置もここで決める
+            let ink: &[(f64, f64)] = match dash {
+                Dash::Solid => &[(0.0, 1.0)],
+                Dash::Dashed => &[(0.0, 2.5)],
+                Dash::Chain => &[(0.0, 6.0), (7.0, 7.4)],
+            };
+            let (cycle, len) = ([1.0, 3.9, 8.4][(*style).min(2) as usize] * c.scale, path.len());
+            for n in 0..(len / cycle).ceil() as usize {
+                for (s0, s1) in ink.iter().map(|i| (n as f64 * cycle + i.0 * c.scale, n as f64 * cycle + i.1 * c.scale)).filter(|i| i.0 < len) {
+                    let (a, b) = (path.point(s0), path.point(s1.min(len)));
+                    c.prims.push(Prim::Line { a: c.at(a / 1000.0), b: c.at(b / 1000.0), width: *width, dash: Dash::Solid });
+                }
+            }
+        }
         plan_marks(&mut c, data, l);
     }
     if let Sheet::Framing(l) = sheet {
@@ -425,7 +452,7 @@ fn axes(c: &mut Canvas, across: &[(f64, &str)], along: &[(f64, &str)], flat: boo
 /// 平面図だけに描くもの：建具の記号と、部屋の名前
 fn plan_marks(c: &mut Canvas, data: &Data, l: Id) {
     c.layer("建具記号");
-    for path in crate::symbols::openings(data, l) {
+    for path in crate::symbols::openings(data, l, |_| true) {
         for w in path.windows(2) {
             let (a, b) = (c.at(w[0] / 1000.0), c.at(w[1] / 1000.0));
             c.line(a, b, 0.13);
@@ -528,6 +555,30 @@ mod tests {
     use crate::build::{Template, create};
     use crate::doc::Doc;
     use crate::scene::Scene;
+
+    /// 描いた階の平面図にだけ線が載り、線の種類が PDF と DXF の線種になる
+    #[test]
+    fn plan_lines_appear_only_on_their_level() {
+        use crate::doc::{Element, Item, Point, Type};
+        let path = std::env::temp_dir().join(format!("light-bim-lines-{}.lbim", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut d = Doc::open(&path).unwrap();
+        create(&mut d, Template::Concrete);
+        let levels: Vec<Id> = d.data.sorted_levels().iter().map(|l| l.0).collect();
+        let (ty, id) = (d.new_id(), d.new_id());
+        let p = |x| Point { x, y: 1000.0, level: levels[1], dz: 0.0 };
+        let mut m = Model::default();
+        let count = |d: &Doc, m: &mut Model, level: Id| {
+            m.rebuild(&d.data, &mut Scene::default());
+            let set = Settings { building: "見本".into(), date: "2026-12-26".into(), paper: PAPERS[0], scale: 0.0 };
+            let page = compose(&d.data, m, Sheet::Plan(level), &set, (1, 1));
+            page.prims.iter().filter(|p| matches!(p, Prim::Line { width, dash: Dash::Dashed, .. } if *width == 0.35)).count()
+        };
+        assert_eq!(count(&d, &mut m, levels[1]), 0);
+        let body = Body::Line { a: p(0.0), b: p(5000.0), bulge: 0.0, style: 1, width: 0.35 };
+        d.commit("線を描く", vec![(ty, Some(Item::Type(Type { name: "作図線".into(), role: Role::Line, ..Default::default() }))), (id, Some(Item::Element(Element { ty, body })))]);
+        assert_eq!((count(&d, &mut m, levels[1]), count(&d, &mut m, levels[2])), (1, 0));
+    }
 
     #[test]
     fn plan_has_grid_dimensions_and_fits_paper() {

@@ -65,16 +65,19 @@ pub enum Role {
     Trim,
     /// 配管とダクト
     Pipe,
+    /// 平面に描く線
+    Line,
 }
 
 impl Role {
-    pub const ALL: [Role; 20] = [
+    pub const ALL: [Role; 21] = [
         Self::Column, Self::Girder, Self::Beam, Self::Sill, Self::Stud, Self::Brace, Self::Purlin,
         Self::Rafter, Self::Wall, Self::Floor, Self::Roof, Self::Footing, Self::Stair, Self::Curtain,
         Self::Railing, Self::Ceiling, Self::Object, Self::Site, Self::Trim, Self::Pipe,
+        Self::Line,
     ];
     pub fn label(self) -> &'static str {
-        ["柱", "大梁・桁", "小梁", "土台", "間柱", "筋かい・ブレース", "母屋・棟木", "垂木", "壁", "床", "屋根面", "基礎", "階段", "カーテンウォール", "手すり", "天井", "家具・設備", "外構・人", "造作", "配管・ダクト"]
+        ["柱", "大梁・桁", "小梁", "土台", "間柱", "筋かい・ブレース", "母屋・棟木", "垂木", "壁", "床", "屋根面", "基礎", "階段", "カーテンウォール", "手すり", "天井", "家具・設備", "外構・人", "造作", "配管・ダクト", "作図線"]
             [self as usize]
     }
     /// 線を描いて置く部材での、基準線と断面の位置関係
@@ -442,6 +445,9 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cuts: Vec<Cut>,
     },
+    /// 平面に描く線。立体も数量もなく、a の階の平面図にだけ表れる。
+    /// style は 0 実線、1 破線、2 一点鎖線、width は紙の上の太さ（mm）。
+    Line { a: Point, b: Point, bulge: f64, style: u8, width: f64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -469,7 +475,7 @@ impl Element {
     /// 高さを決めている点（階を参照する点）
     pub fn points(&self) -> Vec<&Point> {
         match &self.body {
-            Body::Member { a, b, .. } | Body::Stair { a, b, .. } | Body::Shell { a, b, .. } | Body::Railing { a, b, .. } => vec![a, b],
+            Body::Member { a, b, .. } | Body::Stair { a, b, .. } | Body::Shell { a, b, .. } | Body::Railing { a, b, .. } | Body::Line { a, b, .. } => vec![a, b],
             Body::Wall { a, b, top, .. } | Body::Curtain { a, b, top, .. } => vec![a, b, top],
             Body::Slab { at, .. } | Body::Object { at, .. } | Body::Mesh { at, .. } => vec![at],
             Body::Spiral { at, top, .. } => vec![at, top],
@@ -477,16 +483,20 @@ impl Element {
     }
     pub fn points_mut(&mut self) -> Vec<&mut Point> {
         match &mut self.body {
-            Body::Member { a, b, .. } | Body::Stair { a, b, .. } | Body::Shell { a, b, .. } | Body::Railing { a, b, .. } => vec![a, b],
+            Body::Member { a, b, .. } | Body::Stair { a, b, .. } | Body::Shell { a, b, .. } | Body::Railing { a, b, .. } | Body::Line { a, b, .. } => vec![a, b],
             Body::Wall { a, b, top, .. } | Body::Curtain { a, b, top, .. } => vec![a, b, top],
             Body::Slab { at, .. } | Body::Object { at, .. } | Body::Mesh { at, .. } => vec![at],
             Body::Spiral { at, top, .. } => vec![at, top],
         }
     }
+    /// 平面に描いた線か
+    pub fn is_line(&self) -> bool {
+        matches!(self.body, Body::Line { .. })
+    }
     /// 平面で見た芯の線。板には線がない。
     pub fn path(&self) -> Option<Curve> {
         let (a, b, bulge) = match &self.body {
-            Body::Member { a, b, bulge, .. } | Body::Wall { a, b, bulge, .. } | Body::Curtain { a, b, bulge, .. } | Body::Railing { a, b, bulge, .. } => (a, b, *bulge),
+            Body::Member { a, b, bulge, .. } | Body::Wall { a, b, bulge, .. } | Body::Curtain { a, b, bulge, .. } | Body::Railing { a, b, bulge, .. } | Body::Line { a, b, bulge, .. } => (a, b, *bulge),
             Body::Stair { a, b, .. } | Body::Shell { a, b, .. } => (a, b, 0.0),
             Body::Slab { .. } | Body::Object { .. } | Body::Spiral { .. } | Body::Mesh { .. } => return None,
         };
@@ -501,7 +511,7 @@ impl Element {
             p.set_xy(f(p.xy()));
         }
         if i.perp_dot(j) < 0.0 {
-            if let Body::Member { bulge, .. } | Body::Wall { bulge, .. } | Body::Curtain { bulge, .. } | Body::Railing { bulge, .. } = &mut self.body {
+            if let Body::Member { bulge, .. } | Body::Wall { bulge, .. } | Body::Curtain { bulge, .. } | Body::Railing { bulge, .. } | Body::Line { bulge, .. } = &mut self.body {
                 *bulge = -*bulge;
             }
         }

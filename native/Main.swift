@@ -14,12 +14,19 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
 
     // ---- 建物を開く ----
 
-    static var folder: URL { FileManager.default.homeDirectoryForCurrentUser.appending(path: "Documents/LightBIM/Swift試作") }
+    static var folder: URL { FileManager.default.homeDirectoryForCurrentUser.appending(path: "Documents/LightBIM") }
+
+    /// 最後に更新した建物。なければ新しいファイル。
+    private static var latest: String {
+        let when = { (u: URL) in (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast }
+        let list = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        return (list.filter { $0.pathExtension == "lbim" }.max { when($0) < when($1) } ?? folder.appending(path: "建物.lbim")).path(percentEncoded: false)
+    }
 
     static func open(_ layer: CAMetalLayer, _ size: CGSize, _ scale: CGFloat) {
         let given = CommandLine.arguments.dropFirst().first { $0.hasSuffix(".lbim") }
         let last = UserDefaults.standard.string(forKey: "last").flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
-        let start = folder.appending(path: "試作.lbim").path
+        let start = latest
         var error: String?
         for p in [given ?? last ?? start, start, folder.appending(path: "空の建物.lbim").path] {
             guard let e = Engine.shared.open(p, layer: layer, size: size, scale: scale) else { break }
@@ -232,7 +239,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         ])
         add("作成", [
             sub("躯体", TOOLS[1].1.map(tool)), sub("建具と部品", TOOLS[2].1.map(tool)), sub("記入", TOOLS[3].1.map(tool)), line(),
-            act("通り芯…", "Grids"), app("階…", #selector(levels), own: true), line(),
+            act("通り芯…", "Grids"), app("階の高さと名前…", #selector(levels), own: true), line(),
             sub("通り芯に配置", [act("交点に柱", "GridColumns"), act("通り芯に梁", "GridBeams"), act("区画に床", "GridSlabs")]),
             act("この階の部屋をまとめて作る", "AutoRooms"), act("この階の幅木と廻り縁を作る", "RoomTrims"), act("選んだ床の下に束と大引を並べる", "FloorPosts"), line(),
             act("壁の上端を屋根に合わせる／戻す", "Attach"), act("壁の内と外を入れ替える", "Reverse"), line(),

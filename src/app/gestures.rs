@@ -3,7 +3,7 @@
 
 use super::{App, Layout, Pace, Tool};
 use super::tools::{Screen, parse_input};
-use super::viewport::{Drag, draw_solid, tag};
+use super::viewport::{Drag, tag};
 use crate::camera::{Camera, FOV_Y};
 use crate::doc::*;
 use crate::edit::moved;
@@ -275,10 +275,10 @@ impl App {
         let shown = |e: &Element| {
             let zs = e.points().into_iter().map(|p| data.z(p));
             let (lo, hi) = zs.fold((f64::MAX, f64::MIN), |(l, h), z| (l.min(z), h.max(z)));
-            lo <= clip.y && hi >= clip.x && data.types.get(&e.ty).is_none_or(|t| look.hidden >> t.role as u32 & 1 == 0)
+            lo <= clip.y && hi >= clip.x && !self.hides(e.ty) && data.types.get(&e.ty).is_none_or(|t| look.hidden >> t.role as u32 & 1 == 0)
         };
         let (o, d) = s.ray(from);
-        let hit = pick::pick(&self.engine.scene, &self.model, &look, o, d).map(|h| h.0);
+        let hit = self.line_at(s, from).filter(|h| self.selected.contains(&h.0)).map(|h| h.0).or_else(|| pick::pick(&self.engine.scene, &self.model, &look, o, d).map(|h| h.0));
         // 縮小すると壁や梁は数点の幅になるので、軸線の近くでもつかめるようにする
         let reach = self.reach(s, from, 6.0);
         let id = hit.filter(|i| self.selected.contains(i)).or_else(|| {
@@ -428,9 +428,7 @@ impl App {
             if by.length() >= 0.5 {
                 let list = self.selected.iter().filter_map(|i| self.doc.data.elements.get(i)).take(400);
                 let fine = self.selected.len() <= 60;
-                for solid in list.filter_map(|e| self.model.preview(&self.doc.data, &moved(e, |q| q + by))) {
-                    draw_solid(p, s, &solid, fine);
-                }
+                list.for_each(|e| self.ghost(p, s, &moved(e, |q| q + by), fine));
             }
             for (a, b) in self.input.snap.iter().flat_map(|s| &s.guides) {
                 if let Some(l) = s.line(*a, *b) {
@@ -465,9 +463,7 @@ impl App {
                 mark(p, base, base + by.extend(0.0), accent());
                 // 今の位置からの差だけずらして、直した後の位置を先に見せる
                 let list = self.selected.iter().filter_map(|i| self.doc.data.elements.get(i)).take(400);
-                for solid in list.filter_map(|e| self.model.preview(&self.doc.data, &moved(e, |q| q + by - n.by))) {
-                    draw_solid(p, s, &solid, self.selected.len() <= 60);
-                }
+                list.for_each(|e| self.ghost(p, s, &moved(e, |q| q + by - n.by), self.selected.len() <= 60));
             }
             let text = format!("{name} {}▏{}", self.input.typed, if to.is_some() { "  Enter で決定" } else { "" });
             tag(p, q + vec2(0.0, -24.0), &text, if to.is_some() { accent() } else { gray(110) });

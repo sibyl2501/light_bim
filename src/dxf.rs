@@ -411,10 +411,13 @@ pub fn write(page: &Page) -> Vec<u8> {
     let s = |v: &str| v.to_owned();
     let n = |v: f64| crate::text::Fixed::<4>(if v.abs() < 5e-5 { 0.0 } else { v }).to_string();
     put(&[(0, s("SECTION")), (2, s("HEADER")), (9, s("$ACADVER")), (1, s("AC1009")), (9, s("$DWGCODEPAGE")), (3, s("ansi_932")), (9, s("$INSUNITS")), (70, s("4")), (0, s("ENDSEC"))]);
-    put(&[(0, s("SECTION")), (2, s("TABLES")), (0, s("TABLE")), (2, s("LTYPE")), (70, s("2"))]);
+    put(&[(0, s("SECTION")), (2, s("TABLES")), (0, s("TABLE")), (2, s("LTYPE")), (70, s("3"))]);
     put(&[(0, s("LTYPE")), (2, s("CONTINUOUS")), (70, s("0")), (3, s("Solid line")), (72, s("65")), (73, s("0")), (40, s("0.0"))]);
     let dash = [10.0, -1.5, 1.0, -1.5].map(|d| d * k);
     put(&[(0, s("LTYPE")), (2, s("CENTER")), (70, s("0")), (3, s("Center ____ _ ____")), (72, s("65")), (73, s("4")), (40, n(dash.iter().map(|d: &f64| d.abs()).sum()))]);
+    dash.iter().for_each(|d| put(&[(49, n(*d))]));
+    let dash = [2.5, -1.4].map(|d| d * k);
+    put(&[(0, s("LTYPE")), (2, s("DASHED")), (70, s("0")), (3, s("Dashed __ __ __")), (72, s("65")), (73, s("2")), (40, n(dash.iter().map(|d: &f64| d.abs()).sum()))]);
     dash.iter().for_each(|d| put(&[(49, n(*d))]));
     put(&[(0, s("ENDTAB")), (0, s("TABLE")), (2, s("LAYER")), (70, names.len().to_string())]);
     for name in &names {
@@ -433,8 +436,10 @@ pub fn write(page: &Page) -> Vec<u8> {
         match prim {
             Prim::Line { a, b, dash, .. } => {
                 put(&[(0, s("LINE")), (8, s(layer))]);
-                if *dash == Dash::Chain {
-                    put(&[(6, s("CENTER"))]);
+                match dash {
+                    Dash::Chain => put(&[(6, s("CENTER"))]),
+                    Dash::Dashed => put(&[(6, s("DASHED"))]),
+                    Dash::Solid => {}
                 }
                 put(&xy(10, at(*a)));
                 put(&xy(11, at(*b)));

@@ -60,7 +60,7 @@ fn content(page: &Page, face: &ttf_parser::Face) -> String {
             let _ = writeln!(s, "{} w", num(width * PT));
         }
         if state.1 != dash {
-            s.push_str(if dash == Dash::Chain { "[17 3 1 3] 0 d\n" } else { "[] 0 d\n" });
+            s.push_str(match dash { Dash::Chain => "[17 3 1 3] 0 d\n", Dash::Dashed => "[7 4] 0 d\n", Dash::Solid => "[] 0 d\n" });
         }
         *state = (width, dash);
     };

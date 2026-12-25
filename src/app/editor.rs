@@ -466,6 +466,12 @@ impl App {
             Body::Spiral { .. } => spiral_rows(ui, id, &levels, &mut next.body),
             Body::Shell { .. } => shell_rows(ui, id, &levels, &mut next.body),
             Body::Stair { .. } => stair_rows(ui, id, &levels, &self.doc.data, &mut next.body),
+            Body::Line { a, b, bulge, style, .. } => {
+                place(ui, id, "a", "始点", a);
+                place(ui, id, "b", "終点", b);
+                curve(ui, "円弧の矢高", bulge, a.xy().distance(b.xy()), id);
+                ui.horizontal(|ui| super::lines::DASHES.into_iter().for_each(|(v, n)| drop(choice(ui, style, v, n))));
+            }
         }
         if let Some(net) = self.model.net.get(&id) {
             let (len, vol) = (net.length, net.volume);
