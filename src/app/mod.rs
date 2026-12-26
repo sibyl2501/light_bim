@@ -1,4 +1,8 @@
-//! 編集画面。状態と操作をここにまとめ、画面の部品は panels.rs と viewport.rs に置く。
+//! 編集の状態と操作。標準の画面は native/ の Swift で、native.rs がつなぐ。
+//!
+//! - Swift の画面に出す項目：page.rs、pages.rs、asks.rs と、render.rs・drawings.rs・viewer.rs などの末尾
+//! - 作図面の中（両方の画面で使う）：viewport.rs、tools.rs、gestures.rs、lines.rs
+//! - egui の画面（操作の自動確認と、コマンドで直接開いたときに使う）：shell.rs、panels.rs、editor.rs、options.rs
 
 mod asks;
 mod drawings;
@@ -47,6 +51,7 @@ use tools::{FLOORS, Snap};
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
+/// 道具。名前、キー、手順の案内は Tool::ALL にある。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Tool {
     Select,
@@ -163,7 +168,7 @@ impl Tool {
     }
 }
 
-/// 作図の設定
+/// 道具ごとの作図の設定。次に描く部材に使い、描いた後の部材には影響しない。
 #[derive(Clone, Debug)]
 pub struct Options {
     /// スナップの刻み（mm）
@@ -296,6 +301,7 @@ pub enum Range {
     Only,
 }
 
+/// メニュー、キー、検索から選べる操作。名前とキーは Action::ALL、処理は App::run にある。
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
     Tool(Tool),
@@ -447,6 +453,7 @@ pub struct Summary {
     roof: Option<Id>,
 }
 
+/// 作図面の1つ。panes の 0 が平面、1 が3D。
 pub struct Pane {
     view: View,
     pub cam: Camera,
@@ -540,7 +547,7 @@ pub struct Control {
     pub slow: bool,
     /// 最後のスクロールが、トラックパッドの指によるものか
     pub fingers: bool,
-    /// 2本指のダブルタップが届いた。次のフレームで処理する。
+    /// 2本指でダブルタップされた。次のコマで処理する。
     pub smart: bool,
     /// 最後にキーや指の操作があった時刻
     pub touched: Instant,
@@ -556,6 +563,7 @@ pub struct Notice {
     pub message: Option<(String, Instant)>,
 }
 
+/// 編集中の建物と、画面の状態のすべて
 pub struct App {
     pub doc: Doc,
     pub model: Model,
@@ -680,6 +688,7 @@ impl App {
             self.go(self.model_layout);
         }
         self.fit();
+        self.restore_layers();
     }
 
     pub fn create(&mut self, t: Template) {
@@ -712,6 +721,8 @@ impl App {
             add_presets(&mut doc);
         }
         self.doc = doc;
+        // 前の建物で隠していた符号の番号が、新しい建物の部材に当てはまらないようにする
+        self.model.veiled.clear();
         self.reload();
         self.enter();
         Ok(())
@@ -742,6 +753,20 @@ impl App {
         for i in gone {
             self.selected.remove(&i);
         }
+        self.doc.keep_hidden(self.hidden, self.model.veiled.iter().copied().collect());
+    }
+
+    /// 前に開いていたときのレイヤーの表示に戻す
+    fn restore_layers(&mut self) {
+        let (roles, types) = std::mem::take(&mut self.doc.veil);
+        let types: HashSet<Id> = types.into_iter().filter(|t| self.doc.data.types.contains_key(t)).collect();
+        if roles == 0 && types.is_empty() {
+            return;
+        }
+        let n = roles.count_ones() as usize + types.len();
+        self.hidden = roles;
+        self.model.veil(&self.doc.data, &mut self.engine.scene, types);
+        self.say(format!("前に開いていたときと同じく、{n}つのレイヤーを隠しています。右のレイヤーの「すべて表示」で戻せます"));
     }
 
     /// 隠している部材と同じ種類を新しく描いたら、描いたものが見えるように表示する
@@ -1031,7 +1056,7 @@ impl App {
         }
         match to {
             Layout::Sheets if self.windows.drawings.is_none() => self.windows.drawings = Some(drawings::Drawings::new()),
-            Layout::Render if self.windows.studio.is_none() => self.windows.studio = Some(render::Studio::new(self.doc.data.sites.values().next())),
+            Layout::Render if self.windows.studio.is_none() => self.windows.studio = Some(render::Studio::new(self.doc.data.sites.values().next(), crate::render::town::suggest(&self.engine.scene.instances))),
             _ => {}
         }
         if from != Layout::Render && to == Layout::Render {

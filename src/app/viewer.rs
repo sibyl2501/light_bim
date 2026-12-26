@@ -1,6 +1,6 @@
 //! 建物を見るための画面。IFC を開いたときに使う。
 //!
-//! 右の欄に、視点の候補、日時、材料と仕上げの対応、周辺、敷地、選んだ部材の情報を出す。
+//! 設定の欄（Swift の画面では左、egui の画面では右）に、視点の候補、日時、材料と仕上げの対応、周辺、敷地、選んだ部材の情報を出す。
 //! 3Dの視点を止めると、その場でレンダリングを始めて、表示を高画質に替える（`fine`）。
 
 use super::theme::{INK, LINE, MUTED, act, heading, item, main_act, muted, row};
@@ -10,7 +10,7 @@ use crate::camera::{Camera, FOV_Y};
 use crate::doc::*;
 use crate::engine::NO_CLIP;
 use crate::paint::{self, Choice, Paint, Rules};
-use crate::render::{Render, Settings, Worker, World};
+use crate::render::{Render, Settings, Worker, World, town};
 use crate::samples::around::{self, Around};
 use crate::sights;
 use egui::{Color32, ComboBox, Rect, RichText, Sense, Slider, Stroke, Ui, pos2, vec2};
@@ -49,17 +49,19 @@ impl Default for Viewer {
 
 /// 見る画面で使う、標準の日時と天気
 fn base(site: Option<&Site>) -> Settings {
-    let mut s = Settings { samples: 128, month: 5, day: 12, hour: 10.0, clouds: 0.4, haze: super::render::HAZE, vivid: super::render::VIVID, ..Default::default() };
+    let mut s = Settings { samples: 128, month: 5, day: 12, hour: 10.0, clouds: 0.4, haze: super::render::HAZE, vivid: super::render::VIVID, dusk: Some(true), ..Default::default() };
     sights::locate(&mut s, site);
     s
 }
 
+/// 立体の版、隠す分類、表示する高さの範囲、街の外側の種類
+type Shape = (u32, u32, Vec2, u32);
 /// 計算の元になった値：視点、大きさ、日時など、立体の版と範囲
-type Key = (Camera, [u32; 2], Settings, (u32, u32, Vec2));
+type Key = (Camera, [u32; 2], Settings, Shape);
 
 /// 3Dの画面に重ねる、進行中のレンダリング
 struct Live {
-    world: Option<((u32, u32, Vec2), World)>,
+    world: Option<(Shape, World)>,
     worker: Option<Worker>,
     made: Option<Key>,
     image: Option<egui::TextureId>,
@@ -75,7 +77,7 @@ impl App {
     pub(super) fn enter_viewer(&mut self) {
         let site = self.doc.data.sites.values().next();
         let on = site.is_some();
-        self.viewer = Viewer { on, fine: on, light: base(site), ..Default::default() };
+        self.viewer = Viewer { on, fine: on, light: Settings { town: town::suggest(&self.engine.scene.instances), ..base(site) }, ..Default::default() };
     }
 
     // ---- 高画質の表示 ----
@@ -95,7 +97,7 @@ impl App {
         let size = rect.size() * ctx.pixels_per_point();
         let k = (PIXELS / (size.x * size.y)).sqrt().min(1.0);
         let size = [(size.x * k).round() as u32, (size.y * k).round() as u32];
-        let shape = (self.engine.scene.version, look.hidden, look.clip);
+        let shape = (self.engine.scene.version, look.hidden, look.clip, self.viewer.light.town);
         let lens = 12.0 / (FOV_Y / 2.0).tan();
         let light = Settings { width: size[0], height: size[1], samples: SAMPLES, lens, upright: false, blur: 0.0, ..self.viewer.light.clone() };
         let now: Key = (look.cam, size, light, shape);
@@ -114,7 +116,7 @@ impl App {
                 l.world = None;
                 let ground = self.floor();
                 let Some(l) = &mut self.viewer.live else { return };
-                l.world = World::new(&self.engine.scene, &self.model, look.hidden, look.clip, ground).ok().map(|mut w| {
+                l.world = World::with_town(&self.engine.scene, &self.model, look.hidden, look.clip, ground, shape.3).ok().map(|mut w| {
                     w.load(&self.engine.gpu);
                     (shape, w)
                 });
@@ -221,7 +223,7 @@ impl App {
         }
     }
 
-    // ---- 右の欄 ----
+    // ---- egui の画面の右の欄 ----
 
     /// 何も選んでいないときの欄
     pub(super) fn viewer_panel(&mut self, ui: &mut Ui) {
@@ -257,7 +259,7 @@ impl App {
             (ui.spacing_mut().slider_width, ui.spacing_mut().interact_size.x) = (110.0, 48.0);
             ui.add(s)
         };
-        row(ui, "時刻", |ui| slide(ui, Slider::new(&mut light.hour, 4.0..=20.0).step_by(0.25).custom_formatter(|v, _| format!("{}:{:02}", v as i32, (v.fract() * 60.0).round() as i32))));
+        row(ui, "時刻", |ui| slide(ui, Slider::new(&mut light.hour, super::render::HOURS).step_by(0.25).custom_formatter(|v, _| format!("{}:{:02}", v as i32, (v.fract() * 60.0).round() as i32))));
         row(ui, "月", |ui| slide(ui, Slider::new(&mut light.month, 1..=12).suffix(" 月")));
         row(ui, "雲", |ui| slide(ui, Slider::new(&mut light.clouds, 0.0..=1.0).step_by(0.05).show_value(false)));
         row(ui, "かすみ", |ui| slide(ui, Slider::new(&mut light.haze, 0.0..=6.0).step_by(0.1).show_value(false)));
@@ -348,6 +350,7 @@ impl App {
         }
     }
 
+    /// 材料1つの、仕上げと色を選び直す欄
     fn paint_editor(&mut self, ui: &mut Ui, id: Id, p: &Paint) {
         let mut next = p.clone();
         ui.add_space(4.0);
@@ -607,7 +610,9 @@ impl App {
             p.slide("雲", &mut light.clouds, 0.0..=1.0, 0.05, "", true);
             super::render::haze_row(p, &mut light.haze);
             p.slide("明るさ", &mut light.exposure, -3.0..=3.0, 0.1, "", true);
+            super::render::dusk_row(p, &mut light);
             super::render::vivid_row(p, &mut light.vivid);
+            super::render::town_row(p, &mut light.town);
         });
         self.viewer.light = light;
         p.fold("周辺", false, |p| {

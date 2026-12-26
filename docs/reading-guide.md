@@ -1,6 +1,6 @@
 # コードの読み方
 
-約4万4千行のコードを、どこから、どの順に読めばよいかをまとめる。関数名は、エディタの検索でそのまま探せる。
+約6万2千行のコードを、どこから、どの順に読めばよいかをまとめる。関数名は、エディタの検索でそのまま探せる。
 
 | 知りたいこと | 読む所 |
 |---|---|
@@ -19,7 +19,8 @@
 
 ```mermaid
 flowchart TD
-    input["クリックやキー<br/>app/viewport.rs、app/tools.rs"]
+    input["指の操作、クリック、キー<br/>native/Canvas.swift → app/native.rs"]
+    tools["どの部材をどう変えるかを決める<br/>app/viewport.rs、app/tools.rs"]
     commit["App::commit<br/>app/mod.rs"]
     doc["Doc::commit<br/>データを書き換える<br/>doc.rs"]
     save[("SQLite のファイル<br/>save.rs")]
@@ -29,7 +30,7 @@ flowchart TD
     scene["Scene<br/>全部材の位置と寸法の索引<br/>scene.rs"]
     engine["Engine::render<br/>見える部材を選んで描く<br/>engine.rs、shader.wgsl"]
 
-    input -->|部材の番号と新しい内容| commit --> doc
+    input --> tools -->|部材の番号と新しい内容| commit --> doc
     doc -.->|Change を別のスレッドで保存| save
     doc -->|Change の並び| update
     update --> joint -->|位置、寸法、形状の番号| scene --> engine
@@ -44,6 +45,31 @@ flowchart TD
 - **保存するのは、寸法や位置などのパラメータだけ**。立体は、必要になるたびに計算する。そのため、元に戻す操作も、パラメータを前の値に戻すだけで済む
 - **変更は `Change` の1種類だけ**。保存、元に戻す、立体の更新、部屋の輪郭の追従が、すべて同じ `Change` の並びを受け取る
 
+### 画面と本体のつながり
+
+ふだん使う画面は Swift で、`native/` にある。道具、設定、メニュー、一覧は Swift が表示し、作図面の中の描画と、操作の処理は Rust が受け持つ。
+
+```mermaid
+flowchart LR
+    menu["メニュー、道具、一覧<br/>Main.swift、Views.swift、Layers.swift"]
+    page["設定の欄<br/>Page.swift"]
+    canvas["作図面<br/>Canvas.swift"]
+    engine["Engine.swift"]
+    bridge["app/native.rs"]
+    rows["項目を並べる<br/>page.rs、pages.rs、asks.rs など"]
+    app["App<br/>app/mod.rs"]
+
+    menu -->|操作の名前| engine
+    page -->|項目の名前と値| engine
+    canvas -->|指とキーの入力| engine
+    engine <-->|"C の関数（light_bim.h）<br/>操作と状態は JSON"| bridge
+    bridge --> rows --> app
+    bridge --> app
+```
+
+- **設定の欄**：Rust の関数が項目を上から順に並べ、Swift の `PageView` が表示する。値を変えると、変わった項目の名前と値を渡して、同じ関数をもう一度呼ぶ。項目を増やすときは、Rust に1行足すだけで済む
+- **egui の画面**：前の版の画面で、`light-bim ui-test`（画面に出さない操作の自動確認）と、コマンドで直接開いたときに使う。`shell.rs`、`panels.rs`、`editor.rs`、`options.rs` は、この画面だけの部品。作図面の中（`viewport.rs`、`tools.rs`、`gestures.rs`）は、両方の画面で共通
+
 ### IFC を開いて見るとき
 
 ```mermaid
@@ -52,7 +78,7 @@ flowchart TD
     step["行に分ける<br/>step.rs"]
     geom["形と、面の色を読む<br/>ifc_geom.rs"]
     info["材料、層、敷地の位置、性能の情報を読む<br/>ifc_info.rs"]
-    read["部材に直す<br/>read<br/>ifc_read.rs"]
+    read["部材に直す<br/>read_watched<br/>ifc_read.rs"]
     paint["名前から仕上げを選ぶ<br/>guess<br/>paint.rs"]
     doc["新しい建物のファイル<br/>doc.rs"]
     sights["視点の候補を選ぶ<br/>sights.rs"]
@@ -72,6 +98,7 @@ flowchart TD
 ```mermaid
 flowchart LR
     scene["Scene と Model"]
+    town["街の外側の建物を加える<br/>render/town.rs"]
     fine["細かい形に差し替える<br/>foliage.rs、parts/figure.rs"]
     world["World<br/>光線との交差を速く求める階層<br/>render/mod.rs、render/bvh.rs"]
     worker["Worker<br/>専用のスレッドで計算を送る<br/>render/worker.rs"]
@@ -80,6 +107,7 @@ flowchart LR
 
     scene --> world --> worker --> trace --> finish
     fine --> world
+    town --> world
     trace -->|標本を足していく| worker
 ```
 
@@ -98,16 +126,19 @@ flowchart LR
 | 5 | `scene.rs`、`engine.rs` | `Instance`、`Engine::cull`、`Engine::render` |
 | 6 | `app/mod.rs` | `App`、`Action`、`App::run`、`App::commit` |
 | 7 | `app/viewport.rs`、`app/tools.rs` | `viewport`、`snap`、`draft` |
+| 8 | `app/native.rs`、`native/Engine.swift`、`native/Page.swift` | `command`、`page`、`PageModel` |
 
 `App` の項目は、`Input`（入力の途中）、`Cache`（前に求めた結果）、`Control`（操作の設定）、`Notice`（知らせ）、`Viewer`（見る画面）に分けてある。
+
+`load_watched` のように `watched` の付く関数は、進み具合を `Watch` に書き、途中で中止できる版を表す。
 
 残りは、必要な所だけを読めばよい。入口は次のとおり。
 
 | 分野 | 入口 |
 |---|---|
-| IFC の読み込み | `ifc_read.rs` の `read` |
+| IFC の読み込み | `ifc_read.rs` の `load_watched`、`read_watched` |
 | IFC の書き出し | `ifc.rs` の `write` |
-| レンダリング | `render/mod.rs` の `World::new` と `Render::new`、`render/trace.wgsl` の `path` |
+| レンダリング | `render/mod.rs` の `World::with_town` と `Render::new`、`render/trace.wgsl` の `path` |
 | glTF の読み込み | `gltf.rs` の `open` → `Model::pose` → `Model::make`、部品にするのは `app/models.rs` の `add_model` |
 | 図面 | `sheet.rs` の `compose`、`drawing.rs` の `draw` |
 | 立体の足し引き | `carve.rs`。計算の中身は、本体から独立した `crates/kernel`。先に [kernel-plan.md](kernel-plan.md) を読むと分かりやすい |
@@ -142,10 +173,14 @@ flowchart LR
 | 部材を作る、直す | `build.rs` 一括配置と小屋組、`edit.rs` 延長・切断・分割、`group.rs` グループ、`trim.rs` 端の納まり、`samples/` 見本の建物（`around.rs` は、取り込んだ建物の周辺） |
 | 実在する街並み | `city/` 以下。`gml.rs` 3D都市モデル（CityGML）、`osm.rs` OpenStreetMap、`land.rs` 標高と道路、`shell.rs` 窓割り、`street.rs` 街路樹や白線、`roads.rs` 中心線から作る道路、`deck.rs` 歩行者デッキと高架、`frame.rs` 建物の躯体、`night.rs` 夜の照明、`program.rs` 階ごとの用途、`plan.rs` 1区画の設計、`interior.rs` 内装の割り付け、`plaza.rs` ガラス屋根の吹き抜け、`tower.rs` 1棟ずつのファイルと図面、`kasumigaseki.rs` 霞が関の組み立て、`umeda.rs` 梅田の組み立て |
 | 立体の計算 | `joint.rs` 取り合い、`derive.rs` 変更の反映、`geometry.rs` 三角形、`sash.rs` 窓とドア、`path.rs` 円弧、`roof.rs` 屋根、`region.rs` 多角形と部屋、`carve.rs` 立体の足し引き |
-| 部品と材料 | `parts/` 部品の一覧と、分類ごとの形（`figure.rs` は人）、`foliage.rs` レンダリング用の植栽、`palette.rs` 色と質感、`paint.rs` 取り込んだ材料と仕上げの対応、`layers.rs` 層の材料 |
+| 部品と材料 | `parts/` 部品の一覧（`mod.rs`）と、分類ごとの形（`figure.rs` は人、ほかは家具、水まわり、設備、外構、道路、店舗など）、`foliage.rs` レンダリング用の植栽、`palette.rs` 色と質感、`paint.rs` 取り込んだ材料と仕上げの対応、`layers.rs` 層の材料 |
 | 画面に描く | `scene.rs` 索引、`engine.rs` 1コマの処理、`pool.rs` 形状の用意、`occlusion.rs` 隠れた部材の判定、`pick.rs` 選択、`camera.rs` 視点、`shader.wgsl`、`shared.wgsl` 2つのシェーダーの共通部分 |
-| 操作の画面 | `app/` 以下。`shell.rs` ウィンドウ、`panels.rs` 上下と左の欄、`editor.rs` 選んだ部材と符号の編集、`options.rs` 道具の設定、`viewport.rs` 平面と3D、`viewer.rs` 見る画面、`models.rs` 3Dモデルを加える画面、`gestures.rs` 指の操作、`theme.rs` 見た目 |
-| レンダリング | `render/` 以下。`bvh.rs` 交差計算の階層、`trace.wgsl` 光の計算、`finish.wgsl` 仕上げ、`worker.rs` 専用のスレッド。`sights.rs` は視点の候補を選ぶ |
+| 画面（Swift） | `native/` 以下。`Main.swift` 起動とメニュー、`Engine.swift` Rust の呼び出しと画面の状態、`Canvas.swift` 作図面、`Views.swift` 道具とタブとナビゲータ、`Layers.swift` レイヤー、`Page.swift` 設定の欄、`Settings.swift` 仕上げと検索、`Table.swift` 一覧表、`Icons.swift` 道具のアイコン、`light_bim.h` Rust の関数の一覧 |
+| 操作の処理 | `app/` 以下。`mod.rs` 状態と操作、`native.rs` Swift とのつなぎ、`viewport.rs` 平面と3D、`tools.rs` 作図とスナップ、`gestures.rs` 指の操作、`groups.rs` 移動・複写と保存した視点、`lines.rs` 平面の線、`underlay.rs` 下図と読み込み、`pace.rs` 描き直す頻度 |
+| 設定の項目 | `app/` の、`page.rs` 項目を並べる部品、`pages.rs` 道具と部材、`asks.rs` 小さなウィンドウ、`drawings.rs` 図面、`tables.rs` 表、`render.rs` レンダリング、`viewer.rs` 見る画面、`models.rs` 3Dモデル |
+| egui の画面 | `app/` の、`shell.rs` ウィンドウ、`panels.rs` 上下と左の欄、`editor.rs` 選んだ部材と符号、`options.rs` 道具の設定、`theme.rs` 見た目（作図面の色は、Swift の画面でも使う） |
+| レンダリング | `render/` 以下。`mod.rs` 計算の準備と設定、`bvh.rs` 交差計算の階層、`sun.rs` 太陽と空、`town.rs` 街の外側の建物、`trace.wgsl` 光の計算、`finish.wgsl` 仕上げ、`worker.rs` 専用のスレッド。`sights.rs` は視点の候補を選ぶ |
+| 幾何カーネル | `crates/kernel` 以下。ファイルの分担は [kernel-plan.md](kernel-plan.md#構成) にある |
 | 図面と表 | `sheet.rs` 紙への割り付け、`drawing.rs` 切り口と見える線、`symbols.rs` 建具の記号、`tables.rs` 表 |
 | ファイルの受け渡し | `text.rs` 数の書き方と日本語フォント、`export.rs`、`pdf.rs`、`dxf.rs`、`ifc.rs` 書き出し、`step.rs`・`ifc_geom.rs`・`ifc_info.rs`・`ifc_read.rs` 読み込み、`gltf.rs` glTF の3Dモデルの読み込み |
 | 確認と測定 | `scenario.rs` 操作の自動確認、`bench.rs` 速さとメモリ、`model.rs` 100万部材の検証用モデル |
@@ -156,8 +191,10 @@ flowchart LR
 |---|---|
 | 部品を1つ増やす | `parts/mod.rs` の `Part`、`PARTS`、`shape` と、形を作る関数（`parts/` の、分類のファイル）。平面と3D、レンダリング、IFC には自動で出る |
 | 仕上げを増やす | `palette.rs` の `LOOKS`。新しい模様なら `Pattern` と、`trace.wgsl`、`shader.wgsl`。番号は `PAT_名前`、`MAT_名前` として自動で渡る |
-| メニューの項目を増やす | `app/mod.rs` の `Action`、`Action::ALL`（名前、検索の言葉、キー）、`App::run` |
-| 道具を増やす | `app/mod.rs` の `Tool`、`app/tools.rs` の `draft`、設定の欄は `app/options.rs`、記号は `app/theme.rs` の `marks` |
+| メニューの項目を増やす | `app/mod.rs` の `Action`、`Action::ALL`（名前、検索の言葉、キー）、`App::run`。メニューバーの並びは `native/Main.swift` の `menu` |
+| 道具を増やす | `app/mod.rs` の `Tool`、`app/tools.rs` の `draft`、設定の項目は `app/pages.rs`。左に並べる順は `native/Views.swift` の `TOOLS`、アイコンは `native/Icons.swift`。egui の画面では `app/options.rs` と、`app/theme.rs` の `marks` |
+| 設定の項目を増やす | `app/pages.rs` か、その画面のファイルの末尾（`render_page` など）。Swift の側は直さなくてよい |
+| レンダリングの設定を増やす | `render/mod.rs` の `Settings`。GPU で使う値は `Setup` にも加え、`trace.wgsl` と `finish.wgsl` の同じ名前の構造体と、順と大きさをそろえる |
 | 取り合いの決まりを変える | `joint.rs` の `Joiner`。変えたら、`derive.rs` の試験で確かめる |
 | 図面の線や記号を変える | `sheet.rs` の `compose` |
 | IFC の材料の名前から選ばれる仕上げを変える | `paint.rs` の `RULES`。上から順に調べるので、長い言葉を先に置く |
@@ -179,7 +216,8 @@ flowchart LR
 - **使わなくなった形状は、まとめて捨てる**（`Model::bloated`、`renumber`）：1つずつ番号を使い回すと、別のスレッドで作りかけの形状と取り違えるおそれがある。不要な分が十分たまったときと、別の建物を開いたときに、番号を付け直す
 - **レンダリング用の形状は、GPUにだけ置く**（`World::load`）：送り終えたら、手元の並びを捨てる。視点を変えても送り直さない
 - **取り込んだ3Dモデルは、形を2つ持つ**（`Shape3::coarse`）：画面、選択、図面には、画像の色を頂点に写した粗い形（1万2千三角形まで）を使い、元の細かい形と画像はレンダリングだけで使う
-- **レンダリングの計算は、2通り用意する**（`Programs::trace`）：画像を貼った形がない建物では、画像を調べる処理を含まない方を使う。1つにまとめると、画像を使わない建物でも約5%遅くなった
+- **レンダリングの計算は、4通り用意する**（`Programs::trace`）：画像を貼った形の有無と、街の外側の建物の有無の組み合わせごとに、使わない処理を含まないものを使う。1つにまとめると、画像を使わない建物でも約5%遅くなった
+- **重い判定の前に、簡単な判定で候補を減らす**（`ifc_read.rs` の `six_faced`）：IFC の壁が傾いた壁かを調べるには、立体の角を誤差なしで求める必要があり、窓の多い外壁では1つに数秒かかる。先に面の数を数えて除くと、梅田の IFC の読み込みが約80秒から約4秒になった
 - **重い形は、1度だけ作る**（`parts/figure.rs` の `figure`）：人の形は計算が重いので、姿勢ごとに保存しておき、大きさだけを合わせる。この計算の中で rayon を使うと、同じ形を待ち合って止まることがあるので、専用のスレッドに分けている
 - **メモリを一度に確保する**（`Vec::with_capacity`、`chunks`）：何万回も呼ばれる所では、確保のやり直しが計算より重い
 

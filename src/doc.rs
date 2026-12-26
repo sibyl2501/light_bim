@@ -90,6 +90,7 @@ impl Role {
     }
 }
 
+/// 断面の寸法（mm）
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Section {
     /// 矩形：幅 × せい
@@ -182,6 +183,7 @@ impl Section {
     }
 }
 
+/// 符号。同じ符号の部材は、断面、材料、仕上げを共有する。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Type {
     pub name: String,
@@ -389,6 +391,7 @@ impl Fill {
     }
 }
 
+/// 部材の種類ごとの、位置と寸法。立体は、ここから必要なときに計算する。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Body {
     /// 2点を結ぶ線材。roll は軸まわりの回転（度）。
@@ -588,7 +591,7 @@ pub struct Room {
     /// 輪郭の内側の、部屋に含まない部分
     #[serde(default)]
     pub holes: Vec<Vec<[f64; 2]>>,
-    /// 輪郭を求めたときの状態（follow.rs）
+    /// 輪郭を求めたときの状態（region.rs の OPEN、CLOSED、SHARED）
     #[serde(default)]
     pub note: u8,
 }
@@ -862,6 +865,7 @@ impl Data {
 
 // ---- 保存 ----
 
+/// 開いている建物。変更は commit を通し、データの書き換え、履歴、保存を一緒に進める。
 pub struct Doc {
     pub data: Data,
     pub path: PathBuf,
@@ -873,7 +877,9 @@ pub struct Doc {
     cursor: usize,
     /// labels の先頭より前にある履歴の数
     base: usize,
-    /// 読むだけで開いたときは None
+    /// 開いたときに隠れていた、分類（ビットごと）と符号
+    pub veil: (u32, Vec<Id>),
+    /// 保存するスレッドへの送り口。読むだけで開いたときは None。
     writer: Option<Sender<Message>>,
     thread: Option<std::thread::JoinHandle<()>>,
     status: Status,
@@ -947,7 +953,7 @@ impl Doc {
         let base = rows.get(from).map_or(cursor, |r| r.0 - 1);
         let labels: Vec<String> = rows.into_iter().take(to).skip(from).map(|r| r.1).collect();
         let cursor = cursor.saturating_sub(base).min(labels.len());
-        Ok(Doc { data, path: path.into(), next, uid, cursor, labels, base, writer: None, thread: None, status: Status::default(), _lock: None })
+        Ok(Doc { data, path: path.into(), next, uid, cursor, labels, base, veil: save::hidden(db)?, writer: None, thread: None, status: Status::default(), _lock: None })
     }
 
     /// 保存できていないときの理由
@@ -973,6 +979,11 @@ impl Doc {
         let next = doc(this).next;
         f(this);
         doc(this).next = next;
+    }
+
+    /// 隠している分類と符号を、次に開いたときのために書く
+    pub fn keep_hidden(&self, roles: u32, types: Vec<Id>) {
+        self.send(Message::Hide(roles, types));
     }
 
     fn send(&self, m: Message) {

@@ -29,6 +29,30 @@ cat > "$app/Info.plist" <<'P'
   <key>CFBundleLocalizations</key><array><string>ja</string></array>
   <key>LSMinimumSystemVersion</key><string>27.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>UTExportedTypeDeclarations</key><array><dict>
+    <key>UTTypeIdentifier</key><string>local.light-bim.building</string>
+    <key>UTTypeDescription</key><string>LightBIM の建物</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>lbim</string></array></dict>
+  </dict></array>
+  <key>UTImportedTypeDeclarations</key><array><dict>
+    <key>UTTypeIdentifier</key><string>org.buildingsmart.ifc</string>
+    <key>UTTypeDescription</key><string>IFC</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>ifc</string></array></dict>
+  </dict></array>
+  <key>CFBundleDocumentTypes</key><array><dict>
+    <key>CFBundleTypeName</key><string>LightBIM の建物</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>CFBundleTypeIconFile</key><string>LightBIM</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>local.light-bim.building</string></array>
+  </dict><dict>
+    <key>CFBundleTypeName</key><string>IFC</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>LSItemContentTypes</key><array><string>org.buildingsmart.ifc</string></array>
+  </dict></array>
   <key>NSDocumentsFolderUsageDescription</key><string>建物のファイルを、書類フォルダの LightBIM に保存します。</string>
 </dict></plist>
 P

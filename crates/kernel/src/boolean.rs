@@ -76,6 +76,8 @@ impl Body {
         }).collect()
     }
 
+    /// tool との足し引きを、自分の面に反映する。両方の面を相手の内側・外側・表面の上に分け、op に応じて残す面を選ぶ。
+    /// clip が true で tool が単純な凸の立体なら、木を作らずに平面で順に切る速い方法を使う。
     fn apply(&mut self, tool: &Body, op: Op, clip: bool) -> Result<()> {
         let (lo, hi) = tool.extent();
         let (slo, shi) = self.extent();

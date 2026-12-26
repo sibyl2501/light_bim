@@ -3,6 +3,7 @@
 import AppKit
 import SwiftUI
 
+/// ウィンドウの全体：左に道具か設定、中央にタブと作図面、右にナビゲータとレイヤー、下に帯
 struct RootView: View {
     let model: Model
     var body: some View {
@@ -226,12 +227,16 @@ struct StatusBar: View {
     var body: some View {
         HStack(spacing: 14) {
             if !model.trouble.isEmpty { Text(model.trouble).foregroundStyle(.red) }
-            Text(model.notice.isEmpty ? model.hint : model.notice).foregroundStyle(model.notice.isEmpty ? Color.primary : Color.accentColor).lineLimit(1).truncationMode(.tail)
+            if let j = model.job {
+                Text(j.text + (j.part.map { "　\(Int(($0 * 100).rounded()))%" } ?? "")).fixedSize()
+                if let p = j.part { ProgressView(value: p).frame(width: 140).accessibilityLabel("読み込みの進み具合") } else { ProgressView() }
+                Button("中止") { Engine.shared.ask(["do": "cancel"]) }.controlSize(.mini)
+            } else { Text(model.notice.isEmpty ? model.hint : model.notice).foregroundStyle(model.notice.isEmpty ? Color.primary : Color.accentColor).lineLimit(1).truncationMode(.tail) }
             Spacer(minLength: 12)
             if !model.chosen.isEmpty { Text(model.chosen).fixedSize() }
-            if !model.rendering.isEmpty, model.layout != "Render" { Text(model.rendering).fixedSize() }
+            if !model.rendering.isEmpty, model.layout != "Render" { Text(model.rendering + model.left).fixedSize() }
             Text("\(model.levelName)　\(model.parts)　\(model.meter)").foregroundStyle(.secondary).fixedSize()
         }
-        .font(.system(size: 11)).monospacedDigit().padding(.horizontal, 12).frame(height: 24)
+        .font(.system(size: 11)).monospacedDigit().controlSize(.small).padding(.horizontal, 12).frame(height: 24)
     }
 }

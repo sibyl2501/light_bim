@@ -64,6 +64,7 @@ pub(super) fn tile(m: &mut Mesh, warning: bool) {
     }
 }
 
+/// バス停の上屋
 pub(super) fn shelter(m: &mut Mesh) {
     for x in [-1900., 0., 1900.] {
         cube(m, [x - 50., 570., 0.], [x + 50., 670., 2550.], FRAME);
@@ -99,6 +100,7 @@ pub(super) fn grate(m: &mut Mesh) {
     }
 }
 
+/// トラス歩道橋
 pub(super) fn bridge(m: &mut Mesh) {
     cube(m, [-6000., -1400., 180.], [6000., 1400., 320.], WOOD);
     for x in -3..=3 {
@@ -128,6 +130,7 @@ pub(super) fn bridge(m: &mut Mesh) {
     }
 }
 
+/// 橋脚
 pub(super) fn pier(m: &mut Mesh) {
     m.stand(
         &[

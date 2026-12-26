@@ -8,6 +8,11 @@ enum Settings {
         get { UserDefaults.standard.string(forKey: "look") ?? "auto" }
         set { UserDefaults.standard.set(newValue, forKey: "look") }
     }
+    /// 最近開いた建物の場所。新しい順。
+    static var recent: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "recent") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "recent") }
+    }
     static var haptic: Bool {
         get { UserDefaults.standard.object(forKey: "haptic") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "haptic") }
@@ -56,7 +61,7 @@ struct Entry: NSViewRepresentable {
     }
 }
 
-/// 材料と仕上げ
+/// 材料と仕上げのウィンドウ。取り込んだ材料ごとに、仕上げと色を選び直す。
 struct FinishView: View {
     struct Row: Identifiable, Hashable { let id: Int; let name, role: String; let two, tinted, curtain, layered: Bool; let outer, inner: Int; let rgb: [Int]; let joint: [Double] }
     let model: Model

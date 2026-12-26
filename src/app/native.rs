@@ -82,6 +82,7 @@ const LETTERS: [(u32, char); 50] = [
     (43, ','), (44, '/'), (45, 'n'), (46, 'm'), (47, '.'), (65, '.'), (67, '*'), (69, '+'), (75, '/'), (78, '-'), (82, '0'), (83, '1'), (84, '2'), (85, '3'), (86, '4'),
 ];
 
+/// 文字を入力しないキー（Enter、矢印など）。code は macOS のキーの番号。
 fn special(code: u32) -> Option<Key> {
     Some(match code {
         36 | 76 => Key::Enter,
@@ -111,7 +112,8 @@ fn typed(i: &Input) -> Option<char> {
 }
 
 impl Native {
-    /// layer は CAMetalLayer。閉じるまで生きている必要がある。
+    /// 建物を開き、作図面の描画を始める。layer は CAMetalLayer で、閉じるまで解放してはいけない。
+    /// wake は、別のスレッドの処理が終わり、描き直しが必要になったときに呼ぶ関数。
     unsafe fn open(path: &Path, layer: *mut c_void, size: egui::Vec2, scale: f32, wake: extern "C" fn()) -> Result<Self> {
         let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
         d.backends = wgpu::Backends::METAL;
@@ -143,6 +145,7 @@ impl Native {
         })
     }
 
+    /// 操作があったことを伝え、設定と電力の状態に応じて、画面を描き直す頻度を決める
     fn touch(&mut self) {
         let now = Instant::now();
         let slow = match self.shell.app.control.pace {
@@ -153,6 +156,7 @@ impl Native {
         self.clock.touch(now, slow);
     }
 
+    /// Swift から渡された指、カーソル、キーの入力を、egui の入力に直してためる。kind の番号は light_bim.h にある。
     fn input(&mut self, i: &Input) {
         let mods = modifiers(i.mods);
         if mods != self.mods {
@@ -200,6 +204,7 @@ impl Native {
         self.touch();
     }
 
+    /// 作図面を1コマ描く。戻り値の wait は、次に描くまでの秒数（0 はすぐ、負なら入力があるまで描かない）。
     fn draw(&mut self) -> Frame {
         let now = Instant::now();
         // 抑えている間は、次のコマの時刻まで待つ
@@ -306,7 +311,10 @@ impl Native {
             "chosen": self.chosen.1,
             "selected": a.selected.len(),
             "meter": self.meter.1,
+            // 裏の読み込み：説明と、終わった割合（1%刻み）
+            "job": a.under.progress().map(|(t, k)| json!({ "text": t, "part": k.map(|k| (k * 100.0).floor() / 100.0) })),
             "rendering": a.rendering().map(|(d, t)| format!("レンダリング {}%", d * 100 / t.max(1))),
+            "left": a.rendering().map(|_| a.windows.studio.as_ref().map_or(String::new(), |s| s.left_text())),
             "undo": a.doc.undo_label(),
             "redo": a.doc.redo_label(),
             "hidden": a.hidden,
@@ -328,6 +336,7 @@ impl Native {
         Some(s)
     }
 
+    /// Swift からの操作を1つ実行し、結果を返す。text は、操作の名前を do に入れた JSON。
     fn command(&mut self, text: &str) -> Result<Value> {
         let v: Value = serde_json::from_str(text)?;
         let word = |k: &str| v[k].as_str().unwrap_or("");
@@ -409,7 +418,13 @@ impl Native {
             "finish" => a.set_finish(id("id"), &v),
             "rows" => return Ok(a.table_rows()),
             "csv" => a.save_table(a.kind),
-            "picture" => a.save_picture(),
+            // 画像の保存。path があれば、場所を聞かずにそこへ書く（コピーで使う）。
+            "picture" => return Ok(json!(a.save_picture(v["path"].as_str().map(PathBuf::from)))),
+            "unsaved" => {
+                let (any, busy) = a.unsaved();
+                return Ok(json!({ "any": any, "busy": busy }));
+            }
+            "cancel" => a.cancel_job(),
             "start" => a.start_render(),
             "stop" => a.stop_render(),
             "open" => a.open(&PathBuf::from(word("path")), None)?,
@@ -602,7 +617,7 @@ unsafe fn read<'a>(p: *const c_char) -> &'a str {
 }
 
 /// # Safety
-/// path は終端のある文字列、layer は lb_close まで生きている CAMetalLayer。
+/// path は終端のある文字列、layer は CAMetalLayer で、lb_close を呼ぶまで解放してはいけない。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lb_open(path: *const c_char, layer: *mut c_void, w: f32, h: f32, scale: f32, wake: extern "C" fn()) -> *mut Native {
     match unsafe { Native::open(Path::new(read(path)), layer, vec2(w, h), scale, wake) } {

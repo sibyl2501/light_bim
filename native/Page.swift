@@ -9,6 +9,7 @@ struct Line {
     let check: Bool?
 }
 
+/// 画面の項目1つ。kind（number、choice、heading など）で表示の仕方が決まる。並べるのは src/app/page.rs。
 struct Row: Identifiable {
     let id, kind, label, unit, hint, help, shown: String
     let value: Any?
@@ -39,6 +40,7 @@ func plain(_ v: Any?) -> String {
     return v == v.rounded() && abs(v) < 1e15 ? String(Int(v)) : String(format: "%.10g", (v * 1000).rounded() / 1000)
 }
 
+/// 1つの画面の項目と、Rust とのやり取り
 @Observable @MainActor
 final class PageModel {
     let name: String
@@ -49,6 +51,7 @@ final class PageModel {
     var open: [String: Bool] = [:]
     init(_ name: String) { self.name = name }
 
+    /// 項目を読み直す。event が [項目の名前, 値] なら、その変更を反映してから読む。
     func load(_ event: [Any]? = nil) {
         var j: JSON = ["do": "page", "name": name, "tool": tool]
         if let event { j["event"] = event }
@@ -72,6 +75,7 @@ final class PageModel {
     }
 }
 
+/// 項目を、見出しごとに区切って並べる
 struct PageView: View {
     let page: PageModel
     let model: Model
@@ -93,6 +97,7 @@ struct PageView: View {
     private func rows(_ list: [Row]) -> some View { ForEach(list) { RowView(row: $0, page: page) } }
 }
 
+/// 項目1つの表示と入力
 struct RowView: View {
     let row: Row
     let page: PageModel
@@ -235,6 +240,7 @@ struct SidePage: View {
                     HStack {
                         if w.busy { Button("中止") { Engine.shared.ask(["do": "stop"]) }.help("計算をやめ、そこまでの画像を残します") }
                         Button("画像を保存…") { Engine.shared.ask(["do": "picture"]) }.disabled(w.done == 0)
+                        Button("コピー") { Engine.shared.copyPicture() }.disabled(w.done == 0).help("画像をコピーして、ほかのアプリに貼り付けます　⌘C")
                     }
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                 Divider()

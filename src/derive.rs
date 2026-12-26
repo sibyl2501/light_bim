@@ -99,7 +99,7 @@ impl Model {
     }
 
     /// 形状をすべて捨て、使っているものだけを作り直す。形状の番号が変わるので、
-    /// 番号で形状を覚えている側（Engine）も、続けて renew で作り直す。
+    /// 番号が変わるので、番号ごとに形状を保存している Engine も、続けて renew で作り直す。
     pub fn renumber(&mut self, data: &Data, scene: &mut Scene) {
         self.shapes = Default::default();
         self.shape_ids.clear();

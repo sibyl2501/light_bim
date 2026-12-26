@@ -79,16 +79,26 @@ pub struct File {
 }
 
 impl File {
-    /// ファイル全体を読む。各行の中身は、使うときに読む。
+    #[cfg(test)]
     pub fn parse(bytes: Vec<u8>) -> Result<File> {
+        File::parse_watched(bytes, &|_| Ok(()))
+    }
+
+    /// ファイル全体を読む。各行の中身は、使うときに読む。
+    /// 読み終えた割合を told に渡しながら読む。told が失敗を返したら、そこでやめる。
+    pub fn parse_watched(bytes: Vec<u8>, told: &dyn Fn(f64) -> Result<()>) -> Result<File> {
         if !bytes.trim_ascii_start().starts_with(b"ISO-10303-21") {
             bail!("IFC（STEP形式）のファイルではない。ifcZIP や ifcXML は、IFC に保存し直してください");
         }
         let (mut rows, mut kinds) = (HashMap::new(), HashMap::<String, Vec<Ref>>::new());
         let n = bytes.len();
-        let mut i = 0;
+        let (mut i, mut next) = (0, 0);
         // 文字列とコメントの中の記号に惑わされないよう、; までを順にたどる
         while i < n {
+            if i >= next {
+                told(i as f64 / n as f64)?;
+                next = i + (n / 100).max(1 << 20);
+            }
             while i < n && (bytes[i].is_ascii_whitespace() || bytes[i..].starts_with(b"/*")) {
                 if bytes[i] == b'/' {
                     i += 2;

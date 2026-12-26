@@ -1,5 +1,5 @@
 // 光の経路を1画素ずつ追う（パストレーシング）。1回の実行で、各画素に標本を1つ加える。
-// MAPPED は、画像を貼った形があるか。render/mod.rs が、ある場合とない場合の2通りの計算を用意する。
+// MAPPED は画像を貼った形があるか、TOWN は街の外側に想像の建物があるか。render/mod.rs が、組み合わせごとに計算を用意する。
 const PI = 3.14159265;
 const BOX = 0xffffffffu;
 const NEAR = 24u;
@@ -7,6 +7,7 @@ const NEAR = 24u;
 const GLOW = 0.06;
 const SKY = vec2u(128u, 64u);
 
+// 計算の条件。render/mod.rs の Setup と、項目の順と大きさをそろえる。
 struct Setup {
     eye: vec3f, frame: u32,
     front: vec3f, bounces: u32,
@@ -19,10 +20,15 @@ struct Setup {
     exposure: f32, denoise: u32, passes: u32, clouds: f32,
     lawn: u32, lens: f32, focus: f32, glow: f32,
     // 画像の上での位置を持つ三角形の数。triangles の先頭に集めてある。
-    mapped: u32, vivid: f32, pad1: u32, pad2: u32,
+    mapped: u32, vivid: f32, dusk: f32, pad1: u32,
+    // 建物の範囲の中心と、角までの長さ
+    core: vec4f,
 }
+// 探索の階層の1つの範囲（render/bvh.rs）。count が 0 なら、first は2つの子の先頭。0 でなければ、部材か三角形の先頭。
 struct Node { min: vec3f, first: u32, max: vec3f, count: u32 }
+// 部材1つ。root は形の階層の先頭で、BOX なら直方体。look は下位8ビットが素材、次の8ビットが面の塗り分けの種類、上位16ビットが部材ごとの番号。
 struct Item { center: vec3f, root: u32, half: vec3f, look: u32, rot: vec4f }
+// 三角形。v は1つ目の頂点、e1 と e2 はほかの2つの頂点までの差。mat、p1、p2 に、3つの頂点の法線を24ビットずつ入れる（mat の下位8ビットは素材）。
 struct Triangle { v: vec3f, mat: u32, e1: vec3f, p1: u32, e2: vec3f, p2: u32 }
 // normal が 0 なら球、そうでなければその向きの円板
 struct Light { at: vec3f, r: f32, normal: vec3f, glow: f32, rgb: vec3f, pad: f32 }
@@ -48,18 +54,21 @@ struct Light { at: vec3f, r: f32, normal: vec3f, glow: f32, rgb: vec3f, pad: f32
 
 var<private> seed: u32;
 
+// 0以上1未満の乱数（PCG）。画素と標本の番号から決まるので、同じ条件なら同じ画像になる。
 fn rand() -> f32 {
     seed = seed * 747796405u + 2891336453u;
     let w = ((seed >> ((seed >> 28u) + 4u)) ^ seed) * 277803737u;
     return f32((w >> 22u) ^ w) * 2.3283064e-10;
 }
 
+// 位置から決まる 0〜1 の値。同じ位置なら、いつも同じ値になる。
 fn hash(p: vec3f) -> f32 {
     var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));
     q += dot(q, q.yxz + 33.33);
     return fract((q.x + q.y) * q.z);
 }
 
+// なめらかに変わる 0〜1 のむら（値ノイズ）。1m ごとの格子の値をつなぐ。
 fn noise(p: vec3f) -> f32 {
     let i = floor(p);
     let f = fract(p);
@@ -69,6 +78,7 @@ fn noise(p: vec3f) -> f32 {
     return mix(a, b, u.z);
 }
 
+// 四元数 q で向きを変える。unturn は逆向き。
 fn turn(q: vec4f, v: vec3f) -> vec3f {
     let t = cross(q.xyz, v) + q.w * v;
     return v + 2.0 * cross(q.xyz, t);
@@ -101,6 +111,7 @@ fn unpack_normal(v: u32) -> vec3f {
 // 高さの範囲で切断しているとき、見える範囲にある点か
 fn shown(z: f32) -> bool { return z >= setup.clip.x && z <= setup.clip.y; }
 
+// 直線が範囲 n に入る距離。通らないか、far より遠ければ 1e30。inv は、向きの各成分の逆数。
 fn enter(n: Node, o: vec3f, inv: vec3f, far: f32) -> f32 {
     let a = (n.min - o) * inv;
     let b = (n.max - o) * inv;
@@ -239,6 +250,71 @@ fn carved(tri: u32, uv: vec2f, map: u32, n: vec3f) -> vec3f {
     return normalize(along * v.x + up * v.y + n * max(v.z, 0.05));
 }
 
+// ---- 街の外側の、想像の建物（town.rs） ----
+
+// 本物の建物から出る光線では、想像の建物を無視する。日当たりや室内の明るさを変えないため。
+var<private> without_town = false;
+// 視点から出て、まだ何にも当たっていない光線か
+var<private> from_eye = false;
+
+// 街の外側の、想像の建物か
+fn is_town(item: u32) -> bool { return TOWN && ((items[item].look >> 8u) & 255u) == 3u; }
+
+// 視点のすぐ近くにあるか、視点から建物を見る線をさえぎるか
+fn in_the_way(it: Item) -> bool {
+    let e = setup.eye;
+    let size = length(it.half.xy);
+    let top = it.center.z + it.half.z;
+    let c = it.center.xy - e.xy;
+    if length(c) < 25.0 + size && e.z < top + 5.0 { return true; }
+    let to = setup.core.xy - e.xy;
+    let inner = length(to) - setup.core.z;
+    if inner <= 0.0 { return false; }
+    let dir = normalize(to);
+    let along = dot(c, dir);
+    if along <= -size || along > inner + size { return false; }
+    if abs(c.x * dir.y - c.y * dir.x) > setup.core.z * clamp(along / inner, 0.0, 1.0) + size { return false; }
+    return top > setup.ground + (e.z - setup.ground) * (1.0 - clamp(along / inner, 0.0, 1.0));
+}
+
+// 想像の建物の窓の明かり。block_face が決める。
+var<private> town_light = vec3f(0.0);
+
+// 想像の建物の面。p は建物の中心からの位置、n は面の向き。
+fn block_face(p: vec3f, n: vec3f, item: u32) -> Surface {
+    town_light = vec3f(0.0);
+    let half = items[item].half;
+    let k = f32(tag(item) % 997u);
+    let a = hash(vec3f(k, 1.0, 4.0));
+    let b = hash(vec3f(k, 2.0, 5.0));
+    let kind = hash(vec3f(k, 3.0, 6.0));
+    if setup.white != 0u { return Surface(vec3f(0.80), 0.8, 0.0); }
+    if n.z > 0.5 { return Surface(vec3f(0.17 + 0.20 * a) * mix(vec3f(1.0), vec3f(1.05, 0.98, 0.90), b), 0.9, 0.0); }
+    var wall = mix(vec3f(0.36, 0.34, 0.31), vec3f(0.58, 0.56, 0.53), a);
+    if b > 0.86 { wall = vec3f(0.27, 0.19, 0.14) * (0.7 + 0.6 * a); }
+    if b < 0.16 { wall = vec3f(0.15, 0.155, 0.165) * (0.7 + 0.8 * a); }
+    let low = half.z < 6.0;
+    let h = p.z + half.z - 2.0;
+    let story = select(3.4 + 0.6 * a, 2.8, low);
+    let bay = select(1.8 + 2.0 * b, 2.6, low);
+    let side = abs(n.x) > 0.5;
+    let u = select(p.x, p.y, side) / bay + 100.0;
+    let v = h / story;
+    let f = fract(vec2f(u, v));
+    // 住宅は小さな窓、ほかは、連続した窓、1つずつの窓、全面のガラスのどれか
+    var glass = f.x > 0.22 && f.x < 0.78 && f.y > 0.30 && f.y < 0.78;
+    if !low && kind < 0.35 { glass = f.y > 0.32 && f.y < 0.84; }
+    if !low && kind > 0.78 { glass = f.x > 0.05 && f.y > 0.14; }
+    let room = vec3f(floor(u), floor(v), k + select(0.0, 7.0, side) + select(0.0, 3.0, n.x + n.y > 0.0));
+    if low && hash(room + 5.0) < 0.45 { glass = false; }
+    // 最上部は壁で終える
+    if !glass || p.z > half.z - 1.0 { return Surface(wall, 0.85, 0.0); }
+    if hash(room) < 0.10 + 0.40 * hash(vec3f(room.yz, 2.0)) {
+        town_light = mix(vec3f(1.0, 0.62, 0.30), vec3f(1.0, 0.86, 0.68), step(0.6, hash(room + 7.0))) * (0.006 + 0.016 * hash(room + 3.0));
+    }
+    return Surface(mix(vec3f(0.035, 0.045, 0.055), vec3f(0.12, 0.13, 0.14), hash(room + 9.0)), 0.25, 0.0);
+}
+
 // shadow が true なら、間に不透明なものがあるかだけを調べ、ガラスを通った割合を through に掛ける
 fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>) -> Hit {
     var hit = Hit(far, BOX, vec3f(0.0), 0u, vec3f(0.0), BOX, vec2f(0.0));
@@ -261,6 +337,7 @@ fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>
         } else {
             for (var k = n.first; k < n.first + n.count; k++) {
                 let it = items[k];
+                if TOWN && ((it.look >> 8u) & 255u) == 3u && (without_town || from_eye && in_the_way(it)) { continue; }
                 let lo = unturn(it.rot, o - it.center);
                 let ld = unturn(it.rot, d);
                 let li = safe_inverse(ld);
@@ -507,13 +584,14 @@ fn bump(index: u32, p: vec3f, n: vec3f, away: f32) -> vec3f {
     return normalize(n - b[0] * clamp(du, -1.5, 1.5) - b[1] * clamp(dv, -1.5, 1.5));
 }
 
-// p は部材の座標での位置（m）、n は法線、half は部材の寸法の半分
 // 部材ごとに決まる番号。木目や葉の色のばらつきに使う。items の順は、ほかの部材を足すだけで変わるので使わない。
 fn tag(item: u32) -> u32 {
     if item == BOX { return 0u; }
     return items[item].look >> 16u;
 }
 
+// 素材 index の、点 p での色と質感。木目や目地などの模様も、ここで計算する。
+// p は部材の座標での位置（m）、n は法線、half は部材の寸法の半分。
 fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
     let l = looks[index];
     var s = Surface(l.rgb, l.rough, l.metal);
@@ -689,7 +767,7 @@ fn surface(index: u32, p: vec3f, n: vec3f, half: vec3f, item: u32) -> Surface {
     return s;
 }
 
-// 遠くの建物の窓の、部屋の番号。階の高さと柱の間隔は parts.rs の街の建物に合わせる。
+// 遠くの建物の窓の、部屋の番号。階の高さと柱の間隔は parts/outdoor.rs の街の建物に合わせる。
 fn chamber(q: vec3f, item: u32) -> vec3f {
     let side = select(q.x, q.y + 500.0, abs(q.x) / items[item].half.x > abs(q.y) / items[item].half.y);
     return vec3f(floor(side / 3.6), floor((q.z + items[item].half.z - 0.9) / 3.7), f32(tag(item) % 613u));
@@ -714,6 +792,7 @@ fn basis(n: vec3f) -> mat3x3f {
 
 fn luminance(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 
+// 浅い角度で見るほど反射が強くなる割合（Schlick の近似）。c は、視線と面の法線の間の角度の余弦。
 fn fresnel(f0: vec3f, c: f32) -> vec3f {
     return f0 + (1.0 - f0) * pow(clamp(1.0 - c, 0.0, 1.0), 5.0);
 }
@@ -721,12 +800,14 @@ fn fresnel(f0: vec3f, c: f32) -> vec3f {
 // 面の反射率 × cos と、その向きが選ばれる確率密度。v と l は面から離れる向き。
 struct Bsdf { value: vec3f, pdf: f32 }
 
+// 次に追う向きを、鏡面の反射から選ぶ確率。残りは、四方へ散る反射から選ぶ。
 fn chance(s: Surface, nv: f32) -> f32 {
     let f = luminance(fresnel(mix(vec3f(0.04), s.rgb, s.metal), nv));
     let d = luminance(s.rgb) * (1.0 - s.metal);
     return clamp(f / max(f + d, 1e-4), 0.08, 1.0);
 }
 
+// 面が、l から来た光を v へ返す割合。微小な面の集まりとみなす鏡面の反射（GGX）と、四方へ散る反射の和。
 fn evaluate(s: Surface, n: vec3f, v: vec3f, l: vec3f) -> Bsdf {
     let nl = dot(n, l);
     let nv = max(dot(n, v), 1e-3);
@@ -747,6 +828,7 @@ fn evaluate(s: Surface, n: vec3f, v: vec3f, l: vec3f) -> Bsdf {
     return Bsdf(spec + diffuse, p * d * gv / (4.0 * nv) + (1.0 - p) * nl / PI);
 }
 
+// 次に追う向きを、反射の強い向きほど選ばれやすいように、乱数で決める。選ばれやすさは evaluate の pdf。
 fn sample_direction(s: Surface, n: vec3f, v: vec3f) -> vec3f {
     let m = basis(n);
     let r1 = rand();
@@ -773,12 +855,14 @@ fn sample_direction(s: Surface, n: vec3f, v: vec3f) -> vec3f {
 
 // ---- 光源 ----
 
+// o から d の向きの far までに、不透明な物があれば 0。ガラスだけなら、通り抜ける光の割合。
 fn visible(o: vec3f, d: vec3f, far: f32) -> f32 {
     var through = 1.0;
     let h = trace(o, d, far, true, &through);
     return select(0.0, through, h.item == BOX);
 }
 
+// 太陽から直接届く光で、面が v へ返す明るさ
 fn sunshine(p: vec3f, n: vec3f, v: vec3f, s: Surface) -> vec3f {
     if setup.sun.z <= 0.0 { return vec3f(0.0); }
     // 太陽の見かけの大きさの分だけ、影の縁をぼかす
@@ -809,6 +893,7 @@ fn near_cell(p: vec3f) -> u32 {
     return 8u + ((c.z * n.y + c.y) * n.x + c.x) * (NEAR + 1u);
 }
 
+// 照明 light が、区画 cell の一覧に入っているか
 fn in_cell(cell: u32, light: u32) -> bool {
     for (var k = 1u; k <= near_lights[cell]; k++) {
         if near_lights[cell + k] == light { return true; }
@@ -816,6 +901,7 @@ fn in_cell(cell: u32, light: u32) -> bool {
     return false;
 }
 
+// 照明から直接届く光で、面が v へ返す明るさ。計算するのは、乱数で選んだ照明1つだけ。
 fn lamplight(p: vec3f, n: vec3f, v: vec3f, s: Surface) -> vec3f {
     if setup.lights == 0u { return vec3f(0.0); }
     // 照明を何個か選び、その中から、近くて明るいものほど高い確率で1つを使う。
@@ -868,8 +954,9 @@ fn lamplight(p: vec3f, n: vec3f, v: vec3f, s: Surface) -> vec3f {
     return f.value * i.rgb * i.glow * setup.lamp_gain * area * facing / d2 * share * visible(p, l, near);
 }
 
-// ---- 経路 ----
+// ---- 光の経路 ----
 
+// 明るさの上限。まれに当たるとても明るい光が、画像に白い点として残るのを防ぐ。
 fn limit(c: vec3f, most: f32) -> vec3f {
     let m = max(c.r, max(c.g, c.b));
     return select(c, c * most / m, m > most);
@@ -878,12 +965,15 @@ fn limit(c: vec3f, most: f32) -> vec3f {
 // valid が false なら、手がかりには使わない（ガラスに映った像など）
 struct Result { light: vec3f, rgb: vec3f, normal: vec3f, depth: f32, valid: bool }
 
+// 視点から出た光線を反射させながら追い、その画素に届く明るさを求める。
+// 面に当たるたびに、太陽と照明から直接届く光を足し、次の向きへ進む。weight は、ここまでの反射で残っている光の割合。
 fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
     var o = origin;
     var d = direction;
     var out = Result(vec3f(0.0), vec3f(1.0), vec3f(0.0), 1e4, true);
     var weight = vec3f(1.0);
     var first = true;
+    without_town = false;
     // 直前が鏡のような反射か、視点から直接か。光源そのものを見せてよいときだけ true。
     var sharp = true;
     var diffuse = 0u;
@@ -892,7 +982,9 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
     // 明るさの単位は太陽の強さによるので、夜や室内でも同じ割合で外れ値を抑える
     for (var bounce = 0u; bounce < setup.bounces + 12u; bounce++) {
         var none = 1.0;
+        if TOWN { from_eye = first; }
         var hit = trace(o, d, 1e5, false, &none);
+        if TOWN { from_eye = false; }
         // 地面
         var on_ground = false;
         if d.z < -1e-5 && shown(setup.ground) {
@@ -926,6 +1018,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
         var s: Surface;
         var look = setup.ground_look;
         if on_ground {
+            if TOWN { without_town = distance(p.xy, setup.core.xy) < setup.core.z; }
             s = surface(look, vec3f(p.xy, 0.0), n, vec3f(1e3, 1e3, 1.0), BOX);
             n = bump(look, vec3f(p.xy, 0.0), n, hit.t);
         } else {
@@ -978,7 +1071,12 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             if back { n = -n; }
             plain = n;
             let local = unturn(it.rot, p - it.center);
-            s = surface(look, local, hit.normal, it.half, hit.item);
+            if TOWN {
+                without_town = side != 3u;
+                if side == 3u { s = block_face(local, hit.normal, hit.item); } else { s = surface(look, local, hit.normal, it.half, hit.item); }
+            } else {
+                s = surface(look, local, hit.normal, it.half, hit.item);
+            }
             var smoothed = hit.smooth_;
             if MAPPED && hit.tri < setup.mapped && setup.white == 0u {
                 let l = looks[look];
@@ -1033,6 +1131,10 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             let dusk = 1.0 - smoothstep(0.0, 0.16, setup.sun.z);
             let lit = window_light(p, hit.item);
             out.light += limit(weight * lit * dusk * setup.lamp_gain, select(12.0, 1e5, first));
+        }
+        if TOWN && !on_ground && is_town(hit.item) {
+            let dusk = 1.0 - smoothstep(0.0, 0.16, setup.sun.z);
+            out.light += limit(weight * town_light * dusk * setup.lamp_gain, select(12.0, 1e5, first));
         }
         if looks[look].pattern == PAT_GLOW && setup.white == 0u {
             // 光る面は、日が沈むと、その色で光って周りも照らす
@@ -1095,6 +1197,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
     return out;
 }
 
+// 画素1つに、標本を1つ加える。明るさは total に足し、最初に当たった面の色、距離、向きは guide に平均で残す。
 @compute @workgroup_size(8, 4)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let pixel = vec2u(id.x, id.y + setup.row);
@@ -1108,7 +1211,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     var eye = setup.eye;
     var d = setup.front + setup.right * q.x - setup.up * q.y;
     if setup.lens > 0.0 {
-        // レンズの口の上の1点から、ピントの合う面の同じ点を狙う
+        // ぼけを付けるときは、レンズの開口の中の1点から、ピントの合う面の同じ点を狙う
         let r = sqrt(rand()) * setup.lens;
         let a = rand() * 2.0 * PI;
         let side = (normalize(setup.right) * cos(a) + normalize(setup.up) * sin(a)) * r;

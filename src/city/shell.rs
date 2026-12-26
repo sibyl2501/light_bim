@@ -7,6 +7,7 @@ use crate::geometry::{BASE, LOWE, TINT, WINDOW};
 use crate::roof;
 use glam::{DVec2, DVec3};
 
+/// 外壁の窓割りの決め方。長さは m。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
     /// 階の高さと、1階の高さの目安

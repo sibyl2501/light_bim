@@ -220,7 +220,7 @@ impl Readback {
         });
     }
 
-    /// 届いているうち最も新しい深度を取り出す
+    /// GPU から戻ってきたうち、最も新しい深度を取り出す
     pub fn take(&mut self) -> Option<DepthMap> {
         let mut newest: Option<(u32, DepthMap)> = None;
         for s in &self.slots {

@@ -10,5 +10,5 @@ publish = false
 [profile.dev]
 opt-level = 1
 
-# light-bim のワークスペースには、まだ含めない
+# 単独で試験できるよう、light-bim とは別のワークスペースにしている
 [workspace]

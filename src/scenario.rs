@@ -2349,8 +2349,8 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     let base = saved.and_then(|s| s.shot.clone());
     let set = Settings {
         width: num("--width", 1280.0) as u32, height: num("--height", 720.0) as u32, samples: num("--samples", 128.0) as u32,
-        month: num("--month", 4.0) as u32, day: num("--day", 20.0) as u32, hour: num("--hour", 10.0), lens: num("--lens", 22.0) as f32,
-        exposure: num("--exposure", 0.0) as f32, blur: num("--blur", 0.0) as f32, focus: num("--focus", 0.0) as f32, glow: num("--glow", 0.3) as f32, haze: num("--haze", 1.0), vivid: num("--vivid", 1.0) as f32, white: get("--white") == Some("1"), clouds: num("--clouds", 0.45) as f32, denoise: get("--denoise") != Some("0"), ..Default::default()
+        month: num("--month", 4.0) as u32, day: num("--day", 20.0) as u32, hour: num("--hour", 10.0), lens: num("--lens", 22.0) as f32, town: num("--town", 0.0) as u32,
+        exposure: num("--exposure", 0.0) as f32, blur: num("--blur", 0.0) as f32, focus: num("--focus", 0.0) as f32, glow: num("--glow", 0.3) as f32, dusk: Some(get("--dusk") == Some("1")), haze: num("--haze", 1.0), vivid: num("--vivid", 1.0) as f32, white: get("--white") == Some("1"), clouds: num("--clouds", 0.45) as f32, denoise: get("--denoise") != Some("0"), ..Default::default()
     };
     let mut set = base.map_or(set.clone(), |b| Settings { samples: set.samples, width: num("--width", b.width as f64) as u32, height: num("--height", b.height as f64) as u32, hour: num("--hour", b.hour), ..b });
     if set.focus <= 0.0 && set.blur > 0.0 {
@@ -2358,7 +2358,7 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     }
     let ground = doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
     let t = std::time::Instant::now();
-    let mut world = World::new(&scene, &model, num("--hidden", saved.map_or(0, |s| s.hidden) as f64) as u32, crate::engine::NO_CLIP, ground)?;
+    let mut world = World::with_town(&scene, &model, num("--hidden", saved.map_or(0, |s| s.hidden) as f64) as u32, crate::engine::NO_CLIP, ground, num("--town", 0.0) as u32)?;
     println!("形状の準備 {:.2}秒  三角形 {}  {:.1}MB", t.elapsed().as_secs_f32(), world.triangles(), world.bytes() as f64 / 1e6);
     let gpu = crate::engine::Gpu::headless()?;
     world.load(&gpu);

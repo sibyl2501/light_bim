@@ -74,6 +74,7 @@ impl Tree {
         self.descend(b, q, 0)
     }
 
+    /// 節 at から下へ、平面のどちら側にあるかをたどる。平面をまたぐ多角形は2つに切り、それぞれを調べる。
     fn descend(&mut self, b: &mut Body, q: &Poly, mut at: usize) -> Result<Found<Place>> {
         loop {
             self.open(b, at)?;
@@ -163,6 +164,8 @@ impl Tree {
         }
     }
 
+    /// 節 at に入っている面 list を、1枚の平面の表側と裏側に分ける。
+    /// 面が多い間は、座標軸に垂直な平面で範囲を半分にし、少なくなったら、いちばん大きい面の平面を使う。
     fn expand(&mut self, b: &mut Body, at: usize, list: Vec<Poly>, cell: Option<Cell>) -> Result<()> {
         let cut = cell.filter(|_| list.len() > FEW).and_then(|c| halve(&list, &c).map(|(k, v)| (k, v, c)));
         let plane = match cut {

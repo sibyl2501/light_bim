@@ -6,6 +6,7 @@
 
 use glam::Vec3;
 
+/// 形の作り方。0〜12 は、100万部材の検証用モデル（model.rs）で使う。Column は、ただの直方体を作るときにも使う。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[repr(u8)]
 pub enum Kind {
@@ -28,7 +29,7 @@ pub enum Kind {
     Sweep = 14,
     /// 開口や建具のある壁、カーテンウォール。円弧にもなる。
     Panel = 15,
-    /// 家具や設備などの部品（parts.rs）
+    /// 家具や設備などの部品（parts/mod.rs）
     Part = 16,
     /// らせん階段
     Spiral = 17,

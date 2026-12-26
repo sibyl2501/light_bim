@@ -480,7 +480,7 @@ impl Fitter {
         (self.made.len() + self.lobby.len(), self.by.values().sum())
     }
 
-    /// 1つの階
+    /// 1つの階の内装。区画ごとに設計を割り付け、天井と部屋も作る。k は階の順番。
     #[allow(clippy::too_many_arguments)]
     fn floor(&mut self, s: &mut Yard, b: &Body, f: &Bones, k: usize, list: &[Bay], ceil: Id, level: Option<Id>) {
         (self.floor, self.taken, self.lines) = (k + 1, vec![], vec![]);

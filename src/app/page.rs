@@ -280,6 +280,7 @@ impl App {
         Ok(p.json())
     }
 
+    /// 名前 name の画面の項目を、p に並べる。event を持つ p なら、変わった項目の処理もここで行われる。
     fn fill(&mut self, name: &str, tool: Option<Tool>, p: &mut Page) -> Result<()> {
         match name {
             "tool" => self.tool_page(p, tool.unwrap_or(self.tool)),

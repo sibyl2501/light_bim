@@ -21,6 +21,7 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 /// 読み込み方
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,8 +174,41 @@ enum Raw {
 
 /// rules は、前に選び直した、材料と仕上げの対応
 pub fn load(path: &Path, how: How, rules: &Rules) -> Result<Imported> {
+    load_watched(path, how, rules, &Watch::default())
+}
+
+/// 読み込みの進み具合と、中止の指示。読み込むスレッドと画面で共有する。
+#[derive(Default)]
+pub struct Watch {
+    /// 終わった割合（千分率）
+    part: AtomicU32,
+    stop: AtomicBool,
+}
+
+impl Watch {
+    pub fn part(&self) -> f32 {
+        self.part.load(Relaxed) as f32 / 1000.0
+    }
+    pub fn cancel(&self) {
+        self.stop.store(true, Relaxed);
+    }
+    fn stopped(&self) -> bool {
+        self.stop.load(Relaxed)
+    }
+    /// 全体の k まで終わったことを書く。中止の指示があれば失敗にする。
+    pub(crate) fn at(&self, k: f64) -> Result<()> {
+        self.part.fetch_max((k * 1000.0) as u32, Relaxed);
+        anyhow::ensure!(!self.stopped(), "読み込みを中止しました");
+        Ok(())
+    }
+}
+
+/// 進み具合を watch に書きながら読む
+pub fn load_watched(path: &Path, how: How, rules: &Rules, watch: &Watch) -> Result<Imported> {
     let bytes = std::fs::read(path).with_context(|| format!("{} を読めない", path.display()))?;
-    let mut i = read(File::parse(bytes)?, how, rules)?;
+    watch.at(PARSE.0)?;
+    let file = File::parse_watched(bytes, &|k| watch.at(PARSE.0 + (PARSE.1 - PARSE.0) * k))?;
+    let mut i = read_watched(file, how, rules, watch)?;
     i.site.file = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     Ok(i)
 }
@@ -276,9 +310,19 @@ fn space(file: &File, g: &Reader, id: Ref, shift: DVec2, level: &dyn Fn(f64) -> 
     Some(Room { level: level(at.z) as Id, name, outline, ..Room::default() })
 }
 
+/// 全体のうち、行を分ける処理、部材を直す処理が占める範囲と、立体を作り終えたとき。梅田の IFC（263MB）でかかった時間の割合による。
+const PARSE: (f64, f64) = (0.01, 0.10);
+const CONVERT: (f64, f64) = (0.35, 0.63);
+const SOLIDS: f64 = 0.70;
+
+#[cfg(test)]
+fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
+    read_watched(file, how, rules, &Watch::default())
+}
+
 /// IFC を読み、階、通り芯、符号、部材に直す。
 /// 関係（どの階にあるか、どの開口か、どの型か）を先に集め、部材を並列に直し、最後に同じものどうしで符号をまとめる。
-pub fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
+fn read_watched(file: File, how: How, rules: &Rules, watch: &Watch) -> Result<Imported> {
     let g = Reader::new(&file);
     let Links { parent, openings, fills, kinds } = Links::new(&file);
     let materials = ifc_info::materials(&file, &g);
@@ -301,15 +345,21 @@ pub fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
     let stuff = |id: &Ref| materials.get(id).or_else(|| materials.get(kinds.get(id)?));
     let same = Same::new(&file, &g, &products, &stuff);
     let ops = Tools { file: &file, g: &g, openings: &openings, fills: &fills, same: &same, roofed, how };
+    let count = AtomicUsize::new(0);
     let made: Vec<(Ref, usize, Row, Made)> = products
         .par_iter()
         .filter_map(|(id, k)| {
+            let n = count.fetch_add(1, Relaxed);
+            if n % 64 == 0 && watch.at(CONVERT.0 + (CONVERT.1 - CONVERT.0) * n as f64 / products.len() as f64).is_err() || watch.stopped() {
+                return None;
+            }
             let row = file.row(*id)?;
             let m = ops.convert(*id, CLASSES[*k].1, &row, stuff(id).unwrap_or(&Stuff::default()));
             Some((*id, *k, row, m))
         })
         .collect();
 
+    watch.at(CONVERT.1)?;
     // 測量座標のように遠く離れた建物は、原点の近くへ寄せる
     let mut lo = DVec3::MAX;
     for b in made.iter().flat_map(|m| &m.3.bodies) {
@@ -359,13 +409,18 @@ pub fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
         let s = shape(parts, |k| slots[k].map_or(geometry::BASE, |p| out.paints[p].slot));
         Solid { key: s.key(), shape: Some(s), at: 0, main: main_paint(parts, slots, |p| out.paints[p].clear()) }
     }).collect();
+    watch.at(SOLIDS)?;
     let mut which = which.into_iter();
     let mut looks = looks.into_iter();
     let mut count: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut miss: BTreeMap<String, usize> = BTreeMap::new();
     let hosted: HashSet<Ref> = made.iter().flat_map(|m| m.3.hosted.iter().copied()).collect();
     let (mut blocked, mut healed) = (0, 0);
-    for (id, k, row, m) in made {
+    let total = made.len();
+    for (n, (id, k, row, m)) in made.into_iter().enumerate() {
+        if n % 1024 == 0 {
+            watch.at(SOLIDS + (1.0 - SOLIDS) * n as f64 / total as f64)?;
+        }
         let (class, role, label) = CLASSES[k];
         blocked += m.solid_openings;
         healed += m.log.healed;
@@ -500,6 +555,7 @@ pub fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
         out.report.push(format!("原点から遠い座標だったので、x を {:.0}m、y を {:.0}m ずらしました", -shift.x / 1000.0, -shift.y / 1000.0));
     }
     anyhow::ensure!(native + lumps + out.rooms.len() + out.grids.len() > 0, "IFCの中に、読める部材がない");
+    watch.at(1.0)?;
     Ok(out)
 }
 
@@ -582,6 +638,7 @@ struct Same {
 }
 
 impl Same {
+    /// 2つ以上の部材が使う形を探し、それぞれ1度だけ三角形にする。stuff は、部材の材料を返す関数。
     fn new<'a>(file: &File, g: &Reader, products: &[(Ref, usize)], stuff: &(impl Fn(&Ref) -> Option<&'a Stuff> + Sync)) -> Same {
         // 形の元、位置を除いた配置、材料がすべて等しければ、立体も等しい
         type Id = (Vec<Origin>, [u64; 9], String);
@@ -931,8 +988,34 @@ fn panel(p: &Piece, place: &DAffine3) -> Option<Raw> {
     Some(Raw::Wall { a: at(s0), b: at(s1), bulge: 0.0, z: (lo.z, hi.z), t: t0, openings: vec![], attach: !whole, lean: 0.0 })
 }
 
+/// 6つ以下の平面だけでできた形か。角を厳密に求める計算は、窓の多い外壁では1つに数秒かかるので、先に除くために使う。
+fn six_faced(t: &Tris) -> bool {
+    // 座標の丸めで折れた面も1枚とみなすための幅（mm）
+    const LOOSE: f64 = 5.0;
+    let mut tris: Vec<(f64, [DVec3; 3], DVec3)> = t.idx.chunks_exact(3).map(|i| {
+        let p = [0, 1, 2].map(|k| t.pos[i[k] as usize]);
+        let n = (p[1] - p[0]).cross(p[2] - p[0]);
+        (n.length(), p, n)
+    }).filter(|t| t.0 > 1e-6).collect();
+    // 広い三角形から順に面を決めると、小さな三角形の向きの誤差に影響されない
+    tris.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    let mut planes: Vec<(DVec3, DVec3)> = vec![];
+    for (size, p, n) in tris {
+        if !planes.iter().any(|(o, m)| p.iter().all(|q| (*q - *o).dot(*m).abs() < LOOSE)) {
+            planes.push((p[0], n / size));
+            if planes.len() > 6 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// 傾いた壁か、傾いた壁に合わせて端を斜めに切った壁。上端と下端が水平で、角が8つのもの。
 fn leaning(t: &Tris, o: DVec2, x: DVec2) -> Option<Raw> {
+    if !six_faced(t) {
+        return None;
+    }
     let corners = crate::carve::corners(t)?;
     let local: Vec<DVec3> = corners.iter().map(|q| {
         let d = q.truncate() - o;
@@ -1108,6 +1191,44 @@ mod tests {
             *out.entry(d.data.types[&e.ty].role).or_default() += v;
         }
         out
+    }
+
+    /// 進み具合は戻らず、中止すると途中で終わる
+    #[test]
+    fn reading_can_be_watched_and_stopped() {
+        let w = Watch::default();
+        for k in [0.2, 0.5, 0.4] {
+            w.at(k).unwrap();
+        }
+        assert!((w.part() - 0.5).abs() < 0.01);
+        w.cancel();
+        assert!(w.at(0.6).is_err());
+        let mut d = Doc::open(&crate::doc::tests::temp("ifc-watch")).unwrap();
+        create(&mut d, Template::House);
+        let mut m = Model::default();
+        m.rebuild(&d.data, &mut Scene::default());
+        let text = crate::ifc::write(&d.data, &m, "x", 1, "2026-01-01T00:00:00");
+        let file = || File::parse(text.clone().into()).unwrap();
+        assert!(read_watched(file(), How::View, &Rules::default(), &w).is_err());
+        let w = Watch::default();
+        read_watched(file(), How::View, &Rules::default(), &w).unwrap();
+        assert!(w.part() > 0.95, "{}", w.part());
+    }
+
+    /// 6つの面でできた形だけを、傾いた壁の候補に残す
+    #[test]
+    fn six_faced_shapes_are_told_from_the_rest() {
+        let solid = |p: &[DVec2]| {
+            let n = p.len() as u32;
+            let pos = [0.0, 3000.0].iter().flat_map(|z| p.iter().map(|q| q.extend(*z))).collect();
+            let mut idx: Vec<u32> = (1..n - 1).flat_map(|k| [0, k + 1, k, n, n + k, n + k + 1]).collect();
+            idx.extend((0..n).flat_map(|a| { let b = (a + 1) % n; [a, b, n + b, a, n + b, n + a] }));
+            Tris { pos, idx }
+        };
+        let quad = [DVec2::ZERO, DVec2::new(4000.0, 0.0), DVec2::new(3900.0, 150.0), DVec2::new(100.0, 150.0)];
+        assert!(six_faced(&solid(&quad)));
+        let five = [DVec2::ZERO, DVec2::new(4000.0, 0.0), DVec2::new(4000.0, 150.0), DVec2::new(2000.0, 400.0), DVec2::new(0.0, 150.0)];
+        assert!(!six_faced(&solid(&five)));
     }
 
     fn round_trip(t: Template, name: &str) -> (Doc, Doc, Vec<String>) {

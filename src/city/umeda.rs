@@ -151,6 +151,7 @@ fn aloft(w: &Way) -> bool {
 }
 
 impl Above {
+    /// 地図の線から、デッキ、高架の線路とホーム、高架の道路の範囲を求める
     fn new(ways: &[Way], net: &Net) -> Above {
         let near = |p: &DVec2| p.x.abs() < 460.0 && p.y.abs() < 460.0;
         let floor = |low: f64, top: f64| {
@@ -678,6 +679,7 @@ struct Town<'a> {
 }
 
 impl Town<'_> {
+    /// 街並みの部材をすべて作る
     fn compose(&self, doc: &mut Doc, all: &[gml::Building], lots: &[Rings]) -> crate::build::Items {
         let mut s = Yard::new(doc, "梅田", HERE);
         let mut night = Night::default();
@@ -713,6 +715,7 @@ impl Town<'_> {
         move |p| foot.near(p, p).into_iter().any(|i| inside(p, &self.plans[i].outline))
     }
 
+    /// 地面、車道と歩道、白線
     fn ground(&self, s: &mut Yard) {
         use Material::{Concrete as RC, Panel as PN};
         let (stone, ..) = self.land.ground(|_| false);
@@ -864,6 +867,7 @@ impl Town<'_> {
         Ok(())
     }
 
+    /// 建物の外壁、躯体、内装、屋上の灯り
     fn buildings(&self, s: &mut Yard, night: &mut Night) {
         use Material::Concrete as RC;
         let top = s.ty(plain("屋上", Role::Roof, RC, 14, [150, 150, 146], [0.0; 2]));
@@ -1152,6 +1156,7 @@ impl Town<'_> {
         self.trains(s);
     }
 
+    /// 駅に停まっている電車
     fn trains(&self, s: &mut Yard) {
         use Material::Steel as ST;
         let lines = joined(&self.above.tracks);
@@ -1287,6 +1292,7 @@ impl Town<'_> {
         }
     }
 
+    /// HEP FIVE の観覧車と、その照明
     fn wheel(&self, s: &mut Yard, night: &mut Night) {
         let (red, white) = WHEEL.build(45.3);
         let angle = WHEEL.d.to_angle();
@@ -1442,6 +1448,7 @@ impl Town<'_> {
         }
     }
 
+    /// 保存した視点：位置（m）、向きと仰角（度）、時刻やレンズ
     fn shots(&self, s: &mut Yard) {
         s.shot("上空から 南西", [-420.0, -520.0, 330.0], 52.0, -27.0, |s| (s.hour, s.lens, s.haze) = (13.5, 24.0, 0.15));
         s.shot("大阪駅の南口", [30.0, -240.0, 14.0], 118.0, 12.0, |s| (s.hour, s.lens, s.haze) = (13.0, 19.0, 0.4));

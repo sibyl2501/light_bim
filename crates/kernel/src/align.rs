@@ -53,6 +53,7 @@ impl Body {
         self.settle(Some(to))
     }
 
+    /// 面を載せる平面を決めてから、頂点と辺を作り直す。to があれば相手の面に、なければ自分の面どうしでそろえる。
     fn settle(&self, to: Option<&Body>) -> Result<Aligned> {
         let g = self.gather(|o| o)?;
         let mut b = Body { planes: self.planes.clone(), index: self.index.clone(), ..Body::default() };

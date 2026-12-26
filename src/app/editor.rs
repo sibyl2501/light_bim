@@ -1,4 +1,4 @@
-//! 右の欄のうち、選んだ部材と符号の編集。道具の設定は options.rs にある。
+//! egui の画面の右の欄のうち、選んだ部材と符号の編集。道具の設定は options.rs にある。Swift の画面の項目は pages.rs が並べる。
 
 use super::{Action, App, Summary, Tool};
 use super::options::{ROOFS, title};

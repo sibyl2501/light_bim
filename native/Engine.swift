@@ -18,6 +18,9 @@ struct Item: Identifiable, Hashable {
     }
 }
 
+/// 裏の読み込み。part は、分かるときだけ、終わった割合。
+struct Job: Equatable { let text: String; let part: Double? }
+/// レンダリングの進み具合。button は押せるボタンの名前で、なければ空。
 struct Work: Equatable { let done: Double; let text, button: String; let busy: Bool }
 
 /// 画面に出す状態。項目ごとに、変わったときだけ書き換えて、関係のない部品を作り直さないようにする。
@@ -45,6 +48,9 @@ final class Model {
     var selected = 0
     var meter = ""
     var rendering = ""
+    /// レンダリングの残り時間
+    var left = ""
+    var job: Job?
     var undo = ""
     var redo = ""
     var hidden = 0
@@ -97,7 +103,8 @@ final class Model {
         set(\.hint, text("hint")); set(\.notice, text("notice")); set(\.trouble, text("trouble"))
         set(\.building, text("building")); set(\.path, text("path")); set(\.parts, text("parts"))
         set(\.chosen, text("chosen")); set(\.selected, j["selected"] as? Int ?? 0)
-        set(\.meter, text("meter")); set(\.rendering, text("rendering"))
+        set(\.meter, text("meter")); set(\.rendering, text("rendering")); set(\.left, text("left"))
+        set(\.job, (j["job"] as? JSON).map { Job(text: $0["text"] as? String ?? "", part: $0["part"] as? Double) })
         set(\.undo, text("undo")); set(\.redo, text("redo"))
         set(\.hidden, j["hidden"] as? Int ?? 0); set(\.veiled, j["veiled"] as? [Int] ?? []); set(\.edits, j["edits"] as? Int ?? 0)
         set(\.xray, j["xray"] as? Bool ?? false); set(\.fine, j["fine"] as? Bool ?? false)
@@ -120,7 +127,7 @@ final class Engine {
 
     func open(_ path: String, layer: CAMetalLayer, size: CGSize, scale: CGFloat) -> String? {
         core = lb_open(path, Unmanaged.passUnretained(layer).toOpaque(), Float(size.width), Float(size.height), Float(scale)) {
-            // 図面の書き出しなど、別のスレッドから届く
+            // 図面の書き出しなど、Rust の別のスレッドの処理から呼ばれる
             DispatchQueue.main.async { MainActor.assumeIsolated { Engine.shared.canvas?.wake() } }
         }
         guard core != nil else { return take(lb_error()) ?? "開けません" }
@@ -165,7 +172,24 @@ final class Engine {
         model.take(j)
     }
 
+    /// レンダリングの画像を、ほかのアプリに貼り付けられるようにする
+    func copyPicture() {
+        let file = FileManager.default.temporaryDirectory.appending(path: "LightBIM-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard ask(["do": "picture", "path": file.path(percentEncoded: false)]) as? Bool == true, let data = try? Data(contentsOf: file) else { return }
+        board.clearContents()
+        board.setData(data, forType: .png)
+    }
+    #if TEST
+    /// 確認のときは、使っているクリップボードの中身を変えない
+    let board = NSPasteboard(name: .init("LightBIM-test"))
+    #else
+    let board = NSPasteboard.general
+    #endif
+
     func run(_ name: String) {
+        // 開いている建物が替わる操作
+        if ["New", "ViewIfc", "OpenIfc"].contains(name), !Launch.shared.leave("別の建物を開く") { return }
         var j: JSON = ["do": "run", "name": name]
         if name == "Paste" { j["text"] = NSPasteboard.general.string(forType: .string) ?? "" }
         ask(j)

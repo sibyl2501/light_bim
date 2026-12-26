@@ -62,6 +62,7 @@ pub struct Texture {
 }
 
 impl Texture {
+    /// 画像ファイルの中身から作る。長い辺が most 画素を超える画像は、縮めてから持つ。
     pub fn new(bytes: &[u8], most: u32) -> Result<Texture> {
         let size = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?.into_dimensions().context("画像として読めない")?;
         anyhow::ensure!(size.0 > 0 && size.1 > 0 && size.0.max(size.1) <= 16_384, "画像が大きすぎる");
@@ -191,6 +192,7 @@ impl Picture {
 }
 
 impl Shape3 {
+    /// 保存するときのバイトの並び。頂点・番号・素材の数、それぞれの中身の順。読むのは parse。
     pub(crate) fn bytes(&self) -> Vec<u8> {
         let mut v = vec![];
         for n in [self.pos.len(), self.idx.len(), self.mat.len()] {
@@ -259,6 +261,7 @@ impl Shape3 {
     }
 }
 
+/// 建物のファイルには「種類,大きさ:中身を base64 にした文字」の形で書く
 impl Serialize for Content {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let text = |tag: &str, v: &[u8]| format!("{tag}:{}", STANDARD.encode(v));

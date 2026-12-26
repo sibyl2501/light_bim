@@ -67,6 +67,7 @@ pub enum Pose {
     Stroll,
 }
 
+/// 姿勢ごとの、右半身と左半身の関節の位置（m）
 fn sides(pose: Pose) -> [Side; 2] {
     let flip = |mut s: Side| {
         for p in [&mut s.hip, &mut s.knee, &mut s.ankle, &mut s.toe, &mut s.shoulder, &mut s.elbow, &mut s.wrist] {

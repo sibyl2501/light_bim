@@ -1,4 +1,4 @@
-//! 上下と左の欄、メニュー、キー、補助の画面。右の欄は editor.rs にある。
+//! egui の画面の、上下と左の欄、メニュー、キー、補助の画面。右の欄は editor.rs にある。Swift の画面では native/ が受け持つ。
 
 use super::{Action, App, GROUPS, Layout, Range, Tool};
 use super::editor::halve;
@@ -315,7 +315,7 @@ impl App {
                 let bit = 1 << *r as u32;
                 let mut on = self.hidden & bit == 0;
                 if ui.checkbox(&mut on, r.label()).changed() {
-                    self.hidden ^= bit;
+                    self.set_layers(self.hidden ^ bit, self.model.veiled.clone());
                 }
                 if n % 2 == 1 {
                     ui.end_row();

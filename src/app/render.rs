@@ -3,11 +3,14 @@
 use super::App;
 use super::theme::{CANVAS, RED, act, choice, heading, main_act, muted, option, right, row};
 use super::viewport::Drag;
-use crate::render::{Render, Settings, Worker, World};
+use crate::render::{Render, Settings, Tone, Worker, World, town};
 use egui::{Color32, ComboBox, DragValue, Frame, Margin, Rect, RichText, Sense, Slider, Ui, pos2, vec2};
 use glam::Vec2;
+use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// 「レンダリング」のタブの状態
 pub struct Studio {
     pub settings: Settings,
     world: Option<(WorldKey, World)>,
@@ -22,6 +25,12 @@ pub struct Studio {
     told: bool,
     /// 計算の終わった画像を、このタブで見たか
     seen: bool,
+    /// 今の画像を、ファイルに保存したか、コピーした
+    kept: bool,
+    /// 画像の大きさを数値で決める
+    free: bool,
+    /// 残り時間を見積もるための、少し前からの進み具合：(時刻, 終わった標本の数)
+    pace: VecDeque<(Instant, f32)>,
     /// 開始のボタンが押されて、まだ計算を始めていない（Swift の画面）
     go: bool,
     /// 今の画像が、今の視点や設定と違う
@@ -33,13 +42,17 @@ pub struct Studio {
     pub(super) sight: Option<super::Sight>,
 }
 
-/// 形状を作り直す必要があるかの判断に使う値：モデルの版、隠す分類、表示する高さの範囲
-type WorldKey = (u32, u32, Vec2);
+/// 形状を作り直す必要があるかの判断に使う値：モデルの版、隠す分類、表示する高さの範囲、街の外側の種類
+type WorldKey = (u32, u32, Vec2, u32);
 
-const SIZES: [(&str, u32, u32); 6] = [
-    ("1280 × 720", 1280, 720), ("1920 × 1080", 1920, 1080), ("3840 × 2160（4K）", 3840, 2160),
-    ("1600 × 1200", 1600, 1200), ("1080 × 1350（縦）", 1080, 1350), ("2000 × 2000", 2000, 2000),
+const SIZES: [(&str, u32, u32); 11] = [
+    ("1280 × 720", 1280, 720), ("1920 × 1080", 1920, 1080), ("2560 × 1440", 2560, 1440), ("3840 × 2160（4K）", 3840, 2160),
+    ("1600 × 1200", 1600, 1200), ("1080 × 1350（縦）", 1080, 1350), ("1080 × 1920（縦）", 1080, 1920), ("2000 × 2000", 2000, 2000),
+    ("A4 横（300dpi）", 3508, 2480), ("A4 縦（300dpi）", 2480, 3508), ("A3 横（200dpi）", 3307, 2339),
 ];
+/// 数値で決める大きさの範囲（画素）と、全体の画素の数の上限。1画素の計算に約50バイト使うので、上限でも約600MBに収まる。
+const SIDE: (f64, f64) = (64.0, 5000.0);
+const PIXELS: f64 = 12e6;
 const QUALITY: [(&str, u32); 4] = [("下書き", 32), ("標準", 128), ("高品質", 512), ("最高", 2048)];
 const CITIES: [(&str, f64, f64); 8] = [
     ("札幌", 43.06, 141.35), ("仙台", 38.27, 140.87), ("東京", 35.68, 139.77), ("名古屋", 35.18, 136.91),
@@ -47,19 +60,25 @@ const CITIES: [(&str, f64, f64); 8] = [
 ];
 const SEASONS: [(&str, u32, u32); 4] = [("春分", 3, 21), ("夏至", 6, 21), ("秋分", 9, 23), ("冬至", 12, 22)];
 
+const TOWNS: [(u32, &str); 3] = [(town::NONE, "なし"), (town::LOW, "低い街並み"), (town::HIGH, "高い街並み")];
+const TOWN_HELP: &str = "建物の範囲の外に、背景として想像の建物を並べます。実在の建物ではなく、モデルにも加わりません。日当たりや明るさの計算にも影響しません";
+
+/// 時刻のつまみの範囲
+pub(super) const HOURS: std::ops::RangeInclusive<f64> = 0.0..=23.75;
+
 /// 画面で使う、かすみと鮮やかさの初期値。遠くまで見える街並みが白っぽくならない値にしてある。
 pub(super) const HAZE: f64 = 0.2;
 pub(super) const VIVID: f32 = 1.25;
 
 impl Studio {
     /// site は、取り込んだ IFC の敷地
-    pub fn new(site: Option<&crate::doc::Site>) -> Self {
+    pub fn new(site: Option<&crate::doc::Site>, town: u32) -> Self {
         let now = Instant::now();
-        let mut settings = Settings { samples: 128, clouds: 0.45, haze: HAZE, vivid: VIVID, upright: false, ..Default::default() };
+        let mut settings = Settings { samples: 128, clouds: 0.45, haze: HAZE, vivid: VIVID, dusk: Some(true), town, upright: false, ..Default::default() };
         crate::sights::locate(&mut settings, site);
         Studio {
             settings,
-            world: None, render: None, made: None, image: None, changed: now, last: None, told: false, seen: false, go: false, stale: true, base: 0, error: None, sight: None,
+            world: None, render: None, made: None, image: None, changed: now, last: None, told: false, seen: false, kept: false, free: false, pace: VecDeque::new(), go: false, stale: true, base: 0, error: None, sight: None,
         }
     }
 
@@ -72,15 +91,46 @@ impl Studio {
         self.render.as_ref().is_some_and(|r| !r.finished())
     }
 
+    /// 残り時間の目安（秒）。始めてすぐで、速さが分からないうちは None。
+    fn left(&self) -> Option<f32> {
+        let r = self.render.as_ref().filter(|r| !r.finished())?;
+        let (a, b) = (self.pace.front()?, self.pace.back()?);
+        let (time, done) = ((b.0 - a.0).as_secs_f32(), b.1 - a.1);
+        (time > 2.0 && done > 0.0).then(|| (r.samples() as f32 - r.progress()).max(0.0) * time / done)
+    }
+
+    /// 残り時間の表示。細かい値は当てにならず、変わり続けて読みにくいので、大きな刻みで示す。
+    pub(super) fn left_text(&self) -> String {
+        match self.left() {
+            None => String::new(),
+            Some(s) if s < 55.0 => format!("　残り約{}秒", ((s / 5.0).ceil() * 5.0).max(5.0)),
+            Some(s) if s < 3600.0 => format!("　残り約{}分", (s / 60.0).round().max(1.0)),
+            Some(s) => format!("　残り約{:.1}時間", s / 3600.0),
+        }
+    }
+
     /// 計算の途中か、終わった画像をまだ見ていない
     pub(super) fn unseen(&self) -> bool {
         self.render.is_some() && !(self.finished() && self.seen)
     }
 
+    /// 今の画像に使う明るさ。夜の暗さは、つまみの今の時刻ではなく、画像を計算した時刻で決める。
+    fn tone(&self) -> Tone {
+        let made = self.made.as_ref().map_or(&self.settings, |m| &m.1);
+        Tone { dusk: if self.settings.dusk == Some(true) { made.night() } else { 0.0 }, ..self.settings.tone() }
+    }
+
     /// 計算の側に、明るさと、途中経過を見せるかを伝える。計算は別のスレッドで進むので、進み具合を見に来る時刻も決める。
     fn follow(&mut self, ctx: &egui::Context, watched: bool) {
         let Some(r) = &self.render else { return };
-        let waiting = r.order(self.settings.tone(), false, watched);
+        if !r.finished() && self.pace.back().is_none_or(|p| p.0.elapsed() > Duration::from_millis(500)) {
+            self.pace.push_back((Instant::now(), r.progress()));
+            // 途中で速さが変わっても合うよう、最近の20秒だけを使う
+            while self.pace.len() > 2 && self.pace[1].0.elapsed() > Duration::from_secs(20) {
+                self.pace.pop_front();
+            }
+        }
+        let waiting = r.order(self.tone(), false, watched);
         if waiting {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else if !r.finished() {
@@ -226,9 +276,9 @@ impl App {
     /// 計算を少し進める
     fn progress(&mut self, s: &mut Studio, ctx: &egui::Context, renderer: &mut egui_wgpu::Renderer) {
         let look = self.look(1);
-        let key: WorldKey = (self.engine.scene.version, look.hidden, look.clip);
+        let key: WorldKey = (self.engine.scene.version, look.hidden, look.clip, s.settings.town);
         // 明るさや鮮やかさだけの変更では計算し直さない
-        let same = Settings { exposure: 0.0, glow: 0.0, vivid: 1.0, ..s.settings.clone() };
+        let same = Settings { exposure: 0.0, glow: 0.0, vivid: 1.0, dusk: None, ..s.settings.clone() };
         let now = (look.cam, same.clone(), key);
         if s.last.as_ref() != Some(&now) {
             s.last = Some(now);
@@ -242,7 +292,7 @@ impl App {
             if !s.go && s.changed.elapsed() < wait {
                 // どうせ作り直すので、その間は前の計算を休む
                 if let Some(r) = &s.render {
-                    r.order(s.settings.tone(), true, true);
+                    r.order(s.tone(), true, true);
                 }
                 ctx.request_repaint_after(Duration::from_millis(60));
                 return;
@@ -250,7 +300,7 @@ impl App {
             s.go = false;
             if s.world.as_ref().is_none_or(|w| w.0 != key) {
                 let ground = self.floor();
-                match World::new(&self.engine.scene, &self.model, look.hidden, look.clip, ground) {
+                match World::with_town(&self.engine.scene, &self.model, look.hidden, look.clip, ground, key.3) {
                     Ok(mut w) => {
                         w.load(&self.engine.gpu);
                         s.world = Some((key, w));
@@ -277,13 +327,14 @@ impl App {
                 None => s.image = Some(renderer.register_native_texture(device, &render.view, filter)),
             }
             (s.render, s.made, s.error, s.told, s.seen, s.stale) = (Some(render), Some((look.cam, same)), None, false, false, false);
+            (s.kept, s.pace) = (false, VecDeque::new());
         }
         s.follow(ctx, true);
         s.told = s.finished();
         s.seen |= s.told;
     }
 
-    /// 「レンダリング」の右の欄：進み具合、保存した視点、画像とカメラの設定、日時、見せ方
+    /// egui の画面の、「レンダリング」の右の欄：進み具合、保存した視点、画像とカメラの設定、日時、見せ方
     fn studio_panel(&mut self, ui: &mut Ui, s: &mut Studio) {
         ui.add_space(14.0);
         if let Some(e) = &s.error {
@@ -343,6 +394,10 @@ impl App {
             slide(ui);
             ui.add(Slider::new(&mut o.exposure, -3.0..=3.0).step_by(0.1).suffix(" 段"))
         });
+        let mut dusk = o.dusk == Some(true);
+        if ui.checkbox(&mut dusk, "夜は暗く写す").changed() {
+            o.dusk = Some(dusk);
+        }
         row(ui, "鮮やかさ", |ui| {
             slide(ui);
             ui.add(Slider::new(&mut o.vivid, 0.0..=2.0).step_by(0.05))
@@ -382,7 +437,7 @@ impl App {
         });
         row(ui, "時刻", |ui| {
             slide(ui);
-            ui.add(Slider::new(&mut o.hour, 4.0..=20.0).step_by(0.25).custom_formatter(|v, _| format!("{}:{:02}", v as i32, (v.fract() * 60.0).round() as i32)))
+            ui.add(Slider::new(&mut o.hour, HOURS).step_by(0.25).custom_formatter(|v, _| format!("{}:{:02}", v as i32, (v.fract() * 60.0).round() as i32)))
         });
         row(ui, "北の向き", |ui| right(ui, DragValue::new(&mut o.north).speed(1.0).range(-180.0..=180.0).suffix("°")).on_hover_text("建物の上（+y）が、真北から東へ傾いている角度"));
         row(ui, "かすみ", |ui| {
@@ -399,6 +454,14 @@ impl App {
         row(ui, "光のにじみ", |ui| {
             slide(ui);
             ui.add(Slider::new(&mut o.glow, 0.0..=1.0).step_by(0.05).show_value(false))
+        });
+        row(ui, "街の外側", |ui| {
+            let now = TOWNS.iter().find(|t| t.0 == o.town).map_or("なし", |t| t.1);
+            ComboBox::from_id_salt("town").selected_text(now).show_ui(ui, |ui| {
+                for (k, n) in TOWNS {
+                    ui.selectable_value(&mut o.town, k, n);
+                }
+            }).response.on_hover_text(TOWN_HELP);
         });
         ui.checkbox(&mut o.lamps, "照明を点ける");
         ui.checkbox(&mut o.white, "白い模型にする");
@@ -417,7 +480,7 @@ impl App {
         let halted = !busy && total < s.settings.samples;
         let part = done as f32 / if halted { s.settings.samples } else { total }.max(1) as f32;
         let text = if busy {
-            format!("計算中　{done} / {total}")
+            format!("計算中　{done} / {total}{}", s.left_text())
         } else if halted {
             format!("{done} / {} で中止", s.settings.samples)
         } else {
@@ -435,7 +498,10 @@ impl App {
         self.notice.message = None;
         let Some(s) = &mut self.windows.studio else { return };
         match &s.render {
-            Some(r) if !s.stale => r.limit(s.settings.samples),
+            Some(r) if !s.stale => {
+                r.limit(s.settings.samples);
+                (s.kept, s.pace) = (false, VecDeque::new());
+            }
             _ => s.go = true,
         }
     }
@@ -448,14 +514,36 @@ impl App {
         }
     }
 
-    pub(super) fn save_picture(&mut self) {
-        let Some(r) = self.windows.studio.as_ref().and_then(|s| s.render.as_ref()).filter(|r| r.done() > 0) else { return self.say("まだ画像がありません") };
+    /// 保存していない画像があるか：(あるか, 計算の途中か)
+    pub(super) fn unsaved(&self) -> (bool, bool) {
+        let s = self.windows.studio.as_ref().filter(|s| !s.kept && s.render.as_ref().is_some_and(|r| r.done() > 0));
+        (s.is_some(), s.is_some_and(Studio::busy))
+    }
+
+    /// 画像を保存する。保存する場所は、決まっていなければ選んでもらう。保存したら true。
+    pub(super) fn save_picture(&mut self, to: Option<PathBuf>) -> bool {
+        let Some(r) = self.windows.studio.as_ref().and_then(|s| s.render.as_ref()).filter(|r| r.done() > 0) else {
+            self.say("まだ画像がありません");
+            return false;
+        };
         let name = format!("{}.png", crate::export::name(&self.doc.path));
-        let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name(name).save_file() else { return };
-        self.say(match crate::bench::save(&self.engine.gpu, &r.texture, &p) {
-            Ok(()) => format!("保存しました：{}", p.display()),
-            Err(e) => format!("保存できません：{e:#}"),
-        });
+        let told = to.is_none();
+        let Some(p) = to.or_else(|| rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name(name).save_file()) else { return false };
+        // 途中の画像を保存しても、計算が進めば、また保存していない画像になる
+        let whole = r.finished();
+        match crate::bench::save(&self.engine.gpu, &r.texture, &p) {
+            Ok(()) => {
+                if let Some(s) = &mut self.windows.studio {
+                    s.kept = whole;
+                }
+                self.say(if told { format!("保存しました：{}", p.display()) } else { "画像をコピーしました。ほかのアプリに貼り付けられます".into() });
+                true
+            }
+            Err(e) => {
+                self.say(format!("保存できません：{e:#}"));
+                false
+            }
+        }
     }
 
     /// レンダリングの設定
@@ -487,11 +575,25 @@ impl App {
         }
         let o = &mut s.settings;
         p.heading("画像");
-        let mut at = SIZES.iter().position(|v| (v.1, v.2) == (o.width, o.height)).unwrap_or(usize::MAX);
-        if p.choose("大きさ", &mut at, &SIZES.iter().map(|v| v.0).enumerate().collect::<Vec<_>>()) {
-            (o.width, o.height) = (SIZES[at].1, SIZES[at].2);
+        let own = SIZES.len();
+        let mut at = SIZES.iter().position(|v| (v.1, v.2) == (o.width, o.height)).filter(|_| !s.free).unwrap_or(own);
+        if p.choose("大きさ", &mut at, &SIZES.iter().map(|v| v.0).chain(["数値で決める"]).enumerate().collect::<Vec<_>>()) {
+            s.free = at == own;
+            if let Some(v) = SIZES.get(at) {
+                (o.width, o.height) = (v.1, v.2);
+            }
         }
         p.enabled(!busy);
+        if at == own {
+            let (mut w, mut h) = (o.width as f64, o.height as f64);
+            if p.numbers("幅と高さ", [&mut w, &mut h], ["幅（画素）", "高さ（画素）"], SIDE.0..=SIDE.1) {
+                // 大きすぎるときは、変えた方を上限に収める
+                if w as u32 != o.width { w = w.min(PIXELS / h) } else { h = h.min(PIXELS / w) }
+                (o.width, o.height) = (w as u32, h as u32);
+            }
+            p.enabled(!busy);
+            p.help("それぞれ 5000 まで、合わせて1200万画素までです");
+        }
         p.choose("品質", &mut o.samples, &QUALITY.map(|q| (q.1, q.0)));
         p.check("ノイズを除去する", &mut o.denoise);
         p.heading("カメラ");
@@ -500,6 +602,7 @@ impl App {
         p.enabled(!busy);
         let shown = format!("{:+.1} 段", o.exposure);
         p.slide("明るさ", &mut o.exposure, -3.0..=3.0, 0.1, &shown, true);
+        dusk_row(p, o);
         vivid_row(p, &mut o.vivid);
         p.slide("ぼけ", &mut o.blur, 0.0..=1.0, 0.05, "", true);
         if o.blur > 0.0 {
@@ -536,6 +639,7 @@ impl App {
         });
         p.fold("見せ方", false, |p| {
             p.slide("光のにじみ", &mut o.glow, 0.0..=1.0, 0.05, "", true);
+            town_row(p, &mut o.town);
             p.check("照明を点ける", &mut o.lamps);
             p.check("白い模型にする", &mut o.white);
         });
@@ -562,6 +666,21 @@ pub(super) fn haze_row(p: &mut super::page::Page, h: &mut f64) {
     p.help("遠くの物ほど、空の色に近づけます。1 で約10km先まで見通せる空気です。街並みを遠くから見るときは、小さくすると色がはっきりします");
 }
 
+/// 街の外側の種類
+pub(super) fn town_row(p: &mut super::page::Page, t: &mut u32) {
+    p.choose("街の外側", t, &TOWNS);
+    p.help(TOWN_HELP);
+}
+
+/// 夜の暗さを残すか
+pub(super) fn dusk_row(p: &mut super::page::Page, s: &mut Settings) {
+    let mut on = s.dusk == Some(true);
+    if p.check("夜は暗く写す", &mut on) {
+        s.dusk = Some(on);
+    }
+    p.help("日が沈んだ後の景色を、昼と同じ明るさにせず、暗さを残して写します。昼の画像は変わりません");
+}
+
 /// 鮮やかさのつまみ
 pub(super) fn vivid_row(p: &mut super::page::Page, v: &mut f32) {
     let shown = format!("{v:.2}");
@@ -572,5 +691,5 @@ pub(super) fn vivid_row(p: &mut super::page::Page, v: &mut f32) {
 /// 時刻のつまみ
 pub(super) fn hour_row(p: &mut super::page::Page, h: &mut f64) {
     let shown = format!("{}:{:02}", *h as i32, (h.fract() * 60.0).round() as i32);
-    p.slide("時刻", h, 4.0..=20.0, 0.25, &shown, true);
+    p.slide("時刻", h, HOURS, 0.25, &shown, true);
 }

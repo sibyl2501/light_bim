@@ -4,6 +4,7 @@ struct Camera {
     dir: vec3f, edges: f32,
     clip: vec2f, dark: f32, pad: f32,
 }
+// 部材1つ。scene.rs の Instance と同じ並び。
 struct Instance { center: vec3f, shape: u32, half: vec3f, style: u32, rot: vec4f }
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -145,6 +146,7 @@ fn on_face(p: vec3f, n: vec3f) -> vec2f {
     return select(p.xz, p.yz, a.x > a.y);
 }
 
+// 面の色を決める：仕上げ、目地、選択の色、簡単な日当たり、輪郭線。front が false なら、切断面から見えた裏側。
 fn shade(in: Varying, front: bool) -> vec4f {
     var n = normalize(cross(dpdx(in.rel), dpdy(in.rel)));
     let line = outline(in);

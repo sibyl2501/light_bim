@@ -61,7 +61,7 @@ pub struct Stats {
     pub clusters: usize,
     /// clusters のうち、ガラスの数
     pub glass: usize,
-    /// 正確な形状で描くべきだが、まだ届いていない形状の数
+    /// 正確な形状で描く必要があるのに、まだ用意できていない形状の数
     pub missing: usize,
     /// 隠れた部材の判定に使った深度が、今と違う視点のもの
     pub stale: bool,
@@ -185,6 +185,7 @@ pub struct View {
     detail_px: f32,
 }
 
+/// 3Dと平面の描画。部材の索引、GPU の形状キャッシュ、描画の手順を持つ。
 pub struct Engine {
     pub gpu: Gpu,
     pub scene: Scene,
@@ -429,7 +430,7 @@ impl Engine {
             .collect()
     }
 
-    /// 1コマ描く。変わった部材を送り、見える部材を選び、足りない形状を頼み、GPUに描かせる。
+    /// 1コマ描く。変わった部材を GPU へ送り、見える部材を選び、足りない形状の作成を別のスレッドに依頼してから、描画する。
     pub fn render(&mut self, view: &mut View, look: &Look, target: &wgpu::TextureView, w: u32, h: u32) -> Stats {
         let start = Instant::now();
         let aspect = w as f32 / h as f32;

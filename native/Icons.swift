@@ -26,6 +26,7 @@ let ICONS: [String: String] = [
     "Underlay": "M5 3 H15 L19 7 V21 H5 Z M15 3 V7 H19 M7.5 17.5 L10.5 12 L13 15.2 L14.5 13.5 L16.8 17.5 Z",
 ]
 
+/// 道具のアイコンの線画
 struct ToolIcon: Shape {
     let id: String
     func path(in rect: CGRect) -> Path {

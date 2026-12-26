@@ -224,7 +224,8 @@ impl Soup {
         self.fixes.doubled += before - self.tris.len();
     }
 
-    /// 閉じるまで直す
+    /// 手を加える量の少ない直し方から順に試し、閉じた立体になったところで終える。
+    /// 順番は、近い頂点をつなぐ、重複した面を除く、欠けた面を埋める、裏返った面を戻す。どれでも閉じなければ None。
     fn close(&mut self, part: u32) -> Option<Body> {
         if let Some(b) = self.done(part) {
             return Some(b);

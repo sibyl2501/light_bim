@@ -209,7 +209,7 @@ impl Geo {
         self.tris().volume()
     }
 
-    /// 三角形にする
+    /// 三角形の集まりに直す。押し出しでは、両端の面と側面を作る。
     pub fn tris(&self) -> Tris {
         let Geo::Extrude { at, profile, dir } = self else {
             let Geo::Mesh(t) = self else { unreachable!() };

@@ -17,6 +17,7 @@ struct TableData: Equatable {
     }
 }
 
+/// 一覧表の画面：行の数、注記、CSV の書き出し、表
 struct TablePage: View {
     let model: Model
     @State private var data = TableData()
@@ -39,6 +40,7 @@ struct TablePage: View {
     }
 }
 
+/// 表の本体。見出しでの並べ替えと、選んだ行のコピーができる。
 struct Grid2: NSViewRepresentable {
     let data: TableData
 

@@ -70,6 +70,7 @@ impl App {
         }
     }
 
+    /// 通り芯の間隔を変える画面
     pub(super) fn grids_page(&mut self, p: &mut Page) {
         p.title = "通り芯".into();
         let Some((mut xs, mut ys, mut follow)) = self.windows.grids.take() else { return };
@@ -95,6 +96,7 @@ impl App {
         self.windows.grids = (!done).then_some((xs, ys, follow));
     }
 
+    /// 選んだ部材を、上の階へまとめて複写する画面
     pub(super) fn copy_page(&mut self, p: &mut Page) {
         p.title = "上の階へ複写".into();
         let Some((mut from, mut to, mut twist)) = self.windows.copy_up else { return };
@@ -129,6 +131,7 @@ impl App {
         self.windows.copy_up = (!done).then_some((from, to, twist));
     }
 
+    /// 躯体の点検の結果。行を選ぶと、その部材を選んで表示する。
     pub(super) fn checks_page(&mut self, p: &mut Page) {
         p.title = "躯体の点検".into();
         let Some(list) = self.windows.checks.take() else { return };

@@ -31,6 +31,7 @@ pub struct Road {
 }
 
 impl Road {
+    /// 道路の種類から、車線の数と幅を決める。歩道や地下の道など、車道として扱わないものは None。
     fn read(w: &Way) -> Option<Road> {
         let kind = w.tag("highway");
         let one = w.tag("oneway") == "yes";
@@ -121,6 +122,7 @@ pub struct Net {
 }
 
 impl Net {
+    /// 道路の中心線から、交差点、横断歩道、信号機の位置を求める
     pub fn new(ways: &[Way]) -> Net {
         let roads: Vec<Road> = ways.iter().filter_map(Road::read).collect();
         // 同じ点に集まる道の向き。ほぼ一直線につながるだけの点は、交差点としない。

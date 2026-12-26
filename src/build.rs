@@ -62,6 +62,7 @@ pub fn part_presets() -> Vec<Type> {
     v
 }
 
+/// 部品1種類の、初めの符号（標準の寸法と色）
 fn part_type(p: &crate::parts::Info) -> Type {
     use crate::parts::Part;
     Type {
@@ -844,6 +845,7 @@ pub enum RoofKind {
     Vault,
 }
 
+/// 小屋組の設定。長さは mm、番号（Id）は使う符号。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Roof {
     pub kind: RoofKind,

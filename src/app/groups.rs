@@ -34,6 +34,11 @@ pub fn mirror(a: DVec2, b: DVec2) -> impl Fn(DVec2) -> DVec2 {
     move |p| a + 2.0 * d * (p - a).dot(d) - (p - a)
 }
 
+/// 視点 v を呼び出したときの設定から、今の設定 now を変えているか
+fn changed(v: &Scenery, now: Option<&Settings>) -> bool {
+    now.is_some_and(|now| v.shot.as_ref().is_none_or(|s| now.recall(s.clone()) != *now))
+}
+
 impl App {
     /// 選択した部材を、steps の1つずつで変換する。copy なら元を残し、変換の数だけ写す。
     /// 小屋組とグループは、まるごと動かしたときに、作り直すための情報と写しの位置も付いていく。
@@ -290,7 +295,7 @@ impl App {
         let name = (1..).map(|n| format!("視点{n}")).find(|n| self.doc.data.scenes.values().all(|s| s.name != *n)).unwrap_or_default();
         let (id, view) = (self.doc.new_id(), self.view_now(name.clone(), shot));
         self.commit("視点を保存", vec![(id, Some(Item::Scenery(view)))]);
-        self.say(format!("「{name}」として保存しました。レンダリングのタブか「表示」から呼び出せます"));
+        self.say(format!("「{name}」として保存しました。3Dの視点の一覧か、レンダリングの設定から呼び出せます"));
     }
 
     /// 保存した視点に切り替える
@@ -304,8 +309,7 @@ impl App {
             self.level = v.level;
         }
         if let (Some(now), Some(s)) = (shot, v.shot) {
-            // 計算にかける時間は、今の設定を使う
-            *now = Settings { samples: now.samples, denoise: now.denoise, bounces: now.bounces, ..s };
+            *now = now.recall(s);
         }
     }
 
@@ -362,7 +366,7 @@ impl App {
                 self.save_view(shot.as_deref().cloned());
             }
             if let Some((id, s)) = &current {
-                if shot.is_some() && s.shot.as_ref() != shot.as_deref() && ui.add(act("設定を上書き")).on_hover_text("レンズ、日時、明るさなどを、今の設定で保存し直します").clicked() {
+                if changed(s, shot.as_deref()) && ui.add(act("設定を上書き")).on_hover_text("レンズ、日時、明るさなどを、今の設定で保存し直します").clicked() {
                     let view = Scenery { shot: shot.as_deref().cloned(), ..s.clone() };
                     self.commit("視点の設定を変更", vec![(*id, Some(Item::Scenery(view)))]);
                 }
@@ -377,6 +381,7 @@ impl App {
 // ---- Swift の画面 ----
 
 impl App {
+    /// 選んだ部材のグループの設定
     pub(super) fn group_page(&mut self, p: &mut super::page::Page) {
         let list = group::whole(&self.doc.data, &self.selected);
         let Some(&(id, n)) = list.first() else { return };
@@ -428,7 +433,7 @@ impl App {
         let mut names = vec!["今の視点を保存"];
         if current.is_some() {
             names.push("削除");
-            if shot.is_some() && current.as_ref().is_some_and(|c| c.1.shot.as_ref() != shot.as_deref()) {
+            if current.as_ref().is_some_and(|c| changed(&c.1, shot.as_deref())) {
                 names.push("設定を上書き");
             }
         }

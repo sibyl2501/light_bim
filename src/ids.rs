@@ -4,6 +4,7 @@ use crate::doc::Id;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
+/// 番号を、表の中の位置に散らばる値に変える計算
 #[derive(Default, Clone, Copy)]
 pub struct IdHasher(u64);
 

@@ -1,4 +1,4 @@
-//! 右の欄のうち、道具の設定。
+//! egui の画面の右の欄のうち、道具の設定。Swift の画面の項目は pages.rs が並べる。
 
 use super::{Action, App, Layout, Options, Shape, Tool};
 use super::editor::{RAILS, fitting_rows};

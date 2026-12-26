@@ -8,6 +8,7 @@ use crate::geometry::{CERAMIC, CLOTH, DARK, DENIM, LINEN, RED, WHITE, WOOD};
 use crate::parts::Part;
 use glam::{DVec2, dvec2};
 
+/// 階か、階の一部の用途
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Use {
     Office,
@@ -138,6 +139,7 @@ pub struct Kind {
     pub mat: u8,
 }
 
+/// 家具の一覧から、番号（K）と、部品・寸法・色の表（KINDS）を一緒に作る。別々に書くと、順番がずれるため。
 macro_rules! kinds {
     ($($id:ident: $name:literal, $part:ident, $size:expr, $tint:expr, $mat:expr;)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

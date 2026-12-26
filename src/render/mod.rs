@@ -3,6 +3,7 @@
 
 pub mod bvh;
 pub mod sun;
+pub mod town;
 mod worker;
 
 use crate::camera::Camera;
@@ -51,11 +52,15 @@ pub struct Settings {
     pub glow: f32,
     /// 色の鮮やかさ（1 でそのまま）
     pub vivid: f32,
+    /// 日が沈んだ後の暗さを残す。None は、この設定がなかった版で保存した視点。
+    pub dusk: Option<bool>,
     /// ピントの合わない所のぼけ（0〜1）。レンズの口の広さに当たる。
     pub blur: f32,
     /// ピントを合わせる距離（m）。0 なら、画面の中央に写る物に合わせる。
     pub focus: f32,
     pub lamps: bool,
+    /// 範囲の外に並べる想像の街並み（town.rs の番号）。建物の日当たりには影響しない。
+    pub town: u32,
     /// 素材を白一色にする
     pub white: bool,
     pub denoise: bool,
@@ -66,7 +71,7 @@ impl Default for Settings {
         Settings {
             width: 1280, height: 720, samples: 256, bounces: 6, lens: 22.0, upright: true,
             latitude: 35.68, longitude: 139.77, month: 4, day: 20, hour: 10.0, north: 0.0, haze: 1.0, clouds: 0.0,
-            exposure: 0.0, glow: 0.3, vivid: 1.0, blur: 0.0, focus: 0.0, lamps: true, white: false, denoise: true,
+            exposure: 0.0, glow: 0.3, vivid: 1.0, dusk: None, blur: 0.0, focus: 0.0, lamps: true, town: town::NONE, white: false, denoise: true,
         }
     }
 }
@@ -76,6 +81,28 @@ impl Settings {
     pub fn sun(&self) -> (f64, f64) {
         sun::position(self.latitude, self.longitude, 9.0, sun::day_of_year(self.month, self.day), self.hour)
     }
+
+    /// 夜の度合い。太陽の高度が6度より高ければ 0、地平線の6度下より低ければ 1。
+    pub fn night(&self) -> f32 {
+        let t = ((6.0 - self.sun().0) / 12.0).clamp(0.0, 1.0) as f32;
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// 保存した視点の設定 saved を呼び出す。計算にかける時間は、今の設定を使う。
+    /// 「夜は暗く写す」の設定がなかった版で保存した視点（dusk が None）では、鮮やかさと縦の線の補正は選んだものではなく初期値なので、これも今の設定を使う。
+    pub fn recall(&self, saved: Settings) -> Settings {
+        let mut s = Settings { samples: self.samples, denoise: self.denoise, bounces: self.bounces, ..saved };
+        if s.dusk.is_none() {
+            if s.vivid == 1.0 {
+                s.vivid = self.vivid;
+            }
+            s.upright = self.upright;
+            s.town = self.town;
+            // 夜の視点は、明るさを手で下げてあるので、さらに暗くしない
+            s.dusk = Some(s.night() == 0.0);
+        }
+        s
+    }
 }
 
 /// 画像にするときに決まる値。変えても、光の計算はやり直さない。
@@ -84,11 +111,14 @@ pub struct Tone {
     pub exposure: f32,
     pub glow: f32,
     pub vivid: f32,
+    /// 夜の暗さを残す度合い（0〜1）
+    pub dusk: f32,
 }
 
 impl Settings {
     pub fn tone(&self) -> Tone {
-        Tone { exposure: self.exposure, glow: self.glow, vivid: self.vivid }
+        let dusk = if self.dusk == Some(true) { self.night() } else { 0.0 };
+        Tone { exposure: self.exposure, glow: self.glow, vivid: self.vivid, dusk }
     }
 }
 
@@ -114,6 +144,10 @@ pub struct World {
     /// GPUに送った nodes、items、triangles、places、画像の一覧、画素。送った後は、元の並びを空にする。
     sent: Option<[wgpu::Buffer; 6]>,
     mapped: u32,
+    /// 街の外側に想像の建物を並べたか
+    town: bool,
+    /// 建物の範囲の中心と、角までの長さ
+    core: [f32; 4],
 }
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -152,10 +186,17 @@ struct Light {
 type Mesh = (Vec<Node>, Vec<Triangle>, Vec<[f32; 2]>);
 
 const BOX: u32 = u32::MAX;
+/// 部材の種類の番号（side）で、街の外側の想像の建物を表すもの
+const TOWN: u32 = 3;
 
 impl World {
     /// hidden は隠す分類、clip は表示する高さの範囲、ground は地面の高さ（m）
     pub fn new(scene: &Scene, model: &Model, hidden: u32, clip: Vec2, ground: f32) -> Result<World> {
+        World::with_town(scene, model, hidden, clip, ground, town::NONE)
+    }
+
+    /// 範囲の外に、想像の街並み（town.rs の番号）も並べる。切断して見せるときは並べない。
+    pub fn with_town(scene: &Scene, model: &Model, hidden: u32, clip: Vec2, ground: f32, town: u32) -> Result<World> {
         // 部材と、部材ごとに決まる番号
         let mut list: Vec<_> = (0..scene.chunks.len())
             .flat_map(|c| scene.chunk_range(c))
@@ -171,7 +212,17 @@ impl World {
         let empty: HashSet<u32> = ids.iter().zip(&meshes).filter(|m| m.1.1.is_empty()).map(|m| *m.0).collect();
         list.retain(|i| i.0.is_box() || !empty.contains(&i.0.shape));
         ensure!(!list.is_empty(), "描く部材がありません");
-        let (list, tags): (Vec<_>, Vec<_>) = list.into_iter().unzip();
+        let (mut list, mut tags): (Vec<_>, Vec<_>) = list.into_iter().unzip();
+        let core = town::core(&list);
+        // 想像の建物は、本物の部材の後に並べて見分ける
+        let real = list.len();
+        if town != town::NONE && clip == crate::engine::NO_CLIP {
+            let base = list.iter().filter(|i| i.category() == crate::derive::GROUND).map(|i| (i.half[0] * i.half[1], if i.is_box() { i.center[2] + i.half[2] } else { i.center[2] - i.half[2] }));
+            let base = base.max_by(|a, b| a.0.total_cmp(&b.0)).map_or(ground, |b| b.1);
+            list.extend(town::around(town, &list, model, base));
+            tags.extend((real..list.len()).map(|k| tag(k as u32)));
+        }
+        let town = list.len() > real;
         let boxes: Vec<_> = list.iter().map(|i| (Vec3::from(i.center) - i.world_half(), Vec3::from(i.center) + i.world_half())).collect();
         // 部材ごとに向きを変えて調べ直すので、葉には1つだけ入れる（2つより、室内で7〜9%速い）
         let (mut nodes, order) = bvh::build(&boxes, 1);
@@ -220,7 +271,8 @@ impl World {
                         }
                     }
                 }
-                Item { center: i.center, root: if i.is_box() { BOX } else { roots[&i.shape] }, half: i.half, look: look | side(i.category()) << 8 | tags[*k as usize] << 16, rot: i.rot }
+                let side = if *k as usize >= real { TOWN } else { side(i.category()) };
+                Item { center: i.center, root: if i.is_box() { BOX } else { roots[&i.shape] }, half: i.half, look: look | side << 8 | tags[*k as usize] << 16, rot: i.rot }
             })
             .collect();
         if triangles.is_empty() {
@@ -241,7 +293,7 @@ impl World {
             BOX
         };
         let near = nearby(&lights);
-        Ok(World { nodes, items, triangles, lights, near, lawn, looks: scene.looks.iter().map(|l| l.linear()).collect(), ground: site.1, ground_look: site.2, clip, places, images: scene.images.clone(), mapped, sent: None })
+        Ok(World { nodes, items, triangles, lights, near, lawn, looks: scene.looks.iter().map(|l| l.linear()).collect(), ground: site.1, ground_look: site.2, clip, places, images: scene.images.clone(), mapped, town, core, sent: None })
     }
 
     /// 形状をGPUに送り、手元の並びを捨てる。視点を変えて何度も計算するとき、メモリの使用量が半分になり、送り直しも要らない。
@@ -253,6 +305,7 @@ impl World {
         }
     }
 
+    /// 計算で読むデータを GPU へ送る。順に、階層、部材、三角形、画像の上での位置、画像の一覧、画像の画素。
     fn buffers(&self, gpu: &Gpu) -> [wgpu::Buffer; 6] {
         self.sent.clone().unwrap_or_else(|| {
             // 画像は、送るときだけ画素に戻す。読めないものは白い1画素にする。
@@ -565,6 +618,7 @@ fn light(p: Part, center: Vec3, half: Vec3) -> Light {
     Light { at: at.into(), r, normal: normal.into(), glow, rgb, pad: 0.0 }
 }
 
+/// GPU に渡す計算の条件。trace.wgsl と finish.wgsl の Setup と、項目の順と大きさをそろえる。
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 struct Setup {
@@ -591,18 +645,22 @@ struct Setup {
     passes: u32,
     clouds: f32,
     lawn: u32,
-    /// レンズの口の半径と、ピントの距離（m）
+    /// レンズの開口の半径と、ピントの距離（m）
     lens: f32,
     focus: f32,
     glow: f32,
     mapped: u32,
     vivid: f32,
-    pad: [u32; 2],
+    dusk: f32,
+    pad: u32,
+    core: [f32; 4],
 }
 
 /// 進行中のレンダリング
 pub struct Render {
     pub settings: Settings,
+    /// 今の画像に使う明るさ。計算を始めた後に変えられるので、settings とは別に持つ。
+    tone: Tone,
     setup: Setup,
     #[cfg(test)]
     total: wgpu::Buffer,
@@ -631,8 +689,8 @@ const SMOOTH: usize = 5;
 /// GPUで動かす計算の手順。用意に時間が掛かるので、1度だけ作り、視点を変えても使い回す。
 pub struct Programs {
     first: wgpu::BindGroupLayout,
-    /// 画像を貼った形のない建物用と、ある建物用。前者は、画像を調べる処理を含まない分だけ速い。
-    trace: [std::sync::OnceLock<wgpu::ComputePipeline>; 2],
+    /// 画像を貼った形の有無（1の位）と、街の外側の建物の有無（2の位）ごとの計算。使わない処理を含まない分だけ速い。
+    trace: [std::sync::OnceLock<wgpu::ComputePipeline>; 4],
     second: wgpu::BindGroupLayout,
     finish: [wgpu::ComputePipeline; 7],
 }
@@ -655,6 +713,7 @@ fn module(device: &wgpu::Device, label: &str, source: String) -> wgpu::ShaderMod
 }
 
 impl Programs {
+    /// 光を追う計算と、画像に仕上げる計算の、バッファの割り当てを決める。writes は、計算が書き込むバッファの番号。
     fn new(device: &wgpu::Device) -> Programs {
         let layout = |n: u32, writes: &[u32], image: bool| {
             let entries: Vec<_> = (0..n)
@@ -691,12 +750,12 @@ impl Programs {
     }
 
     /// 光を追う手順。初めて使うときに作る。
-    fn trace(&self, device: &wgpu::Device, mapped: bool) -> wgpu::ComputePipeline {
+    fn trace(&self, device: &wgpu::Device, mapped: bool, town: bool) -> wgpu::ComputePipeline {
         let make = || {
-            let source = crate::palette::shared() + &format!("const MAPPED = {mapped};\n") + include_str!("trace.wgsl");
+            let source = crate::palette::shared() + &format!("const MAPPED = {mapped};\nconst TOWN = {town};\n") + include_str!("trace.wgsl");
             pipeline(device, &module(device, "trace", source), &self.first, "main")
         };
-        self.trace[mapped as usize].get_or_init(make).clone()
+        self.trace[mapped as usize + 2 * town as usize].get_or_init(make).clone()
     }
 }
 
@@ -760,7 +819,9 @@ impl Render {
             glow: s.glow,
             mapped: world.mapped,
             vivid: s.vivid,
-            pad: [0; 2],
+            dusk: s.tone().dusk,
+            pad: 0,
+            core: world.core,
         };
         let lights = if world.lights.is_empty() { vec![bytemuck::Zeroable::zeroed()] } else { world.lights.clone() };
         let pixels = s.width as u64 * s.height as u64;
@@ -823,7 +884,7 @@ impl Render {
             total,
             #[cfg(test)]
             guide,
-            settings: s.clone(), setup, uniform, trace: programs.trace(device, world.mapped > 0), trace_bind, finish: programs.finish.clone(), finish_bind, steps, texture, view,
+            settings: s.clone(), tone: s.tone(), setup, uniform, trace: programs.trace(device, world.mapped > 0, world.town), trace_bind, finish: programs.finish.clone(), finish_bind, steps, texture, view,
             done: 0, row: 0, rows: 32.min(s.height), started: Instant::now(), seconds: 0.0,
         }
     }
@@ -867,8 +928,9 @@ impl Render {
 
     /// 画像にするときの明るさだけを変える（計算し直さない）
     pub fn adjust(&mut self, t: Tone) {
-        (self.settings.exposure, self.settings.glow, self.settings.vivid) = (t.exposure, t.glow, t.vivid);
-        (self.setup.exposure, self.setup.glow, self.setup.vivid) = (2f32.powf(t.exposure), t.glow, t.vivid);
+        self.tone = t;
+        self.settings.glow = t.glow;
+        (self.setup.exposure, self.setup.glow, self.setup.vivid, self.setup.dusk) = (2f32.powf(t.exposure), t.glow, t.vivid, t.dusk);
     }
 
     /// これまでの標本から画像を作る
@@ -977,6 +1039,46 @@ mod tests {
         }
     }
 
+    /// 前の版で保存した視点は、選んでいない設定（鮮やかさ、縦の線の補正など）を今の値に保つ
+    #[test]
+    fn old_views_keep_the_current_settings() {
+        let now = Settings { vivid: 1.25, dusk: Some(true), upright: false, town: town::HIGH, samples: 512, ..Default::default() };
+        let noon = now.recall(Settings { hour: 12.0, vivid: 1.0, upright: true, dusk: None, samples: 32, lens: 35.0, ..Default::default() });
+        assert_eq!((noon.vivid, noon.upright, noon.dusk, noon.town, noon.samples, noon.lens), (1.25, false, Some(true), town::HIGH, 512, 35.0));
+        // 夜の視点は、明るさを手で下げてあるので、さらに暗くしない
+        let night = now.recall(Settings { hour: 21.0, dusk: None, exposure: -1.0, ..Default::default() });
+        assert_eq!((night.dusk, night.exposure), (Some(false), -1.0));
+        // 今の版で保存した視点は、保存したとおりに呼び出す
+        let saved = Settings { vivid: 0.6, upright: true, dusk: Some(false), town: town::LOW, ..Default::default() };
+        let s = now.recall(saved.clone());
+        assert_eq!((s.vivid, s.upright, s.dusk, s.town), (0.6, true, Some(false), town::LOW));
+    }
+
+    /// 太陽が高い間は 0、沈みきると 1 になり、途中で戻らない
+    #[test]
+    fn night_grows_as_the_sun_sets() {
+        let at = |hour: f64| Settings { month: 3, day: 21, hour, ..Default::default() }.night();
+        assert_eq!((at(12.0), at(16.0), at(20.0)), (0.0, 0.0, 1.0));
+        let v: Vec<f32> = (64..80).map(|q| at(q as f64 / 4.0)).collect();
+        assert!(v.windows(2).all(|w| w[0] <= w[1]) && v.iter().any(|n| (0.1..0.9).contains(n)), "{v:?}");
+    }
+
+    /// 街の外側の建物は、部材を減らさず、部材から出る光線の結果も変えない
+    #[test]
+    fn town_is_added_behind_the_model() {
+        let mut scene = Scene::default();
+        let tower = |x: f32| Instance { center: [x, 0.0, 40.0], shape: 0, half: [15.0, 15.0, 40.0], style: BOXED, rot: [0.0, 0.0, 0.0, 1.0] };
+        scene.set_chunk(0, vec![(tower(-200.0), 1), (tower(200.0), 2)]);
+        let model = Model::default();
+        let make = |clip, kind| World::with_town(&scene, &model, 0, clip, 0.0, kind).unwrap();
+        let (plain, town) = (make(NO_CLIP, town::NONE), make(NO_CLIP, town::HIGH));
+        assert!(!plain.town && town.town && town.items.len() > plain.items.len() + 4_000);
+        let real = |w: &World| w.items.iter().filter(|i| i.look >> 8 & 255 != TOWN).count();
+        assert_eq!(real(&town), plain.items.len());
+        // 切断して見せるときは並べない
+        assert!(!make(Vec2::new(0.0, 10.0), town::HIGH).town);
+    }
+
     #[test]
     fn sunlit_plane_matches_calculated_brightness() {
         // 広い拡散面を真上から見る。明るさは、反射率 ÷ π × 照度（太陽 + 空）になるはず。
@@ -1023,7 +1125,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         };
-        let tone = |exposure: f32| Tone { exposure, glow: 0.3, vivid: 1.0 };
+        let tone = |exposure: f32| Tone { exposure, glow: 0.3, vivid: 1.0, dusk: 0.4 };
         wait(&|| w.done() > 3);
         w.order(tone(0.0), true, true);
         std::thread::sleep(Duration::from_millis(60));

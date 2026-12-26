@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use glam::{DVec2, DVec3};
 use std::path::Path;
 
+/// 運河、遊歩道、歩道橋、バス停などを並べた街区を、新しいファイル file に作る
 pub fn create(file: &Path) -> Result<()> {
     std::fs::File::create_new(file).with_context(|| format!("{} を新規作成できません。未使用の名前を指定してください", file.display()))?;
     let mut d = Doc::open(file)?;

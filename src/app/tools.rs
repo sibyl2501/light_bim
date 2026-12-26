@@ -73,7 +73,7 @@ pub fn parse_input(s: &str) -> Option<Vec<f64>> {
     s.split(',').map(|e| expression(e).filter(|v| v.is_finite())).collect()
 }
 
-/// 四則演算とかっこ
+/// 四則演算とかっこを含む式を計算する。読めない式なら None。
 pub fn expression(s: &str) -> Option<f64> {
     fn sum(s: &mut &[u8]) -> Option<f64> {
         let mut v = product(s)?;
@@ -358,7 +358,7 @@ impl App {
         }
     }
 
-    /// 床や部屋の輪郭
+    /// 描いている途中の床や部屋の輪郭。入力済みの点に、カーソルの位置 p を加えて求める。
     pub fn outline(&self, p: DVec3) -> Option<Vec<DVec2>> {
         let mut ring = self.input.points.iter().map(|p| p.truncate()).collect::<Vec<_>>();
         let (from, to) = (ring.first().copied()?, p.truncate());
@@ -579,12 +579,13 @@ impl App {
         Some((label, b.items))
     }
 
-    /// 1点を入力する
+    /// 道具を使っているときに、点 p を1つ入力する。必要な数の点がそろったら、部材を作って建物に加える。
+    /// plan は、平面でクリックしたか（3Dなら false）。
     pub fn click(&mut self, p: DVec3, plan: bool) {
         self.input.typed.clear();
         if self.tool == Tool::Underlay {
             if self.under.current.is_none_or(|c| !self.doc.data.underlays.contains_key(&c)) {
-                return self.say("先に、右の欄で下図を読み込んでください");
+                return self.say("先に「下図を読み込む…」で、下図にするファイルを読み込んでください");
             }
             if self.input.points.len() >= 2 {
                 self.input.points.clear();

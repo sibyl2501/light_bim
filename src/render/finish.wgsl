@@ -10,7 +10,9 @@ struct Setup {
     row: u32, rows: u32, ground_look: u32, lamp_gain: f32,
     exposure: f32, denoise: u32, passes: u32, clouds: f32,
     lawn: u32, lens: f32, focus: f32, glow: f32,
-    mapped: u32, vivid: f32, pad1: u32, pad2: u32,
+    mapped: u32, vivid: f32, dusk: f32, pad1: u32,
+    // 建物の範囲の中心と、角までの長さ
+    core: vec4f,
 }
 @group(0) @binding(0) var<uniform> setup: Setup;
 @group(0) @binding(1) var<storage, read> total: array<vec4f>;
@@ -104,11 +106,19 @@ fn color(i: u32) -> vec3f {
     return total[i].rgb / max(f32(setup.frame), 1.0);
 }
 
+// 露出を決めるときの、明るい方から数えた画素の割合と、そこに許す明るさ（白く飛び始めるのは 2 前後）
+const BRIGHT = 0.04;
+const WHITE = 1.8;
+
 // 画面の明るさの平均（対数）から露出を決める
 @compute @workgroup_size(1)
 fn measure() {
     var sum = 0.0;
     var n = 0.0;
+    // 15mより遠い物と空が写っている画素
+    var far = 0.0;
+    // 明るさを4分の1段ごとに数えたもの
+    var count = array<f32, 128>();
     for (var y = 0u; y < 48u; y++) {
         for (var x = 0u; x < 72u; x++) {
             let p = vec2u((x * 2u + 1u) * setup.size.x / 144u, (y * 2u + 1u) * setup.size.y / 96u);
@@ -119,9 +129,25 @@ fn measure() {
             let w = c * select(1.0, 0.35, guide_at(i).depth > 9e3);
             sum += log2(max(l, 1e-5)) * w;
             n += w;
+            if guide_at(i).depth > 15.0 { far += 1.0; }
+            count[u32(clamp((log2(max(l, 1e-5)) + 18.0) * 4.0, 0.0, 127.0))] += 1.0;
         }
     }
-    meter[0] = 0.31 / exp2(sum / n);
+    let mean = sum / n;
+    var k = 0.31 / exp2(mean);
+    if setup.dusk > 0.0 {
+        // 平均だけで決めると、夜も昼と同じ明るさになる。暗い景色ほど控えめに写し、窓や照明が白く飛ばないようにする。
+        // 明かりのついた室内は夕方の屋外と同じくらい明るいので、遠くまで見えるかどうかで見分け、ふだんに近い明るさで写す。
+        let open = smoothstep(0.12, 0.35, far / (72.0 * 48.0));
+        let edge = mix(-10.5, -8.5, open);
+        let dark = 1.0 - smoothstep(edge, edge + 2.5, mean);
+        var top = 127u;
+        var above = count[127];
+        while top > 0u && above < BRIGHT * 72.0 * 48.0 { top -= 1u; above += count[top]; }
+        let night = min(k * exp2(-1.6 * dark), WHITE / exp2(f32(top) / 4.0 - 18.0));
+        k = exp2(mix(log2(k), log2(night), setup.dusk));
+    }
+    meter[0] = k;
 }
 
 // AgX による階調の変換（Benjamin Wrensch の近似式）
@@ -140,8 +166,10 @@ fn agx(v: vec3f) -> vec3f {
 
 // ---- 明るい所からにじむ光。縦横8分の1の画像を output に作り、縦と横に分けてぼかす ----
 
+// 縦横8分の1にした画像の大きさ
 fn small() -> vec2u { return (setup.size + 7u) / 8u; }
 
+// 明るい部分だけを取り出して、縦横8分の1に縮める
 @compute @workgroup_size(8, 8)
 fn bright(@builtin(global_invocation_id) id: vec3u) {
     let n = small();

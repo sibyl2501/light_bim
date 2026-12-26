@@ -54,6 +54,8 @@ pub enum Message {
     Apply(Record),
     Load { seq: i64, reply: Sender<Result<Vec<Change>>> },
     Copy { to: PathBuf, reply: Sender<Result<()>> },
+    /// 隠している分類と符号。編集ではないので、履歴には残さない。
+    Hide(u32, Vec<Id>),
 }
 
 /// 保存できていないときの理由。保存できたら None に戻る。
@@ -75,6 +77,29 @@ fn pending_path(path: &Path) -> PathBuf {
 
 fn meta(db: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
     db.query_row("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0)).optional()
+}
+
+/// meta の表で、隠している符号に付ける名前の始まり
+const VEIL: &str = "veil:";
+
+fn hide(db: &mut Connection, roles: u32, types: &[Id]) -> rusqlite::Result<()> {
+    let tx = db.transaction()?;
+    tx.execute("DELETE FROM meta WHERE key = 'hidden' OR key LIKE 'veil:%'", [])?;
+    if roles != 0 {
+        tx.execute("INSERT INTO meta VALUES ('hidden', ?)", [roles])?;
+    }
+    for t in types {
+        tx.execute("INSERT INTO meta VALUES (?, 1)", [format!("{VEIL}{t}")])?;
+    }
+    tx.commit()
+}
+
+/// 前に開いていたときに隠していた、分類と符号
+pub fn hidden(db: &Connection) -> rusqlite::Result<(u32, Vec<Id>)> {
+    let mut q = db.prepare("SELECT key FROM meta WHERE key LIKE 'veil:%'")?;
+    let mut types: Vec<Id> = q.query_map([], |r| r.get::<_, String>(0))?.filter_map(|k| k.ok()?.strip_prefix(VEIL)?.parse().ok()).collect();
+    types.sort_unstable();
+    Ok((meta(db, "hidden")?.unwrap_or(0) as u32, types))
 }
 
 /// ファイルを使っている間、ほかの画面で開けないようにする印。閉じるか、異常終了すれば自動で外れる。
@@ -230,6 +255,8 @@ pub fn write_loop(mut db: Connection, path: PathBuf, rx: Receiver<Message>, stat
                 Message::Copy { to, reply } => {
                     let _ = reply.send(copy(&db, &to));
                 }
+                // 書けなくても、失うのは表示の状態だけなので、やり直さない
+                Message::Hide(roles, types) => drop(hide(&mut db, roles, &types)),
             }
         }
         if noted > 0 && queue.is_empty() {
@@ -239,7 +266,7 @@ pub fn write_loop(mut db: Connection, path: PathBuf, rx: Receiver<Message>, stat
         if !queue.is_empty() {
             // 書けない間に頼まれた読み出しは、画面を待たせないよう、すぐに断る
             queue.retain(|m| match m {
-                Message::Apply(_) => true,
+                Message::Apply(_) | Message::Hide(..) => true,
                 Message::Load { reply, .. } => {
                     let _ = reply.send(Err(refused()));
                     false
@@ -344,6 +371,25 @@ mod tests {
     fn names(d: &Doc) -> Vec<String> {
         d.data.levels.values().map(|l| l.name.clone()).collect()
     }
+    /// 隠したレイヤーは開き直しても残り、履歴には入らない
+    #[test]
+    fn hidden_layers_are_kept_with_the_building() {
+        let p = std::env::temp_dir().join(format!("light-bim-hidden-{}.lbim", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let mut d = Doc::open(&p).unwrap();
+        assert_eq!(d.veil, (0, vec![]));
+        add(&mut d, "1階");
+        d.keep_hidden(5, vec![7, 12]);
+        drop(d);
+        let mut d = Doc::open(&p).unwrap();
+        assert_eq!(d.veil, (5, vec![7, 12]));
+        d.keep_hidden(0, vec![]);
+        d.travel(false).unwrap();
+        assert!(names(&d).is_empty());
+        drop(d);
+        assert_eq!(Doc::open(&p).unwrap().veil, (0, vec![]));
+    }
+
     #[test]
     fn a_built_file_can_drop_its_history() {
         let p = std::env::temp_dir().join(format!("light-bim-forget-{}.lbim", std::process::id()));

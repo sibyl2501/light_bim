@@ -151,6 +151,7 @@ pub fn read(bytes: &[u8]) -> Result<Model> {
     parse(bytes, Path::new("."), "モデル".into())
 }
 
+/// JSON と、形・画像のデータに分けて読む。.glb は1つのファイルに両方が入り、.gltf は dir にある別のファイルを読む。
 fn parse(bytes: &[u8], dir: &Path, name: String) -> Result<Model> {
     let word = |i: usize| bytes.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
     let (json, mut own): (&[u8], Option<&[u8]>) = if bytes.starts_with(b"glTF") {
@@ -393,6 +394,8 @@ impl Model {
         Ok(out)
     }
 
+    /// 面のまとまり1つを、姿勢を反映した三角形にして out に加える。
+    /// m は配置、bones は骨ごとの変換（骨のない形では None）、weights は表情などの変形の度合い。
     fn primitive(&self, p: &Value, m: Mat4, bones: Option<&[Mat4]>, weights: &[f32], out: &mut Posed) {
         let Some(attr) = p.get("attributes") else { return };
         let read = |v: &Value, key: &str, w: usize| num(v, key).and_then(|a| self.accessor(a, w));
