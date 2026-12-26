@@ -47,11 +47,18 @@ fn hit(i: &Instance, model: &Model, o: Vec3, d: Vec3, range: (f32, f32)) -> Opti
             (u >= 0.0 && v >= 0.0 && u + v <= 1.0).then(|| e2.dot(q) / det)
         })
         .collect();
+    first(&mut ts, range)
+}
+
+/// 光線を前後に延ばした直線が面と交わる位置 ts から、表示範囲の中で最初に当たる位置を選ぶ
+fn first(ts: &mut Vec<f32>, range: (f32, f32)) -> Option<f32> {
     ts.sort_by(f32::total_cmp);
     ts.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
     let i = ts.partition_point(|t| *t < range.0);
-    if (ts.len() - i) % 2 == 1 {
-        return Some(range.0); // 切断面の中にいる
+    // 切断面が立体の中を通っていれば、切り口に当たる。
+    // 閉じた立体なら、直線は面と偶数回交わる。地面のような1枚の面では奇数回になるので、中とはみなさない。
+    if range.0 > 0.0 && ts.len() % 2 == 0 && (ts.len() - i) % 2 == 1 {
+        return Some(range.0);
     }
     ts.get(i).copied().filter(|t| *t <= range.1)
 }
@@ -160,6 +167,21 @@ mod tests {
     use crate::build::{Template, create, type_ids};
     use crate::camera::Camera;
     use crate::doc::{Body, Doc, Fill, Item};
+
+    /// 地面のような1枚の面を上から見たとき、視点までの距離を0としない。拡大や回転の中心がここで決まる。
+    #[test]
+    fn a_single_sheet_is_hit_where_it_lies() {
+        let far = (0.0, f32::MAX);
+        assert_eq!(first(&mut vec![1500.0], far), Some(1500.0));
+        // 起伏のある地面では、視点の後ろでも面と交わることがある
+        assert_eq!(first(&mut vec![-80.0, 1500.0], far), Some(1500.0));
+        // 1枚の面を高さで切っても、切断面を切り口とみなさない
+        assert_eq!(first(&mut vec![40.0], (10.0, f32::MAX)), Some(40.0));
+        // 閉じた立体：切断面が中を通れば切り口、手前にあれば表面、過ぎていれば当たらない
+        assert_eq!(first(&mut vec![5.0, 40.0], (10.0, f32::MAX)), Some(10.0));
+        assert_eq!(first(&mut vec![20.0, 40.0], (10.0, f32::MAX)), Some(20.0));
+        assert_eq!(first(&mut vec![2.0, 5.0], (10.0, f32::MAX)), None);
+    }
 
     #[test]
     fn picks_through_openings_and_respects_cut_height() {

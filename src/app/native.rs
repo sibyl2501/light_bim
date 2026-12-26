@@ -162,6 +162,10 @@ impl Native {
         if i.kind < 6 {
             self.pointer = pos2(i.x, i.y);
         }
+        // カーソルが作図面に戻ってから一度も動いていなくても、指の操作を受け付ける
+        if matches!(i.kind, 3..=5) {
+            self.events.push(Event::PointerMoved(self.pointer));
+        }
         let pressed = matches!(i.kind, 1 | 7);
         match i.kind {
             0 => self.events.push(Event::PointerMoved(self.pointer)),
@@ -427,6 +431,11 @@ impl Native {
                 let z = a.work_z();
                 let at = s.at(glam::DVec3::new(p("x"), p("y"), z)).context("画面の外")?.0;
                 return Ok(json!([at.x, at.y]));
+            }
+            // 動作の確認に使う：平面の表示範囲（m）、3Dの視点の位置と向き
+            "camera" => {
+                let c = a.panes[1].cam;
+                return Ok(json!([a.panes[0].cam.ortho, c.eye.x, c.eye.y, c.eye.z, c.yaw, c.pitch]));
             }
             other => return Err(anyhow!("知らない指示：{other}")),
         }
