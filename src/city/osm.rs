@@ -4,6 +4,7 @@ use super::Frame;
 use anyhow::{Context, Result};
 use glam::DVec2;
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default)]
 pub struct Building {
@@ -17,10 +18,33 @@ pub struct Building {
     pub holes: Vec<Vec<DVec2>>,
 }
 
+/// 道路、線路、緑地、屋根などの線や輪郭。点なら、line は1点だけになる。
+#[derive(Clone, Debug, Default)]
+pub struct Way {
+    pub tags: HashMap<String, String>,
+    pub line: Vec<DVec2>,
+}
+
+impl Way {
+    /// 値がなければ空の文字列
+    pub fn tag(&self, k: &str) -> &str {
+        self.tags.get(k).map_or("", |v| v)
+    }
+    pub fn num(&self, k: &str) -> Option<f64> {
+        self.tag(k).trim_end_matches('m').trim().parse().ok()
+    }
+    /// 閉じた線の輪郭（反時計回り）
+    pub fn ring(&self) -> Option<Vec<DVec2>> {
+        let (first, rest) = self.line.split_first()?;
+        (rest.len() >= 3 && rest.last() == Some(first)).then(|| turned(rest.to_vec(), true))
+    }
+}
+
 #[derive(Default)]
 pub struct Map {
     pub buildings: Vec<Building>,
     pub trees: Vec<DVec2>,
+    pub ways: Vec<Way>,
 }
 
 fn area(r: &[DVec2]) -> f64 {
@@ -62,9 +86,22 @@ pub fn parse(text: &str, frame: &Frame) -> Result<Map> {
     let mut out = Map::default();
     for e in v["elements"].as_array().context("OpenStreetMap のデータではない")? {
         let tag = |k: &str| e["tags"][k].as_str();
+        let tags: HashMap<String, String> = e["tags"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
         if e["type"] == "node" {
-            out.trees.extend(point(e));
+            match tag("natural") {
+                Some("tree") => out.trees.extend(point(e)),
+                _ => out.ways.extend(point(e).map(|p| Way { tags, line: vec![p] })),
+            }
             continue;
+        }
+        if e["type"] == "way" {
+            out.ways.push(Way { tags, line: line(e) });
+        } else {
+            let outer = e["members"].as_array().into_iter().flatten().filter(|m| m["role"] == "outer").map(line).collect();
+            out.ways.extend(chain(outer).into_iter().map(|mut r| {
+                r.push(r[0]);
+                Way { tags: tags.clone(), line: r }
+            }));
         }
         // 柱だけの屋根は、箱にすると実際と違って見えるので使わない
         if tag("building").is_none_or(|b| b == "roof") {
@@ -111,6 +148,8 @@ mod tests {
         );
         let m = parse(&text, &Frame { lat: 35.0, lon: 139.0 }).unwrap();
         assert_eq!((m.trees.len(), m.buildings.len()), (1, 1));
+        // 屋根だけの建物も、輪郭は使える
+        assert_eq!(m.ways.iter().map(|w| (w.tag("building"), w.ring().map(|r| r.len()))).collect::<Vec<_>>(), [("roof", Some(3)), ("public", Some(4))]);
         let b = &m.buildings[0];
         assert_eq!((b.name.as_str(), b.storeys, b.height, b.outline.len(), b.holes.len()), ("本庁舎", 5, Some(23.5), 4, 1));
         assert!(area(&b.outline) > 0.0 && area(&b.holes[0]) < 0.0);

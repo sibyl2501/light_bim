@@ -115,6 +115,7 @@ struct State {
     rings: Option<Rings>,
     faces: Vec<(u8, Face)>,
     paved: Vec<Paved>,
+    road: bool,
 }
 
 impl State {
@@ -122,6 +123,7 @@ impl State {
         self.depth += 1;
         match name {
             "Building" if self.body.is_none() => self.body = Some(self.depth),
+            "Road" => self.road = true,
             "TrafficArea" | "AuxiliaryTrafficArea" => (self.area, self.of) = (Some(self.depth), None),
             "WallSurface" => self.side = Some((Side::Wall, self.depth)),
             "RoofSurface" => self.side = Some((Side::Roof, self.depth)),
@@ -206,6 +208,8 @@ impl State {
 pub struct Model {
     pub buildings: Vec<Building>,
     pub roads: Vec<Paved>,
+    /// 車道と歩道を分けていない、道路全体の輪郭（詳細度1）
+    pub lots: Vec<Rings>,
 }
 
 /// 緯度と経度は frame で平面の位置に直す
@@ -218,6 +222,9 @@ pub fn parse(r: impl BufRead, frame: &Frame) -> Result<Model> {
             if name == "cityObjectMember" {
                 out.buildings.extend(s.building());
                 out.roads.append(&mut s.road());
+                if s.road {
+                    out.lots.extend(s.faces.drain(..).filter(|f| f.0 == 1).map(|f| f.1.rings));
+                }
                 s = State { depth: s.depth, ..State::default() };
             }
         }
@@ -271,7 +278,9 @@ mod tests {
         let area = |tag: &str, code: &str, lod: u8| format!("<tran:{tag}><tran:function>{code}</tran:function><tran:lod{lod}MultiSurface>{}</tran:lod{lod}MultiSurface></tran:{tag}>", square(5.0));
         let m = read(&format!("<tran:Road><tran:function>9020</tran:function>{}{}{}</tran:Road>", area("TrafficArea", "1000", 2), area("TrafficArea", "2000", 3), area("AuxiliaryTrafficArea", "3000", 3)));
         assert_eq!(m.roads.iter().map(|r| (r.of, r.lod)).collect::<Vec<_>>(), [(Use::Walk, 3), (Use::Island, 3)]);
-        assert!(m.buildings.is_empty());
+        assert!(m.buildings.is_empty() && m.lots.is_empty());
+        let m = read(&format!("<tran:Road><tran:lod1MultiSurface>{}</tran:lod1MultiSurface></tran:Road>", square(0.0)));
+        assert_eq!((m.roads.len(), m.lots.len(), m.lots[0][0].len()), (0, 1, 4));
     }
 
     #[test]

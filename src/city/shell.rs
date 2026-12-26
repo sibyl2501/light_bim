@@ -3,7 +3,7 @@
 
 use super::gml::{Face, Side};
 use super::soup::{Soup, normal};
-use crate::geometry::{BASE, WINDOW};
+use crate::geometry::{BASE, LOWE, TINT, WINDOW};
 use crate::roof;
 use glam::{DVec2, DVec3};
 
@@ -24,18 +24,20 @@ pub struct Style {
     pub split: f64,
     /// これより幅の狭い壁は、両脇を窓のない壁にし、中央に横長の窓だけを並べる。0 なら区別しない。
     pub gable: f64,
+    /// 柱型の位置を、階ごとに半分ずつずらす
+    pub stagger: bool,
 }
 
 /// 縦横の格子に窓が並ぶ外壁
-pub const GRID: Style = Style { floor: 3.8, ground: 4.6, bay: 3.6, pier: 1.3, band: 1.7, deep: 0.35, lift: 0.28, split: 0.0, gable: 0.0 };
+pub const GRID: Style = Style { floor: 3.8, ground: 4.6, bay: 3.6, pier: 1.3, band: 1.7, deep: 0.35, lift: 0.28, split: 0.0, gable: 0.0, stagger: false };
 /// 横に連続する窓
-pub const RIBBON: Style = Style { floor: 3.8, ground: 4.6, bay: 0.0, pier: 0.0, band: 1.8, deep: 0.0, lift: 0.3, split: 0.0, gable: 0.0 };
+pub const RIBBON: Style = Style { floor: 3.8, ground: 4.6, bay: 0.0, pier: 0.0, band: 1.8, deep: 0.0, lift: 0.3, split: 0.0, gable: 0.0, stagger: false };
 /// 縦の線を強調した外壁
-pub const FINS: Style = Style { floor: 3.9, ground: 5.5, bay: 3.2, pier: 0.7, band: 1.2, deep: 0.6, lift: 0.15, split: 0.0, gable: 0.0 };
+pub const FINS: Style = Style { floor: 3.9, ground: 5.5, bay: 3.2, pier: 0.7, band: 1.2, deep: 0.6, lift: 0.15, split: 0.0, gable: 0.0, stagger: false };
 /// ガラスの外壁
-pub const GLAZED: Style = Style { floor: 4.0, ground: 5.5, bay: 1.8, pier: 0.12, band: 0.35, deep: 0.16, lift: 0.1, split: 0.0, gable: 0.0 };
+pub const GLAZED: Style = Style { floor: 4.0, ground: 5.5, bay: 1.8, pier: 0.12, band: 0.35, deep: 0.16, lift: 0.1, split: 0.0, gable: 0.0, stagger: false };
 /// 石やれんがの外壁に、小さめの窓があいた古い建物
-pub const MASONRY: Style = Style { floor: 4.4, ground: 5.0, bay: 3.6, pier: 2.1, band: 1.9, deep: 0.3, lift: 0.3, split: 0.0, gable: 0.0 };
+pub const MASONRY: Style = Style { floor: 4.4, ground: 5.0, bay: 3.6, pier: 2.1, band: 1.9, deep: 0.3, lift: 0.3, split: 0.0, gable: 0.0, stagger: false };
 
 /// 建物1棟の立体。wall は外壁（窓を含む）、top は屋上と屋根。
 #[derive(Default)]
@@ -70,25 +72,48 @@ fn both(a: &[Span], b: &[Span]) -> Vec<Span> {
 const NARROW: f64 = 3.0;
 const SHORT: f64 = 3.0;
 
+/// 階の床の高さ。1階を除く。階の高さは、足元 z から top までを割り切る値にする。
+pub fn levels(s: &Style, z: f64, top: f64) -> Vec<f64> {
+    let count = ((top - z - s.ground) / s.floor).round().max(0.0);
+    let step = if count > 0.0 { (top - z - s.ground) / count } else { s.floor };
+    (0..count as usize).map(|k| z + s.ground + k as f64 * step).collect()
+}
+
 /// 1枚の壁。z は建物の足元の高さ。
-fn wall(out: &mut Soup, rings: &[Vec<DVec3>], s: &Style, z: f64) {
+/// open は、中に躯体がある建物の階の高さ。窓を透けるガラスにし、柱型と腰壁に、室内から見える裏の面も付ける。
+fn wall(out: &mut Soup, rings: &[Vec<DVec3>], s: &Style, z: f64, open: Option<&[f64]>) {
     let n = normal(&rings[0]).normalize_or_zero();
     let u = DVec3::Z.cross(n).normalize_or_zero();
     let flat: Vec<Vec<DVec2>> = rings.iter().map(|r| r.iter().map(|p| DVec2::new(p.dot(u), p.z)).collect()).collect();
     let (lo, hi) = super::land::bounds(flat[0].iter().copied());
-    if n.z.abs() > 0.05 || hi.x - lo.x < NARROW || hi.y - lo.y < SHORT {
+    // 中が見える建物では、曲面を分けた細い壁にも窓を付ける
+    let slim = if open.is_some() { 0.4 } else { NARROW };
+    if n.z.abs() > 0.05 || hi.x - lo.x < slim || hi.y - lo.y < SHORT {
+        if open.is_some() {
+            out.face(&rings.iter().map(|r| r.iter().rev().map(|p| *p - n * 0.05).collect()).collect::<Vec<_>>(), BASE);
+        }
         return out.face(rings, BASE);
     }
-    out.face(rings, WINDOW);
+    // 柱型の細いガラス張りの外壁には、空を映す熱線反射ガラスを使う
+    let pane = if s.pier < 0.4 && s.bay > 0.0 && s.band < 1.5 { TINT } else { LOWE };
+    out.face(rings, if open.is_some() { pane } else { WINDOW });
     // 壁の面の上で、s が横、t が高さの点
     let foot = n * rings[0][0].dot(n);
-    let put = |out: &mut Soup, a: Span, b: Span, d: f64| out.slab(foot + u * a.0 + DVec3::Z * b.0, u * (a.1 - a.0), DVec3::Z * (b.1 - b.0), n * d, BASE);
+    let put = |out: &mut Soup, a: Span, b: Span, d: f64| {
+        // 中が見えるときは、ガラスの内側まで厚みを持たせ、裏の面でふさぐ
+        let back = if open.is_some() { 0.12 } else { 0.0 };
+        let (o, w, h) = (foot + u * a.0 + DVec3::Z * b.0 - n * back, u * (a.1 - a.0), DVec3::Z * (b.1 - b.0));
+        out.slab(o, w, h, n * (d + back), BASE);
+        if back > 0.0 {
+            out.face(&[vec![o, o + h, o + w + h, o + w]], BASE);
+        }
+    };
     let turned: Vec<Vec<DVec2>> = flat.iter().map(|r| r.iter().map(|p| DVec2::new(p.y, p.x)).collect()).collect();
     // 腰壁：階ごとに1本。階の高さは、建物の高さをちょうど割り切る値にする。
     let top = hi.y;
-    let count = ((top - z - s.ground) / s.floor).round().max(0.0);
-    let step = if count > 0.0 { (top - z - s.ground) / count } else { s.floor };
-    let mut bands: Vec<Span> = (0..count as usize).map(|k| z + s.ground + k as f64 * step).map(|f| (f - s.band * 0.45, f + s.band * 0.55)).collect();
+    let floors = open.map_or_else(|| levels(s, z, top), |f| f.iter().copied().filter(|f| *f < top - 1.5).collect());
+    let bands_at = floors.clone();
+    let mut bands: Vec<Span> = floors.into_iter().map(|f| (f - s.band * 0.45, f + s.band * 0.55)).collect();
     bands.push((z - 2.0, z + 0.5));
     bands.push((top - (s.band * 0.6).max(0.5), top));
     for b in bands {
@@ -102,6 +127,15 @@ fn wall(out: &mut Soup, rings: &[Vec<DVec3>], s: &Style, z: f64) {
     }
     // 柱型：両端には必ず立てる
     let wide = hi.x - lo.x;
+    if wide < NARROW {
+        // 曲面の途中：柱型は片側だけに、間隔に応じて立てる
+        if s.bay > 0.0 && s.bay < 2.0 {
+            for b in both(&spans(&turned, lo.x + 0.01), &spans(&turned, (lo.x + s.pier.min(wide * 0.6)) - 0.01)) {
+                put(out, (lo.x, lo.x + s.pier.min(wide * 0.6)), b, s.deep);
+            }
+        }
+        return;
+    }
     let gable = wide < s.gable;
     let edge = if gable { wide * 0.24 } else { s.pier.max(0.5) };
     let deep = if s.bay > 0.0 { s.deep } else { s.lift - 0.03 };
@@ -116,6 +150,29 @@ fn wall(out: &mut Soup, rings: &[Vec<DVec3>], s: &Style, z: f64) {
             piers.extend((0..n as usize).map(|k| around(at(k as f64 + 0.5), s.split, deep * 0.6)));
         }
     }
+    if s.stagger && s.bay > 0.0 {
+        // 両端のほかは、階の間ごとに、位置をずらして立てる
+        piers.truncate(2);
+        let mut cuts = vec![lo.y.max(z)];
+        cuts.extend(bands_at.iter().copied().filter(|f| *f > z + 0.5 && *f < top - 1.0));
+        cuts.push(top);
+        let n = ((wide - edge) / s.bay).round().max(1.0);
+        let step = (wide - edge) / n;
+        for (k, c) in cuts.windows(2).enumerate() {
+            for i in 0..n as usize {
+                let c0 = lo.x + edge / 2.0 + (i as f64 + if k % 2 == 0 { 0.0 } else { 0.5 }) * step;
+                let (x0, x1) = (c0.max(lo.x + edge), (c0 + s.pier).min(hi.x - edge));
+                if x1 - x0 > 0.2 {
+                    for b in both(&spans(&turned, x0 + 0.01), &spans(&turned, x1 - 0.01)) {
+                        let b = (b.0.max(c[0]), b.1.min(c[1]));
+                        if b.1 - b.0 > 0.3 {
+                            put(out, (x0, x1), b, s.deep);
+                        }
+                    }
+                }
+            }
+        }
+    }
     for (x0, x1, d) in piers {
         for b in both(&spans(&turned, x0 + 0.01), &spans(&turned, x1 - 0.01)) {
             put(out, (x0, x1), b, d);
@@ -124,7 +181,7 @@ fn wall(out: &mut Soup, rings: &[Vec<DVec3>], s: &Style, z: f64) {
 }
 
 /// 面の集まりでできた建物。z は足元の高さ。
-pub fn from_faces(faces: &[Face], s: &Style, z: f64) -> Shell {
+pub fn from_faces(faces: &[Face], s: &Style, z: f64, open: Option<&[f64]>) -> Shell {
     let mut out = Shell::default();
     for f in faces {
         let n = normal(&f.rings[0]).normalize_or_zero();
@@ -132,7 +189,7 @@ pub fn from_faces(faces: &[Face], s: &Style, z: f64) -> Shell {
         if f.side == Side::Ground || n.z < -0.9 {
             continue;
         }
-        if n.z > 0.05 || f.side == Side::Roof { out.top.face(&f.rings, BASE) } else { wall(&mut out.wall, &f.rings, s, z) }
+        if n.z > 0.05 || f.side == Side::Roof { out.top.face(&f.rings, BASE) } else { wall(&mut out.wall, &f.rings, s, z, open) }
     }
     out
 }
@@ -153,15 +210,15 @@ fn sides(r: &[DVec2], z: (f64, f64)) -> Vec<Vec<DVec3>> {
 }
 
 /// パラペットの厚さと高さ
-const PARAPET: (f64, f64) = (0.45, 1.1);
+pub const PARAPET: (f64, f64) = (0.45, 1.1);
 
 /// 輪郭を z.0 から z.1 まで立ち上げた、平らな屋上の建物
-pub fn from_outline(outline: &[DVec2], holes: &[Vec<DVec2>], s: &Style, z: (f64, f64)) -> Shell {
+pub fn from_outline(outline: &[DVec2], holes: &[Vec<DVec2>], s: &Style, z: (f64, f64), open: Option<&[f64]>) -> Shell {
     let mut out = Shell::default();
     let outer = clean(outline);
     for r in std::iter::once(&outer).chain(holes) {
         for q in sides(r, z) {
-            wall(&mut out.wall, &[q], s, z.0 + 1.0);
+            wall(&mut out.wall, &[q], s, z.0 + 1.0, open);
         }
     }
     // 屋上は、パラペットの分だけ低い。内側へ縮めた輪郭が作れないときは、低くしない。
@@ -261,13 +318,13 @@ mod tests {
 
     #[test]
     fn walls_get_windows_only_when_large_enough() {
-        let big = from_outline(&rect(30.0, 20.0), &[], &GRID, (0.0, 20.0));
+        let big = from_outline(&rect(30.0, 20.0), &[], &GRID, (0.0, 20.0), None);
         assert!(big.wall.mat.contains(&WINDOW) && !big.top.idx.is_empty());
-        let hut = from_outline(&rect(2.5, 2.0), &[], &GRID, (0.0, 2.6));
+        let hut = from_outline(&rect(2.5, 2.0), &[], &GRID, (0.0, 2.6), None);
         assert!(!hut.wall.mat.contains(&WINDOW));
         // 屋上の面積：パラペットの内側が低くなり、穴はあいたまま
         let court = vec![vec![DVec2::new(10.0, 8.0), DVec2::new(10.0, 12.0), DVec2::new(20.0, 12.0), DVec2::new(20.0, 8.0)]];
-        let s = from_outline(&rect(30.0, 20.0), &court, &GRID, (0.0, 12.0));
+        let s = from_outline(&rect(30.0, 20.0), &court, &GRID, (0.0, 12.0), None);
         assert!((s.top.seen_from_above() - (29.1 * 19.1 - 40.0)).abs() < 1e-6, "{}", s.top.seen_from_above());
     }
 
@@ -276,7 +333,7 @@ mod tests {
         // 右上が欠けた壁。欠けた所には、柱型も腰壁も出ない。
         let p = |x: f64, z: f64| DVec3::new(x, 0.0, z);
         let mut s = Soup::default();
-        wall(&mut s, &[vec![p(0., 0.), p(24., 0.), p(24., 10.), p(12., 10.), p(12., 30.), p(0., 30.)]], &GRID, 0.0);
+        wall(&mut s, &[vec![p(0., 0.), p(24., 0.), p(24., 10.), p(12., 10.), p(12., 30.), p(0., 30.)]], &GRID, 0.0, None);
         assert!(s.pos.iter().all(|q| q.z < 10.01 || q.x < 12.0 + GRID.lift + 0.01), "欠けた所に部材がある");
         assert!(s.pos.iter().all(|q| q.y < 1e-9 && q.y > -GRID.deep - 1e-9), "壁の裏へ出ている");
     }

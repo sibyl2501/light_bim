@@ -6,20 +6,19 @@
 use super::gml::{self, Use};
 use super::land::{self, Cells, Dem, Land, bounds, inside};
 use super::shell::{self, FINS, GLAZED, GRID, MASONRY, RIBBON, Style};
+use super::site::{Body3, Plan, SLAB, Skin, TILE, Yard, center, fit, mm, part, plain, skin, snap};
 use super::soup::Soup;
-use super::street::{self, Spread, Thing, pick};
+use super::street::{self, Mood, Spread, pick};
 use super::{Frame, osm};
-use crate::asset::{Asset, Content};
-use crate::build::{Builder, Template};
+use crate::build::Template;
 use crate::doc::*;
 use crate::geometry::{BASE, WINDOW};
 use crate::parts::Part;
 use crate::region;
-use crate::render::Settings;
 use anyhow::{Context, Result, ensure};
 use glam::{DVec2, DVec3};
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 
 /// 原点。桜田通りの東、農林水産省と東京高等裁判所の間の辺り。
@@ -31,23 +30,6 @@ const LO: DVec2 = DVec2::new(-450.0, -470.0);
 const HI: DVec2 = DVec2::new(440.0, 470.0);
 /// 公園や庭園の中の1点：日比谷公園、国会前庭（北、南）、桜田濠の内側、皇居外苑
 const PARKS: [(f64, f64); 5] = [(35.6735, 139.7553), (35.6770, 139.7477), (35.6752, 139.7480), (35.6783, 139.7497), (35.6778, 139.7549)];
-
-/// 外壁の仕上げ
-#[derive(Clone, Copy, PartialEq)]
-struct Skin {
-    /// 仕上げの番号（FINISHES）、色、目地の間隔（mm）
-    finish: u8,
-    tint: [u8; 3],
-    joint: [f64; 2],
-    style: Style,
-}
-
-const fn skin(finish: u8, tint: [u8; 3], joint: [f64; 2], style: Style) -> Skin {
-    Skin { finish, tint, joint, style }
-}
-
-const TILE: [f64; 2] = [227.0, 60.0];
-const SLAB: [f64; 2] = [1200.0, 900.0];
 
 /// 名前の分かる建物の外観。名前の一部が合うものを、上から順に探す。
 /// 主な庁舎の色と窓割りは、現地の写真を見て合わせた。寸法は目測。
@@ -106,33 +88,6 @@ fn guess(b: &osm::Building) -> f64 {
     })
 }
 
-/// 建物1棟を作るための情報
-struct Plan {
-    name: String,
-    /// 地上の階数。分からなければ 0。
-    storeys: u32,
-    outline: Vec<DVec2>,
-    skin: Skin,
-    body: Body3,
-}
-
-enum Body3 {
-    Faces(Vec<gml::Face>),
-    /// 穴と、高さの範囲
-    Raised(Vec<Vec<DVec2>>, (f64, f64)),
-    /// 法務省旧本館
-    Brick(f64),
-}
-
-fn mm(r: &[DVec2]) -> region::Ring {
-    r.iter().map(|p| [p.x * 1000.0, p.y * 1000.0]).collect()
-}
-
-fn center(r: &[DVec2]) -> DVec2 {
-    let (lo, hi) = bounds(r.iter().copied());
-    (lo + hi) / 2.0
-}
-
 /// 2つの出典の建物をまとめる。PLATEAU にある建物はその形を使い、ない所だけを OpenStreetMap で補う。
 fn plans(city: Vec<gml::Building>, map: Vec<osm::Building>, land: &Land) -> Vec<Plan> {
     let within = |c: DVec2| c.cmpgt(LO + 5.0).all() && c.cmplt(HI - 5.0).all();
@@ -171,11 +126,6 @@ fn plans(city: Vec<gml::Building>, map: Vec<osm::Building>, land: &Land) -> Vec<
         out.push(Plan { skin: look(&b.name, i), name: b.name, storeys: b.storeys, outline: b.outline, body });
     }
     out
-}
-
-/// 階数が分かるとき、窓の段の数を階数に合わせる。塔屋などを含む高さなので、極端な値にはしない。
-fn fit(style: Style, storeys: u32, tall: f64) -> Style {
-    if storeys < 2 { style } else { Style { floor: ((tall - style.ground) / (storeys - 1) as f64).clamp(3.3, 5.0), ..style } }
 }
 
 /// 小さな出入りを省いた輪郭。省いた点は、残した辺から tol 以内にある。
@@ -259,7 +209,7 @@ impl Brick {
         let d = (b - a).normalize_or_zero();
         let ring = [a, b, b + d.perp() * depth, a + d.perp() * depth];
         let style = Style { floor: 4.6, ground: 5.4, bay: 4.6, pier: 2.4, band: 1.9, deep: 0.3, lift: 0.22, ..MASONRY };
-        self.brick.append(shell::from_outline(&ring, &[], &style, (z - 1.0, z + EAVES + 0.6)).wall);
+        self.brick.append(shell::from_outline(&ring, &[], &style, (z - 1.0, z + EAVES + 0.6), None).wall);
         for i in 0..4 {
             self.trim(ring[i], ring[(i + 1) % 4], z);
         }
@@ -321,7 +271,7 @@ impl Brick {
 fn red_brick(outline: &[DVec2], z: f64) -> Brick {
     let r = coarse(outline, 2.6);
     let style = Style { floor: 4.6, ground: 5.4, bay: 3.9, pier: 2.3, band: 1.9, deep: 0.3, lift: 0.22, ..MASONRY };
-    let mut out = Brick { brick: shell::from_outline(&r, &[], &style, (z - 1.0, z + EAVES)).wall, ..Default::default() };
+    let mut out = Brick { brick: shell::from_outline(&r, &[], &style, (z - 1.0, z + EAVES), None).wall, ..Default::default() };
     for i in 0..r.len() {
         out.trim(r[i], r[(i + 1) % r.len()], z);
     }
@@ -373,61 +323,6 @@ impl Green {
     }
 }
 
-/// 部材を加える道具
-struct Yard<'a> {
-    b: Builder<'a>,
-    types: HashMap<String, Id>,
-    name: &'static str,
-}
-
-impl Yard<'_> {
-    fn ty(&mut self, t: Type) -> Id {
-        if let Some(i) = self.types.get(&t.name) {
-            return *i;
-        }
-        let id = self.b.doc.new_id();
-        self.types.insert(t.name.clone(), id);
-        self.b.items.push((id, Some(Item::Type(t))));
-        id
-    }
-
-    fn lump(&mut self, ty: Id, s: &Soup, angle: f64) {
-        let Some((mid, shape)) = s.shape(angle) else { return };
-        let id = self.b.doc.new_id();
-        self.b.items.push((id, Some(Item::Asset(Asset { name: self.name.into(), content: Content::Shape(shape.into()) }))));
-        let at = self.b.point((mid * 1000.0).round());
-        self.b.add(ty, Body::Mesh { at, angle: angle.to_degrees(), flip: false, shape: id, cuts: vec![] });
-    }
-
-    /// 広い面。まとめて描画から外せるよう、区画に分ける。
-    fn spread(&mut self, ty: Id, s: &Soup) {
-        for t in s.tiles(110.0) {
-            self.lump(ty, &t, 0.0);
-        }
-    }
-
-    fn shot(&mut self, name: &str, eye: [f32; 3], yaw: f32, pitch: f32, set: impl FnOnce(&mut Settings)) {
-        let mut s = Settings { samples: 128, clouds: 0.4, latitude: HERE.lat, longitude: HERE.lon, month: 10, day: 20, ..Default::default() };
-        set(&mut s);
-        let id = self.b.doc.new_id();
-        let level = self.b.doc.data.sorted_levels().first().map_or(0, |l| l.0);
-        self.b.items.push((id, Some(Item::Scenery(Scenery { name: name.into(), eye, yaw: yaw.to_radians(), pitch: pitch.to_radians(), hidden: 0, range: 0, level, shot: Some(s) }))));
-    }
-}
-
-fn plain(name: &str, role: Role, material: Material, finish: u8, tint: [u8; 3], joint: [f64; 2]) -> Type {
-    Type { name: name.into(), role, material, section: Section::Block { w: 1000.0, d: 1000.0, h: 1000.0 }, finish, tint: Some(tint), joint, ..Default::default() }
-}
-
-fn part(name: &str, p: Part, [w, d, h]: [f64; 3], tint: Option<[u8; 3]>) -> Type {
-    Type { name: name.into(), role: Role::Site, material: Material::Panel, section: Section::Block { w, d, h }, part: Some(p), tint, ..Default::default() }
-}
-
-/// 角度を step 度刻みにする。IFC を読み込むと、向きの違う部品は別の形として扱われるので、種類を減らしておく。
-fn snap(angle: f64, step: f64) -> f64 {
-    ((angle / step).round() * step).rem_euclid(360.0)
-}
-
 /// 元のデータのフォルダを読み、建物のファイルを作る
 pub fn command(dir: &Path, out: &Path) -> Result<()> {
     ensure!(!out.exists(), "{} がすでにある", out.display());
@@ -469,7 +364,7 @@ pub fn command(dir: &Path, out: &Path) -> Result<()> {
 
 fn compose(doc: &mut Doc, land: &Land, plans: &[Plan], trees: &[DVec2]) -> crate::build::Items {
     use Material::{Concrete as RC, Panel as PN};
-    let mut s = Yard { types: doc.data.types.iter().map(|(i, t)| (t.name.clone(), *i)).collect(), b: Builder::new(doc), name: "霞が関" };
+    let mut s = Yard::new(doc, "霞が関", HERE);
     // ---- 地面と道路 ----
     let green = Green::new(land);
     let (stone, grass, water, bank) = land.ground(|p| green.has(p));
@@ -522,9 +417,9 @@ fn compose(doc: &mut Doc, land: &Land, plans: &[Plan], trees: &[DVec2]) -> crate
         let shell = match &p.body {
             Body3::Faces(f) => {
                 let (low, high) = f.iter().flat_map(|f| &f.rings[0]).fold((f64::MAX, f64::MIN), |(l, h), q| (l.min(q.z), h.max(q.z)));
-                shell::from_faces(f, &fit(k.style, p.storeys, high - low), low)
+                shell::from_faces(f, &fit(k.style, p.storeys, high - low), low, None)
             }
-            Body3::Raised(holes, z) => shell::from_outline(&p.outline, holes, &fit(k.style, p.storeys, z.1 - z.0 - 1.0), *z),
+            Body3::Raised(holes, z) => shell::from_outline(&p.outline, holes, &fit(k.style, p.storeys, z.1 - z.0 - 1.0), *z, None),
             Body3::Brick(_) => continue,
         };
         let id = s.ty(plain(&format!("外壁 {} {:02x}{:02x}{:02x}", FINISHES[k.finish as usize - 1], k.tint[0], k.tint[1], k.tint[2]), Role::Wall, RC, k.finish, k.tint, k.joint));
@@ -534,27 +429,8 @@ fn compose(doc: &mut Doc, land: &Land, plans: &[Plan], trees: &[DVec2]) -> crate
 
     // ---- 街路樹、街灯、人、車 ----
     let blocked = |p: DVec2| foot.near(p, p).into_iter().any(|i| inside(p, &plans[i].outline));
-    let tree = [("街路樹 高さ9m", 7000.0, 9000.0), ("街路樹 高さ10.5m", 7800.0, 10_500.0), ("街路樹 高さ12m", 8600.0, 12_000.0)].map(|(n, w, h)| s.ty(part(n, Part::Tree, [w, w, h], None)));
     let wood = [("公園の木 高さ11m", 8000.0, 11_000.0), ("公園の木 高さ14m", 10_000.0, 14_000.0), ("公園の木 高さ8m", 6500.0, 8000.0)].map(|(n, w, h)| s.ty(part(n, Part::Tree, [w, w, h], None)));
-    let yard = [("敷地の木 高さ6m", 4500.0, 6000.0), ("敷地の木 高さ7.5m", 5200.0, 7500.0)].map(|(n, w, h)| s.ty(part(n, Part::Tree, [w, w, h], None)));
-    let hedge = s.ty(part("植え込み", Part::Hedge, [2300.0, 1100.0, 900.0], None));
-    let lamp = s.ty(part("街路灯 高さ8m", Part::StreetLamp, [300.0, 2200.0, 8000.0], None));
-    let people = [(Part::Walker, [128, 92, 62]), (Part::Woman, [232, 226, 214]), (Part::Person, [62, 66, 78]), (Part::Walker, [44, 50, 64]), (Part::Woman, [96, 104, 122]), (Part::Walker, [88, 90, 94])];
-    let people = people.map(|(p, c)| s.ty(part(&format!("人物 {} {:02x}{:02x}{:02x}", p.info().name, c[0], c[1], c[2]), p, p.info().size, Some(c))));
-    let cars = [(Part::Car, [236, 236, 234]), (Part::Car, [28, 30, 34]), (Part::Van, [32, 33, 36]), (Part::Car, [34, 52, 92]), (Part::Car, [160, 162, 166]), (Part::Van, [230, 230, 226]), (Part::Car, [30, 32, 34])];
-    let cars = cars.map(|(p, c)| s.ty(part(&format!("車 {} {:02x}{:02x}{:02x}", p.info().name, c[0], c[1], c[2]), p, p.info().size, Some(c))));
-    for (i, t) in street::furnish(land, trees, blocked).into_iter().enumerate() {
-        let r = pick(i, 21);
-        let id = match t.of {
-            Thing::Tree => tree[(r * 3.0) as usize],
-            Thing::Yard => yard[(r * 2.0) as usize],
-            Thing::Hedge => hedge,
-            Thing::Lamp | Thing::Median => lamp,
-            Thing::Person => people[(r * people.len() as f64) as usize],
-            Thing::Car => cars[(r * cars.len() as f64) as usize],
-        };
-        s.b.object(id, (t.at * 1000.0).round(), snap(t.angle, if matches!(t.of, Thing::Tree | Thing::Yard) { 45.0 } else { 5.0 }));
-    }
+    s.things(&street::furnish(land, trees, Mood { yards: true, cars: true, crowd: 1.0 }, blocked));
     // 公園の木は、間隔を空けて散らす
     let mut used = Spread::new();
     let mut spots: Vec<_> = green.0.iter().copied().collect();

@@ -11,6 +11,8 @@ use glam::DVec2;
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
+use i_overlay::mesh::float::outline::offset::OutlineOffset;
+use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
 use std::collections::BTreeMap;
 
 pub type Ring = Vec<[f64; 2]>;
@@ -107,6 +109,29 @@ pub fn common(outline: &Ring, holes: &[Ring], b: &Ring) -> Vec<Region> {
     let mut subject = vec![turned(outline, true)];
     subject.extend(holes.iter().map(|h| turned(h, false)));
     tidy(subject.overlay_as::<i64>(&vec![turned(b, true)], OverlayRule::Intersect, FillRule::NonZero))
+}
+
+/// 板の集まりどうしの演算。重なった板は、1つとして扱う。
+fn mix(a: &[Region], b: &[Region], rule: OverlayRule) -> Vec<Region> {
+    let rings = |v: &[Region]| -> Vec<Ring> { v.iter().flat_map(|r| std::iter::once(turned(&r.outline, true)).chain(r.holes.iter().map(|h| turned(h, false)))).collect() };
+    tidy(rings(a).overlay_as::<i64>(&rings(b), rule, FillRule::NonZero))
+}
+
+/// a から b を除いた残り
+pub fn minus(a: &[Region], b: &[Region]) -> Vec<Region> {
+    mix(a, b, OverlayRule::Difference)
+}
+
+/// a と b の重なる部分
+pub fn meet(a: &[Region], b: &[Region]) -> Vec<Region> {
+    mix(a, b, OverlayRule::Intersect)
+}
+
+/// 縁を外側へ d だけ広げる。負なら縮める。穴の縁も、板が広がる向きに動く。
+pub fn grow(a: &[Region], d: f64) -> Vec<Region> {
+    let style = OutlineStyle::new(d).line_join(LineJoin::Miter(0.3));
+    let shapes: Vec<Vec<Ring>> = a.iter().map(|r| std::iter::once(turned(&r.outline, true)).chain(r.holes.iter().map(|h| turned(h, false))).collect()).collect();
+    tidy(shapes.outline_as::<i64>(&style))
 }
 
 /// 2つの板の重なる面積（mm²）
@@ -336,6 +361,16 @@ mod tests {
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Ring {
         vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
+
+    #[test]
+    fn plates_shrink_and_their_holes_grow() {
+        let ring = |a: f64, b: f64| -> Ring { vec![[a, a], [b, a], [b, b], [a, b]] };
+        let r = [Region { outline: ring(0.0, 10_000.0), holes: vec![ring(4000.0, 6000.0)] }];
+        let s = grow(&r, -500.0);
+        assert!(s.len() == 1 && (s[0].area() - (81e6 - 9e6)).abs() < 1e3, "{}", s[0].area());
+        // 幅が足りない板は、なくなる
+        assert!(grow(&[Region { outline: ring(0.0, 900.0), holes: vec![] }], -500.0).is_empty());
     }
 
     #[test]

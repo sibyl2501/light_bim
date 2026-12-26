@@ -15,14 +15,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// ファイルの形式の版。前の版で読めなくなる変更（項目の種類の追加など）をしたら増やす。
-pub const FORMAT: i64 = 11;
+pub const FORMAT: i64 = 12;
 /// 開いたファイルに付ける版。新しい形式で加えた内容（`version`）を書くまでは、前の版の LightBIM でも開ける。
 const BASE: i64 = 9;
 
 /// 内容を読める最も古い形式。それより前の版では、読めないか、保存し直すと失われる。
-/// 形式10は道路や水辺の部品と敷地の出典や説明、形式11は平面に描く線を加えた。
+/// 形式10は道路や水辺の部品と敷地の出典や説明、形式11は平面に描く線、形式12は仕上げの「発光面」を加えた。
 fn version(i: &Item) -> i64 {
+    const GLOW: u8 = 41;
     match i {
+        Item::Type(t) if t.finish == GLOW || t.inner == GLOW => 12,
         Item::Type(t) if t.role == crate::doc::Role::Line => 11,
         Item::Element(e) if e.is_line() => 11,
         Item::Type(t) if t.part.is_some_and(crate::parts::Part::urban) => 10,

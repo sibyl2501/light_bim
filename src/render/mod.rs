@@ -98,6 +98,8 @@ pub struct World {
     items: Vec<Item>,
     triangles: Vec<Triangle>,
     lights: Vec<Light>,
+    /// 場所ごとに、近くて明るい照明の一覧（nearby を参照）
+    near: Vec<u32>,
     /// 素材の表（光の計算に使う色）
     looks: Vec<Row>,
     ground: f32,
@@ -238,7 +240,8 @@ impl World {
         } else {
             BOX
         };
-        Ok(World { nodes, items, triangles, lights, lawn, looks: scene.looks.iter().map(|l| l.linear()).collect(), ground: site.1, ground_look: site.2, clip, places, images: scene.images.clone(), mapped, sent: None })
+        let near = nearby(&lights);
+        Ok(World { nodes, items, triangles, lights, near, lawn, looks: scene.looks.iter().map(|l| l.linear()).collect(), ground: site.1, ground_look: site.2, clip, places, images: scene.images.clone(), mapped, sent: None })
     }
 
     /// 形状をGPUに送り、手元の並びを捨てる。視点を変えて何度も計算するとき、メモリの使用量が半分になり、送り直しも要らない。
@@ -454,6 +457,39 @@ pub fn mirror_normal(v: u32) -> u32 {
     pack_normal(Vec3::new(-p.x, p.y, z).normalize_or(Vec3::Z))
 }
 
+/// 1区画に入れる照明の数の上限と、この数までは区画に分けない照明の数
+const NEAR: usize = 24;
+const FEW: usize = 32;
+
+/// 平面を格子に分け、区画ごとに、そこを明るく照らす照明を NEAR 個まで選んだ表。
+/// 街のように照明が多いとき、遠くて影響のない照明ばかりが選ばれて、画像が粗くなるのを防ぐ。
+/// 並びは、横と縦の区画の数、原点の x と y、区画の大きさ（ここまで5つ）の後に、区画ごとの個数と照明の番号。
+fn nearby(lights: &[Light]) -> Vec<u32> {
+    if lights.len() <= FEW {
+        return vec![0; 5];
+    }
+    let (lo, hi) = lights.iter().fold((Vec2::MAX, Vec2::MIN), |(l, h), i| (l.min(Vec2::new(i.at[0], i.at[1])), h.max(Vec2::new(i.at[0], i.at[1]))));
+    let (lo, hi) = (lo - 40.0, hi + 40.0);
+    let size = (((hi - lo).x * (hi - lo).y / 16_384.0).sqrt()).max(6.0);
+    let n = ((hi - lo) / size).ceil().as_uvec2();
+    let mut out = vec![n.x, n.y, lo.x.to_bits(), lo.y.to_bits(), size.to_bits()];
+    let cells: Vec<Vec<u32>> = (0..n.x * n.y).into_par_iter().map(|k| {
+        let a = lo + Vec2::new((k % n.x) as f32, (k / n.x) as f32) * size;
+        let mut list: Vec<(f32, u32)> = lights.iter().enumerate().map(|(i, l)| {
+            let p = Vec2::new(l.at[0], l.at[1]);
+            let far = p.distance_squared(p.clamp(a, a + size)).max(4.0);
+            (l.glow * l.r * l.r / far, i as u32)
+        }).collect();
+        list.select_nth_unstable_by(NEAR - 1, |a, b| b.0.total_cmp(&a.0));
+        list.truncate(NEAR);
+        let mut cell = vec![NEAR as u32];
+        cell.extend(list.iter().map(|l| l.1));
+        cell
+    }).collect();
+    out.extend(cells.into_iter().flatten());
+    out
+}
+
 /// 照明器具の光源。glow は、日の当たる面の明るさ（約10万ルクス）を基準にした値。
 fn light(p: Part, center: Vec3, half: Vec3) -> Light {
     let rgb = LOOKS[crate::palette::of_material(LAMP) as usize].linear();
@@ -601,7 +637,7 @@ impl Programs {
                 .collect();
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries })
         };
-        let first = layout(12, &[7, 8], false);
+        let first = layout(13, &[7, 8], false);
         let second = layout(8, &[4, 5], true);
         let finish_module = module(device, "finish", include_str!("finish.wgsl").into());
         let finish = ["prepare", "smooth_", "measure", "develop", "bright", "spread_x", "spread_y"].map(|e| pipeline(device, &finish_module, &second, e));
@@ -690,6 +726,7 @@ impl Render {
             filled(gpu, "sky", bytemuck::cast_slice(&table)),
             filled(gpu, "lights", bytemuck::cast_slice(&lights)),
         ];
+        let near = filled(gpu, "near", bytemuck::cast_slice(&world.near));
         let total = gpu.buffer("total", pixels * 16, U::STORAGE | U::COPY_SRC);
         let guide = gpu.buffer("guide", pixels * 16, U::STORAGE | U::COPY_SRC);
         // ノイズ除去をしないときは、作業用の領域を最小にする
@@ -703,7 +740,7 @@ impl Render {
         };
         let mut list = vec![uniform.as_entire_binding()];
         list.extend(inputs.iter().map(|b| b.as_entire_binding()));
-        list.extend([&total, &guide, &places, &maps, &texels].map(|b| b.as_entire_binding()));
+        list.extend([&total, &guide, &places, &maps, &texels, &near].map(|b| b.as_entire_binding()));
         let trace_bind = group(first, list);
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -976,6 +1013,7 @@ mod tests {
         let gpu = Gpu::headless().unwrap();
         let y = |c: &[f32]| 0.2126 * c[0] as f64 + 0.7152 * c[1] as f64 + 0.0722 * c[2] as f64;
         let mut mean = |lights: Vec<Light>| {
+            world.near = nearby(&lights);
             world.lights = lights;
             let mut r = Render::new(&gpu, &world, &cam, &set);
             r.run(&gpu).unwrap();
@@ -987,6 +1025,7 @@ mod tests {
         let dark = mean(vec![Light { glow: 0.0, ..list[0] }]);
         let whole = mean(list.clone()) - dark;
         let parts: f64 = list.iter().map(|l| mean(vec![*l]) - dark).sum();
+        assert!(nearby(&list).len() > 5, "区画に分ける計算を試していない");
         println!("まとめて {whole:.4}  1つずつの合計 {parts:.4}");
         assert!((whole / parts - 1.0).abs() < 0.02, "{whole} と {parts}");
     }

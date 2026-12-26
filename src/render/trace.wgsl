@@ -2,6 +2,9 @@
 // MAPPED は、画像を貼った形があるか。render/mod.rs が、ある場合とない場合の2通りの計算を用意する。
 const PI = 3.14159265;
 const BOX = 0xffffffffu;
+const NEAR = 24u;
+// 光る面の明るさ。日の当たる面を 1 とした値。
+const GLOW = 0.06;
 const SKY = vec2u(128u, 64u);
 
 struct Setup {
@@ -40,6 +43,8 @@ struct Light { at: vec3f, r: f32, normal: vec3f, glow: f32, rgb: vec3f, pad: f32
 // 画像の、画素の並びの先頭、幅、高さ
 @group(0) @binding(10) var<storage, read> maps: array<vec4u>;
 @group(0) @binding(11) var<storage, read> texels: array<u32>;
+// 場所ごとの、近くて明るい照明の番号（render/mod.rs の nearby）
+@group(0) @binding(12) var<storage, read> near_lights: array<u32>;
 
 var<private> seed: u32;
 
@@ -792,6 +797,22 @@ fn glow_through(p: vec3f, n: vec3f, through: vec3f) -> vec3f {
     return through / PI * c * setup.sunlight * visible(p - n * 5e-4, setup.sun, 1e5);
 }
 
+// 点 p のある区画の、照明の一覧の先頭。なければ 0。
+fn near_cell(p: vec3f) -> u32 {
+    let n = vec2u(near_lights[0], near_lights[1]);
+    if n.x == 0u { return 0u; }
+    let q = (p.xy - vec2f(bitcast<f32>(near_lights[2]), bitcast<f32>(near_lights[3]))) / bitcast<f32>(near_lights[4]);
+    if q.x < 0.0 || q.y < 0.0 || q.x >= f32(n.x) || q.y >= f32(n.y) { return 0u; }
+    return 5u + (u32(q.y) * n.x + u32(q.x)) * (NEAR + 1u);
+}
+
+fn in_cell(cell: u32, light: u32) -> bool {
+    for (var k = 1u; k <= near_lights[cell]; k++) {
+        if near_lights[cell + k] == light { return true; }
+    }
+    return false;
+}
+
 fn lamplight(p: vec3f, n: vec3f, v: vec3f, s: Surface) -> vec3f {
     if setup.lights == 0u { return vec3f(0.0); }
     // 照明を何個か選び、その中から、近くて明るいものほど高い確率で1つを使う。
@@ -800,10 +821,17 @@ fn lamplight(p: vec3f, n: vec3f, v: vec3f, s: Surface) -> vec3f {
     var share = 1.0;
     if setup.lights > 1u {
         let tries = min(setup.lights, 10u);
+        // 照明が多いときは、たいてい近くの一覧から選び、ときどき一覧にない照明から選ぶ。
+        // 2つに重なりはないので、選ぶ割合で割り戻せば、平均は変わらない。
+        let cell = near_cell(p);
+        let close = cell > 0u && rand() < 0.85;
+        let count = select(setup.lights, near_lights[cell], close);
         var sum = 0.0;
         var own = 0.0;
         for (var k = 0u; k < tries; k++) {
-            let c = lights[min(u32(rand() * f32(setup.lights)), setup.lights - 1u)];
+            var id = min(u32(rand() * f32(count)), count - 1u);
+            if close { id = near_lights[cell + 1u + id]; } else if cell > 0u && in_cell(cell, id) { continue; }
+            let c = lights[id];
             let to = c.at - p;
             let far = max(dot(to, to), c.r * c.r);
             let dir = to / sqrt(far);
@@ -813,7 +841,9 @@ fn lamplight(p: vec3f, n: vec3f, v: vec3f, s: Surface) -> vec3f {
             sum += w;
             if rand() * sum < w { i = c; own = w; }
         }
-        share = sum / f32(tries) * f32(setup.lights) / max(own, 1e-20);
+        if own <= 0.0 { return vec3f(0.0); }
+        share = sum / f32(tries) * f32(count) / own;
+        if cell > 0u { share /= select(0.15, 0.85, close); }
     }
     var l = i.at - p;
     // 光る面の上の1点を選ぶ
@@ -1000,6 +1030,11 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             let dusk = 1.0 - smoothstep(0.0, 0.16, setup.sun.z);
             let lit = window_light(p, hit.item);
             out.light += limit(weight * lit * dusk * setup.lamp_gain, select(12.0, 1e5, first));
+        }
+        if looks[look].pattern == PAT_GLOW && setup.white == 0u {
+            // 光る面は、日が沈むと、その色で光って周りも照らす
+            let dusk = 1.0 - smoothstep(0.0, 0.16, setup.sun.z);
+            out.light += limit(weight * s.rgb * GLOW * dusk * setup.lamp_gain, select(12.0, 1e5, first));
         }
         if first {
             out.rgb = max(s.rgb * (1.0 - s.metal) + s.metal, vec3f(0.02));

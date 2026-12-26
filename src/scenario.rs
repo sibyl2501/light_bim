@@ -2358,7 +2358,7 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     }
     let ground = doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
     let t = std::time::Instant::now();
-    let mut world = World::new(&scene, &model, 0, crate::engine::NO_CLIP, ground)?;
+    let mut world = World::new(&scene, &model, num("--hidden", saved.map_or(0, |s| s.hidden) as f64) as u32, crate::engine::NO_CLIP, ground)?;
     println!("形状の準備 {:.2}秒  三角形 {}  {:.1}MB", t.elapsed().as_secs_f32(), world.triangles(), world.bytes() as f64 / 1e6);
     let gpu = crate::engine::Gpu::headless()?;
     world.load(&gpu);

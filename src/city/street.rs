@@ -86,12 +86,22 @@ fn crossing_near(land: &Land, p: DVec2, r: f64) -> bool {
 }
 
 /// 向き d へ進む物の、部品の角度
-fn heading(d: DVec2) -> f64 {
+pub fn heading(d: DVec2) -> f64 {
     d.to_angle().to_degrees() + 90.0
 }
 
+/// 並べる物の選び方
+#[derive(Clone, Copy)]
+pub struct Mood {
+    /// 敷地と歩道の境の、植え込みと木
+    pub yards: bool,
+    pub cars: bool,
+    /// 人の多さ。1 で、歩道の人どうしが2〜14m離れる。
+    pub crowd: f64,
+}
+
 /// 歩道と車道に置く物。blocked は、建物のある所。
-pub fn furnish(land: &Land, trees: &[DVec2], blocked: impl Fn(DVec2) -> bool) -> Vec<Spot> {
+pub fn furnish(land: &Land, trees: &[DVec2], mood: Mood, blocked: impl Fn(DVec2) -> bool) -> Vec<Spot> {
     let curbs = land.roads.curbs(Use::Carriage);
     let mut out = vec![];
     let mut used = Spread::new();
@@ -142,7 +152,7 @@ pub fn furnish(land: &Land, trees: &[DVec2], blocked: impl Fn(DVec2) -> bool) ->
         let side = -c.inward();
         let open = |t: f64| land.roads.at(p + side * t).is_none() && !land.dem.is_water(p + side * t);
         let gate = (p.dot(c.dir()) / 38.0).rem_euclid(1.0) < 0.2;
-        if gate || ![0.4, 1.6, 3.0].iter().all(|t| open(*t)) {
+        if !mood.yards || gate || ![0.4, 1.6, 3.0].iter().all(|t| open(*t)) {
             continue;
         }
         let q = p + side * 0.9;
@@ -163,9 +173,9 @@ pub fn furnish(land: &Land, trees: &[DVec2], blocked: impl Fn(DVec2) -> bool) ->
     }
     // 人：歩道の中ほど
     let mut people = Spread::new();
-    for (i, (p, c)) in walk_along(&curbs).enumerate().filter(|(i, _)| pick(*i, 3) < 0.10) {
+    for (i, (p, c)) in walk_along(&curbs).enumerate().filter(|(i, _)| pick(*i, 3) < 0.10 * mood.crowd) {
         let q = p + c.inward() * (1.8 + 2.0 * pick(i, 4));
-        if land.roads.of(q) == Some(Use::Walk) && used.clear(q, 1.0) && people.clear(q, 2.2 + 12.0 * pick(i, 5)) && free(q, 0.4) {
+        if land.roads.of(q) == Some(Use::Walk) && used.clear(q, 1.0) && people.clear(q, 0.9 + 1.3 / mood.crowd + 12.0 / mood.crowd * pick(i, 5)) && free(q, 0.4) {
             let Some(z) = land.roads.z(q) else { continue };
             people.add(q);
             let d = if pick(i, 6) < 0.5 { c.dir() } else { -c.dir() };
@@ -174,7 +184,7 @@ pub fn furnish(land: &Land, trees: &[DVec2], blocked: impl Fn(DVec2) -> bool) ->
     }
     // 車：左側通行なので、歩道を左に見て進む
     let mut cars = Spread::new();
-    for (i, (p, c)) in walk_along(&curbs).enumerate().filter(|(i, _)| pick(*i, 8) < 0.12) {
+    for (i, (p, c)) in walk_along(&curbs).enumerate().filter(|(i, _)| mood.cars && pick(*i, 8) < 0.12) {
         let (half, _) = half_width(land, p, c);
         let lanes = (half / LANE).floor() as usize;
         if lanes == 0 || crossing_near(land, p, 9.0) {
@@ -200,22 +210,25 @@ fn half_width(land: &Land, p: DVec2, c: &Curb) -> (f64, bool) {
     if next == Some(Use::Walk) && w > 5.5 { (w / 2.0, true) } else { (w, false) }
 }
 
+/// 路面に、中心が p、向きが d の、長方形の白線を引く。車道からはみ出すときは引かない。
+pub fn mark(land: &Land, out: &mut Soup, p: DVec2, d: DVec2, long: f64, wide: f64) {
+    let (a, b) = (d * long / 2.0, d.perp() * wide / 2.0);
+    let ring: Option<Vec<DVec3>> = [p - a - b, p + a - b, p + a + b, p - a + b]
+        .iter()
+        .map(|q| {
+            let i = land.roads.at(*q).filter(|i| matches!(land.roads.list[*i].0, Use::Carriage | Use::Crossing))?;
+            Some(q.extend(land.roads.height(i, *q) + 0.012))
+        })
+        .collect();
+    if let Some(r) = ring {
+        out.face(&[r], BASE);
+    }
+}
+
 /// 車線の境、中央線、横断歩道、停止線
 pub fn lines(land: &Land) -> Soup {
     let mut out = Soup::default();
-    let mut quad = |p: DVec2, d: DVec2, long: f64, wide: f64| {
-        let (a, b) = (d * long / 2.0, d.perp() * wide / 2.0);
-        let ring: Option<Vec<DVec3>> = [p - a - b, p + a - b, p + a + b, p - a + b]
-            .iter()
-            .map(|q| {
-                let i = land.roads.at(*q).filter(|i| matches!(land.roads.list[*i].0, Use::Carriage | Use::Crossing))?;
-                Some(q.extend(land.roads.height(i, *q) + 0.012))
-            })
-            .collect();
-        if let Some(r) = ring {
-            out.face(&[r], BASE);
-        }
-    };
+    let mut quad = |p, d, long, wide| mark(land, &mut out, p, d, long, wide);
     for (p, c) in walk_along(&land.roads.curbs(Use::Carriage)) {
         if crossing_near(land, p, 3.0) {
             continue;
@@ -280,7 +293,7 @@ mod tests {
     #[test]
     fn cars_keep_left_and_trees_stay_on_the_walk() {
         let land = street();
-        let list = furnish(&land, &[DVec2::new(0.0, 40.0)], |p| p.x > 60.0);
+        let list = furnish(&land, &[DVec2::new(0.0, 40.0)], Mood { yards: true, cars: true, crowd: 1.0 }, |p| p.x > 60.0);
         let count = |t| list.iter().filter(|s| s.of == t).count();
         assert!(count(Thing::Tree) > 20 && count(Thing::Lamp) >= 5 && count(Thing::Person) > 3 && count(Thing::Car) > 5, "{} {} {} {}", count(Thing::Tree), count(Thing::Lamp), count(Thing::Person), count(Thing::Car));
         for s in &list {

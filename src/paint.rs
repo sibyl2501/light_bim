@@ -18,7 +18,7 @@ pub const LEAVES: u8 = 224;
 /// これ以降は、透けて見えるものに使う。画面では、ガラスを別にまとめて描くため。
 pub const CLEAR: u8 = 240;
 
-/// 選べる仕上げの番号：0 は無地、1〜40 は FINISHES、50 はコンクリート、100 以降は部品の素材
+/// 選べる仕上げの番号：0 は無地、1〜41 は FINISHES、50 はコンクリート、100 以降は部品の素材
 pub type Choice = u8;
 pub const PLAIN: Choice = 0;
 pub const CONCRETE: Choice = 50;

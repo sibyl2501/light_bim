@@ -48,11 +48,13 @@ pub enum Pattern {
     Skin = 28,
     /// 髪の毛の流れ
     Hair = 29,
+    /// 日が沈むと光る面。看板、線状の照明、航空障害灯など
+    Glow = 30,
 }
 
 impl Pattern {
     /// 番号の順
-    pub const ALL: [Pattern; 30] = [Plain, Wood, Concrete, Brick, Tile, Leaf, Glass, Lamp, Cloth, Plank, Seam, Corrugate, Kawara, Tatami, Stone, Gravel, Water, Stucco, Paper, Carpet, Marble, Granite, Frost, Shingle, Art, Grass, Bark, Window, Skin, Hair];
+    pub const ALL: [Pattern; 31] = [Plain, Wood, Concrete, Brick, Tile, Leaf, Glass, Lamp, Cloth, Plank, Seam, Corrugate, Kawara, Tatami, Stone, Gravel, Water, Stucco, Paper, Carpet, Marble, Granite, Frost, Shingle, Art, Grass, Bark, Window, Skin, Hair, Glow];
 
     /// 目地か間隔の寸法を変えられるか：(横, 縦)
     pub fn joints(self) -> (bool, bool) {
@@ -225,6 +227,7 @@ pub const LOOKS: [Look; FREE] = {
     t[100] = look(0.52, 0.42, 0.74, 0.6, 0.0, Leaf);
     t[101] = look(0.74, 0.67, 0.55, 0.8, 0.0, Leaf);
     t[103] = rich(0.115, 0.085, 0.065, 0.42, 0.0, Hair, [0.0, 0.0], 0.0008);
+    t[105] = look(1.00, 0.94, 0.84, 0.6, 0.0, Glow);
     t[104] = look(0.735, 0.485, 0.425, 0.36, 0.0, Skin);
     t[102] = rich(0.46, 0.45, 0.42, 0.95, 0.0, Stucco, [0.0, 0.0], 0.006);
     t
@@ -232,7 +235,8 @@ pub const LOOKS: [Look; FREE] = {
 
 /// 仕上げの番号（FINISHES の何番目か。1から数える）から、表の位置を求める
 pub const fn of_finish(f: u8) -> u32 {
-    if f <= 12 { 23 + f as u32 } else { 51 + f as u32 }
+    // 92〜104 は部品の素材が使っているので、41番目からは、その後に続ける
+    if f <= 12 { 23 + f as u32 } else if f <= 40 { 51 + f as u32 } else { 64 + f as u32 }
 }
 
 /// 材料そのものの見た目
@@ -417,7 +421,7 @@ mod tests {
     fn finishes_and_layers_map_to_the_table() {
         // 仕上げの名前と、表の見た目が対応していること
         let look = |name: &str| LOOKS[of_finish(FINISHES.iter().position(|f| *f == name).unwrap() as u8 + 1) as usize].pattern;
-        for (n, p) in [("れんが", Brick), ("緑化", Grass), ("しっくい", Stucco), ("畳", Tatami), ("和瓦", Kawara), ("スレート屋根", Shingle), ("大理石", Marble), ("水面", Water), ("合板", Wood)] {
+        for (n, p) in [("れんが", Brick), ("緑化", Grass), ("しっくい", Stucco), ("畳", Tatami), ("和瓦", Kawara), ("スレート屋根", Shingle), ("大理石", Marble), ("水面", Water), ("合板", Wood), ("発光面", Glow)] {
             assert_eq!(look(n), p, "{n}");
         }
         assert!((of_finish(FINISHES.len() as u8) as usize) < FREE);

@@ -1,25 +1,36 @@
 //! 実在する街並みを、公開されている3D都市モデル、標高、地図のデータから組み立てる。
 //!
+//! - deck.rs：歩行者デッキ、高架、階段、柱だけの屋根
 //! - gml.rs：CityGML（PLATEAU）の建物と道路
-//! - osm.rs：OpenStreetMap の建物と樹木
+//! - osm.rs：OpenStreetMap の建物、樹木、道路、線路
+//! - roads.rs：道路の中心線と車線の数から作る、車道、歩道、路面の線、車
 //! - land.rs：標高データと、地面、道路
 //! - shell.rs：建物の外形と窓割り
+//! - site.rs：仕上げの指定、部材の配置、視点の共通の道具
 //! - soup.rs：面から三角形の立体を作る
 //! - street.rs：街路樹、街灯、白線、人、車
 //! - kasumigaseki.rs：霞が関の範囲、建物ごとの外観、視点
+//! - umeda.rs：梅田の範囲、建物ごとの外観、大阪駅の大屋根、観覧車、視点
 //!
 //! 元のデータはリポジトリに入れない。入手元と使い方は docs/verification-22.md にある。
 
+mod deck;
+mod frame;
 mod gml;
 mod kasumigaseki;
 mod land;
+mod night;
 mod osm;
+mod roads;
 mod shell;
+mod site;
 mod soup;
 mod street;
+mod umeda;
 mod urban_demo;
 
-pub use kasumigaseki::command;
+pub use kasumigaseki::command as kasumigaseki;
+pub use umeda::command as umeda;
 pub use urban_demo::create as urban_demo;
 
 use glam::DVec2;
