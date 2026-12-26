@@ -41,7 +41,7 @@ pub struct Settings {
     pub hour: f64,
     /// 建物の +y が、真北から東へ傾いている角度（度）
     pub north: f64,
-    /// 空気のかすみ（1 が晴天）
+    /// 空気のかすみ。0 でなし、0.2 で約50km、1 で約10km先まで見通せる。
     pub haze: f64,
     /// 雲の量（0〜1）
     pub clouds: f32,
@@ -49,6 +49,8 @@ pub struct Settings {
     pub exposure: f32,
     /// 明るい所からにじむ光の強さ（0〜1）
     pub glow: f32,
+    /// 色の鮮やかさ（1 でそのまま）
+    pub vivid: f32,
     /// ピントの合わない所のぼけ（0〜1）。レンズの口の広さに当たる。
     pub blur: f32,
     /// ピントを合わせる距離（m）。0 なら、画面の中央に写る物に合わせる。
@@ -64,7 +66,7 @@ impl Default for Settings {
         Settings {
             width: 1280, height: 720, samples: 256, bounces: 6, lens: 22.0, upright: true,
             latitude: 35.68, longitude: 139.77, month: 4, day: 20, hour: 10.0, north: 0.0, haze: 1.0, clouds: 0.0,
-            exposure: 0.0, glow: 0.3, blur: 0.0, focus: 0.0, lamps: true, white: false, denoise: true,
+            exposure: 0.0, glow: 0.3, vivid: 1.0, blur: 0.0, focus: 0.0, lamps: true, white: false, denoise: true,
         }
     }
 }
@@ -81,11 +83,12 @@ impl Settings {
 pub struct Tone {
     pub exposure: f32,
     pub glow: f32,
+    pub vivid: f32,
 }
 
 impl Settings {
     pub fn tone(&self) -> Tone {
-        Tone { exposure: self.exposure, glow: self.glow }
+        Tone { exposure: self.exposure, glow: self.glow, vivid: self.vivid }
     }
 }
 
@@ -511,7 +514,8 @@ struct Setup {
     focus: f32,
     glow: f32,
     mapped: u32,
-    pad: [u32; 3],
+    vivid: f32,
+    pad: [u32; 2],
 }
 
 /// 進行中のレンダリング
@@ -673,7 +677,8 @@ impl Render {
             focus: if s.focus > 0.0 { s.focus } else { 8.0 },
             glow: s.glow,
             mapped: world.mapped,
-            pad: [0; 3],
+            vivid: s.vivid,
+            pad: [0; 2],
         };
         let lights = if world.lights.is_empty() { vec![bytemuck::Zeroable::zeroed()] } else { world.lights.clone() };
         let pixels = s.width as u64 * s.height as u64;
@@ -779,8 +784,8 @@ impl Render {
 
     /// 画像にするときの明るさだけを変える（計算し直さない）
     pub fn adjust(&mut self, t: Tone) {
-        (self.settings.exposure, self.settings.glow) = (t.exposure, t.glow);
-        (self.setup.exposure, self.setup.glow) = (2f32.powf(t.exposure), t.glow);
+        (self.settings.exposure, self.settings.glow, self.settings.vivid) = (t.exposure, t.glow, t.vivid);
+        (self.setup.exposure, self.setup.glow, self.setup.vivid) = (2f32.powf(t.exposure), t.glow, t.vivid);
     }
 
     /// これまでの標本から画像を作る
@@ -935,7 +940,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         };
-        let tone = |exposure: f32| Tone { exposure, glow: 0.3 };
+        let tone = |exposure: f32| Tone { exposure, glow: 0.3, vivid: 1.0 };
         wait(&|| w.done() > 3);
         w.order(tone(0.0), true, true);
         std::thread::sleep(Duration::from_millis(60));

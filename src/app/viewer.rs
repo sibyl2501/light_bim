@@ -49,7 +49,7 @@ impl Default for Viewer {
 
 /// 見る画面で使う、標準の日時と天気
 fn base(site: Option<&Site>) -> Settings {
-    let mut s = Settings { samples: 128, month: 5, day: 12, hour: 10.0, clouds: 0.4, ..Default::default() };
+    let mut s = Settings { samples: 128, month: 5, day: 12, hour: 10.0, clouds: 0.4, haze: super::render::HAZE, vivid: super::render::VIVID, ..Default::default() };
     sights::locate(&mut s, site);
     s
 }
@@ -260,7 +260,9 @@ impl App {
         row(ui, "時刻", |ui| slide(ui, Slider::new(&mut light.hour, 4.0..=20.0).step_by(0.25).custom_formatter(|v, _| format!("{}:{:02}", v as i32, (v.fract() * 60.0).round() as i32))));
         row(ui, "月", |ui| slide(ui, Slider::new(&mut light.month, 1..=12).suffix(" 月")));
         row(ui, "雲", |ui| slide(ui, Slider::new(&mut light.clouds, 0.0..=1.0).step_by(0.05).show_value(false)));
+        row(ui, "かすみ", |ui| slide(ui, Slider::new(&mut light.haze, 0.0..=6.0).step_by(0.1).show_value(false)));
         row(ui, "明るさ", |ui| slide(ui, Slider::new(&mut light.exposure, -3.0..=3.0).step_by(0.1).show_value(false)));
+        row(ui, "鮮やかさ", |ui| slide(ui, Slider::new(&mut light.vivid, 0.0..=2.0).step_by(0.05).show_value(false)));
         self.viewer.light = light;
         self.around_panel(ui);
         self.paint_list(ui, None);
@@ -603,7 +605,9 @@ impl App {
             super::render::hour_row(p, &mut light.hour);
             light.month = p.whole("月", light.month as i64, "月", 1..=12).map_or(light.month, |n| n as u32);
             p.slide("雲", &mut light.clouds, 0.0..=1.0, 0.05, "", true);
+            super::render::haze_row(p, &mut light.haze);
             p.slide("明るさ", &mut light.exposure, -3.0..=3.0, 0.1, "", true);
+            super::render::vivid_row(p, &mut light.vivid);
         });
         self.viewer.light = light;
         p.fold("周辺", false, |p| {

@@ -10,6 +10,7 @@ struct Setup {
     row: u32, rows: u32, ground_look: u32, lamp_gain: f32,
     exposure: f32, denoise: u32, passes: u32, clouds: f32,
     lawn: u32, lens: f32, focus: f32, glow: f32,
+    mapped: u32, vivid: f32, pad1: u32, pad2: u32,
 }
 @group(0) @binding(0) var<uniform> setup: Setup;
 @group(0) @binding(1) var<storage, read> total: array<vec4f>;
@@ -207,6 +208,9 @@ fn develop(@builtin(global_invocation_id) id: vec3u) {
     let i = id.y * setup.size.x + id.x;
     var light = color(i) * meter[0] * setup.exposure;
     if setup.glow > 0.0 { light += halo(id.xy) * setup.glow; }
-    let c = agx(light);
+    // 明るさを変えずに、灰色からの離れ方だけを変える
+    var c = agx(light);
+    let gray = vec3f(luminance(c));
+    c = clamp(gray + (c - gray) * setup.vivid, vec3f(0.0), vec3f(1.0));
     textureStore(image, id.xy, vec4f(c, 1.0));
 }

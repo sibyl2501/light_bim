@@ -47,11 +47,15 @@ const CITIES: [(&str, f64, f64); 8] = [
 ];
 const SEASONS: [(&str, u32, u32); 4] = [("春分", 3, 21), ("夏至", 6, 21), ("秋分", 9, 23), ("冬至", 12, 22)];
 
+/// 画面で使う、かすみと鮮やかさの初期値。遠くまで見える街並みが白っぽくならない値にしてある。
+pub(super) const HAZE: f64 = 0.2;
+pub(super) const VIVID: f32 = 1.25;
+
 impl Studio {
     /// site は、取り込んだ IFC の敷地
     pub fn new(site: Option<&crate::doc::Site>) -> Self {
         let now = Instant::now();
-        let mut settings = Settings { samples: 128, clouds: 0.45, upright: false, ..Default::default() };
+        let mut settings = Settings { samples: 128, clouds: 0.45, haze: HAZE, vivid: VIVID, upright: false, ..Default::default() };
         crate::sights::locate(&mut settings, site);
         Studio {
             settings,
@@ -223,8 +227,8 @@ impl App {
     fn progress(&mut self, s: &mut Studio, ctx: &egui::Context, renderer: &mut egui_wgpu::Renderer) {
         let look = self.look(1);
         let key: WorldKey = (self.engine.scene.version, look.hidden, look.clip);
-        // 露出だけの変更では計算し直さない
-        let same = Settings { exposure: 0.0, glow: 0.0, ..s.settings.clone() };
+        // 明るさや鮮やかさだけの変更では計算し直さない
+        let same = Settings { exposure: 0.0, glow: 0.0, vivid: 1.0, ..s.settings.clone() };
         let now = (look.cam, same.clone(), key);
         if s.last.as_ref() != Some(&now) {
             s.last = Some(now);
@@ -339,6 +343,10 @@ impl App {
             slide(ui);
             ui.add(Slider::new(&mut o.exposure, -3.0..=3.0).step_by(0.1).suffix(" 段"))
         });
+        row(ui, "鮮やかさ", |ui| {
+            slide(ui);
+            ui.add(Slider::new(&mut o.vivid, 0.0..=2.0).step_by(0.05))
+        });
         row(ui, "ぼけ", |ui| {
             slide(ui);
             ui.add(Slider::new(&mut o.blur, 0.0..=1.0).step_by(0.05).show_value(false))
@@ -379,7 +387,7 @@ impl App {
         row(ui, "北の向き", |ui| right(ui, DragValue::new(&mut o.north).speed(1.0).range(-180.0..=180.0).suffix("°")).on_hover_text("建物の上（+y）が、真北から東へ傾いている角度"));
         row(ui, "かすみ", |ui| {
             slide(ui);
-            ui.add(Slider::new(&mut o.haze, 0.2..=6.0).step_by(0.1).show_value(false))
+            ui.add(Slider::new(&mut o.haze, 0.0..=6.0).step_by(0.1).show_value(false))
         });
         row(ui, "雲", |ui| {
             slide(ui);
@@ -492,6 +500,7 @@ impl App {
         p.enabled(!busy);
         let shown = format!("{:+.1} 段", o.exposure);
         p.slide("明るさ", &mut o.exposure, -3.0..=3.0, 0.1, &shown, true);
+        vivid_row(p, &mut o.vivid);
         p.slide("ぼけ", &mut o.blur, 0.0..=1.0, 0.05, "", true);
         if o.blur > 0.0 {
             let mut f = o.focus as f64;
@@ -520,7 +529,7 @@ impl App {
                 o.north = north as _;
             }
             p.help("建物の上（+y）が、真北から東へ傾いている角度");
-            p.slide("かすみ", &mut o.haze, 0.2..=6.0, 0.1, "", true);
+            haze_row(p, &mut o.haze);
             p.slide("雲", &mut o.clouds, 0.0..=1.0, 0.05, "", true);
             let (alt, az) = o.sun();
             p.note(&if alt > 0.0 { format!("太陽の高度 {alt:.1}°　方位 {az:.1}°（北から東回り）") } else { "太陽は沈んでいます".into() });
@@ -540,10 +549,24 @@ impl App {
         p.note(if busy {
             "計算している間は、視点を動かせません。動かすときは「中止」を押してください。ほかのタブを見ている間も計算は続きます。"
         } else {
-            "画像の上で視点を動かせます。明るさと光のにじみは、作り直さずに反映されます。"
+            "画像の上で視点を動かせます。明るさ、鮮やかさ、光のにじみは、作り直さずに反映されます。"
         });
         self.windows.studio = Some(s);
     }
+}
+
+/// かすみのつまみ
+pub(super) fn haze_row(p: &mut super::page::Page, h: &mut f64) {
+    let shown = if *h < 0.05 { "なし".into() } else { format!("{h:.1}") };
+    p.slide("かすみ", h, 0.0..=6.0, 0.1, &shown, true);
+    p.help("遠くの物ほど、空の色に近づけます。1 で約10km先まで見通せる空気です。街並みを遠くから見るときは、小さくすると色がはっきりします");
+}
+
+/// 鮮やかさのつまみ
+pub(super) fn vivid_row(p: &mut super::page::Page, v: &mut f32) {
+    let shown = format!("{v:.2}");
+    p.slide("鮮やかさ", v, 0.0..=2.0, 0.05, &shown, true);
+    p.help("1 で計算したままの色、0 で白黒になります");
 }
 
 /// 時刻のつまみ

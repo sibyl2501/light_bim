@@ -16,7 +16,7 @@ struct Setup {
     exposure: f32, denoise: u32, passes: u32, clouds: f32,
     lawn: u32, lens: f32, focus: f32, glow: f32,
     // 画像の上での位置を持つ三角形の数。triangles の先頭に集めてある。
-    mapped: u32, pad0: u32, pad1: u32, pad2: u32,
+    mapped: u32, vivid: f32, pad1: u32, pad2: u32,
 }
 struct Node { min: vec3f, first: u32, max: vec3f, count: u32 }
 struct Item { center: vec3f, root: u32, half: vec3f, look: u32, rot: vec4f }
