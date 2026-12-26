@@ -71,6 +71,8 @@ impl Lot {
         self.axes(&mut s, &bones);
         let mut fit = Fitter::new(true);
         fit.fit(&mut s, &body, &bones);
+        let people = super::plaza::build(&mut s, &body, &bones);
+        s.things(&people);
         self.skin(&mut s, &body, &bones.outer);
         self.ground(&mut s, &bones.outer[0]);
         self.shots(&mut s, &body, &bones.outer);

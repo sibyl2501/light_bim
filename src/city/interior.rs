@@ -79,6 +79,7 @@ fn bays(b: &Body, f: &Bones, k: usize, step: f64) -> Vec<Bay> {
         // 1階の吹き抜けの下は、広場としてあけておく。上の階では、手すりの幅を空ける。
         cut.extend(grown(r, 1100.0));
     }
+    cut.extend(b.low(k));
     let free = region::minus(&region::grow(list, -120.0), &cut);
     let (lo, hi) = frame::extent(list, f.a);
     let (i0, i1) = (((lo - o) / pitch).floor(), ((hi - o) / pitch).ceil());
@@ -508,6 +509,8 @@ impl Fitter {
                 solid.push(Region { outline: c.rect(dvec2(-len, y0.min(y1)), dvec2(len, y0.max(y1))), holes: vec![] });
             }
         }
+        // すぐ上が屋根の所には、床の仕上げも天井も張らない
+        solid.extend(b.low(k));
         let whole = region::minus(&region::minus(&f.inner[k], &solid), &hole(k));
         // 塔が2つある階では、塔ごとに用途が違うことがある。床の仕上げと廊下の名前は、範囲の中央の用途に合わせる。
         let used = |r: &Region| {
@@ -571,7 +574,7 @@ impl Fitter {
             }
         }
         if let (true, Some(level)) = (self.detail, level) {
-            let open = region::minus(&region::minus(&region::minus(&f.inner[k], &cores), &hole(k)), &region::union(&self.taken));
+            let open = region::minus(&region::minus(&region::minus(&region::minus(&f.inner[k], &cores), &hole(k)), &b.low(k)), &region::union(&self.taken));
             for r in open.iter().filter(|r| r.area() > 12e6) {
                 room(s, level, used(r).rest(), r.outline.clone(), r.holes.clone(), tall.unwrap_or(0.0));
             }
@@ -660,6 +663,10 @@ impl Fitter {
         // 吹き抜けの縁の手すり
         let rail = s.ty(Type { role: Role::Railing, material: Material::Steel, section: Section::Rect { b: 50.0, h: 1200.0 }, finish: 6, name: "内装 ガラスの手すり 高さ1200".into(), ..Default::default() });
         for (i, (r, (lo, hi))) in f.voids.iter().enumerate() {
+            // ガラス屋根の吹き抜けの手すりは plaza.rs で付ける
+            if b.voids.get(i).is_some_and(|v| v.sky) {
+                continue;
+            }
             let moving = f.escalator.is_some() && i + 1 == f.voids.len();
             for k in lo + 1..=*hi {
                 for e in 0..r.len() {

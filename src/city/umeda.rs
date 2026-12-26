@@ -333,12 +333,13 @@ fn prisms(p: &Plan) -> Vec<Prism> {
 const TEAMS: [&str; 7] = ["JPタワー大阪", "ツインタワーズ・サウス", "大阪駅", "南館 ゲートタワー", "南館 サウスタワー", "大阪梅田ツインタワーズ・ノース", "ヨドバシ梅田タワー"];
 
 /// 吹き抜け：名前、中心、大きさ（m）、下端の階と、抜ける最後の階（1階は 0）。
-/// 階の範囲と、旧大阪中央郵便局の大きさは資料による。位置と、ほかの大きさは推定。
-const VOIDS: &[(&str, [f64; 2], [f64; 2], (usize, usize))] = &[
-    ("ナレッジプラザ", [-191.0, 306.0], [24.0, 30.0], (0, 6)),
-    ("祝祭広場", [225.0, -75.0], [26.0, 24.0], (8, 11)),
-    ("HEP FIVE の吹き抜け", [318.0, 98.0], [14.0, 16.0], (0, 5)),
-    ("KITTE 大阪のアトリウム", [-228.0, -262.0], [24.0, 28.0], (0, 3)),
+/// 階の範囲と、旧大阪中央郵便局の大きさは資料による。ナレッジプラザは、3D都市モデルにある低い屋根の範囲と柱の列に合わせた。
+/// ほかの位置と大きさは推定。最後は、上がガラスの屋根かどうか。
+const VOIDS: &[(&str, [f64; 2], [f64; 2], (usize, usize), bool)] = &[
+    ("ナレッジプラザ", [-184.79, 320.98], [24.13, 33.2], (0, 7), true),
+    ("祝祭広場", [225.0, -75.0], [26.0, 24.0], (8, 11), false),
+    ("HEP FIVE の吹き抜け", [318.0, 98.0], [14.0, 16.0], (0, 5), false),
+    ("KITTE 大阪のアトリウム", [-228.0, -262.0], [24.0, 28.0], (0, 3), false),
 ];
 
 fn footprint(b: &gml::Building) -> Vec<DVec2> {
@@ -826,7 +827,7 @@ impl Town<'_> {
             prisms: of.iter().flat_map(|p| prisms(p)).collect(),
             angle: shell::axis(&main.outline),
             floors: floors.iter().map(|z| (z * 1000.0).round()).collect(),
-            voids: VOIDS.iter().filter(|v| of.iter().any(|p| inside(DVec2::from(v.1), &p.outline))).map(|v| Void { at: DVec2::from(v.1) * 1000.0, size: DVec2::from(v.2) * 1000.0, floors: v.3 }).collect(),
+            voids: VOIDS.iter().filter(|v| of.iter().any(|p| inside(DVec2::from(v.1), &p.outline))).map(|v| Void { at: DVec2::from(v.1) * 1000.0, size: DVec2::from(v.2) * 1000.0, floors: v.3, sky: v.4 }).collect(),
             seed,
             uses,
             zones: known.map_or(vec![], |p| p.zones()),
@@ -897,6 +898,7 @@ impl Town<'_> {
                 let (n, bones) = frame::build(s, &body);
                 if let Some(b) = &bones {
                     fitter.fit(s, &body, b);
+                    fitter.people.extend(super::plaza::build(s, &body, b));
                 }
                 total.columns += n.columns;
                 total.beams += n.beams;
@@ -945,6 +947,16 @@ impl Town<'_> {
                     let id = s.ty(coat(&l.2));
                     s.lump(id, &b.wall, angle);
                     list = over;
+                }
+                // ガラスの屋根になっている所は、屋上の面に穴をあける
+                for (_, at, size, ..) in VOIDS.iter().filter(|v| v.4) {
+                    let (c, h, a) = (DVec2::from(*at), DVec2::from(*size) / 2.0, DVec2::from_angle(angle));
+                    for f in list.iter_mut().filter(|f| super::soup::normal(&f.rings[0]).normalize_or_zero().z > 0.95) {
+                        if inside(c, &f.rings[0].iter().map(|q| q.truncate()).collect::<Vec<_>>()) {
+                            let z = f.rings[0][0].z;
+                            f.rings.push([(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|q| (c + a.rotate(h * dvec2(q.0, q.1))).extend(z)).to_vec());
+                        }
+                    }
                 }
                 let whole = f.iter().all(|f| !WHEEL.covers(f));
                 let mut b = shell::from_faces(&list, style, span(p).0, open);
@@ -1439,11 +1451,13 @@ impl Town<'_> {
         // 外壁と屋根を隠して、躯体だけを見る視点
         s.hide = [Role::Wall, Role::Roof, Role::Curtain, Role::Ceiling, Role::Object].iter().map(|r| 1 << *r as u32).sum();
         s.shot("躯体 上空から", [-420.0, -520.0, 330.0], 52.0, -27.0, |s| (s.hour, s.lens, s.haze) = (13.5, 24.0, 0.1));
-        s.shot("躯体 ナレッジプラザの吹き抜け", [-203.0, 296.0, 2.0], 38.0, 24.0, |s| (s.hour, s.lens, s.haze) = (12.0, 16.0, 0.0));
+        s.shot("躯体 ナレッジプラザの吹き抜け", [-176.6, 333.4, 1.7], 240.0, 30.0, |s| (s.hour, s.lens, s.haze) = (12.0, 16.0, 0.0));
         // 外壁と天井だけを隠して、家具の並ぶ室内を見渡す視点
         s.hide = [Role::Wall, Role::Roof, Role::Curtain, Role::Ceiling].iter().map(|r| 1 << *r as u32).sum();
         s.shot("内装 上空から", [88.0, -72.0, 112.0], 8.0, -30.0, |s| (s.hour, s.lens, s.haze) = (15.5, 20.0, 0.0));
         s.hide = 0;
+        s.shot("室内 ナレッジプラザ", [-176.6, 333.4, 1.7], 240.0, 30.0, |s| (s.hour, s.lens, s.haze, s.exposure) = (16.2, 13.0, 0.0, -0.5));
+        s.shot("室内 ナレッジプラザの2階から", [-174.0, 310.5, 7.4], 134.0, 18.0, |s| (s.hour, s.lens, s.haze, s.exposure) = (16.2, 13.0, 0.0, -0.5));
         s.shot("室内 百貨店の売場", [175.0, 20.0, 18.4], 40.0, -6.0, |s| (s.hour, s.lens, s.haze) = (13.0, 16.0, 0.0));
         s.shot("室内 高層階の事務室", [181.2, -88.0, 113.9], 60.0, -5.0, |s| (s.hour, s.lens, s.haze) = (13.0, 15.0, 0.0));
         s.shot("室内 ファッションの店", [-150.0, 118.0, 13.3], 50.0, -6.0, |s| (s.hour, s.lens, s.haze) = (13.0, 15.0, 0.0));

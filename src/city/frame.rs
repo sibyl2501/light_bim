@@ -23,6 +23,8 @@ pub struct Void {
     pub at: DVec2,
     pub size: DVec2,
     pub floors: (usize, usize),
+    /// 上がガラスの屋根になっている（中は plaza.rs で作る）
+    pub sky: bool,
 }
 
 /// 建物1棟の入力
@@ -54,6 +56,12 @@ impl Body {
     /// 階の用途。階の一部では、別の用途になる。
     pub fn use_at(&self, k: usize, p: DVec2) -> Use {
         self.zones.iter().find(|z| (z.floors.0..=z.floors.1).contains(&k) && z.at.distance(p) < z.r).map_or(self.uses[k], |z| z.of)
+    }
+    /// 階 k の床のうち、すぐ上が屋根で、人の立てる高さがない範囲。実際には下の階の屋上に当たるので、内装は作らない。
+    pub fn low(&self, k: usize) -> Vec<Region> {
+        let need = (self.floors[k] + 2600.0 + ROOF).min(self.prisms.iter().map(|p| p.z.1).fold(f64::MIN, f64::max));
+        let ring = |tall: bool| self.prisms.iter().filter(|p| (p.z.1 >= need) == tall).map(|p| p.ring.clone()).collect::<Vec<_>>();
+        region::minus(&region::union(&ring(false)), &region::union(&ring(true)))
     }
     /// 階 k の高さ。いちばん上の階では、屋根まで。
     pub fn storey(&self, k: usize) -> f64 {
@@ -88,6 +96,8 @@ const COAT: [u8; 3] = [158, 156, 150];
 pub const SLAB: f64 = 180.0;
 pub const EDGE: f64 = 330.0;
 const HEAD: f64 = 2200.0;
+/// 外形の上端から、屋根のスラブの上面まで（パラペットの高さと仕上げ）
+const ROOF: f64 = super::shell::PARAPET.1 * 1000.0 + 60.0;
 /// 壁の厚さと、昇降路の1台分の幅、奥行き、エレベーターホールの幅の半分
 pub const WALL: f64 = 250.0;
 pub const SHAFT: f64 = 2600.0;
@@ -351,12 +361,12 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
     let moving = escalator(b, &inner, &avoid);
     if let Some((at, dir, long, last)) = moving {
         let size = if dir.dot(a).abs() > 0.7 { dvec2(long, MOVING) } else { dvec2(MOVING, long) };
-        holes.push(Void { at, size, floors: (0, last) });
+        holes.push(Void { at, size, floors: (0, last), sky: false });
     }
     let voids: Vec<Ring> = holes.iter().map(|v| box_(v, 0.0)).collect();
     let base = b.floors[0];
     let tall = b.prisms.iter().map(|p| p.z.1).fold(f64::MIN, f64::max) - base;
-    let slab_top = |p: &Prism| p.z.1 - super::shell::PARAPET.1 * 1000.0 - 60.0;
+    let slab_top = |p: &Prism| p.z.1 - ROOF;
 
     // 符号
     let steel = |name: &str, role, section, grade: &str| Type { name: name.into(), role, material: Material::Steel, section, grade: grade.into(), finish: 14, tint: Some(COAT), ..Default::default() };
@@ -408,6 +418,7 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
         let mut above: Vec<Ring> = b.prisms.iter().filter(|q| (q.z.1 / 600.0).round() as i64 > *key && q.z.0 <= z + 1900.0).map(|q| q.ring.clone()).collect();
         // すぐ近くの高さに階の床がある所では、屋根のスラブを省く
         above.extend(b.floors.iter().zip(&inner).filter(|(f, _)| (**f - z).abs() < 1500.0).flat_map(|(_, r)| r.iter().map(|r| r.outline.clone())));
+        above.extend(holes.iter().zip(&voids).filter(|(v, _)| v.sky).map(|(_, r)| r.clone()));
         let whole = region::grow(&region::union(&list.iter().map(|p| p.ring.clone()).collect::<Vec<_>>()), SEAM);
         let open = region::minus(&region::grow(&whole, -SEAM - EDGE), &region::union(&above));
         if z > base + HEAD {
@@ -423,7 +434,11 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
     let roof = |p: DVec2, k: usize| {
         // 上の階がない所では、屋根の下まで伸ばす
         let up = b.prisms.iter().filter(|q| region::inside(p, &q.ring)).map(slab_top).fold(f64::MIN, f64::max);
-        if up > b.floors[k - 1] + HEAD && b.floors.get(k).is_none_or(|f| up < *f + HEAD) { up - SLAB } else { b.floors[k.min(b.floors.len() - 1)] - SLAB }
+        if up > b.floors[k - 1] + HEAD && b.floors.get(k).is_none_or(|f| up < *f + HEAD) { up - SLAB } else {
+            let z = b.floors[k.min(b.floors.len() - 1)] - SLAB;
+            // 上の階の床がない所では、屋根より上へ出さない
+            if up > b.floors[k - 1] { z.min(up) } else { z }
+        }
     };
     for (p, k) in &posts {
         let (lo, hi) = (s.b.point(p.extend(base - 600.0)), s.b.point(p.extend(roof(*p, *k))));
@@ -547,7 +562,7 @@ mod tests {
         let prisms = vec![Prism { ring: rect(0.0, 0.0, 60_000.0, 40_000.0), z: (0.0, 20_000.0), over: false }, Prism { ring: rect(10_000.0, 5000.0, 50_000.0, 35_000.0), z: (0.0, 60_000.0), over: false }];
         let mut floors = vec![100.0];
         floors.extend((0..13).map(|k| 5000.0 + 4200.0 * k as f64));
-        Body { prisms, angle: 0.0, floors, voids: vec![Void { at: dvec2(6000.0, 20_000.0), size: dvec2(9000.0, 12_000.0), floors: (0, 2) }], seed: 1, uses: vec![Use::Office; 14], zones: vec![] }
+        Body { prisms, angle: 0.0, floors, voids: vec![Void { at: dvec2(6000.0, 20_000.0), size: dvec2(9000.0, 12_000.0), floors: (0, 2), sky: false }], seed: 1, uses: vec![Use::Office; 14], zones: vec![] }
     }
 
     #[test]
@@ -567,6 +582,30 @@ mod tests {
         let prism = |z: (f64, f64)| Prism { ring: rect(0.0, 0.0, 30_000.0, 20_000.0), z, over: false };
         let b = Body { prisms: vec![prism((0.0, 11_000.0)), prism((11_000.0, 44_000.0))], angle: 0.0, floors: vec![0.0, 6000.0, 10_500.0, 15_000.0, 19_500.0], voids: vec![], seed: 0, uses: vec![Use::Office; 5], zones: vec![] };
         assert!(plates(&b).iter().all(|p| (area(p) - 600.0).abs() < 1.0));
+    }
+
+    #[test]
+    fn low_roofs_leave_no_room_above_them() {
+        // 高さ 13m の低い部分は、3階（9m）の床から屋根までが低すぎる
+        let b = Body {
+            prisms: vec![Prism { ring: rect(0.0, 0.0, 20_000.0, 20_000.0), z: (0.0, 30_000.0), over: false }, Prism { ring: rect(20_000.0, 0.0, 40_000.0, 20_000.0), z: (0.0, 11_500.0), over: false }],
+            angle: 0.0, floors: vec![0.0, 4500.0, 9000.0, 13_500.0], voids: vec![], seed: 0, uses: vec![Use::Office; 4], zones: vec![],
+        };
+        assert_eq!([0, 1, 2].map(|k| area(&b.low(k)).round()), [0.0, 0.0, 400.0]);
+        let mut doc = Doc::open(&crate::doc::tests::temp("frame-low")).unwrap();
+        crate::build::create(&mut doc, crate::build::Template::Blank);
+        let level = doc.new_id();
+        doc.commit("階", vec![(level, Some(Item::Level(Level { name: "0".into(), z: 0.0 })))]);
+        let mut s = Yard::new(&mut doc, "試験", Frame { lat: 34.7, lon: 135.5 });
+        build(&mut s, &b);
+        let items = std::mem::take(&mut s.b.items);
+        doc.commit("躯体", items);
+        // 低い部分の柱は、屋根のスラブより上へ出ない
+        let tops: Vec<f64> = doc.data.elements.values().filter_map(|e| match &e.body {
+            crate::doc::Body::Member { a, b, .. } if a.xy().distance(b.xy()) < 1.0 && a.x > 21_000.0 => Some(doc.data.z(b)),
+            _ => None,
+        }).collect();
+        assert!(!tops.is_empty() && tops.iter().all(|z| *z < 11_500.0), "{tops:?}");
     }
 
     #[test]

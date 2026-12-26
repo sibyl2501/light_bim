@@ -7,6 +7,7 @@
 //! - frame.rs：建物の躯体（柱、梁、床、コア、吹き抜け、エスカレーターの位置）
 //! - plan.rs：階の用途と、1区画の中の家具、間仕切り、照明の設計
 //! - interior.rs：区画への割り付けと、内装の部材
+//! - plaza.rs：ガラス屋根の吹き抜け（ナレッジプラザ）
 //! - program.rs：建物ごとの階の用途
 //! - tower.rs：主要な建物の、1棟ずつのファイルと図面
 //! - night.rs：夜の照明
@@ -29,6 +30,7 @@ mod land;
 mod night;
 mod osm;
 mod plan;
+mod plaza;
 mod program;
 mod roads;
 mod shell;
