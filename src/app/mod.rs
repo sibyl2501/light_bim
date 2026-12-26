@@ -1035,12 +1035,12 @@ impl App {
             _ => {}
         }
         if from != Layout::Render && to == Layout::Render {
-            // 初めて開いたときは3Dの視点で始め、その後は、前に開いていたときの視点に戻す
-            let own = self.windows.studio.as_mut().and_then(|s| s.sight.take());
+            // いつも3Dの今の視点で始める。計算が続いているか、終わった画像をまだ見ていなければ、その画像の視点にする。
+            let own = self.windows.studio.as_mut().and_then(|s| s.sight.take().filter(|_| s.unseen()));
             self.parked = Some(self.sight());
             if let Some(v) = own {
                 self.see(v);
-            } else if !self.panes[1].fitted || self.panes[1].home == Some(self.panes[1].cam) {
+            } else if !self.panes[1].fitted {
                 self.first_view();
             }
         } else if from == Layout::Render && to != Layout::Render {

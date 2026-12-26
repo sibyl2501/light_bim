@@ -128,7 +128,7 @@ pub fn inside(world: &World, data: &Data, lo: Vec3, hi: Vec3, base: &Settings) -
         let best = spots.filter(covered).filter_map(|p| view(world, p).map(|v| (p, v))).max_by(|a, b| a.1.1.total_cmp(&b.1.1));
         // 見通しの短い、収納のような所は外す
         let Some((eye, (yaw, _))) = best.filter(|b| b.1.1 > 2.6) else { return };
-        let cam = Camera { eye, yaw, pitch: -0.05, ortho: 0.0 };
+        let cam = Camera { eye, yaw, pitch: -0.05, ortho: 0.0, shift: 0.0 };
         out.push((name, cam, Settings { lens: INSIDE, hour: 10.0, ..base.clone() }));
     };
     let mut rooms: Vec<&Room> = data.rooms.values().filter(|r| (6.0..2000.0).contains(&r.area())).collect();

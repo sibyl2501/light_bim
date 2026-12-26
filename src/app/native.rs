@@ -367,8 +367,9 @@ impl Native {
                 }
             }
             "scene" => {
-                a.go_view(id("id"), None);
+                // 先に3Dのタブへ移る。レンダリングのタブから移ると、控えていた3Dの視点に戻るため。
                 a.go(Layout::Space);
+                a.go_view(id("id"), None);
             }
             "table" => {
                 a.kind = KINDS.get(id("n") as usize).map(|k| k.0);
@@ -469,7 +470,7 @@ impl App {
     /// 設定の画面を作り直す目印。視点は、視点の一覧を出す画面でだけ見る。
     fn page_stamp(&self) -> String {
         let cam = self.panes[1].cam;
-        let eye = if self.viewer.on || self.layout == Layout::Render { format!("{:?}", (cam.eye, cam.yaw, cam.pitch)) } else { String::new() };
+        let eye = if self.viewer.on || self.layout == Layout::Render { format!("{:?}", (cam.eye, cam.yaw, cam.pitch, self.windows.studio.as_ref().is_some_and(|s| s.busy()))) } else { String::new() };
         let job = self.windows.drawings.as_ref().filter(|_| self.exporting()).map(|_| (self.cache.edits, Instant::now().duration_since(self.control.touched).as_millis() / 300));
         format!("{} {} {} {job:?} {eye}", self.cache.edits, self.selected.stamp(), self.level)
     }

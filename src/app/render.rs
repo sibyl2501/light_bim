@@ -1,4 +1,4 @@
-//! 「レンダリング」のタブ。3Dの視点をそのまま使い、条件を変えるとすぐに計算し直す。
+//! 「レンダリング」のタブ。3Dの視点で始め、計算している間は視点を固定する。
 
 use super::App;
 use super::theme::{CANVAS, RED, act, choice, heading, main_act, muted, option, right, row};
@@ -20,6 +20,8 @@ pub struct Studio {
     last: Option<(crate::camera::Camera, Settings, WorldKey)>,
     /// 計算が終わったことを、画面の側で確かめたか
     told: bool,
+    /// 計算の終わった画像を、このタブで見たか
+    seen: bool,
     /// 開始のボタンが押されて、まだ計算を始めていない（Swift の画面）
     go: bool,
     /// 今の画像が、今の視点や設定と違う
@@ -49,16 +51,26 @@ impl Studio {
     /// site は、取り込んだ IFC の敷地
     pub fn new(site: Option<&crate::doc::Site>) -> Self {
         let now = Instant::now();
-        let mut settings = Settings { samples: 128, clouds: 0.45, ..Default::default() };
+        let mut settings = Settings { samples: 128, clouds: 0.45, upright: false, ..Default::default() };
         crate::sights::locate(&mut settings, site);
         Studio {
             settings,
-            world: None, render: None, made: None, image: None, changed: now, last: None, told: false, go: false, stale: true, base: 0, error: None, sight: None,
+            world: None, render: None, made: None, image: None, changed: now, last: None, told: false, seen: false, go: false, stale: true, base: 0, error: None, sight: None,
         }
     }
 
     pub fn finished(&self) -> bool {
         self.render.as_ref().is_some_and(Worker::finished)
+    }
+
+    /// 計算している途中か
+    pub fn busy(&self) -> bool {
+        self.render.as_ref().is_some_and(|r| !r.finished())
+    }
+
+    /// 計算の途中か、終わった画像をまだ見ていない
+    pub(super) fn unseen(&self) -> bool {
+        self.render.is_some() && !(self.finished() && self.seen)
     }
 
     /// 計算の側に、明るさと、途中経過を見せるかを伝える。計算は別のスレッドで進むので、進み具合を見に来る時刻も決める。
@@ -165,7 +177,16 @@ impl App {
             self.fit_pane(1, 0.0);
         }
         let r = ui.interact(rect, ui.scope_id().with("picture"), Sense::click_and_drag());
-        self.navigate(ui, &r, 1);
+        // 計算している間は視点を固定する。動かすと画像と視点が合わなくなるので、先に中止してもらう。
+        if let Some((cam, _)) = s.made.as_ref().filter(|_| self.native && s.busy()) {
+            self.panes[1].cam = *cam;
+            let tried = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Zoom(_) | egui::Event::MouseWheel { .. })));
+            if r.drag_started() || std::mem::take(&mut self.control.smart) || r.contains_pointer() && tried {
+                self.say("計算している間は、視点を動かせません。動かすときは「中止」を押してください");
+            }
+        } else {
+            self.navigate(ui, &r, 1);
+        }
         // ここでは部材を選ばないので、範囲選択の代わりに視点を平行に動かす
         if matches!(self.panes[1].drag, Some(Drag::Box(_))) {
             let screen = self.screen(1);
@@ -174,7 +195,7 @@ impl App {
         if r.drag_stopped() {
             self.panes[1].drag = None;
         }
-        if r.hovered() && self.walking(ui) {
+        if r.hovered() && self.walking(ui) && !(self.native && s.busy()) {
             ui.ctx().request_repaint();
         }
         self.progress(s, ui.ctx(), renderer);
@@ -186,9 +207,14 @@ impl App {
                 p.image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             _ => {
-                // レンズで変わる画角に合わせて、3Dの表示を拡大か縮小して重ねる
+                // レンズで変わる画角に合わせて、3Dの表示を拡大か縮小して重ねる。縦の線をそろえる設定も反映する。
                 let k = (crate::camera::FOV_Y / 2.0).tan() * s.settings.lens / 12.0;
+                let cam = self.panes[1].cam;
+                if s.settings.upright {
+                    self.panes[1].cam = cam.upright();
+                }
                 self.paint(ui, renderer, 1, rect, Rect::from_center_size(rect.center(), rect.size() * k));
+                self.panes[1].cam = cam;
             }
         }
     }
@@ -246,10 +272,11 @@ impl App {
                 Some(id) => renderer.update_egui_texture_from_wgpu_texture(device, &render.view, filter, id),
                 None => s.image = Some(renderer.register_native_texture(device, &render.view, filter)),
             }
-            (s.render, s.made, s.error, s.told, s.stale) = (Some(render), Some((look.cam, same)), None, false, false);
+            (s.render, s.made, s.error, s.told, s.seen, s.stale) = (Some(render), Some((look.cam, same)), None, false, false, false);
         }
         s.follow(ctx, true);
         s.told = s.finished();
+        s.seen |= s.told;
     }
 
     /// 「レンダリング」の右の欄：進み具合、保存した視点、画像とカメラの設定、日時、見せ方
@@ -396,6 +423,8 @@ impl App {
 
     /// 開始のボタン。中止した計算と条件が同じなら、続きから計算する。
     pub(super) fn start_render(&mut self) {
+        // 「中止しました」などの前の知らせを消す
+        self.notice.message = None;
         let Some(s) = &mut self.windows.studio else { return };
         match &s.render {
             Some(r) if !s.stale => r.limit(s.settings.samples),
@@ -407,6 +436,7 @@ impl App {
     pub(super) fn stop_render(&mut self) {
         if let Some(r) = self.windows.studio.as_ref().and_then(|s| s.render.as_ref()) {
             r.limit(r.done().max(1));
+            self.say("計算を中止しました。視点を動かせます");
         }
     }
 
@@ -427,7 +457,9 @@ impl App {
         if let Some(e) = &s.error {
             p.warn(e);
         }
-        if let Some(space) = self.parked {
+        // 計算している間は、画像の写り方が変わる項目を選べないようにする
+        let busy = s.busy();
+        if let Some(space) = self.parked.filter(|_| !busy) {
             let now = self.sight();
             // 3Dを一度も表示していなければ、どちらも全体表示とみなして比べる
             let same = if space.fitted { space.same(&now) } else { now.home == Some(now.cam) };
@@ -451,11 +483,13 @@ impl App {
         if p.choose("大きさ", &mut at, &SIZES.iter().map(|v| v.0).enumerate().collect::<Vec<_>>()) {
             (o.width, o.height) = (SIZES[at].1, SIZES[at].2);
         }
+        p.enabled(!busy);
         p.choose("品質", &mut o.samples, &QUALITY.map(|q| (q.1, q.0)));
         p.check("ノイズを除去する", &mut o.denoise);
         p.heading("カメラ");
         let shown = format!("{:.0} mm", o.lens);
         p.slide("レンズ", &mut o.lens, 12.0..=85.0, 1.0, &shown, true);
+        p.enabled(!busy);
         let shown = format!("{:+.1} 段", o.exposure);
         p.slide("明るさ", &mut o.exposure, -3.0..=3.0, 0.1, &shown, true);
         p.slide("ぼけ", &mut o.blur, 0.0..=1.0, 0.05, "", true);
@@ -467,7 +501,8 @@ impl App {
             p.help("ピントを合わせる距離。0 にすると、画面の中央に写る物に合わせます");
         }
         p.check("縦の線を平行にそろえる", &mut o.upright);
-        p.help("見上げても、柱や壁が内側へ傾きません");
+        p.help("見上げたときに、柱や壁が内側へ傾かないようにします。見下ろすと、像が縦に伸びます");
+        p.enabled(!busy);
         p.fold("日時と場所", false, |p| {
             let mut season = SEASONS.iter().position(|q| (q.1, q.2) == (o.month, o.day)).unwrap_or(usize::MAX);
             if p.switch("季節", &mut season, &SEASONS.iter().map(|q| q.0).enumerate().collect::<Vec<_>>()) {
@@ -495,8 +530,18 @@ impl App {
             p.check("照明を点ける", &mut o.lamps);
             p.check("白い模型にする", &mut o.white);
         });
-        p.fold("保存した視点", false, |p| self.view_rows(p, Some(&mut s.settings)));
-        p.note("画像の上で視点を動かせます。明るさと光のにじみは、作り直さずに反映されます。ほかのタブを見ている間も計算は続きます。");
+        p.fold("保存した視点", false, |p| {
+            if !busy {
+                self.view_rows(p, Some(&mut s.settings));
+            } else if p.button("今の視点を保存") {
+                self.save_view(Some(s.settings.clone()));
+            }
+        });
+        p.note(if busy {
+            "計算している間は、視点を動かせません。動かすときは「中止」を押してください。ほかのタブを見ている間も計算は続きます。"
+        } else {
+            "画像の上で視点を動かせます。明るさと光のにじみは、作り直さずに反映されます。"
+        });
         self.windows.studio = Some(s);
     }
 }

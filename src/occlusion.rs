@@ -42,12 +42,13 @@ impl DepthMap {
         }
         let block = BLOCK as f32;
         let cam = key.0.cam;
+        let scale = h as f32 / 2.0 / (FOV_Y / 2.0).tan() / block;
         DepthMap {
             key,
             cam,
             axes: cam.axes(),
-            scale: h as f32 / 2.0 / (FOV_Y / 2.0).tan() / block,
-            center: (w as f32 / 2.0 / block, h as f32 / 2.0 / block),
+            scale,
+            center: (w as f32 / 2.0 / block, h as f32 / 2.0 / block + cam.shift * scale),
             levels,
         }
     }
@@ -245,7 +246,7 @@ mod tests {
 
     /// 画面の左半分だけ、奥行き10mに壁がある
     fn map() -> DepthMap {
-        let cam = Camera { eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0, ortho: 0.0 };
+        let cam = Camera { eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0, ortho: 0.0, shift: 0.0 };
         let (w, h) = (100usize, 60usize);
         let depth = (0..w * h).map(|i| if i % w < w / 2 { 10.0 } else { 1e6 }).collect();
         DepthMap::new((Look::new(cam), 0), 800, 480, depth)

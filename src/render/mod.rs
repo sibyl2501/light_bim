@@ -641,20 +641,14 @@ impl Render {
         let s = settings;
         let (altitude, azimuth) = s.sun();
         let (table, sunlight) = sun::sky(altitude, s.haze);
+        let cam = if s.upright { cam.upright() } else { *cam };
         let (dir, right, up) = cam.axes();
         let t = 12.0 / s.lens.max(5.0);
         let aspect = s.width as f32 / s.height as f32;
-        // あおり：視線を水平にし、撮像面を上下にずらす。真上や真下に近い向きでは行わない。
-        let flat = Vec3::new(dir.x, dir.y, 0.0);
-        let (front, up) = if s.upright && flat.length() > 0.5 {
-            (flat.normalize() + Vec3::Z * dir.z / flat.length(), Vec3::Z)
-        } else {
-            (dir, up)
-        };
         let setup = Setup {
             eye: cam.eye.into(),
             frame: 0,
-            front: front.into(),
+            front: (dir + up * cam.shift).into(),
             bounces: s.bounces,
             right: (right * t * aspect).into(),
             lights: if s.lamps { world.lights.len() as u32 } else { 0 },
@@ -903,7 +897,7 @@ mod tests {
         scene.set_chunk(0, vec![(i, 1)]);
         let world = World::new(&scene, &Model::default(), 0, NO_CLIP, -5.0).unwrap();
         let set = settings();
-        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -1.5, ortho: 0.0 };
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -1.5, ortho: 0.0, shift: 0.0 };
         let gpu = Gpu::headless().unwrap();
         let mut r = Render::new(&gpu, &world, &cam, &set);
         r.run(&gpu).unwrap();
@@ -927,7 +921,7 @@ mod tests {
         scene.set_chunk(0, vec![(i, 1)]);
         let world = World::new(&scene, &Model::default(), 0, NO_CLIP, -5.0).unwrap();
         let set = Settings { samples: 40, ..settings() };
-        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -0.8, ortho: 0.0 };
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -0.8, ortho: 0.0, shift: 0.0 };
         let gpu = Gpu::headless().unwrap();
         let mut a = Render::new(&gpu, &world, &cam, &set);
         let b = Render::new(&gpu, &world, &cam, &set);
@@ -973,7 +967,7 @@ mod tests {
         scene.set_chunk(0, vec![(i, 1)]);
         let mut world = World::new(&scene, &Model::default(), 0, NO_CLIP, -5.0).unwrap();
         let set = Settings { samples: 600, bounces: 1, lamps: true, hour: 0.0, ..settings() };
-        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -1.5, ortho: 0.0 };
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -1.5, ortho: 0.0, shift: 0.0 };
         let gpu = Gpu::headless().unwrap();
         let y = |c: &[f32]| 0.2126 * c[0] as f64 + 0.7152 * c[1] as f64 + 0.0722 * c[2] as f64;
         let mut mean = |lights: Vec<Light>| {

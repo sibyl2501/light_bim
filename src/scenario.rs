@@ -472,7 +472,7 @@ fn finish_render(ui: &mut Headless) -> Result<Vec<f32>> {
 /// 下書きの品質のレンダリングが、最後まで進む
 fn quick_render(ui: &mut Headless, out: &Path) -> Result<()> {
     // レンダリング：下書きの品質で最後まで進める
-    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(12.5, -11.0, 1.6), yaw: 118f32.to_radians(), pitch: 0.07, ortho: 0.0 };
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(12.5, -11.0, 1.6), yaw: 118f32.to_radians(), pitch: 0.07, ortho: 0.0, shift: 0.0 };
     ui.app().run(Action::Render);
     if let Some(s) = &mut ui.app().windows.studio {
         s.settings.samples = 32;
@@ -850,7 +850,7 @@ fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.app().run(Action::Layout(Layout::Space));
     ui.settle()?;
     // 南の掃き出し窓の正面、4m手前に立つ
-    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(1.9, -4.0, 1.6), yaw: 90f32.to_radians(), pitch: 0.0, ortho: 0.0 };
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(1.9, -4.0, 1.6), yaw: 90f32.to_radians(), pitch: 0.0, ortho: 0.0, shift: 0.0 };
     ui.settle()?;
     let c = ui.app().screen(1).rect.center();
     ui.hover(c.x, c.y)?;
@@ -867,13 +867,13 @@ fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ensure!(last > 1.5, "部屋の中に入れない: y = {last}");
     // 建物から遠く離れて空を指していても、数回の拡大で近づける
     let there = ui.app().panes[1].cam;
-    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(1.9, -600.0, 60.0), yaw: 90f32.to_radians(), pitch: 0.3, ortho: 0.0 };
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(1.9, -600.0, 60.0), yaw: 90f32.to_radians(), pitch: 0.3, ortho: 0.0, shift: 0.0 };
     ui.settle()?;
     ui.pinch(1.25)?;
     let far = ui.app().panes[1].cam.eye.y;
     ensure!((-500.0..-460.0).contains(&far), "遠くから近づくのが遅い: y = {far}");
     // 地面の近くで地平線を指しても、一度に遠くへ飛ばない
-    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(60.0, 60.0, 1.6), yaw: 45f32.to_radians(), pitch: -0.001, ortho: 0.0 };
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(60.0, 60.0, 1.6), yaw: 45f32.to_radians(), pitch: -0.001, ortho: 0.0, shift: 0.0 };
     ui.settle()?;
     let eye = ui.app().panes[1].cam.eye;
     ui.pinch(1.25)?;
@@ -2344,8 +2344,8 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     let saved = get("--scene").map(|n| doc.data.scenes.values().find(|s| s.name == n).ok_or_else(|| anyhow::anyhow!("「{n}」という視点はない"))).transpose()?;
     let v: Vec<f32> = get("--view").unwrap_or("-9,-13,2,55,2").split(',').filter_map(|v| v.parse().ok()).collect();
     ensure!(v.len() == 5, "--view は5つの数で指定する");
-    let cam = crate::camera::Camera { eye: glam::Vec3::new(v[0], v[1], v[2]), yaw: v[3].to_radians(), pitch: v[4].to_radians(), ortho: 0.0 };
-    let cam = saved.map_or(cam, |s| crate::camera::Camera { eye: s.eye.into(), yaw: s.yaw, pitch: s.pitch, ortho: 0.0 });
+    let cam = crate::camera::Camera { eye: glam::Vec3::new(v[0], v[1], v[2]), yaw: v[3].to_radians(), pitch: v[4].to_radians(), ortho: 0.0, shift: 0.0 };
+    let cam = saved.map_or(cam, |s| crate::camera::Camera { eye: s.eye.into(), yaw: s.yaw, pitch: s.pitch, ortho: 0.0, shift: 0.0 });
     let base = saved.and_then(|s| s.shot.clone());
     let set = Settings {
         width: num("--width", 1280.0) as u32, height: num("--height", 720.0) as u32, samples: num("--samples", 128.0) as u32,
