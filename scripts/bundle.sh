@@ -35,12 +35,6 @@ cat > "$app/Info.plist" <<'P'
     <key>UTTypeConformsTo</key><array><string>public.data</string></array>
     <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>lbim</string></array></dict>
   </dict></array>
-  <key>UTImportedTypeDeclarations</key><array><dict>
-    <key>UTTypeIdentifier</key><string>org.buildingsmart.ifc</string>
-    <key>UTTypeDescription</key><string>IFC</string>
-    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
-    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>ifc</string></array></dict>
-  </dict></array>
   <key>CFBundleDocumentTypes</key><array><dict>
     <key>CFBundleTypeName</key><string>LightBIM の建物</string>
     <key>CFBundleTypeRole</key><string>Editor</string>
@@ -51,7 +45,8 @@ cat > "$app/Info.plist" <<'P'
     <key>CFBundleTypeName</key><string>IFC</string>
     <key>CFBundleTypeRole</key><string>Viewer</string>
     <key>LSHandlerRank</key><string>Alternate</string>
-    <key>LSItemContentTypes</key><array><string>org.buildingsmart.ifc</string></array>
+    <!-- .ifc の種類の名前はアプリごとに違うことがあるので、拡張子で受け付ける -->
+    <key>CFBundleTypeExtensions</key><array><string>ifc</string></array>
   </dict></array>
   <key>NSDocumentsFolderUsageDescription</key><string>建物のファイルを、書類フォルダの LightBIM に保存します。</string>
 </dict></plist>
