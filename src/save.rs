@@ -15,19 +15,21 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// ファイルの形式の版。前の版で読めなくなる変更（項目の種類の追加など）をしたら増やす。
-pub const FORMAT: i64 = 12;
+pub const FORMAT: i64 = 13;
 /// 開いたファイルに付ける版。新しい形式で加えた内容（`version`）を書くまでは、前の版の LightBIM でも開ける。
 const BASE: i64 = 9;
 
 /// 内容を読める最も古い形式。それより前の版では、読めないか、保存し直すと失われる。
-/// 形式10は道路や水辺の部品と敷地の出典や説明、形式11は平面に描く線、形式12は仕上げの「発光面」を加えた。
+/// 形式10は道路や水辺の部品と敷地の出典や説明、形式11は平面に描く線、形式12は仕上げの「発光面」、
+/// 形式13は店舗や施設の部品と、道路、橋、植栽の区画を加えた。
 fn version(i: &Item) -> i64 {
     const GLOW: u8 = 41;
     match i {
+        Item::Type(t) if t.part.is_some_and(crate::parts::Part::newest) => 13,
         Item::Type(t) if t.finish == GLOW || t.inner == GLOW => 12,
         Item::Type(t) if t.role == crate::doc::Role::Line => 11,
         Item::Element(e) if e.is_line() => 11,
-        Item::Type(t) if t.part.is_some_and(crate::parts::Part::urban) => 10,
+        Item::Type(t) if t.part.is_some_and(crate::parts::Part::later) => 10,
         Item::Site(s) if !(s.note.is_empty() && s.file.is_empty() && s.project.is_empty()) => 10,
         _ => BASE,
     }
@@ -118,6 +120,14 @@ pub fn open(path: &Path) -> Result<Connection> {
     }
     recover(&mut db, path)?;
     Ok(db)
+}
+
+/// 操作の履歴を消して、ファイルを小さくする。街並みのように、コマンドで組み立てたばかりのファイルに使う。
+/// 組み立てる途中には戻れなくなるが、開いた後の操作は、これまでどおり元に戻せる。
+pub fn forget(path: &Path) -> Result<()> {
+    let db = connect(path)?;
+    db.execute_batch("DELETE FROM history; INSERT OR REPLACE INTO meta VALUES ('cursor', 0); VACUUM;")?;
+    Ok(())
 }
 
 /// 形式を確かめて開く。書き込みはしない。
@@ -333,6 +343,25 @@ mod tests {
     }
     fn names(d: &Doc) -> Vec<String> {
         d.data.levels.values().map(|l| l.name.clone()).collect()
+    }
+    #[test]
+    fn a_built_file_can_drop_its_history() {
+        let p = std::env::temp_dir().join(format!("light-bim-forget-{}.lbim", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let mut d = Doc::open(&p).unwrap();
+        add(&mut d, "1階");
+        add(&mut d, "2階");
+        drop(d);
+        forget(&p).unwrap();
+        let mut d = Doc::open(&p).unwrap();
+        assert_eq!(names(&d), ["1階", "2階"]);
+        assert!(d.undo_label().is_none());
+        // 開いた後の操作は、元に戻せる
+        add(&mut d, "3階");
+        d.travel(false).unwrap();
+        assert_eq!(names(&d), ["1階", "2階"]);
+        drop(d);
+        let _ = std::fs::remove_file(&p);
     }
     fn add(d: &mut Doc, name: &str) {
         let id = d.new_id();

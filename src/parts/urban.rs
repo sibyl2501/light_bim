@@ -204,7 +204,7 @@ mod tests {
     fn urban_parts_have_bounded_geometry() {
         assert_eq!(Part::DeskLamp as u8, 91);
         let mut total = 0;
-        for p in build::urban_parts() {
+        for p in build::later_parts().filter(|p| !p.part.newest()) {
             let [x, y, z] = p.size.map(|v| (v / 1000.) as f32);
             let m = build(p.part, x, y, z);
             assert!(m.triangles() <= 800, "{}", p.name);
@@ -235,26 +235,26 @@ mod tests {
         {
             let d = Doc::open(&path).unwrap();
             assert!(build::missing_presets(&d.data).is_empty());
-            assert_eq!(build::missing_urban(&d.data).len(), 16);
+            assert_eq!(build::missing_parts(&d.data).len(), build::later_parts().count());
         }
         assert_eq!(version(), 9);
         {
             let mut d = Doc::open(&path).unwrap();
-            let items = build::missing_urban(&d.data).into_iter().map(|t| (d.new_id(), Some(Item::Type(t)))).collect();
+            let items = build::missing_parts(&d.data).into_iter().map(|t| (d.new_id(), Some(Item::Type(t)))).collect();
             d.commit("都市部品を追加", items);
         }
-        assert_eq!(version(), 10);
+        assert_eq!(version(), 13);
         {
             let mut d = Doc::open(&path).unwrap();
-            assert!(build::missing_urban(&d.data).is_empty());
+            assert!(build::missing_parts(&d.data).is_empty());
             assert!(build::missing_presets(&d.data).is_empty());
             d.travel(false).unwrap();
-            assert_eq!(build::missing_urban(&d.data).len(), 16);
+            assert_eq!(build::missing_parts(&d.data).len(), build::later_parts().count());
         }
-        assert_eq!(version(), 10);
+        assert_eq!(version(), 13);
         let mut d = Doc::open(&path).unwrap();
         d.travel(true).unwrap();
-        assert!(build::missing_urban(&d.data).is_empty());
+        assert!(build::missing_parts(&d.data).is_empty());
     }
 
     fn measure(copies: usize) -> (usize, usize, usize) {
@@ -267,7 +267,7 @@ mod tests {
         let types = build::type_ids(&d.data);
         let mut b = Builder::new(&mut d);
         for j in 0..copies {
-            for (i, p) in build::urban_parts().enumerate() {
+            for (i, p) in build::later_parts().filter(|p| !p.part.newest()).enumerate() {
                 b.object(types[p.name], DVec3::new(i as f64 * 15000., j as f64 * 16000., 0.), (j % 8) as f64 * 45.);
             }
         }

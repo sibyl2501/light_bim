@@ -135,7 +135,7 @@ pub fn main() -> Result<()> {
         Some(town @ ("kasumigaseki" | "umeda")) => {
             let dir = args.text("--dir").map(PathBuf::from).context("--dir で、元のデータを入れたフォルダを指定する")?;
             let out = args.text("--out").map_or_else(|| PathBuf::from(format!("target/{town}.lbim")), PathBuf::from);
-            if town == "umeda" { city::umeda(&dir, &out) } else { city::kasumigaseki(&dir, &out) }
+            if town == "umeda" { city::umeda(&dir, &out, args.text("--towers"), args.0.iter().any(|a| a == "--dxf")) } else { city::kasumigaseki(&dir, &out) }
         }
         Some("catalog") => scenario::catalog(&PathBuf::from(args.text("--out").unwrap_or("target/catalog.lbim")), args.text("--only")),
         Some("sample") => scenario::sample(args.text("--name").unwrap_or("2階建ての住宅"), &PathBuf::from(args.text("--out").unwrap_or("target/sample.lbim"))),

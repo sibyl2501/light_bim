@@ -8,7 +8,7 @@ mod worker;
 use crate::camera::Camera;
 use crate::derive::Model;
 use crate::engine::Gpu;
-use crate::geometry::{self, Kind, LAMP};
+use crate::geometry::{self, Kind, LAMP, LAMP_WHITE};
 use crate::palette::{LOOKS, Row};
 use crate::parts::Part;
 use crate::scene::Scene;
@@ -461,24 +461,49 @@ pub fn mirror_normal(v: u32) -> u32 {
 const NEAR: usize = 24;
 const FEW: usize = 32;
 
-/// 平面を格子に分け、区画ごとに、そこを明るく照らす照明を NEAR 個まで選んだ表。
-/// 街のように照明が多いとき、遠くて影響のない照明ばかりが選ばれて、画像が粗くなるのを防ぐ。
-/// 並びは、横と縦の区画の数、原点の x と y、区画の大きさ（ここまで5つ）の後に、区画ごとの個数と照明の番号。
+/// 区画の数の上限と、区画の高さ（m）
+const CELLS: f32 = 65_536.0;
+const STEP: f32 = 4.0;
+/// 照明を探すときの、大きな区画の幅（m）
+const BLOCK: f32 = 48.0;
+
+/// 空間を格子に分け、区画ごとに、そこを明るく照らす照明を NEAR 個まで選んだ表。
+/// 街や高層ビルのように照明が多いとき、遠い照明や別の階の照明ばかりが選ばれて、画像が粗くなるのを防ぐ。
+/// 並びは、横、縦、高さの区画の数、原点の x、y、z、区画の幅、区画の高さ（ここまで8つ）の後に、区画ごとの個数と照明の番号。
 fn nearby(lights: &[Light]) -> Vec<u32> {
     if lights.len() <= FEW {
-        return vec![0; 5];
+        return vec![0; 8];
     }
-    let (lo, hi) = lights.iter().fold((Vec2::MAX, Vec2::MIN), |(l, h), i| (l.min(Vec2::new(i.at[0], i.at[1])), h.max(Vec2::new(i.at[0], i.at[1]))));
-    let (lo, hi) = (lo - 40.0, hi + 40.0);
-    let size = (((hi - lo).x * (hi - lo).y / 16_384.0).sqrt()).max(6.0);
-    let n = ((hi - lo) / size).ceil().as_uvec2();
-    let mut out = vec![n.x, n.y, lo.x.to_bits(), lo.y.to_bits(), size.to_bits()];
-    let cells: Vec<Vec<u32>> = (0..n.x * n.y).into_par_iter().map(|k| {
-        let a = lo + Vec2::new((k % n.x) as f32, (k / n.x) as f32) * size;
-        let mut list: Vec<(f32, u32)> = lights.iter().enumerate().map(|(i, l)| {
-            let p = Vec2::new(l.at[0], l.at[1]);
-            let far = p.distance_squared(p.clamp(a, a + size)).max(4.0);
-            (l.glow * l.r * l.r / far, i as u32)
+    let (lo, hi) = lights.iter().fold((Vec3::MAX, Vec3::MIN), |(l, h), i| (l.min(i.at.into()), h.max(i.at.into())));
+    let (lo, hi) = (lo - Vec3::new(40.0, 40.0, 10.0), hi + Vec3::new(40.0, 40.0, 1.0));
+    let tall = STEP.max((hi.z - lo.z) / 80.0);
+    let high = ((hi.z - lo.z) / tall).ceil();
+    // 照明が少なければ、表も小さくする
+    let most = (lights.len() as f32 * 16.0).clamp(1024.0, CELLS);
+    let size = (((hi - lo).x * (hi - lo).y * high / most).sqrt()).max(6.0);
+    let n = ((hi - lo) / Vec3::new(size, size, tall)).ceil().as_uvec3();
+    let mut out = vec![n.x, n.y, n.z, lo.x.to_bits(), lo.y.to_bits(), lo.z.to_bits(), size.to_bits(), tall.to_bits()];
+    // 照明を大きな区画に分けておき、近い所だけを調べる
+    let block = |p: Vec3| ((p - lo) / Vec3::new(BLOCK, BLOCK, BLOCK * 0.6)).floor().as_ivec3();
+    let mut blocks: HashMap<glam::IVec3, Vec<u32>> = HashMap::new();
+    for (i, l) in lights.iter().enumerate() {
+        blocks.entry(block(l.at.into())).or_default().push(i as u32);
+    }
+    let cells: Vec<Vec<u32>> = (0..n.x * n.y * n.z).into_par_iter().map(|k| {
+        let a = lo + Vec3::new((k % n.x) as f32, (k / n.x % n.y) as f32, (k / (n.x * n.y)) as f32) * Vec3::new(size, size, tall);
+        let b = a + Vec3::new(size, size, tall);
+        let mid = block((a + b) / 2.0);
+        let mut pool: Vec<u32> = (-1..=1).flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| glam::IVec3::new(x, y, z)))).filter_map(|d| blocks.get(&(mid + d))).flatten().copied().collect();
+        if pool.len() < NEAR {
+            pool = (0..lights.len() as u32).collect();
+        }
+        let mut list: Vec<(f32, u32)> = pool.into_iter().map(|i| {
+            let l = &lights[i as usize];
+            let p = Vec3::from(l.at);
+            let far = p.distance_squared(p.clamp(a, b)).max(4.0);
+            // 下を向いた照明は、それより上を照らさず、真横に近い向きには弱い
+            let used = if l.normal[2] < -0.5 { ((p.z - a.z) / far.sqrt()).clamp(0.0, 1.0) } else { 1.0 };
+            (used * l.glow * l.r * l.r / far, i)
         }).collect();
         list.select_nth_unstable_by(NEAR - 1, |a, b| b.0.total_cmp(&a.0));
         list.truncate(NEAR);
@@ -490,16 +515,37 @@ fn nearby(lights: &[Light]) -> Vec<u32> {
     out
 }
 
+/// 部品の下の面のすぐ下
+fn below_(center: Vec3, half: Vec3) -> Vec3 {
+    center - Vec3::Z * (half.z + 0.01)
+}
+
 /// 照明器具の光源。glow は、日の当たる面の明るさ（約10万ルクス）を基準にした値。
 fn light(p: Part, center: Vec3, half: Vec3) -> Light {
-    let rgb = LOOKS[crate::palette::of_material(LAMP) as usize].linear();
-    let below = center - Vec3::Z * (half.z + 0.01);
+    let rgb = LOOKS[crate::palette::of_material(if p == Part::LightRows { LAMP_WHITE } else { LAMP }) as usize].linear();
+    // 範囲に並べた照明は、合計の光束が同じ、1枚の円い光源で表す
+    let sheet = |lux: f32| {
+        // lux は、器具から出る光束を、照らす床の面積で割った値
+        let r = half.x.min(half.y) * 0.8;
+        (below_(center, half), r, Vec3::NEG_Z, 2.34e-5 * lux * half.x * half.y * 4.0 / (r * r))
+    };
+    let below = below_(center, half);
     let (at, r, normal, glow) = match p {
         // 光束 800 / 4000 / 1000 ルーメンの器具に相当
         Part::Downlight => (below, half.x * 0.8, Vec3::NEG_Z, 5.2),
         Part::CeilingLight => (below, half.x * 0.8, Vec3::NEG_Z, 1.2),
         // 壁付けの灯具と庭園灯：光る部分の中心から、全方向を照らす
         Part::Panel => (below, half.x.min(half.y) * 0.9, Vec3::NEG_Z, 2.6),
+        // 5200 ルーメンのライン照明、スポットライト3灯、高天井用。光る面から下を照らす。
+        Part::LineLight => (below, half.y.max(half.x * 0.32), Vec3::NEG_Z, 4.4),
+        Part::Spots => (below, half.y * 0.8, Vec3::NEG_Z, 26.0),
+        Part::HighBay => (below, half.x * 0.9, Vec3::NEG_Z, 12.0),
+        Part::Chandelier => (center - Vec3::Z * half.z * 0.25, half.x * 0.5, Vec3::ZERO, 0.55),
+        Part::LightRows => sheet(1500.0),
+        Part::LightGrid => sheet(900.0),
+        // 足元灯と投光器は、正面の向きが部材ごとに違うので、全方向を照らす小さな光源で表す
+        Part::FootLight => (center, half.x * 0.6, Vec3::ZERO, 0.12),
+        Part::Floodlight => (center + Vec3::Z * (half.z + half.x * 0.5), half.x * 0.4, Vec3::ZERO, 3.0),
         // 街路灯：腕の先から下を照らす
         Part::StreetLamp => (center + Vec3::Z * (half.z - 0.12), 0.14, Vec3::NEG_Z, 9.0),
         Part::Bracket => (center - Vec3::Z * 0.0, half.x * 0.9, Vec3::ZERO, 0.7),
@@ -1025,9 +1071,14 @@ mod tests {
         let dark = mean(vec![Light { glow: 0.0, ..list[0] }]);
         let whole = mean(list.clone()) - dark;
         let parts: f64 = list.iter().map(|l| mean(vec![*l]) - dark).sum();
-        assert!(nearby(&list).len() > 5, "区画に分ける計算を試していない");
+        assert!(nearby(&list).len() > 8, "区画に分ける計算を試していない");
         println!("まとめて {whole:.4}  1つずつの合計 {parts:.4}");
         assert!((whole / parts - 1.0).abs() < 0.02, "{whole} と {parts}");
+        // 上の階にも照明があるとき。床までの距離が違う照明が混ざっても、合計は変わらない。
+        let stack: Vec<Light> = (0..60).map(|i| { let l = list[i % 40]; Light { at: [l.at[0], l.at[1], 2.6 + (i / 20) as f32 * 4.0], ..l } }).collect();
+        let whole = mean(stack.clone()) - dark;
+        let parts: f64 = stack.iter().map(|l| mean(vec![*l]) - dark).sum();
+        assert!((whole / parts - 1.0).abs() < 0.02, "階の重なる照明：{whole} と {parts}");
     }
 
     #[test]

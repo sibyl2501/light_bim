@@ -238,3 +238,112 @@ pub(super) fn desk_lamp(m: &mut Mesh, x: f32, h: f32) {
 fn grille(m: &mut Mesh, a: &[P2], b: &[P2], y0: f32, y1: f32) {
     m.with(DARK, |m| m.ring_plate(a, b, y0, y1));
 }
+
+/// 天井に付ける、細長い照明
+pub(super) fn line_light(m: &mut Mesh, x: f32, y: f32, h: f32) {
+    soft(m, [-x, -y, h * 0.35], [x, y, h], 0.006, WHITE);
+    cube(m, [-x + 0.02, -y * 0.82, 0.0], [x - 0.02, y * 0.82, h * 0.349], LAMP);
+}
+
+/// 天井のレールに付けた、向きの変わるスポットライト3灯
+pub(super) fn spots(m: &mut Mesh, x: f32, y: f32, h: f32) {
+    cube(m, [-x, -0.017, h - 0.03], [x, 0.017, h], DARK);
+    for i in 0..3 {
+        let c = x * 0.68 * (i as f32 - 1.0);
+        let r = y * 0.72;
+        cube(m, [c - 0.05, -0.016, h - 0.055], [c + 0.05, 0.016, h - 0.0302], DARK);
+        rod(m, c, 0.0, 0.008, h * 0.62, h - 0.0552, DARK);
+        m.loft(&[(circle(c, 0.0, r, 20), 0.012), (circle(c, 0.0, r, 20), h * 0.52), (circle(c, 0.0, r * 0.6, 20), h * 0.6195)], DARK);
+        m.loft(&[(circle(c, 0.0, r * 0.8, 20), 0.0), (circle(c, 0.0, r * 0.8, 20), 0.0118)], LAMP);
+    }
+    cube(m, [x - 0.03, -y, h - 0.025], [x - 0.001, y, h - 0.005], DARK);
+}
+
+/// 体育館や工場のような、高い天井から下げる照明
+pub(super) fn high_bay(m: &mut Mesh, x: f32, y: f32, h: f32) {
+    let oval = |k: f32| -> Vec<P2> { circle(0.0, 0.0, 1.0, 32).into_iter().map(|p| [p[0] * x * k, p[1] * y * k]).collect() };
+    m.loft(&[(oval(1.0), h * 0.06), (oval(1.0), h * 0.22), (oval(0.55), h * 0.42), (oval(0.5), h * 0.72)], DARK);
+    m.loft(&[(oval(0.92), 0.0), (oval(0.92), h * 0.0595)], LAMP);
+    rod(m, 0.0, 0.0, 0.012, h * 0.7205, h, CHROME);
+}
+
+/// シャンデリア
+pub(super) fn chandelier(m: &mut Mesh, x: f32, y: f32, h: f32) {
+    let mid = h * 0.30;
+    rod(m, 0.0, 0.0, 0.012, mid + 0.10, h - 0.0305, FRAME_BRONZE);
+    rod(m, 0.0, 0.0, 0.07, h - 0.03, h, FRAME_BRONZE);
+    m.loft(&[(circle(0.0, 0.0, 0.02, 16), 0.0), (circle(0.0, 0.0, 0.07, 16), mid * 0.5), (circle(0.0, 0.0, 0.035, 16), mid), (circle(0.0, 0.0, 0.05, 16), mid + 0.0995)], FRAME_BRONZE);
+    for i in 0..10 {
+        let a = i as f32 / 10.0 * TAU;
+        let (ex, ey) = (a.cos() * (x - 0.05), a.sin() * (y - 0.05));
+        m.with(FRAME_BRONZE, |m| {
+            m.bar([a.cos() * 0.04, a.sin() * 0.04, mid], [ex * 0.6, ey * 0.6, mid * 0.55], 0.009);
+            m.bar([ex * 0.6, ey * 0.6, mid * 0.55], [ex, ey, mid * 0.95], 0.009);
+        });
+        rod(m, ex, ey, 0.04, mid * 0.95, mid * 0.95 + 0.015, FRAME_BRONZE);
+        m.loft(&[(circle(ex, ey, 0.028, 16), mid * 0.95 + 0.0155), (circle(ex, ey, 0.05, 16), mid * 0.95 + 0.075), (circle(ex, ey, 0.022, 16), mid * 0.95 + 0.15)], LAMP);
+    }
+}
+
+/// 壁の低い所に埋め込む足元灯
+pub(super) fn foot_light(m: &mut Mesh, x: f32, y: f32, h: f32) {
+    let r = |a: f32, b: f32| vec![[-x * a, h * (0.5 - b / 2.0)], [x * a, h * (0.5 - b / 2.0)], [x * a, h * (0.5 + b / 2.0)], [-x * a, h * (0.5 + b / 2.0)]];
+    m.with(WHITE, |m| m.ring_plate(&r(1.0, 1.0), &r(0.82, 0.68), -y, y * 0.2));
+    m.stand(&r(1.0, 1.0), y * 0.2005, y, WHITE);
+    m.stand(&r(0.815, 0.67), -y * 0.4, y * 0.2, LAMP);
+}
+
+/// 建物や看板を照らす投光器
+pub(super) fn floodlight(m: &mut Mesh, x: f32, y: f32, h: f32) {
+    cube(m, [-x * 0.6, -y * 0.5, 0.0], [x * 0.6, y * 0.5, 0.025], DARK);
+    for s in [-1.0, 1.0] {
+        cube(m, [s * x * 0.55 - 0.012, -0.02, 0.0255], [s * x * 0.55 + 0.012, 0.02, h * 0.6], DARK);
+    }
+    // 少し上を向いた灯体
+    let body = vec![[-y, h * 0.32], [y * 0.5, h * 0.22], [y, h * 0.62], [-y * 0.35, h]];
+    m.across(&[(body.clone(), -x), (body, x)], DARK);
+    let face = vec![[-y - 0.006, h * 0.36], [-y * 0.955 - 0.004, h * 0.36], [-y * 0.42 - 0.004, h * 0.95], [-y * 0.465 - 0.006, h * 0.95]];
+    m.across(&[(face.clone(), -x * 0.88), (face, x * 0.88)], LAMP);
+}
+
+/// 避難口の誘導灯
+pub(super) fn exit_sign(m: &mut Mesh, x: f32, y: f32, h: f32) {
+    soft(m, [-x, -y * 0.6, 0.0], [x, y, h], 0.006, WHITE);
+    cube(m, [-x + 0.012, -y * 0.6 - 0.006, 0.012], [x - 0.012, -y * 0.6 - 0.0005, h - 0.012], LEAF);
+    // 出口と人の形を、白い面で簡単に表す
+    let f = (-y, -y * 0.6 - 0.0065);
+    for (a, b) in [([-0.12, 0.16], [0.30, 0.86]), ([-0.52, 0.30], [-0.40, 0.72]), ([-0.70, 0.16], [-0.52, 0.30]), ([-0.40, 0.16], [-0.28, 0.40])] {
+        cube(m, [a[0] * x * 2.0 * 0.9, f.0, a[1] * h], [b[0] * x * 2.0 * 0.9, f.1, b[1] * h], LAMP);
+    }
+}
+
+/// 天井に並べた、ライン照明の列。範囲の大きさに合わせて本数を決める。
+pub(super) fn light_rows(m: &mut Mesh, x: f32, y: f32, h: f32) {
+    let half = (0.625f32.min(x), 0.09f32.min(y));
+    for u in evenly(x - half.0, 2.0) {
+        for v in evenly(y - half.1, 2.3) {
+            cube(m, [u - half.0, v - half.1, h * 0.3], [u + half.0, v + half.1, h], WHITE);
+            cube(m, [u - half.0 + 0.015, v - half.1 + 0.015, 0.0], [u + half.0 - 0.015, v + half.1 - 0.015, h * 0.299], LAMP_WHITE);
+        }
+    }
+}
+
+/// -l から l までに、間隔 gap 以下で等しく並べた位置。狭ければ中央の1つ。
+fn evenly(l: f32, gap: f32) -> Vec<f32> {
+    if l < 0.01 {
+        return vec![0.0];
+    }
+    let n = (l * 2.0 / gap).ceil().max(1.0);
+    (0..=n as usize).map(|i| (i as f32 / n * 2.0 - 1.0) * l).collect()
+}
+
+/// 天井に格子状に並べたダウンライト
+pub(super) fn light_grid(m: &mut Mesh, x: f32, y: f32, h: f32) {
+    let r = 0.075;
+    for u in evenly(x - r, 1.8) {
+        for v in evenly(y - r, 1.8) {
+            m.loft(&[(circle(u, v, r, 8), h * 0.4), (circle(u, v, r, 8), h)], WHITE);
+            m.loft(&[(circle(u, v, r * 0.8, 8), 0.0), (circle(u, v, r * 0.8, 8), h * 0.399)], LAMP);
+        }
+    }
+}

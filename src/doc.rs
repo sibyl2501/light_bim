@@ -639,7 +639,7 @@ impl Room {
     pub fn area(&self) -> f64 {
         (crate::region::size(&self.outline) - self.holes.iter().map(|h| crate::region::size(h)).sum::<f64>()) / 1e6
     }
-    /// 名前を書く位置。へこんだ形でも部屋の内側になるよう、最も広い横幅の中央を採る。
+    /// 名前を書く位置。へこんだ形や穴のある形でも部屋の内側になるよう、最も広い横幅の中央を採る。
     pub fn center(&self) -> DVec2 {
         let r: Vec<DVec2> = self.outline.iter().map(|p| DVec2::from(*p)).collect();
         let (lo, hi) = r.iter().fold((DVec2::MAX, DVec2::MIN), |(l, h), p| (l.min(*p), h.max(*p)));
@@ -647,7 +647,14 @@ impl Room {
         let mut best = (0.0, mid);
         for k in [0.5, 0.42, 0.58, 0.33, 0.67, 0.25, 0.75] {
             let y = lo.y + (hi.y - lo.y) * k;
-            for (a, b) in crate::roof::clip_line(&r, DVec2::new(0.0, y), DVec2::X) {
+            let mut spans = crate::roof::clip_line(&r, DVec2::new(0.0, y), DVec2::X);
+            for h in &self.holes {
+                let h: Vec<DVec2> = h.iter().map(|p| DVec2::from(*p)).collect();
+                for (c, d) in crate::roof::clip_line(&h, DVec2::new(0.0, y), DVec2::X) {
+                    spans = spans.into_iter().flat_map(|(a, b)| [(a, b.min(c)), (a.max(d), b)]).filter(|s| s.1 > s.0).collect();
+                }
+            }
+            for (a, b) in spans {
                 // ほぼ同じ幅なら、中央に近い高さを優先する
                 if b - a > best.0 * 1.15 {
                     best = (b - a, DVec2::new((a + b) / 2.0, y));

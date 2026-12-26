@@ -799,11 +799,14 @@ fn glow_through(p: vec3f, n: vec3f, through: vec3f) -> vec3f {
 
 // 点 p のある区画の、照明の一覧の先頭。なければ 0。
 fn near_cell(p: vec3f) -> u32 {
-    let n = vec2u(near_lights[0], near_lights[1]);
+    let n = vec3u(near_lights[0], near_lights[1], near_lights[2]);
     if n.x == 0u { return 0u; }
-    let q = (p.xy - vec2f(bitcast<f32>(near_lights[2]), bitcast<f32>(near_lights[3]))) / bitcast<f32>(near_lights[4]);
-    if q.x < 0.0 || q.y < 0.0 || q.x >= f32(n.x) || q.y >= f32(n.y) { return 0u; }
-    return 5u + (u32(q.y) * n.x + u32(q.x)) * (NEAR + 1u);
+    let lo = vec3f(bitcast<f32>(near_lights[3]), bitcast<f32>(near_lights[4]), bitcast<f32>(near_lights[5]));
+    let size = vec3f(vec2f(bitcast<f32>(near_lights[6])), bitcast<f32>(near_lights[7]));
+    let q = (p - lo) / size;
+    if any(q < vec3f(0.0)) || any(q >= vec3f(n)) { return 0u; }
+    let c = vec3u(q);
+    return 8u + ((c.z * n.y + c.y) * n.x + c.x) * (NEAR + 1u);
 }
 
 fn in_cell(cell: u32, light: u32) -> bool {

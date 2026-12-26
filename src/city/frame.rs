@@ -3,9 +3,8 @@
 //! 外形と階数、吹き抜けのある階は資料による。柱の間隔、断面、コアと吹き抜けの位置は、建物の大きさから決めた推定で、
 //! 実際の構造とは違う。
 
+use super::plan::Use;
 use super::site::{Yard, snap};
-use super::soup::Soup;
-use super::street::pick;
 use crate::doc::*;
 use crate::region::{self, Region, Ring};
 use glam::{DVec2, DVec3, dvec2};
@@ -36,50 +35,93 @@ pub struct Body {
     pub voids: Vec<Void>,
     /// 照明のつく部屋を選ぶための番号
     pub seed: usize,
-    /// 下からこの数までの階は、この割合の部屋に照明がつく
-    pub busy: (usize, f64),
+    /// 階ごとの用途。floors と同じ数。
+    pub uses: Vec<Use>,
+    /// 階の一部だけ用途が違う範囲
+    pub zones: Vec<Zone>,
+}
+
+/// 階 floors.0 から floors.1 まで（1階は 0）の、at から距離 r までの範囲の用途
+#[derive(Clone, Copy)]
+pub struct Zone {
+    pub floors: (usize, usize),
+    pub at: DVec2,
+    pub r: f64,
+    pub of: Use,
+}
+
+impl Body {
+    /// 階の用途。階の一部では、別の用途になる。
+    pub fn use_at(&self, k: usize, p: DVec2) -> Use {
+        self.zones.iter().find(|z| (z.floors.0..=z.floors.1).contains(&k) && z.at.distance(p) < z.r).map_or(self.uses[k], |z| z.of)
+    }
+    /// 階 k の高さ。いちばん上の階では、屋根まで。
+    pub fn storey(&self, k: usize) -> f64 {
+        let top = self.floors.get(k + 1).copied();
+        top.unwrap_or_else(|| self.prisms.iter().map(|p| p.z.1).fold(f64::MIN, f64::max) - super::shell::PARAPET.1 * 1000.0) - self.floors[k]
+    }
+}
+
+/// 組み立てた躯体のうち、内装を決めるのに使うもの
+pub struct Bones {
+    /// 建物の向き
+    pub a: DVec2,
+    /// 階ごとの、外壁の内側の範囲
+    pub inner: Vec<Vec<Region>>,
+    /// 階ごとの、外壁までの範囲
+    pub outer: Vec<Vec<Region>>,
+    /// コアと、続く階の数、壁の上端の高さ
+    pub cores: Vec<(Core, usize, f64)>,
+    /// 柱の位置と、続く階の数
+    pub posts: Vec<(DVec2, usize)>,
+    /// 吹き抜けの範囲と、下端の階、抜ける最後の階
+    pub voids: Vec<(Ring, (usize, usize))>,
+    /// 柱の格子の、原点と間隔（建物の向きに合わせた座標）
+    pub grid: Option<(DVec2, DVec2)>,
+    /// エスカレーターの中心、上る向き、長さ、最後の階
+    pub escalator: Option<(DVec2, DVec2, f64, usize)>,
 }
 
 /// 鉄骨の色。耐火被覆を吹き付けた後の灰色。
 const COAT: [u8; 3] = [158, 156, 150];
 /// 床の厚さ、外壁の内側から床の縁までの距離、床と屋根の間の最小の高さ
-const SLAB: f64 = 180.0;
-const EDGE: f64 = 330.0;
+pub const SLAB: f64 = 180.0;
+pub const EDGE: f64 = 330.0;
 const HEAD: f64 = 2200.0;
 /// 壁の厚さと、昇降路の1台分の幅、奥行き、エレベーターホールの幅の半分
-const WALL: f64 = 250.0;
-const SHAFT: f64 = 2600.0;
-const DEEP: f64 = 2800.0;
-const HALL: f64 = 1900.0;
+pub const WALL: f64 = 250.0;
+pub const SHAFT: f64 = 2600.0;
+pub const DEEP: f64 = 2800.0;
+pub const HALL: f64 = 1900.0;
 /// 階段室の長さ、階の床と同じ高さの踊り場の奥行き、階段の1区間の長さ
-const WELL: f64 = 6600.0;
-const LAND: f64 = 1450.0;
+pub const WELL: f64 = 6600.0;
+pub const LAND: f64 = 1450.0;
 const RUN: f64 = 3500.0;
 
 /// 中心、長い方の向き、コアの大きさの種類
-struct Core {
-    at: DVec2,
-    dir: DVec2,
+pub struct Core {
+    pub at: DVec2,
+    pub dir: DVec2,
     /// エレベーターの列の数。0 なら階段と昇降路が1つずつの、片側だけの小さなコア。
-    lifts: usize,
+    pub lifts: usize,
 }
 
 impl Core {
-    fn size(lifts: usize) -> DVec2 {
+    pub fn size(lifts: usize) -> DVec2 {
         if lifts == 0 { dvec2(WELL + SHAFT, DEEP) } else { dvec2(WELL + lifts as f64 * SHAFT, (HALL + DEEP) * 2.0) }
     }
-    fn p(&self, x: f64, y: f64) -> DVec2 {
+    pub fn p(&self, x: f64, y: f64) -> DVec2 {
         self.at + self.dir * x + self.dir.perp() * y
     }
-    fn rect(&self, lo: DVec2, hi: DVec2) -> Ring {
+    pub fn rect(&self, lo: DVec2, hi: DVec2) -> Ring {
         [(lo.x, lo.y), (hi.x, lo.y), (hi.x, hi.y), (lo.x, hi.y)].map(|p| self.p(p.0, p.1).into()).to_vec()
     }
     /// 階段室と昇降路の列：ホールの側の y と、ホールから離れる向き、階段の始まる x と進む向き
-    fn sides(&self) -> Vec<(f64, f64, f64, f64)> {
+    pub fn sides(&self) -> Vec<(f64, f64, f64, f64)> {
         let half = Core::size(self.lifts).x / 2.0;
         if self.lifts == 0 { vec![(-DEEP / 2.0, 1.0, -half, 1.0)] } else { vec![(HALL, 1.0, -half, 1.0), (-HALL, -1.0, half, -1.0)] }
     }
-    fn count(&self) -> usize {
+    pub fn count(&self) -> usize {
         self.lifts.max(1)
     }
     /// 床にあける穴：階段と昇降路
@@ -105,20 +147,31 @@ pub struct Count {
 }
 
 /// 階ごとの床の範囲。積み重なった部分の境目が、床の高さと少しずれていても、床が抜けないようにする。
-fn plates(b: &Body) -> Vec<Vec<Region>> {
-    b.floors.iter().map(|z| region::union(&b.prisms.iter().filter(|p| p.z.0 <= z + HEAD && p.z.1 - z > HEAD).map(|p| p.ring.clone()).collect::<Vec<_>>())).collect()
+pub fn plates(b: &Body) -> Vec<Vec<Region>> {
+    // 屋根の面どうしの細いすき間は、1つの床の中の継ぎ目なので、ふさぐ
+    let whole = |z: f64| region::grow(&region::grow(&region::union(&b.prisms.iter().filter(|p| p.z.0 <= z + HEAD && p.z.1 - z > HEAD).map(|p| p.ring.clone()).collect::<Vec<_>>()), SEAM), -SEAM);
+    let list: Vec<Vec<Region>> = b.floors.iter().map(|z| whole(*z)).collect();
+    // 低層部の屋上にある塔屋などは、上に階がなく、その階の主な部分よりずっと小さい。階の床には数えない。
+    list.iter().enumerate().map(|(k, r)| {
+        let most = r.iter().map(Region::area).fold(0.0, f64::max);
+        let above = list.get(k + 1).map_or(&[][..], |r| r);
+        r.iter().filter(|r| k == 0 || r.area() > most * 0.35 || region::meet(std::slice::from_ref(*r), above).iter().map(Region::area).sum::<f64>() > r.area() * 0.5).cloned().collect()
+    }).collect()
 }
 
-fn within(p: DVec2, r: &[Region]) -> bool {
+/// 継ぎ目とみなす、すき間の幅の半分
+const SEAM: f64 = 300.0;
+
+pub fn within(p: DVec2, r: &[Region]) -> bool {
     r.iter().any(|r| r.contains(p))
 }
 
-fn area(r: &[Region]) -> f64 {
+pub fn area(r: &[Region]) -> f64 {
     r.iter().map(Region::area).sum::<f64>() / 1e6
 }
 
 /// 建物の向きに合わせた座標での、板の範囲
-fn extent(r: &[Region], a: DVec2) -> (DVec2, DVec2) {
+pub fn extent(r: &[Region], a: DVec2) -> (DVec2, DVec2) {
     super::land::bounds(r.iter().flat_map(|r| &r.outline).map(|p| DVec2::from(*p)).map(|p| dvec2(p.dot(a), p.dot(a.perp()))))
 }
 
@@ -157,18 +210,26 @@ fn place(r: &[Region], a: DVec2, size: DVec2, edge: bool, far: &[(DVec2, f64)], 
 fn cores(b: &Body, inner: &[Vec<Region>], voids: &[Ring]) -> Vec<Core> {
     let a = DVec2::from_angle(b.angle);
     let mut out: Vec<Core> = vec![];
-    // いちばん上の階から順に見て、コアの入る広さのある階を使う
-    for r in inner.iter().rev() {
-        let size = area(r);
-        if size < 90.0 {
-            continue;
+    // 上の階から順に見て、まだエレベーターのない塔には、広さに合うコアを置く。塔が2つあれば、それぞれに置く。
+    let mut seen: Vec<f64> = vec![];
+    for (k, list) in inner.iter().enumerate().rev() {
+        for r in list {
+            let size = r.area() / 1e6;
+            let tries: &[usize] = if size > 1800.0 { &[9, 7, 5, 3] } else if size > 1000.0 { &[6, 4, 3] } else if size > 620.0 { &[3, 2] } else { &[] };
+            // 低層部だけの広がりには、2つ目のコアを置かない
+            if tries.is_empty() || !out.is_empty() && k < 7 || seen.iter().any(|s| (s - size).abs() < 5.0) || out.iter().any(|c| r.contains(c.at)) {
+                continue;
+            }
+            seen.push(size);
+            let mut avoid = voids.to_vec();
+            avoid.extend(out.iter().map(|c| c.rect(Core::size(c.lifts) / -2.0 - 2000.0, Core::size(c.lifts) / 2.0 + 2000.0)));
+            let one = std::slice::from_ref(r);
+            out.extend(tries.iter().find_map(|n| place(one, a, Core::size(*n) + 1600.0, false, &[], &avoid).map(|(at, dir)| Core { at, dir, lifts: *n })));
         }
-        let tries: &[usize] = if size > 1800.0 { &[9, 7, 5, 3] } else if size > 1000.0 { &[6, 4, 3] } else if size > 620.0 { &[3, 2] } else { &[] };
-        let big = tries.iter().find_map(|n| place(r, a, Core::size(*n) + 1600.0, false, &[], voids).map(|(at, dir)| Core { at, dir, lifts: *n }));
-        if let Some(c) = big.or_else(|| place(r, a, Core::size(0) + 400.0, true, &[], voids).map(|(at, dir)| Core { at, dir, lifts: 0 })) {
-            out.push(c);
-            break;
-        }
+    }
+    // 小さな建物には、端に小さなコアを置く
+    if out.is_empty() {
+        out.extend(inner.iter().rev().filter(|r| area(r) >= 90.0).find_map(|r| place(r, a, Core::size(0) + 400.0, true, &[], voids)).map(|(at, dir)| Core { at, dir, lifts: 0 }));
     }
     if let Some(low) = inner.first() {
         while out.len() < 6 && area(low) > 1500.0 {
@@ -192,7 +253,7 @@ fn rises(p: DVec2, inner: &[Vec<Region>], b: &Body) -> usize {
 }
 
 /// 柱の位置と、続く階の数、外周の柱を順につなぐ番号の組
-fn columns(b: &Body, inner: &[Vec<Region>], pitch: f64, blocked: &[Ring]) -> (Vec<(DVec2, usize)>, Vec<(usize, usize)>) {
+fn columns(b: &Body, inner: &[Vec<Region>], pitch: f64, blocked: &[Ring]) -> (Vec<(DVec2, usize)>, Vec<(usize, usize)>, Option<(DVec2, DVec2)>) {
     let a = DVec2::from_angle(b.angle);
     let mut out: Vec<(DVec2, usize)> = vec![];
     let mut links: Vec<(usize, usize)> = vec![];
@@ -253,56 +314,29 @@ fn columns(b: &Body, inner: &[Vec<Region>], pitch: f64, blocked: &[Ring]) -> (Ve
     }
     links.sort_unstable();
     links.dedup();
-    (out, links)
+    (out, links, grid)
 }
 
-/// 天井から下げた線状の照明：間隔、器具の長さと並びの間隔、幅
-const LINE: (f64, f64, f64, f64) = (4500.0, 6400.0, 8000.0, 280.0);
-
-/// 照明のついた部屋の、線状の照明。長さは m。白い光と、電球色の光に分ける。
-/// busy より上の階は、階ごとに割合を変えて、区画の単位でつける。
-fn lines(b: &Body, inner: &[Vec<Region>], shut: &[Region], voids: &[Ring]) -> [Soup; 2] {
-    let mut out: [Soup; 2] = Default::default();
-    let (a, c) = (DVec2::from_angle(b.angle), DVec2::from_angle(b.angle).perp());
-    for k in 0..inner.len().saturating_sub(1) {
-        let z = b.floors[k + 1] - SLAB - 1100.0;
-        let list = &inner[k + 1];
-        if z < b.floors[k] + HEAD || list.is_empty() {
-            continue;
-        }
-        let (lo, hi) = extent(list, a);
-        let floor = b.seed * 131 + k;
-        let busy = if k < b.busy.0 { b.busy.1 } else { 0.18 + 0.62 * pick(floor, 91) };
-        let n = ((hi - lo) / dvec2(LINE.2, LINE.0)).floor().max(DVec2::ZERO);
-        for j in 0..n.y as usize {
-            for i in 0..n.x as usize {
-                // 3列×3本を1つの部屋とみなす
-                let room = floor * 977 + (i / 3) * 31 + j / 3;
-                if pick(room, 92) > busy {
-                    continue;
-                }
-                let q = lo + (dvec2(i as f64, j as f64) + 0.5) * (hi - lo) / n;
-                let p = a * q.x + c * q.y;
-                let ends = [p - a * LINE.1 / 2.0, p, p + a * LINE.1 / 2.0];
-                if ends.iter().any(|e| !within(*e, list) || within(*e, shut)) || (k + 1 > b.voids.first().map_or(usize::MAX, |v| v.floors.0) && voids.iter().any(|v| region::inside(p, v))) {
-                    continue;
-                }
-                let at = |x: f64, y: f64| ((p + a * x * LINE.1 / 2.0 + c * y * LINE.3 / 2.0) / 1000.0).extend(z / 1000.0);
-                // 下を向いた面だけを作る
-                out[(pick(room, 93) > 0.62) as usize].face(&[vec![at(-1.0, 1.0), at(1.0, 1.0), at(1.0, -1.0), at(-1.0, -1.0)]], crate::geometry::BASE);
-            }
-        }
-    }
-    out
+/// 買い物客の使うエスカレーター。売場の続く階の、コアと吹き抜けを避けた中央に近い所へ、上りと下りを並べて置く。
+fn escalator(b: &Body, inner: &[Vec<Region>], avoid: &[Ring]) -> Option<(DVec2, DVec2, f64, usize)> {
+    let count = b.uses.iter().take_while(|u| matches!(u, Use::Shop | Use::Depart | Use::Store | Use::Food | Use::Station | Use::Arcade | Use::Lobby)).count();
+    let last = (1..count).rev().find(|k| area(&inner[*k]) > 1300.0)?;
+    let long = ((0..last).map(|k| b.storey(k)).fold(0.0, f64::max) * 1.8 + 2800.0).round();
+    let r = region::meet(&inner[1], &inner[last]);
+    let (at, dir) = place(&r, DVec2::from_angle(b.angle), dvec2(long + 2400.0, MOVING + 2400.0), false, &[], avoid)?;
+    Some((at, dir, long, last))
 }
 
-/// 躯体の部材を加え、部材の数と、天井の照明の面を返す
-pub fn build(s: &mut Yard, b: &Body) -> (Count, [Soup; 2]) {
+/// エスカレーター2台分の幅
+pub const MOVING: f64 = 3700.0;
+
+/// 躯体の部材を加え、部材の数と、内装を決めるのに使う位置を返す
+pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
     let mut n = Count::default();
     let outer = plates(b);
     let whole = area(outer.first().map_or(&[][..], |r| r));
     if outer.is_empty() || whole < 40.0 {
-        return (n, Default::default());
+        return (n, None);
     }
     let inner: Vec<Vec<Region>> = outer.iter().map(|r| region::grow(r, -EDGE)).collect();
     let a = DVec2::from_angle(b.angle);
@@ -310,8 +344,16 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, [Soup; 2]) {
         let h = v.size / 2.0 + d;
         [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|q| (v.at + a * h.x * q.0 + a.perp() * h.y * q.1).into()).to_vec()
     };
-    let voids: Vec<Ring> = b.voids.iter().map(|v| box_(v, 0.0)).collect();
-    let cores = cores(b, &inner, &voids);
+    let mut holes = b.voids.clone();
+    let cores = cores(b, &inner, &holes.iter().map(|v| box_(v, 0.0)).collect::<Vec<_>>());
+    let mut avoid: Vec<Ring> = holes.iter().map(|v| box_(v, 1000.0)).collect();
+    avoid.extend(cores.iter().map(|c| c.rect(Core::size(c.lifts) / -2.0 - 1500.0, Core::size(c.lifts) / 2.0 + 1500.0)));
+    let moving = escalator(b, &inner, &avoid);
+    if let Some((at, dir, long, last)) = moving {
+        let size = if dir.dot(a).abs() > 0.7 { dvec2(long, MOVING) } else { dvec2(MOVING, long) };
+        holes.push(Void { at, size, floors: (0, last) });
+    }
+    let voids: Vec<Ring> = holes.iter().map(|v| box_(v, 0.0)).collect();
     let base = b.floors[0];
     let tall = b.prisms.iter().map(|p| p.z.1).fold(f64::MIN, f64::max) - base;
     let slab_top = |p: &Prism| p.z.1 - super::shell::PARAPET.1 * 1000.0 - 60.0;
@@ -352,16 +394,22 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, [Soup; 2]) {
         let mut cut: Vec<Ring> = vec![];
         if k > 0 {
             cut.extend(cores.iter().zip(&height).filter(|(_, h)| k < **h).flat_map(|(c, _)| c.holes()));
-            cut.extend(b.voids.iter().zip(&voids).filter(|(v, _)| k > v.floors.0 && k <= v.floors.1).map(|(_, r)| r.clone()));
+            cut.extend(holes.iter().zip(&voids).filter(|(v, _)| k > v.floors.0 && k <= v.floors.1).map(|(_, r)| r.clone()));
         }
         plate(s, &region::minus(&inner[k], &region::union(&cut)), *z, &mut n);
     }
-    for (i, p) in b.prisms.iter().enumerate() {
-        let z = slab_top(p);
-        let mut above: Vec<Ring> = b.prisms.iter().enumerate().filter(|(j, q)| *j != i && q.z.1 > p.z.1 + 300.0 && q.z.0 <= p.z.1 + 700.0).map(|(_, q)| q.ring.clone()).collect();
+    // 屋根：元のデータでは三角形などに分かれているので、ほぼ同じ高さの面を1枚にまとめる
+    let mut roofs: std::collections::BTreeMap<i64, Vec<&Prism>> = Default::default();
+    for p in &b.prisms {
+        roofs.entry((p.z.1 / 600.0).round() as i64).or_default().push(p);
+    }
+    for (key, list) in &roofs {
+        let z = list.iter().map(|p| slab_top(p)).fold(f64::MAX, f64::min);
+        let mut above: Vec<Ring> = b.prisms.iter().filter(|q| (q.z.1 / 600.0).round() as i64 > *key && q.z.0 <= z + 1900.0).map(|q| q.ring.clone()).collect();
         // すぐ近くの高さに階の床がある所では、屋根のスラブを省く
         above.extend(b.floors.iter().zip(&inner).filter(|(f, _)| (**f - z).abs() < 1500.0).flat_map(|(_, r)| r.iter().map(|r| r.outline.clone())));
-        let open = region::minus(&region::grow(&[Region { outline: p.ring.clone(), holes: vec![] }], -EDGE), &region::union(&above));
+        let whole = region::grow(&region::union(&list.iter().map(|p| p.ring.clone()).collect::<Vec<_>>()), SEAM);
+        let open = region::minus(&region::grow(&whole, -SEAM - EDGE), &region::union(&above));
         if z > base + HEAD {
             plate(s, &open.into_iter().filter(|r| r.area() > 12e6).collect::<Vec<_>>(), z, &mut n);
         }
@@ -369,8 +417,8 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, [Soup; 2]) {
 
     // 柱
     let mut blocked = shut.clone();
-    blocked.extend(b.voids.iter().map(|v| box_(v, -300.0)));
-    let (posts, links) = columns(b, &inner, pitch, &blocked);
+    blocked.extend(holes.iter().map(|v| box_(v, -300.0)));
+    let (posts, links, grid) = columns(b, &inner, pitch, &blocked);
     let turn = snap(b.angle.to_degrees(), 0.01);
     let roof = |p: DVec2, k: usize| {
         // 上の階がない所では、屋根の下まで伸ばす
@@ -414,7 +462,7 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, [Soup; 2]) {
             let (from, to) = (p.0 + d * t0, p.0 + d * t1);
             for k in 1..p.1.min(q.1) {
                 let clear = (0..=6).all(|m| within(from.lerp(to, 0.03 + 0.94 * m as f64 / 6.0), &inner[k]))
-                    && !b.voids.iter().zip(&voids).any(|(v, r)| k > v.floors.0 && k <= v.floors.1 && region::inside((from + to) / 2.0, r));
+                    && !holes.iter().zip(&voids).any(|(v, r)| k > v.floors.0 && k <= v.floors.1 && region::inside((from + to) / 2.0, r));
                 if clear {
                     let z = b.floors[k] - SLAB;
                     let (a, b) = (s.b.point(from.extend(z)), s.b.point(to.extend(z)));
@@ -429,7 +477,9 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, [Soup; 2]) {
     for (c, k) in cores.iter().zip(&height).filter(|c| *c.1 > 1) {
         core(s, c, &b.floors[..*k], roof(c.at, *k), (wall, floor, stair), &mut n);
     }
-    (n, lines(b, &inner, &solid, &voids))
+    let list = cores.into_iter().zip(height).filter(|c| c.1 > 1).map(|(c, k)| { let top = roof(c.at, k); (c, k, top) }).collect();
+    let voids = voids.into_iter().zip(&holes).map(|(r, v)| (r, v.floors)).collect();
+    (n, Some(Bones { a, inner, outer, cores: list, posts, voids, grid, escalator: moving }))
 }
 
 /// コアの壁と階段。top は壁の上端の高さ。
@@ -497,14 +547,14 @@ mod tests {
         let prisms = vec![Prism { ring: rect(0.0, 0.0, 60_000.0, 40_000.0), z: (0.0, 20_000.0), over: false }, Prism { ring: rect(10_000.0, 5000.0, 50_000.0, 35_000.0), z: (0.0, 60_000.0), over: false }];
         let mut floors = vec![100.0];
         floors.extend((0..13).map(|k| 5000.0 + 4200.0 * k as f64));
-        Body { prisms, angle: 0.0, floors, voids: vec![Void { at: dvec2(6000.0, 20_000.0), size: dvec2(9000.0, 12_000.0), floors: (0, 2) }], seed: 1, busy: (2, 1.0) }
+        Body { prisms, angle: 0.0, floors, voids: vec![Void { at: dvec2(6000.0, 20_000.0), size: dvec2(9000.0, 12_000.0), floors: (0, 2) }], seed: 1, uses: vec![Use::Office; 14], zones: vec![] }
     }
 
     #[test]
     fn columns_reach_the_ground_except_over_roads() {
         // 1階が小さく、2階から上が張り出している
         let prism = |x: f64, z: f64, over: bool| Prism { ring: rect(x, 0.0, x + 20_000.0, 20_000.0), z: (z, 30_000.0), over };
-        let mut b = Body { prisms: vec![prism(0.0, 0.0, false), prism(20_000.0, 4000.0, false)], angle: 0.0, floors: vec![0.0, 5000.0, 9000.0, 13_000.0], voids: vec![], seed: 0, busy: (0, 0.0) };
+        let mut b = Body { prisms: vec![prism(0.0, 0.0, false), prism(20_000.0, 4000.0, false)], angle: 0.0, floors: vec![0.0, 5000.0, 9000.0, 13_000.0], voids: vec![], seed: 0, uses: vec![Use::Office; 5], zones: vec![] };
         let count = |b: &Body| rises(dvec2(30_000.0, 10_000.0), &plates(b), b);
         assert_eq!((count(&b), rises(dvec2(10_000.0, 10_000.0), &plates(&b), &b)), (4, 4));
         b.prisms[1].over = true;
@@ -515,7 +565,7 @@ mod tests {
     fn stacked_parts_keep_every_floor() {
         // 11m で分かれた2つの部分の境目が、3階の床（10.5m）より少し上にある
         let prism = |z: (f64, f64)| Prism { ring: rect(0.0, 0.0, 30_000.0, 20_000.0), z, over: false };
-        let b = Body { prisms: vec![prism((0.0, 11_000.0)), prism((11_000.0, 44_000.0))], angle: 0.0, floors: vec![0.0, 6000.0, 10_500.0, 15_000.0, 19_500.0], voids: vec![], seed: 0, busy: (0, 0.0) };
+        let b = Body { prisms: vec![prism((0.0, 11_000.0)), prism((11_000.0, 44_000.0))], angle: 0.0, floors: vec![0.0, 6000.0, 10_500.0, 15_000.0, 19_500.0], voids: vec![], seed: 0, uses: vec![Use::Office; 5], zones: vec![] };
         assert!(plates(&b).iter().all(|p| (area(p) - 600.0).abs() < 1.0));
     }
 
@@ -531,13 +581,12 @@ mod tests {
         let level = doc.new_id();
         doc.commit("階", vec![(level, Some(Item::Level(Level { name: "0".into(), z: -2000.0 })))]);
         let mut s = Yard::new(&mut doc, "試験", Frame { lat: 34.7, lon: 135.5 });
-        let (n, lines) = build(&mut s, &b);
+        let (n, bones) = build(&mut s, &b);
         let items = std::mem::take(&mut s.b.items);
         doc.commit("躯体", items);
         assert!(n.columns >= 20 && n.beams > 200 && n.walls >= 10 && n.stairs >= 24, "{} {} {} {}", n.columns, n.beams, n.walls, n.stairs);
-        // 天井の照明は、下を向き、床より上にある
-        assert!(lines.iter().all(|l| l.seen_from_above() < 1e-9) && lines.iter().any(|l| !l.idx.is_empty()));
-        assert!(lines.iter().flat_map(|l| &l.pos).all(|p| p.z > 2.3));
+        let bones = bones.unwrap();
+        assert!(bones.cores.iter().all(|c| c.1 > 1 && c.2 > b.floors[c.1 - 1]) && bones.grid.is_some() && bones.escalator.is_none());
         // 吹き抜けの中央には、3階まで床がなく、4階にはある
         let over = |x: f64, y: f64, z: f64| doc.data.elements.values().any(|e| match &e.body {
             crate::doc::Body::Slab { at, outline, holes, .. } => (doc.data.z(at) - z).abs() < 1.0 && region::inside(dvec2(x, y), outline) && !holes.iter().any(|h| region::inside(dvec2(x, y), h)),

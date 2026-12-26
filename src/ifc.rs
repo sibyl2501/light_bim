@@ -25,6 +25,8 @@ struct Writer {
     shared: HashMap<String, Ref>,
     /// 部品の形。(符号, 立体のパラメータ) ごとに1回だけ書き、置いた所からは参照する。
     parts: HashMap<(Id, Vec<u32>), Ref>,
+    /// 2つ以上の部材で使っている、取り込んだ立体
+    repeated: std::collections::HashSet<Id>,
     seed: u64,
 }
 
@@ -200,7 +202,7 @@ fn rgb_of(index: u32) -> [f64; 3] {
 const LABELS: [&str; geometry::MATERIALS as usize] = [
     "部材", "枠", "ガラス", "木の扉", "陶器", "布", "樹脂 黒", "クロム", "葉", "樹皮", "光る面", "木", "画面", "鏡", "人", "車体", "ゴム", "白い塗装", "リネンの布", "石",
     "白い枠", "アルミの枠", "ブロンズ色の枠", "すりガラス", "熱線反射ガラス", "内側", "亜鉛めっき", "赤い塗装", "Low-Eガラス", "肌", "デニムの布", "紙", "絵", "街の窓",
-    "紅葉", "花", "花びら", "草の穂", "庭石", "髪", "唇",
+    "紅葉", "花", "花びら", "草の穂", "庭石", "髪", "唇", "白く光る面",
 ];
 
 const FRAME_RGB: [f64; 3] = [0.30, 0.32, 0.34];
@@ -230,6 +232,9 @@ fn class(t: &Type, body: &Body) -> (&'static str, &'static str, &'static str) {
             Some(Part::Table) => ("IFCFURNITURE", ".TABLE.", ""),
             Some(Part::OfficeChair | Part::DiningChair) => ("IFCFURNITURE", ".CHAIR.", ""),
             Some(Part::Sofa) => ("IFCFURNITURE", ".SOFA.", ""),
+            Some(Part::Theater | Part::Waiting | Part::Banquette) => ("IFCFURNITURE", ".CHAIR.", ""),
+            Some(Part::CafeTable | Part::DisplayTable | Part::NightTable) => ("IFCFURNITURE", ".TABLE.", ""),
+            Some(Part::Gondola | Part::WallShelf | Part::Rack | Part::Showcase) => ("IFCFURNITURE", ".SHELF.", ""),
             Some(Part::Shelf | Part::Closet) => ("IFCFURNITURE", ".SHELF.", ""),
             Some(Part::Pew | Part::Lounge) => ("IFCFURNITURE", ".CHAIR.", ""),
             Some(Part::Bookcase) => ("IFCFURNITURE", ".SHELF.", ""),
@@ -357,7 +362,9 @@ impl Wall {
 
 /// 建物を IFC4 の文章にする。seed は GlobalId の元になる、建物ごとの番号。
 pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> String {
-    let mut w = Writer { out: String::new(), next: 0, shared: HashMap::new(), parts: HashMap::new(), seed };
+    let mut used = std::collections::HashSet::new();
+    let repeated = data.elements.values().filter_map(|e| match &e.body { Body::Mesh { shape, .. } => Some(*shape), _ => None }).filter(|s| !used.insert(*s)).collect();
+    let mut w = Writer { out: String::new(), next: 0, shared: HashMap::new(), parts: HashMap::new(), repeated, seed };
     let origin = w.axes(DVec3::ZERO, DVec3::Z, DVec3::X);
     let context = w.add(format!("IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#{origin},$)"));
     let body = w.add(format!("IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#{context},$,.MODEL_VIEW.,$)"));
@@ -587,8 +594,9 @@ fn element(w: &mut Writer, data: &Data, id: Id, e: &Element, t: &Type, rgb: [f64
         w.paint(*i, &look, rgb, clear);
     }
     let place = place.unwrap_or_else(|| w.placement(Some(storey), center, up, x));
-    // 同じ部品を何本も置くとファイルが大きくなるので、形は1回だけ書く
-    let part = s.params.as_ref().filter(|p| p.0 == Kind::Part).map(|p| (e.ty, p.1.iter().map(|v| v.to_bits()).collect::<Vec<u32>>()));
+    // 同じ部品や、同じ取り込んだ立体を何個も置くとファイルが大きくなるので、形は1回だけ書く
+    let again = matches!(&e.body, Body::Mesh { shape, .. } if w.repeated.contains(shape));
+    let part = s.params.as_ref().filter(|p| p.0 == Kind::Part || again).map(|p| (e.ty, p.1.iter().map(|v| v.to_bits()).collect::<Vec<u32>>()));
     let known = part.as_ref().and_then(|k| w.parts.get(k).copied());
     if items.is_empty() && known.is_none() {
         kind = "Tessellation";

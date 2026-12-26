@@ -14,7 +14,9 @@ use super::shell::{self, FINS, GLAZED, GRID, RIBBON, Style};
 use super::site::{Body3, Plan, SLAB, Skin, TILE, Yard, center, fit, mm, part, plain, skin, snap};
 use super::soup::Soup;
 use super::street::{self, Mood, Spot, Spread, Thing, heading, pick};
-use super::{Frame, osm};
+use super::interior::Fitter;
+use super::program::{self, Program};
+use super::{Frame, osm, tower};
 use crate::build::Template;
 use crate::doc::*;
 use crate::geometry::{BASE, GLASS, LAMP, PAPER, SCREEN, WHITE, WINDOW};
@@ -327,8 +329,8 @@ fn prisms(p: &Plan) -> Vec<Prism> {
     }
 }
 
-/// 低層部か全体が商業施設の建物
-const SHOPS: [&str; 10] = ["ツインタワーズ", "ゲート", "ヨドバシ", "HEP", "EST", "阪急", "北館", "南館", "JPタワー", "大丸"];
+/// 低層部と高層部などが別の輪郭になっている建物。同じ組にまとめて、階の高さと柱の位置をそろえる。
+const TEAMS: [&str; 7] = ["JPタワー大阪", "ツインタワーズ・サウス", "大阪駅", "南館 ゲートタワー", "南館 サウスタワー", "大阪梅田ツインタワーズ・ノース", "ヨドバシ梅田タワー"];
 
 /// 吹き抜け：名前、中心、大きさ（m）、下端の階と、抜ける最後の階（1階は 0）。
 /// 階の範囲と、旧大阪中央郵便局の大きさは資料による。位置と、ほかの大きさは推定。
@@ -597,8 +599,9 @@ fn length(l: &[DVec2]) -> f64 {
     l.windows(2).map(|s| s[0].distance(s[1])).sum()
 }
 
-pub fn command(dir: &Path, out: &Path) -> Result<()> {
-    ensure!(!out.exists(), "{} がすでにある", out.display());
+/// 街並み全体を out に作る。single があれば、代わりに主要な建物を1棟ずつ out のフォルダに作る。
+pub fn command(dir: &Path, out: &Path, single: Option<&str>, dxf: bool) -> Result<()> {
+    ensure!(single.is_some() || !out.exists(), "{} がすでにある", out.display());
     let time = std::time::Instant::now();
     let mut files: Vec<_> = std::fs::read_dir(dir).with_context(|| format!("{} を開けない", dir.display()))?.collect::<std::io::Result<Vec<_>>>()?.into_iter().map(|f| f.path()).collect();
     files.sort();
@@ -630,6 +633,10 @@ pub fn command(dir: &Path, out: &Path) -> Result<()> {
     let land = Land::new(Dem::load(HERE, &land::tiles(dir)?)?, paved, LO, HI);
     println!("建物 {}  道路の面 {}  {:.1}秒", plans.len(), land.roads.list.len(), time.elapsed().as_secs_f32());
 
+    let town = Town { land: &land, net: &net, above: &above, plans: &plans, map: &map };
+    if let Some(only) = single {
+        return town.towers(out, only, dxf);
+    }
     let mut doc = Doc::open(out)?;
     crate::build::create(&mut doc, Template::Blank);
     let levels = [("T.P. -2m", -2000.0), ("歩行者デッキ", DECK * 1000.0)].map(|(n, z)| (doc.new_id(), Some(Item::Level(Level { name: n.into(), z }))));
@@ -637,11 +644,28 @@ pub fn command(dir: &Path, out: &Path) -> Result<()> {
     let site = Site { latitude: Some(HERE.lat), longitude: Some(HERE.lon), north: 0.0, source: SOURCE.into(), ..Default::default() };
     let id = doc.new_id();
     doc.commit("敷地の位置と出典を記録", vec![(id, Some(Item::Site(site)))]);
-    let town = Town { land: &land, net: &net, above: &above, plans: &plans, map: &map };
     let items = town.compose(&mut doc, &city.buildings, &city.lots);
     doc.commit("梅田の街並みを配置", items);
     println!("{} 部材  {:.1}秒", doc.data.elements.len(), time.elapsed().as_secs_f32());
-    Ok(())
+    drop(doc);
+    crate::save::forget(out)
+}
+
+/// 1棟として扱う建物の組
+struct Set<'a> {
+    of: Vec<&'a Plan>,
+    /// いちばん高い部分
+    main: &'a Plan,
+    /// 足元と屋上の高さ（m）
+    foot: f64,
+    high: f64,
+    style: Style,
+    /// いちばん広い部分の面積（m²）
+    size: f64,
+    levels: Vec<f64>,
+    uses: Vec<super::plan::Use>,
+    known: Option<&'static Program>,
+    seed: usize,
 }
 
 struct Town<'a> {
@@ -768,24 +792,83 @@ impl Town<'_> {
         }
     }
 
+    /// 建物を組に分け、階の高さと用途を決める
+    fn sets(&self) -> Vec<Set<'_>> {
+        let mut sets: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+        for (i, p) in self.plans.iter().enumerate() {
+            let key = TEAMS.iter().find(|n| p.name.starts_with(**n)).map_or_else(|| format!("{i:05}"), |n| n.to_string());
+            sets.entry(key).or_default().push(i);
+        }
+        sets.into_values().map(|list| {
+            let seed = list[0];
+            let of: Vec<&Plan> = list.iter().map(|i| &self.plans[*i]).collect();
+            let main = of.iter().copied().max_by(|a, b| span(a).1.total_cmp(&span(b).1)).expect("1棟以上ある");
+            let (low, high) = of.iter().map(|p| span(p)).fold((f64::MAX, f64::MIN), |(l, h), s| (l.min(s.0), h.max(s.1)));
+            let style = fit(main.skin.style, main.storeys, high - low);
+            let foot = if matches!(main.body, Body3::Raised(..)) { low + 0.5 } else { low };
+            let size: f64 = of.iter().map(|p| crate::roof::area(&p.outline).abs()).fold(0.0, f64::max);
+            // 階の高さと用途。調べた建物では、実際の階の数に合わせる。
+            let known = program::find(&main.name);
+            let (levels, uses) = known.map_or_else(|| {
+                let z = shell::levels(&style, foot, high);
+                let u = program::usual(&main.name, size, z.len() + 1, seed);
+                (z, u)
+            }, |p| p.stack(foot, high));
+            Set { of, main, foot, high, style, size, levels, uses, known, seed }
+        }).collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn body(&self, of: &[&Plan], main: &Plan, foot: f64, levels: &[f64], uses: Vec<super::plan::Use>, known: Option<&Program>, seed: usize) -> frame::Body {
+        let mut floors = vec![self.land.z(center(&main.outline)).max(foot) + 0.12];
+        floors.extend(levels);
+        frame::Body {
+            prisms: of.iter().flat_map(|p| prisms(p)).collect(),
+            angle: shell::axis(&main.outline),
+            floors: floors.iter().map(|z| (z * 1000.0).round()).collect(),
+            voids: VOIDS.iter().filter(|v| of.iter().any(|p| inside(DVec2::from(v.1), &p.outline))).map(|v| Void { at: DVec2::from(v.1) * 1000.0, size: DVec2::from(v.2) * 1000.0, floors: v.3 }).collect(),
+            seed,
+            uses,
+            zones: known.map_or(vec![], |p| p.zones()),
+        }
+    }
+
+    /// 主要な建物を、1棟ずつのファイルと図面にする。only があれば、名前にその言葉を含む建物だけを作る。
+    fn towers(&self, dir: &Path, only: &str, dxf: bool) -> Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let mut best: std::collections::BTreeMap<&str, Set> = Default::default();
+        for s in self.sets() {
+            let Some(p) = s.known.filter(|p| p.title.contains(only)) else { continue };
+            if best.get(p.title).is_none_or(|b| b.size < s.size) {
+                best.insert(p.title, s);
+            }
+        }
+        ensure!(!best.is_empty(), "「{only}」という建物はない");
+        let mut lots: Vec<tower::Lot> = best.into_iter().map(|(title, s)| {
+            let low = LOW.iter().find(|l| s.main.name.contains(l.0));
+            let body = self.body(&s.of, s.main, s.foot, &s.levels, s.uses, s.known, s.seed);
+            // 低層部の外観が違う建物では、その高さまでの階に低層部の外壁を付ける
+            let skins = body.floors.iter().map(|z| low.filter(|l| z / 1000.0 + 2.5 < l.1).map_or(s.main.skin, |l| l.2)).collect();
+            tower::Lot { title, body, skins, here: HERE, source: SOURCE.into() }
+        }).collect();
+        lots.sort_by_key(|l| program::PROGRAMS.iter().position(|p| p.title == l.title));
+        for l in &lots {
+            let path = dir.join(format!("{}.lbim", l.title));
+            ensure!(!path.exists(), "{} がすでにある", path.display());
+            let doc = l.build(&path)?;
+            l.draw(&doc, dir, dxf)?;
+            drop(doc);
+            crate::save::forget(&path)?;
+        }
+        Ok(())
+    }
+
     fn buildings(&self, s: &mut Yard, night: &mut Night) {
         use Material::Concrete as RC;
         let top = s.ty(plain("屋上", Role::Roof, RC, 14, [150, 150, 146], [0.0; 2]));
         let mut total = frame::Count::default();
-        // 部分ごとに分かれている建物は、同じ組にまとめて、階の高さと柱の位置をそろえる
-        let mut sets: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
-        for (i, p) in self.plans.iter().enumerate() {
-            let key = SPECIAL.iter().find(|n| p.name.starts_with(**n)).map_or_else(|| format!("{i:05}"), |n| n.to_string());
-            sets.entry(key).or_default().push(i);
-        }
-        for list in sets.values() {
-            let of: Vec<&Plan> = list.iter().map(|i| &self.plans[*i]).collect();
-            let main = of.iter().max_by(|a, b| span(a).1.total_cmp(&span(b).1)).expect("1棟以上ある");
-            let (low, high) = of.iter().map(|p| span(p)).fold((f64::MAX, f64::MIN), |(l, h), s| (l.min(s.0), h.max(s.1)));
-            let style = fit(main.skin.style, main.storeys, high - low);
-            let foot = if matches!(main.body, Body3::Raised(..)) { low + 0.5 } else { low };
-            let levels = shell::levels(&style, foot, high);
-            let size: f64 = of.iter().map(|p| crate::roof::area(&p.outline).abs()).fold(0.0, f64::max);
+        let mut fitter = Fitter::default();
+        for Set { of, main, foot, high, style, size, levels, uses, known, seed } in self.sets() {
             // 小さな建物と低い建物には、躯体を作らない
             let framed = size > 60.0 && !levels.is_empty();
             for p in &of {
@@ -793,7 +876,7 @@ impl Town<'_> {
                 // 歩道に面した1階の上に、店先の光の帯を付ける
                 let front = foot + style.ground.min(5.0) - 0.75;
                 if span(p).0 < foot + 1.0 && high - foot > 6.0 {
-                    night.band(if pick(list[0], 95) < 0.6 { Glow::Warm } else { Glow::White }, &p.outline, (front, front + 0.16), 0.75, |q, out| matches!(self.land.roads.of(q + out * 2.5), Some(Use::Walk)));
+                    night.band(if pick(seed, 95) < 0.6 { Glow::Warm } else { Glow::White }, &p.outline, (front, front + 0.16), 0.75, |q, out| matches!(self.land.roads.of(q + out * 2.5), Some(Use::Walk)));
                 }
             }
             if high - foot > 60.0 {
@@ -803,27 +886,18 @@ impl Town<'_> {
                     night.beacons(&region::points(&q.ring).into_iter().map(|p| p / 1000.0).collect::<Vec<_>>(), z);
                 }
                 // 写真にある、屋上の縁を縁取る光。一部の高層ビルに付ける。
-                if !main.name.is_empty() && pick(list[0], 96) < 0.45 || main.name.contains("サウスゲート") {
+                if !main.name.is_empty() && pick(seed, 96) < 0.45 || main.name.contains("サウスゲート") {
                     for q in &of {
                         crown(night, q, high);
                     }
                 }
             }
             if framed {
-                let mut floors = vec![self.land.z(center(&main.outline)).max(foot) + 0.12];
-                floors.extend(&levels);
-                let body = frame::Body {
-                    prisms: of.iter().flat_map(|p| prisms(p)).collect(),
-                    angle: shell::axis(&main.outline),
-                    floors: floors.iter().map(|z| (z * 1000.0).round()).collect(),
-                    voids: VOIDS.iter().filter(|v| of.iter().any(|p| inside(DVec2::from(v.1), &p.outline))).map(|v| Void { at: DVec2::from(v.1) * 1000.0, size: DVec2::from(v.2) * 1000.0, floors: v.3 }).collect(),
-                    seed: list[0],
-                    // 百貨店や商業ビルは、閉店までほとんどの階に明かりがついている
-                    busy: if SHOPS.iter().any(|n| main.name.contains(n)) { (floors.iter().filter(|z| **z < 62.0).count(), 0.92) } else { (2, 1.0) },
-                };
-                let (n, [white, warm]) = frame::build(s, &body);
-                night.of(Glow::White).append(white);
-                night.of(Glow::Warm).append(warm);
+                let body = self.body(&of, main, foot, &levels, uses, known, seed);
+                let (n, bones) = frame::build(s, &body);
+                if let Some(b) = &bones {
+                    fitter.fit(s, &body, b);
+                }
                 total.columns += n.columns;
                 total.beams += n.beams;
                 total.slabs += n.slabs;
@@ -831,6 +905,9 @@ impl Town<'_> {
                 total.stairs += n.stairs;
             }
         }
+        let (shapes, faces) = fitter.weight();
+        println!("内装  区画 {}  家具 {}  人 {}  立体 {shapes}  三角形 {:.1}百万", fitter.bays, fitter.pieces, fitter.people.len(), faces as f64 / 1e6);
+        s.things(&fitter.people);
         println!("躯体  柱 {}  大梁 {}  床 {}  コアの壁 {}  階段 {}", total.columns, total.beams, total.slabs, total.walls, total.stairs);
         self.signs(s);
     }
@@ -1360,10 +1437,17 @@ impl Town<'_> {
         s.shot("うめきたの芝生から", [-352.0, 128.0, 1.9], 14.0, 15.0, |s| (s.hour, s.lens, s.haze) = (14.5, 20.0, 0.4));
         s.shot("HEP FIVE の観覧車", [232.0, 205.0, 92.0], -44.0, -12.0, |s| (s.hour, s.lens, s.haze) = (14.0, 18.0, 0.3));
         // 外壁と屋根を隠して、躯体だけを見る視点
-        s.hide = 1 << Role::Wall as u32 | 1 << Role::Roof as u32 | 1 << Role::Curtain as u32;
+        s.hide = [Role::Wall, Role::Roof, Role::Curtain, Role::Ceiling, Role::Object].iter().map(|r| 1 << *r as u32).sum();
         s.shot("躯体 上空から", [-420.0, -520.0, 330.0], 52.0, -27.0, |s| (s.hour, s.lens, s.haze) = (13.5, 24.0, 0.1));
         s.shot("躯体 ナレッジプラザの吹き抜け", [-203.0, 296.0, 2.0], 38.0, 24.0, |s| (s.hour, s.lens, s.haze) = (12.0, 16.0, 0.0));
+        // 外壁と天井だけを隠して、家具の並ぶ室内を見渡す視点
+        s.hide = [Role::Wall, Role::Roof, Role::Curtain, Role::Ceiling].iter().map(|r| 1 << *r as u32).sum();
+        s.shot("内装 上空から", [88.0, -72.0, 112.0], 8.0, -30.0, |s| (s.hour, s.lens, s.haze) = (15.5, 20.0, 0.0));
         s.hide = 0;
+        s.shot("室内 百貨店の売場", [175.0, 20.0, 18.4], 40.0, -6.0, |s| (s.hour, s.lens, s.haze) = (13.0, 16.0, 0.0));
+        s.shot("室内 高層階の事務室", [181.2, -88.0, 113.9], 60.0, -5.0, |s| (s.hour, s.lens, s.haze) = (13.0, 15.0, 0.0));
+        s.shot("室内 ファッションの店", [-150.0, 118.0, 13.3], 50.0, -6.0, |s| (s.hour, s.lens, s.haze) = (13.0, 15.0, 0.0));
+        s.shot("室内 映画館", [175.0, -246.0, 43.8], -60.0, -6.0, |s| (s.hour, s.lens, s.haze) = (13.0, 15.0, 0.0));
         s.shot("夜景 上空から", [-420.0, -520.0, 330.0], 52.0, -27.0, |s| (s.hour, s.lens, s.haze, s.clouds, s.exposure, s.glow) = (18.6, 24.0, 0.2, 0.1, -1.3, 0.1));
         s.shot("夜景 大屋根の下", [70.0, -45.0, 17.0], 200.0, 4.0, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (19.0, 18.0, 0.1, -1.3, 0.1));
         s.shot("夜景 南口の交差点", [30.0, -240.0, 14.0], 118.0, 12.0, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (18.3, 19.0, 0.2, -1.3, 0.1));

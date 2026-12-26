@@ -8,5 +8,5 @@ struct Look { rgb: vec3f, rough: f32, metal: f32, pattern: u32, joint: vec2f, in
 // 形状の中で使う素材の番号から、表の行を求める（palette.rs の of_material と同じ式）
 fn row_of(mat: u32) -> u32 {
     // 128 以降は取り込んだ材料で、番号がそのまま行になる
-    return select(select(select(36u + mat, 20u + mat, mat < 4u), 64u + mat, mat >= 28u), mat, mat >= 128u);
+    return select(select(select(36u + mat, 20u + mat, mat < 4u), select(64u + mat, 65u + mat, mat >= 41u), mat >= 28u), mat, mat >= 128u);
 }

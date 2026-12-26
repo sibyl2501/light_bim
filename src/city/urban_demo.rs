@@ -153,7 +153,7 @@ mod tests {
         let d = Doc::view(&path).unwrap();
         assert_eq!(d.data.scenes.len(), 3);
         let placed: std::collections::HashSet<_> = d.data.elements.values().filter_map(|e| d.data.types[&e.ty].part).collect();
-        for p in build::urban_parts() {
+        for p in build::later_parts().filter(|p| !p.part.newest()) {
             assert!(placed.contains(&p.part), "{}", p.name);
         }
         let mut m = crate::derive::Model::default();

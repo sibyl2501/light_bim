@@ -1126,6 +1126,33 @@ mod tests {
     }
 
     #[test]
+    fn repeated_meshes_are_written_once() {
+        use crate::asset::{Asset, Content, Shape3};
+        let mut d = Doc::open(&crate::doc::tests::temp("ifc-meshes")).unwrap();
+        create(&mut d, Template::Empty);
+        let m = crate::parts::build(crate::parts::Part::Bench, 1.5, 0.5, 0.4);
+        let shape = Shape3 { pos: m.pos.iter().map(|p| [p[0], p[1], p[2] - 0.2]).collect(), idx: m.idx.clone(), mat: m.mat.clone(), ..Default::default() };
+        let (asset, ty) = (d.new_id(), d.new_id());
+        d.commit("立体", vec![
+            (asset, Some(Item::Asset(Asset { name: "家具".into(), content: Content::Shape(shape.into()) }))),
+            (ty, Some(Item::Type(Type { name: "家具".into(), role: Role::Object, section: Section::Block { w: 1000.0, d: 1000.0, h: 1000.0 }, ..Default::default() }))),
+        ]);
+        let mut b = crate::build::Builder::new(&mut d);
+        for i in 0..5 {
+            let at = b.point(DVec3::new(i as f64 * 3000.0, 100.0, 200.0));
+            b.add(ty, Body::Mesh { at, angle: i as f64 * 30.0, flip: false, shape: asset, cuts: vec![] });
+        }
+        let items = b.items;
+        d.commit("配置", items);
+        let mut m = Model::default();
+        m.rebuild(&d.data, &mut Scene::default());
+        let text = crate::ifc::write(&d.data, &m, "meshes", 1, "2026-01-01T00:00:00");
+        assert_eq!([text.matches("=IFCREPRESENTATIONMAP(").count(), text.matches("=IFCMAPPEDITEM(").count()], [1, 5]);
+        let i = read(File::parse(text.into()).unwrap(), How::View, &Rules::default()).unwrap();
+        assert_eq!((i.elements.len(), i.shapes.len()), (5, 1));
+    }
+
+    #[test]
     fn repeated_parts_are_written_once() {
         use crate::parts::Part;
         let mut d = Doc::open(&crate::doc::tests::temp("ifc-parts")).unwrap();

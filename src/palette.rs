@@ -104,7 +104,7 @@ const GRAY: Look = look(0.60, 0.60, 0.60, 0.8, 0.0, Plain);
 /// 128 以降は取り込んだ材料（paint.rs）で、番号がそのまま表の位置になる。
 /// shared.wgsl の row_of と同じ式。
 pub const fn of_material(mat: u8) -> u32 {
-    if mat <= 3 { 20 + mat as u32 } else if mat < 28 { 36 + mat as u32 } else if mat < crate::paint::FIRST { 64 + mat as u32 } else { mat as u32 }
+    if mat <= 3 { 20 + mat as u32 } else if mat < 28 { 36 + mat as u32 } else if mat < 41 { 64 + mat as u32 } else if mat < crate::paint::FIRST { 65 + mat as u32 } else { mat as u32 }
 }
 
 /// GPU側のコード（shader.wgsl、trace.wgsl）の先頭に付ける、素材・模様・分類の番号と、素材の表の形。
@@ -228,6 +228,7 @@ pub const LOOKS: [Look; FREE] = {
     t[101] = look(0.74, 0.67, 0.55, 0.8, 0.0, Leaf);
     t[103] = rich(0.115, 0.085, 0.065, 0.42, 0.0, Hair, [0.0, 0.0], 0.0008);
     t[105] = look(1.00, 0.94, 0.84, 0.6, 0.0, Glow);
+    t[106] = look(1.00, 0.97, 0.92, 1.0, 0.0, Lamp);
     t[104] = look(0.735, 0.485, 0.425, 0.36, 0.0, Skin);
     t[102] = rich(0.46, 0.45, 0.42, 0.95, 0.0, Stucco, [0.0, 0.0], 0.006);
     t

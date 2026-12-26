@@ -650,10 +650,10 @@ impl App {
         if p.button("glTF を読み込む…") {
             self.run(Action::LoadModel);
         }
-        if build::urban_parts().any(|u| self.doc.data.types.values().all(|t| t.part != Some(u.part))) {
-            if p.button("道路・交通と橋・水辺の部品を追加") {
-                let items = build::missing_urban(&self.doc.data).into_iter().map(|t| (self.doc.new_id(), Some(Item::Type(t)))).collect();
-                self.commit("道路と水辺の部品を追加", items);
+        if build::later_parts().any(|u| self.doc.data.types.values().all(|t| t.part != Some(u.part))) {
+            if p.button("道路、橋、店舗などの部品を追加") {
+                let items = build::missing_parts(&self.doc.data).into_iter().map(|t| (self.doc.new_id(), Some(Item::Type(t)))).collect();
+                self.commit("道路、橋、店舗などの部品を追加", items);
             }
             p.help("加えると、前の版の LightBIM では開けない建物になります");
         }

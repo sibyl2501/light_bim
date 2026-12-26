@@ -4,6 +4,12 @@
 //! - gml.rs：CityGML（PLATEAU）の建物と道路
 //! - osm.rs：OpenStreetMap の建物、樹木、道路、線路
 //! - roads.rs：道路の中心線と車線の数から作る、車道、歩道、路面の線、車
+//! - frame.rs：建物の躯体（柱、梁、床、コア、吹き抜け、エスカレーターの位置）
+//! - plan.rs：階の用途と、1区画の中の家具、間仕切り、照明の設計
+//! - interior.rs：区画への割り付けと、内装の部材
+//! - program.rs：建物ごとの階の用途
+//! - tower.rs：主要な建物の、1棟ずつのファイルと図面
+//! - night.rs：夜の照明
 //! - land.rs：標高データと、地面、道路
 //! - shell.rs：建物の外形と窓割り
 //! - site.rs：仕上げの指定、部材の配置、視点の共通の道具
@@ -17,15 +23,19 @@
 mod deck;
 mod frame;
 mod gml;
+mod interior;
 mod kasumigaseki;
 mod land;
 mod night;
 mod osm;
+mod plan;
+mod program;
 mod roads;
 mod shell;
 mod site;
 mod soup;
 mod street;
+mod tower;
 mod umeda;
 mod urban_demo;
 

@@ -58,7 +58,7 @@ pub fn part_presets() -> Vec<Type> {
         t("舗装", Site, RC, plate(120.0), 8),
         t("ウッドデッキ", Floor, WOOD, plate(40.0), 4),
     ];
-    v.extend(crate::parts::PARTS.iter().filter(|p| !p.part.urban()).map(part_type));
+    v.extend(crate::parts::PARTS.iter().filter(|p| !p.part.later()).map(part_type));
     v
 }
 
@@ -74,19 +74,22 @@ fn part_type(p: &crate::parts::Info) -> Type {
             Part::GuidanceTile | Part::WarningTile => Some([242, 187, 28]),
             Part::Footbridge => Some([63, 99, 108]),
             Part::BridgePier | Part::QuayWall => Some([162, 160, 153]),
+            Part::Carriageway => Some([74, 75, 78]),
+            Part::Sidewalk => Some([168, 164, 156]),
+            Part::GirderBridge | Part::ArchBridge => Some([104, 134, 146]),
             _ => None,
         },
         ..Default::default()
     }
 }
 
-/// 道路や水辺の部品。加えると前の版で開けなくなるので、前からある建物には自動で加えない（save.rs の `is_new`）。
-pub fn urban_parts() -> impl Iterator<Item = &'static crate::parts::Info> {
-    crate::parts::PARTS.iter().filter(|p| p.part.urban())
+/// あとから加えた部品：道路、橋、水辺、店舗、施設など。加えると前の版で開けなくなるので、前からある建物には自動で加えない（save.rs の `version`）。
+pub fn later_parts() -> impl Iterator<Item = &'static crate::parts::Info> {
+    crate::parts::PARTS.iter().filter(|p| p.part.later())
 }
 
-pub fn missing_urban(data: &Data) -> Vec<Type> {
-    urban_parts().filter(|p| data.types.values().all(|t| t.part != Some(p.part))).map(part_type).collect()
+pub fn missing_parts(data: &Data) -> Vec<Type> {
+    later_parts().filter(|p| data.types.values().all(|t| t.part != Some(p.part))).map(part_type).collect()
 }
 
 /// 以前の版で作った建物に足りない符号
@@ -1086,7 +1089,7 @@ pub fn create(doc: &mut Doc, template: Template) {
     let mut types = presets();
     // 既存の見本では部材番号（IFC の GlobalId の元）を保つため、部材の後に登録する。
     if matches!(template, Template::Empty | Template::Blank) {
-        types.extend(urban_parts().map(part_type));
+        types.extend(later_parts().map(part_type));
     }
     if template.finished() {
         types.extend(crate::samples::types());
@@ -1129,7 +1132,7 @@ pub fn create(doc: &mut Doc, template: Template) {
             items.extend(crate::trim::room_edges(doc, level));
         }
     }
-    items.extend(urban_parts().map(|p| (doc.new_id(), Some(Item::Type(part_type(p))))));
+    items.extend(later_parts().map(|p| (doc.new_id(), Some(Item::Type(part_type(p))))));
     doc.commit("見本の部材を配置", items);
 }
 

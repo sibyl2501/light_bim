@@ -1,15 +1,17 @@
 //! 家具、水まわり、設備、外構などの部品。寸法に合わせて形状を作る。
 //! 形は分類ごとに分けてある：furniture.rs 家具、water.rs 水まわり、equipment.rs 設備と照明、outdoor.rs 外構と植栽、
-//! people.rs 人と乗り物、fixtures.rs 窓まわりと構造金物。
+//! people.rs 人と乗り物、fixtures.rs 窓まわりと構造金物、urban.rs と road.rs 道路、橋、植栽、facility.rs 店舗、駅、劇場など。
 //!
 //! 原点は外接直方体の中心で、-y 側が正面、+y 側が背面（壁に付ける側）。
 
 mod equipment;
+mod facility;
 pub(crate) mod figure;
 mod fixtures;
 mod furniture;
 mod outdoor;
 mod people;
+mod road;
 mod urban;
 mod water;
 
@@ -129,10 +131,64 @@ pub enum Part {
     MooringPost,
     DockFender,
     PromenadeRail,
+    // 店舗、事務所、駅、劇場など（facility.rs）
+    Gondola,
+    WallShelf,
+    Rack,
+    Showcase,
+    DisplayTable,
+    Register,
+    Mannequin,
+    CafeTable,
+    Banquette,
+    Range,
+    Chilled,
+    Screen,
+    Monitor,
+    Copier,
+    LiftDoor,
+    FareGate,
+    TicketMachine,
+    Theater,
+    Treadmill,
+    NightTable,
+    Signage,
+    Waiting,
+    CeilingUnit,
+    Arcade,
+    // 道路、橋、植栽（road.rs）
+    Carriageway,
+    Sidewalk,
+    Crosswalk,
+    GuideSign,
+    StopSign,
+    UtilityPole,
+    Manhole,
+    Cone,
+    BikeRack,
+    CurveMirror,
+    GirderBridge,
+    ArchBridge,
+    SoundWall,
+    Palm,
+    Bamboo,
+    Ginkgo,
+    TreePit,
+    GroundCover,
+    // 照明（equipment.rs）
+    LineLight,
+    Spots,
+    HighBay,
+    Chandelier,
+    FootLight,
+    Floodlight,
+    ExitSign,
+    LightRows,
+    LightGrid,
 }
 
 /// 部品の分類
-pub const GROUPS: [&str; 9] = ["家具", "水まわり", "設備・照明", "外構・植栽", "人・車", "窓まわり", "構造金物", "道路・交通", "橋・水辺"];
+pub const GROUPS: [&str; 10] = ["家具", "水まわり", "設備・照明", "外構・植栽", "人・車", "窓まわり", "構造金物", "道路・交通", "橋・水辺", "店舗・施設"];
 
 pub struct Info {
     pub part: Part,
@@ -150,7 +206,7 @@ const fn info(part: Part, name: &'static str, group: usize, size: [f64; 3], lift
     Info { part, name, group, size, lift, wall }
 }
 
-pub const PARTS: [Info; 108] = [
+pub const PARTS: [Info; 159] = [
     info(Part::Desk, "机", 0, [1400.0, 700.0, 720.0], 0.0, true),
     info(Part::OfficeChair, "事務椅子", 0, [600.0, 600.0, 950.0], 0.0, false),
     info(Part::Table, "テーブル", 0, [1500.0, 850.0, 720.0], 0.0, false),
@@ -259,11 +315,71 @@ pub const PARTS: [Info; 108] = [
     info(Part::MooringPost, "係船柱", 8, [620.0, 450.0, 530.0], 0.0, false),
     info(Part::DockFender, "岸壁防舷材", 8, [500.0, 300.0, 1800.0], 0.0, false),
     info(Part::PromenadeRail, "水辺の転落防止柵", 8, [2000.0, 100.0, 1100.0], 0.0, false),
+    info(Part::Gondola, "陳列棚 両面", 9, [1800.0, 900.0, 1500.0], 0.0, false),
+    info(Part::WallShelf, "陳列棚 壁付け", 9, [1800.0, 450.0, 2200.0], 0.0, true),
+    info(Part::Rack, "ハンガーラック", 9, [1500.0, 550.0, 1450.0], 0.0, false),
+    info(Part::Showcase, "ガラスの陳列ケース", 9, [1800.0, 600.0, 1000.0], 0.0, false),
+    info(Part::DisplayTable, "陳列台", 9, [1500.0, 900.0, 850.0], 0.0, false),
+    info(Part::Register, "レジカウンター", 9, [1800.0, 700.0, 1150.0], 0.0, false),
+    info(Part::Mannequin, "マネキン", 9, [500.0, 350.0, 1780.0], 0.0, false),
+    info(Part::CafeTable, "丸テーブル", 9, [700.0, 700.0, 720.0], 0.0, false),
+    info(Part::Banquette, "壁付けの長椅子", 9, [1800.0, 600.0, 950.0], 0.0, true),
+    info(Part::Range, "厨房の調理台", 9, [1800.0, 800.0, 2200.0], 0.0, true),
+    info(Part::Chilled, "冷蔵ケース", 9, [2400.0, 900.0, 1950.0], 0.0, true),
+    info(Part::Screen, "低い仕切り", 9, [1600.0, 300.0, 1300.0], 0.0, false),
+    info(Part::Monitor, "大型モニター", 9, [1500.0, 600.0, 1750.0], 0.0, true),
+    info(Part::Copier, "複合機", 9, [700.0, 700.0, 1150.0], 0.0, true),
+    info(Part::LiftDoor, "エレベーター乗場の扉", 9, [1280.0, 130.0, 2260.0], 0.0, true),
+    info(Part::FareGate, "自動改札機", 9, [280.0, 1700.0, 1050.0], 0.0, false),
+    info(Part::TicketMachine, "券売機", 9, [900.0, 700.0, 1900.0], 0.0, true),
+    info(Part::Theater, "劇場の椅子", 9, [2600.0, 750.0, 1000.0], 0.0, false),
+    info(Part::Treadmill, "ランニングマシン", 9, [850.0, 2000.0, 1500.0], 0.0, false),
+    info(Part::NightTable, "ナイトテーブル", 9, [450.0, 400.0, 550.0], 0.0, true),
+    info(Part::Signage, "案内板", 9, [800.0, 400.0, 1900.0], 0.0, false),
+    info(Part::Waiting, "待合の椅子", 9, [2200.0, 600.0, 800.0], 0.0, false),
+    info(Part::CeilingUnit, "天井の空調機", 9, [950.0, 950.0, 50.0], 2650.0, false),
+    info(Part::Arcade, "ゲーム機", 9, [700.0, 900.0, 1800.0], 0.0, true),
+    info(Part::Carriageway, "車道の区画", 7, [7000.0, 10000.0, 150.0], 0.0, false),
+    info(Part::Sidewalk, "歩道の区画", 7, [5000.0, 3000.0, 200.0], 0.0, false),
+    info(Part::Crosswalk, "横断歩道", 7, [7000.0, 4000.0, 10.0], 0.0, false),
+    info(Part::GuideSign, "案内標識", 7, [3600.0, 700.0, 6200.0], 0.0, false),
+    info(Part::StopSign, "一時停止標識", 7, [800.0, 150.0, 2700.0], 0.0, false),
+    info(Part::UtilityPole, "電柱", 7, [1800.0, 1300.0, 11000.0], 0.0, false),
+    info(Part::Manhole, "マンホール", 7, [640.0, 640.0, 30.0], 0.0, false),
+    info(Part::Cone, "カラーコーン", 7, [380.0, 380.0, 700.0], 0.0, false),
+    info(Part::BikeRack, "駐輪ラック", 7, [2400.0, 1200.0, 450.0], 0.0, false),
+    info(Part::CurveMirror, "カーブミラー", 7, [800.0, 300.0, 3200.0], 0.0, false),
+    info(Part::GirderBridge, "桁橋の1径間", 8, [9000.0, 20000.0, 2600.0], 0.0, false),
+    info(Part::ArchBridge, "アーチ橋", 8, [9000.0, 40000.0, 9500.0], 0.0, false),
+    info(Part::SoundWall, "防音壁", 8, [4000.0, 400.0, 3000.0], 0.0, false),
+    info(Part::Palm, "ヤシ", 3, [4400.0, 4400.0, 8000.0], 0.0, false),
+    info(Part::Bamboo, "竹", 3, [2200.0, 2200.0, 6500.0], 0.0, false),
+    info(Part::Ginkgo, "いちょう", 3, [3600.0, 3600.0, 9500.0], 0.0, false),
+    info(Part::TreePit, "植樹桝", 3, [1400.0, 1400.0, 350.0], 0.0, false),
+    info(Part::GroundCover, "地被の草", 3, [1500.0, 1000.0, 250.0], 0.0, false),
+    info(Part::LineLight, "ライン照明", 2, [1250.0, 180.0, 60.0], 2640.0, false),
+    info(Part::Spots, "レールとスポットライト", 2, [1500.0, 130.0, 230.0], 2470.0, false),
+    info(Part::HighBay, "高天井用の照明", 2, [450.0, 450.0, 480.0], 4500.0, false),
+    info(Part::Chandelier, "シャンデリア", 2, [1300.0, 1300.0, 1100.0], 2300.0, false),
+    info(Part::FootLight, "足元灯", 2, [240.0, 60.0, 130.0], 250.0, true),
+    info(Part::Floodlight, "投光器", 2, [420.0, 300.0, 420.0], 0.0, false),
+    info(Part::ExitSign, "誘導灯", 2, [420.0, 70.0, 220.0], 2250.0, true),
+    info(Part::LightRows, "ライン照明の列", 2, [6000.0, 6000.0, 60.0], 2740.0, false),
+    info(Part::LightGrid, "ダウンライトの格子", 2, [6000.0, 6000.0, 40.0], 2760.0, false),
 ];
 
 impl Part {
+    /// 道路や水辺の部品
     pub fn urban(self) -> bool {
         matches!(self.info().group, 7 | 8)
+    }
+    /// 使っていると、形式9までの LightBIM では開けない部品
+    pub fn later(self) -> bool {
+        self as u8 >= Part::TrafficSignal as u8
+    }
+    /// 使っていると、形式12までの LightBIM では開けない部品：店舗と施設、道路と橋の区画、植栽
+    pub fn newest(self) -> bool {
+        self as u8 >= Part::Gondola as u8
     }
 
     pub fn info(self) -> &'static Info {
@@ -290,7 +406,16 @@ impl Part {
             Part::Rock => ROCK,
             Part::FirePit => DARK,
             Part::Piano => DARK,
-            Part::DeskLamp => FRAME_BRONZE,
+            Part::DeskLamp | Part::Chandelier => FRAME_BRONZE,
+            Part::Spots | Part::HighBay | Part::Floodlight => DARK,
+            Part::LineLight | Part::FootLight | Part::LightRows | Part::LightGrid => WHITE,
+            Part::Gondola | Part::WallShelf | Part::Showcase | Part::Chilled | Part::Copier => WHITE,
+            Part::DisplayTable | Part::Register | Part::CafeTable | Part::NightTable => WOOD,
+            Part::Mannequin | Part::Banquette | Part::Screen | Part::Theater | Part::Waiting => CLOTH,
+            Part::Arcade | Part::GirderBridge | Part::ArchBridge => CAR,
+            Part::Carriageway => DARK,
+            Part::Sidewalk => STONE,
+            Part::SoundWall => WHITE,
             _ => return None,
         })
     }
@@ -298,7 +423,8 @@ impl Part {
     /// 光る部品なら、光の強さ（W/sr/m² に相当する相対値）
     pub fn light(self) -> bool {
         matches!(self, Part::Downlight | Part::Pendant | Part::CeilingLight | Part::Bracket | Part::Bollard | Part::StreetLamp | Part::Panel
-            | Part::Lantern | Part::FloorLamp | Part::Globe | Part::Candles | Part::FirePit | Part::DeskLamp)
+            | Part::Lantern | Part::FloorLamp | Part::Globe | Part::Candles | Part::FirePit | Part::DeskLamp
+            | Part::LineLight | Part::Spots | Part::HighBay | Part::Chandelier | Part::FootLight | Part::Floodlight | Part::LightRows | Part::LightGrid)
     }
 }
 
@@ -481,6 +607,57 @@ fn shape(m: &mut Mesh, part: Part, x: f32, y: f32, h: f32) {
         Part::MooringPost => urban::mooring(m),
         Part::DockFender => urban::fender(m),
         Part::PromenadeRail => urban::railing(m),
+        Part::Gondola => facility::gondola(m, x, y, h),
+        Part::WallShelf => facility::wall_shelf(m, x, y, h),
+        Part::Rack => facility::rack(m, x, y, h),
+        Part::Showcase => facility::showcase(m, x, y, h),
+        Part::DisplayTable => facility::display_table(m, x, y, h),
+        Part::Register => facility::register(m, x, y, h),
+        Part::Mannequin => facility::mannequin(m, x, y, h),
+        Part::CafeTable => facility::cafe_table(m, x, y, h),
+        Part::Banquette => facility::banquette(m, x, y, h),
+        Part::Range => facility::range(m, x, y, h),
+        Part::Chilled => facility::chilled(m, x, y, h),
+        Part::Screen => facility::screen(m, x, y, h),
+        Part::Monitor => facility::monitor(m, x, y, h),
+        Part::Copier => facility::copier(m, x, y, h),
+        Part::LiftDoor => facility::lift_door(m, x, y, h),
+        Part::FareGate => facility::fare_gate(m, x, y, h),
+        Part::TicketMachine => facility::ticket_machine(m, x, y, h),
+        Part::Theater => facility::theater(m, x, y, h),
+        Part::Treadmill => facility::treadmill(m, x, y, h),
+        Part::NightTable => facility::night_table(m, x, y, h),
+        Part::Signage => facility::signage(m, x, y, h),
+        Part::Waiting => facility::waiting(m, x, y, h),
+        Part::CeilingUnit => facility::ceiling_unit(m, x, y, h),
+        Part::Arcade => facility::arcade(m, x, y, h),
+        Part::Carriageway => road::carriageway(m, x, y, h),
+        Part::Sidewalk => road::sidewalk(m, x, y, h),
+        Part::Crosswalk => road::crosswalk(m, x, y, h),
+        Part::GuideSign => road::guide_sign(m, x, y, h),
+        Part::StopSign => road::stop_sign(m, x, y, h),
+        Part::UtilityPole => road::utility_pole(m, x, y, h),
+        Part::Manhole => road::manhole(m, x, y, h),
+        Part::Cone => road::cone(m, x, y, h),
+        Part::BikeRack => road::bike_rack(m, x, y, h),
+        Part::CurveMirror => road::curve_mirror(m, x, y, h),
+        Part::GirderBridge => road::girder_bridge(m, x, y, h),
+        Part::ArchBridge => road::arch_bridge(m, x, y, h),
+        Part::SoundWall => road::sound_wall(m, x, y, h),
+        Part::Palm => road::palm(m, x, y, h),
+        Part::Bamboo => road::bamboo(m, x, y, h),
+        Part::Ginkgo => road::ginkgo(m, x, y, h),
+        Part::TreePit => road::tree_pit(m, x, y, h),
+        Part::GroundCover => road::ground_cover(m, x, y, h),
+        Part::LineLight => equipment::line_light(m, x, y, h),
+        Part::Spots => equipment::spots(m, x, y, h),
+        Part::HighBay => equipment::high_bay(m, x, y, h),
+        Part::Chandelier => equipment::chandelier(m, x, y, h),
+        Part::FootLight => equipment::foot_light(m, x, y, h),
+        Part::Floodlight => equipment::floodlight(m, x, y, h),
+        Part::ExitSign => equipment::exit_sign(m, x, y, h),
+        Part::LightRows => equipment::light_rows(m, x, y, h),
+        Part::LightGrid => equipment::light_grid(m, x, y, h),
     }
 }
 
@@ -498,6 +675,8 @@ mod tests {
 
     #[test]
     fn parts_are_closed_and_fit_their_size() {
+        // 直す所が一度に分かるよう、すべての部品を調べてから判定する
+        let mut bad = vec![];
         for p in &PARTS {
             for k in [1.0, 0.8, 1.5] {
                 let s = p.size.map(|v| (v * k / 1000.0) as f32);
@@ -505,8 +684,12 @@ mod tests {
                 assert_eq!(m.pos.len(), m.mat.len(), "{}", p.name);
                 let (lo, hi) = m.bounds();
                 let half = Vec3::from(s) / 2.0;
-                assert!((hi - half).abs().max_element() < 1e-4 && (lo + half).abs().max_element() < 1e-4, "{}", p.name);
-                assert!(m.volume() > 0.0, "{} の面が内向き", p.name);
+                if (hi - half).abs().max_element() > 1e-4 || (lo + half).abs().max_element() > 1e-4 {
+                    bad.push(format!("{}：寸法に合わない", p.name));
+                }
+                if m.volume() <= 0.0 {
+                    bad.push(format!("{}：面が内向き", p.name));
+                }
                 let mut edges = std::collections::HashMap::<(u32, u32), i32>::new();
                 for t in m.idx.chunks_exact(3) {
                     for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -514,9 +697,14 @@ mod tests {
                     }
                 }
                 let open: Vec<_> = edges.iter().filter(|e| *e.1 != 0).map(|(k, v)| (m.pos[k.0 as usize], m.pos[k.1 as usize], m.mat[k.0 as usize], *v)).take(4).collect();
-                assert!(open.is_empty(), "{} に隙間がある: {open:?}", p.name);
-                assert!(m.triangles() < 8000, "{}: {} 三角形", p.name, m.triangles());
+                if !open.is_empty() {
+                    bad.push(format!("{}：隙間がある {open:?}", p.name));
+                }
+                if m.triangles() >= 8000 {
+                    bad.push(format!("{}：{} 三角形", p.name, m.triangles()));
+                }
             }
         }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 }
