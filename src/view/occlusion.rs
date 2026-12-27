@@ -26,8 +26,8 @@ pub struct DepthMap {
 }
 
 impl DepthMap {
-    /// 読み戻した深度から、縦横を半分にした粗い段を順に作る
-    pub fn new(key: Key, w: u32, h: u32, depth: Vec<f32>) -> Self {
+    /// 読み戻した深度から、縦横を半分にした粗い段を順に作る。w、h は深度の画像の大きさ、seen は、そのうち左上から実際に描いた大きさ。
+    pub fn new(key: Key, (w, h): (u32, u32), seen: (u32, u32), depth: Vec<f32>) -> Self {
         let mut levels = vec![(w.div_ceil(BLOCK) as usize, h.div_ceil(BLOCK) as usize, depth)];
         while let Some((w, h, d)) = levels.last().filter(|l| l.0 > 1 || l.1 > 1) {
             let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
@@ -42,13 +42,14 @@ impl DepthMap {
         }
         let block = BLOCK as f32;
         let cam = key.0.cam;
-        let scale = h as f32 / 2.0 / (FOV_Y / 2.0).tan() / block;
+        let (sw, sh) = (seen.0 as f32, seen.1 as f32);
+        let scale = sh / 2.0 / (FOV_Y / 2.0).tan() / block;
         DepthMap {
             key,
             cam,
             axes: cam.axes(),
             scale,
-            center: (w as f32 / 2.0 / block, h as f32 / 2.0 / block + cam.shift * scale),
+            center: (sw / 2.0 / block, sh / 2.0 / block + cam.shift * scale),
             levels,
         }
     }
@@ -117,7 +118,8 @@ const READY: u8 = 2;
 struct Slot {
     buffer: wgpu::Buffer,
     state: Arc<AtomicU8>,
-    key: Option<Key>,
+    /// 視点などと、描いた大きさ
+    key: Option<(Key, (u32, u32))>,
     order: u32,
 }
 
@@ -195,7 +197,7 @@ impl Readback {
     }
 
     /// 縮小と複写の命令を積む。空きがなければ何もしない。
-    pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, key: Key) -> Option<usize> {
+    pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, key: Key, seen: (u32, u32)) -> Option<usize> {
         let i = self.slots.iter().position(|s| s.state.load(Ordering::Acquire) == IDLE)?;
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -206,7 +208,7 @@ impl Readback {
         }
         self.order += 1;
         let s = &mut self.slots[i];
-        (s.key, s.order) = (Some(key), self.order);
+        (s.key, s.order) = (Some((key, seen)), self.order);
         encoder.copy_buffer_to_buffer(&self.reduced, 0, &s.buffer, 0, s.buffer.size());
         Some(i)
     }
@@ -228,9 +230,9 @@ impl Readback {
                 continue;
             }
             if newest.as_ref().is_none_or(|n| n.0 < s.order) {
-                if let (Ok(data), Some(key)) = (s.buffer.get_mapped_range(..), s.key) {
+                if let (Ok(data), Some((key, seen))) = (s.buffer.get_mapped_range(..), s.key) {
                     let depth = bytemuck::cast_slice(&data).to_vec();
-                    newest = Some((s.order, DepthMap::new(key, self.size.0, self.size.1, depth)));
+                    newest = Some((s.order, DepthMap::new(key, self.size, seen, depth)));
                 }
             }
             s.buffer.unmap();
@@ -249,7 +251,7 @@ mod tests {
         let cam = Camera { eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0, ortho: 0.0, shift: 0.0 };
         let (w, h) = (100usize, 60usize);
         let depth = (0..w * h).map(|i| if i % w < w / 2 { 10.0 } else { 1e6 }).collect();
-        DepthMap::new((Look::new(cam), 0), 800, 480, depth)
+        DepthMap::new((Look::new(cam), 0), (800, 480), (800, 480), depth)
     }
 
     #[test]

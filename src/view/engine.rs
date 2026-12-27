@@ -2,27 +2,38 @@
 //! モデルと形状キャッシュは Engine が1つだけ持ち、画面ごとの状態は View が持つ。
 
 use crate::camera::{Camera, FOV_Y};
-use crate::geometry::{CLUSTER_BYTES, Cluster};
+use crate::daylight::{self, Daylight, Light};
+use crate::geometry::{Bounds, CLUSTER_BYTES};
 use crate::occlusion::{DepthMap, Readback};
-use crate::pool::{GLASS_SLOT, Pool, Source, Streamer};
+use crate::clock::Clock;
+use crate::pool::{GLASS_SLOT, LEVEL_SHIFT, OPEN_SLOT, PLAIN, Pool, SLOT, SMALL_SLOT, Source, Streamer};
 use crate::scene::{Instance, Scene};
 use anyhow::{Context, Result};
 use glam::{Mat4, Vec2, Vec3};
 use rayon::prelude::*;
 use std::time::Instant;
 
+/// 光の条件があるときに、直方体に替える大きさの下限（半径、描く画像の画素）。これより小さいと、形の違いは写らない。
+const BOX_PX: f32 = 1.5;
 /// これより小さく見える部材（半径、画素）は描かない
 const MIN_PX: f32 = 0.75;
-/// これより大きく見える部材（半径、画素）は、外接直方体ではなく正確な形状で描く
-const DETAIL_PX: f32 = 16.0;
-const MAX_CLUSTERS: usize = 160_000;
+/// これより大きく見える部材（半径、画素）は、外接直方体ではなく、形状を描く。
+/// 形状は、小さく見えるほど三角形を減らしたものを使う（pool::level）。
+const DETAIL_PX: f32 = 4.0;
+pub(super) const MAX_CLUSTERS: usize = 160_000;
 /// 1フレームにGPUへ送るクラスタ数の上限（4MB）
+/// 光の条件のある3Dで、1フレームに描くクラスタ数の目安。超えたら、三角形を減らした段を増やす。
+/// GPU は1回に描く三角形の量に応じて作業用のメモリを確保するので、多すぎると数百MBになる。
+const LIT_CLUSTERS: usize = 64_000;
 const UPLOAD_CLUSTERS: usize = 4096;
 const MAX_REQUESTS: usize = 4096;
 pub const NO_CLIP: Vec2 = Vec2::new(f32::MIN, f32::MAX);
 
 pub struct Config {
+    /// 形状の置き場の、初めの大きさ
     pub geometry_mb: u32,
+    /// 光の条件のある3Dで足りなくなったときに、置き場を広げる上限
+    pub geometry_most: u32,
     pub samples: u32,
     pub occlusion: bool,
     /// 1フレームに描くクラスタ数の目標。超えたら、詳細に描く範囲を一時的に狭める。
@@ -33,8 +44,13 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { geometry_mb: 256, samples: 4, occlusion: true, target_clusters: 40_000, moving_clusters: 28_000 }
+        Config { geometry_mb: 256, geometry_most: 256, samples: 4, occlusion: true, target_clusters: 40_000, moving_clusters: 28_000 }
     }
+}
+
+/// mb に入るクラスタの数
+fn slots_in(mb: u32) -> u32 {
+    mb * (1 << 20) / CLUSTER_BYTES as u32
 }
 
 /// 視点と表示条件
@@ -49,27 +65,60 @@ pub struct Look {
     pub background: [f32; 3],
     /// 暗い背景に合わせ、切り口と平面の輪郭線を明るくする
     pub dark: bool,
+    /// レンダリングに近い見た目で描くときの、光の条件。None なら、作図用の簡単な陰影で描く。
+    pub light: Option<Daylight>,
 }
 
 impl Look {
     pub fn new(cam: Camera) -> Self {
-        Look { cam, clip: NO_CLIP, hidden: 0, edges: false, background: [0.78, 0.84, 0.90], dark: false }
+        Look { cam, clip: NO_CLIP, hidden: 0, edges: false, background: [0.78, 0.84, 0.90], dark: false, light: None }
     }
 }
 
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Stats {
     pub boxes: usize,
+    /// boxes のうち、奥が透けるガラスの数。光の条件があるときだけ数える。
+    pub panes: usize,
     pub clusters: usize,
-    /// clusters のうち、ガラスの数
-    pub glass: usize,
+    /// clusters の内訳。描く順に、不透明、不透明で三角形の少ないもの、裏も描くもの、裏も描いて三角形の少ないもの、ガラス、
+    /// 遠くの葉、遠くの葉で三角形の少ないもの。
+    pub kinds: [u32; 7],
     /// 正確な形状で描く必要があるのに、まだ用意できていない形状の数
     pub missing: usize,
     /// 隠れた部材の判定に使った深度が、今と違う視点のもの
     pub stale: bool,
     pub detail_px: f32,
+    /// 画面の外にあって、先に用意しておく形状の残りの数
+    pub ahead: usize,
+    /// 形状がまだなく、直方体で代用した部材の数
+    pub boxed: usize,
+    /// 描いた画像の大きさ。画面の大きさを 1 とした割合。
+    pub scale: f32,
+    /// GPU が前のコマにかけた時間。光の条件があるときだけ測る。
+    pub gpu_ms: f32,
     pub cull_ms: f32,
     pub cpu_ms: f32,
+}
+
+impl Stats {
+    /// 種類ごとの、描く順での範囲
+    pub fn spans(&self) -> [std::ops::Range<u32>; 7] {
+        let mut from = 0;
+        self.kinds.map(|n| {
+            from += n;
+            from - n..from
+        })
+    }
+}
+
+/// クラスタ1つに使う頂点の数。三角形の少ないクラスタでは、後ろの空の三角形を飛ばす。
+pub(super) const ALL: std::ops::Range<u32> = 0..crate::geometry::CLUSTER_TRIS as u32 * 3;
+pub(super) const FEW: std::ops::Range<u32> = 0..crate::geometry::SMALL_TRIS as u32 * 3;
+
+/// 部材を描くシェーダー。共通の定義を前につなげたもの。
+pub(super) fn source() -> String {
+    crate::palette::shared() + &crate::pool::shared() + include_str!("shader.wgsl")
 }
 
 #[derive(Clone)]
@@ -91,7 +140,7 @@ impl Gpu {
         }))?;
         // CPU と GPU が同じメモリを使う機種では、GPU が読むバッファに直接書き込む
         let shared = adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu;
-        let direct = if shared { wgpu::Features::MAPPABLE_PRIMARY_BUFFERS } else { wgpu::Features::empty() };
+        let direct = if shared { wgpu::Features::MAPPABLE_PRIMARY_BUFFERS } else { wgpu::Features::empty() } | wgpu::Features::TIMESTAMP_QUERY;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_features: adapter.features() & direct,
             required_limits: adapter.limits(),
@@ -167,14 +216,14 @@ impl Gpu {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct CameraUniform {
-    view_proj: Mat4,
-    eye: Vec3,
-    ortho: f32,
-    dir: Vec3,
-    edges: f32,
-    clip: Vec2,
-    pad: Vec2,
+pub(super) struct CameraUniform {
+    pub view_proj: Mat4,
+    pub eye: Vec3,
+    pub ortho: f32,
+    pub dir: Vec3,
+    pub edges: f32,
+    pub clip: Vec2,
+    pub pad: Vec2,
 }
 
 #[derive(Default)]
@@ -194,9 +243,9 @@ struct Attachments {
 /// 画面1つ分の状態
 pub struct View {
     id: usize,
-    camera: wgpu::Buffer,
-    boxes: wgpu::Buffer,
-    entries: wgpu::Buffer,
+    pub(super) camera: wgpu::Buffer,
+    pub(super) boxes: wgpu::Buffer,
+    pub(super) entries: wgpu::Buffer,
     bind: Option<(u32, wgpu::BindGroup)>,
     attachments: Option<Attachments>,
     depth_map: Option<DepthMap>,
@@ -207,6 +256,57 @@ pub struct View {
     moving: bool,
     /// 前に動かしていたときの detail_px。次に動かし始めるとき、最初のコマから軽く描くために使う。
     moving_px: f32,
+    /// 動かしている間に描く画像の大きさ。画面の大きさを 1 とした割合。
+    scale: f32,
+    gpu_ms: f32,
+    /// GPU の時間を測る。測れない GPU では None。
+    pub(super) clock: Option<Clock>,
+}
+
+/// 動かしている間、GPU が1コマにかけてよい時間（ミリ秒）。60分の1秒のうち、画面の部品を描く分などを残す。
+const BUDGET: f32 = 12.5;
+/// 止まっているときの、1コマの時間の目安（ミリ秒）。高画質の画像に替わるまでの間に使う。
+const STILL: f32 = 40.0;
+/// 画面の外の形状を、一度に先に用意しておく数
+const AHEAD: usize = 40_000;
+/// 解像度を下げる限度
+const COARSEST: f32 = 0.42;
+/// 木や草が画面でこれより小さく見えるとき（半径、画素）は、葉1枚の中の光の違いは見えないとみなす
+const FAR_PX: f32 = 160.0;
+
+/// 部材のクラスタのうち、画面の外にあるものと、裏を向いた面だけのものを見つけるための条件。部材の座標で表す。
+struct Cut {
+    planes: [(Vec3, f32); 5],
+    count: usize,
+    /// 部材の中心から見た視点と、部材の寸法の半分。裏を向いた面も描く表示では None。
+    eye: Option<(Vec3, Vec3)>,
+}
+
+impl Cut {
+    fn new(planes: &[(Vec3, f32); 5], i: &Instance, look: &Look) -> Self {
+        let (at, half) = (Vec3::from(i.center) - look.cam.eye, Vec3::from(i.half));
+        let turn = glam::Quat::from_array(i.rot).conjugate();
+        let eye = (look.clip == NO_CLIP && look.cam.ortho == 0.0).then(|| (turn * -at, half / 127.0));
+        let mut cut = Cut { planes: [(Vec3::ZERO, 0.0); 5], count: 0, eye };
+        for (n, d) in planes {
+            // 部材全体が内側にある面は、調べなくてよい
+            let away = n.dot(at) + d;
+            if away < half.length() {
+                cut.planes[cut.count] = (turn * *n * half / 127.0, away);
+                cut.count += 1;
+            }
+        }
+        cut
+    }
+
+    fn hides(&self, b: &Bounds) -> bool {
+        let [center, half, axis] = [b.center, b.half, b.axis].map(|v| Vec3::from(v.map(f32::from)));
+        let behind = b.spread < 127 && self.eye.is_some_and(|(eye, size)| {
+            let (v, half) = (eye - center * size, half * size);
+            axis.dot(v) + axis.abs().dot(half) + b.spread as f32 * (v.length() + half.length()) < 0.0
+        });
+        behind || self.planes[..self.count].iter().any(|(n, d)| n.dot(center) + n.abs().dot(half) + d < 0.0)
+    }
 }
 
 impl View {
@@ -221,6 +321,35 @@ impl View {
             self.moving = on;
         }
     }
+
+    /// 1コマの時間 ms に合わせて、動かしている間の描き方を変える。形を保つために、まず解像度を下げる。
+    /// 解像度を限度まで下げても間に合わないときだけ、三角形を減らす。
+    fn pace(&mut self, ms: f32) {
+        self.gpu_ms = ms;
+        if !self.moving {
+            // 次に動かし始めたときに、最初のコマから間に合う解像度にしておく
+            self.scale = (BUDGET / ms).sqrt().clamp(COARSEST, 1.0);
+            if BUDGET / ms < COARSEST * COARSEST {
+                self.moving_px = DETAIL_PX * 2.0;
+            }
+            self.detail_px = (self.detail_px * if ms > STILL { 1.15 } else if ms < STILL * 0.6 { 0.95 } else { 1.0 }).clamp(DETAIL_PX, DETAIL_PX * 2.0);
+            return;
+        }
+        let k = (BUDGET / ms).sqrt();
+        if ms > BUDGET * 1.12 {
+            if self.scale > COARSEST {
+                self.scale = (self.scale * k.max(0.7)).max(COARSEST);
+            } else {
+                self.detail_px = (self.detail_px * 1.08).min(DETAIL_PX * 2.0);
+            }
+        } else if ms < BUDGET * 0.75 {
+            if self.detail_px > DETAIL_PX {
+                self.detail_px = (self.detail_px * 0.95).max(DETAIL_PX);
+            } else {
+                self.scale = (self.scale * k.min(1.05)).min(1.0);
+            }
+        }
+    }
 }
 
 /// 3Dと平面の描画。部材の索引、GPU の形状キャッシュ、描画の手順を持つ。
@@ -231,18 +360,22 @@ pub struct Engine {
     streamer: Streamer,
     /// 通常用と、高さで切断するとき用。それぞれ直方体、クラスタ、ガラス。
     pipelines: [[wgpu::RenderPipeline; 3]; 2],
-    layout: wgpu::BindGroupLayout,
-    instances: wgpu::Buffer,
+    pub(super) layout: wgpu::BindGroupLayout,
+    pub(super) instances: wgpu::Buffer,
     /// instances を作り直すたびに増える番号
     generation: u32,
-    geometry: wgpu::Buffer,
+    pub(super) geometry: wgpu::Buffer,
+    /// レンダリングに近い見た目で描くときに使うもの
+    pub(super) real: Light,
     /// 素材の表と、送った内容の番号
     looks: (wgpu::Buffer, u32),
     /// 画面ごとの、足りない形状（優先度の低い順）
     wanted: Vec<Vec<u32>>,
-    format: wgpu::TextureFormat,
-    cfg: Config,
-    frame: u32,
+    /// 画面の外にあって、先に用意しておく形状。優先度の低い順。
+    pub(super) ahead: Vec<u32>,
+    pub(super) format: wgpu::TextureFormat,
+    pub(super) cfg: Config,
+    pub(super) frame: u32,
     views: usize,
 }
 
@@ -251,19 +384,19 @@ impl Engine {
     pub fn new(gpu: Gpu, format: wgpu::TextureFormat, scene: Scene, shapes: u32, sources: Vec<Source>, cfg: Config) -> Self {
         use wgpu::BufferUsages as U;
         let device = &gpu.device;
-        let capacity = cfg.geometry_mb * (1 << 20) / CLUSTER_BYTES as u32;
-        let geometry = gpu.buffer("geometry", capacity as u64 * CLUSTER_BYTES as u64, U::STORAGE);
+        let capacity = slots_in(cfg.geometry_mb);
+        let geometry = gpu.buffer("geometry", capacity as u64 * CLUSTER_BYTES as u64, U::STORAGE | U::COPY_SRC);
         let instances = gpu.buffer("instances", size_of::<Instance>() as u64, U::STORAGE);
         let looks = (gpu.buffer("looks", (size_of::<crate::palette::Row>() * crate::palette::SLOTS) as u64, U::STORAGE), 0);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shader"),
-            source: wgpu::ShaderSource::Wgsl((crate::palette::shared() + include_str!("shader.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(source().into()),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
             entries: &[0, 1, 2, 3, 4, 5].map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                visibility: wgpu::ShaderStages::all(),
                 ty: wgpu::BindingType::Buffer {
                     ty: match binding {
                         0 => wgpu::BufferBindingType::Uniform,
@@ -334,8 +467,10 @@ impl Engine {
             instances,
             generation: 0,
             geometry,
+            real: Light::Off,
             looks,
             wanted: vec![],
+            ahead: vec![],
             format,
             cfg,
             frame: 4,
@@ -371,6 +506,9 @@ impl Engine {
             detail_px: DETAIL_PX,
             moving: false,
             moving_px: DETAIL_PX,
+            scale: 1.0,
+            gpu_ms: 0.0,
+            clock: Clock::new(&self.gpu.device, &self.gpu.queue),
         }
     }
 
@@ -412,7 +550,8 @@ impl Engine {
     fn cull(&self, view: &View, look: &Look, aspect: f32, height: f32) -> Vec<Visible> {
         let cam = &look.cam;
         let planes = cam.frustum(aspect);
-        let detail_px = view.detail_px;
+        // 光の条件があるときは、解像度を下げていても、直方体に替えるのは画面の大きさで数画素の部材だけにする
+        let detail_px = if look.light.is_some() { (DETAIL_PX * if view.moving { view.scale } else { 1.0 }).max(BOX_PX) } else { view.detail_px };
         // 画面上の半径 = 半径 × scale ÷ 距離。平行投影では距離によらない。
         let ortho = cam.ortho > 0.0;
         let scale = if ortho { height / 2.0 / cam.ortho } else { height / 2.0 / (FOV_Y / 2.0).tan() };
@@ -472,6 +611,8 @@ impl Engine {
 
     /// 1コマ描く。変わった部材を GPU へ送り、見える部材を選び、足りない形状の作成を別のスレッドに依頼してから、描画する。
     pub fn render(&mut self, view: &mut View, look: &Look, target: &wgpu::TextureView, w: u32, h: u32) -> Stats {
+        // 描画の手順ができるまでは、作図用の表示で描く
+        let look = &if self.real.real().is_some() { *look } else { Look { light: None, ..*look } };
         let start = Instant::now();
         let aspect = w as f32 / h as f32;
         self.frame += 1;
@@ -497,45 +638,98 @@ impl Engine {
             }
         }
 
-        let visible = self.cull(view, look, aspect, h as f32);
+        if let Some(ms) = view.clock.as_ref().and_then(Clock::take) {
+            view.pace(ms);
+        }
+        // 動かしている間は、小さく描いてから画面の大きさに広げることがある
+        let scale = if look.light.is_some() && view.moving { view.scale } else { 1.0 };
+        let seen = if scale < 1.0 { ((w as f32 * scale).ceil() as u32, (h as f32 * scale).ceil() as u32) } else { (w, h) };
+
+        let visible = self.cull(view, look, aspect, seen.1 as f32);
         let mut stats = Stats {
             cull_ms: start.elapsed().as_secs_f32() * 1e3,
             detail_px: view.detail_px,
+            scale,
+            gpu_ms: view.gpu_ms,
             stale: occlusion && (view.patched || view.depth_map.as_ref().is_none_or(|m| m.key != key)),
             ..Default::default()
         };
-        let mut entries: Vec<[u32; 2]> = Vec::with_capacity(self.cfg.target_clusters);
-        let mut glass: Vec<[u32; 2]> = vec![];
+        let mut lists: [Vec<[u32; 2]>; 7] = Default::default();
+        let planes = look.cam.frustum(aspect);
         let mut missing: Vec<(f32, u32)> = vec![];
         let mut late = vec![];
-        for (px, id) in visible.iter().flat_map(|v| &v.detail) {
-            let shape = self.scene.instances[*id as usize].shape;
-            let slots = self.pool.slots(shape);
-            if slots.is_empty() {
-                missing.push((*px, shape));
+        let (mut count, mut whole) = (0, 0);
+        let chain = if look.light.is_some() { 0 } else { PLAIN };
+        // 光の条件があるときは、段の境目も、直方体に替える境目と同じ割合で動かす。輪郭線のある表示では、線がずれて見えないように、細かい段を使う。
+        let pick = |pool: &Pool, px: f32, id: u32, detail_px: f32| {
+            let i = &self.scene.instances[id as usize];
+            pool.choose(i.shape, chain + pool.level(i, px, if look.light.is_some() { detail_px / DETAIL_PX } else { 1.0 }))
+        };
+        // 一度に描ける数を超えそうなら、はみ出した部材を直方体にする代わりに、全体で粗い段を選び直す
+        // 段が切り替わる回数を減らすため、境目は決まった刻みで動かす
+        let mut detail_px = if look.light.is_some() { DETAIL_PX * (((view.detail_px / DETAIL_PX).log2() * 2.0).round() / 2.0).exp2() } else { view.detail_px };
+        while look.light.is_some() && detail_px < DETAIL_PX * 16.0 {
+            let total: usize = visible.par_iter().flat_map_iter(|v| &v.detail).map(|(px, id)| pick(&self.pool, *px, *id, detail_px).0.map_or(0, |k| self.pool.slots(k).len())).sum();
+            if total <= LIT_CLUSTERS {
+                break;
             }
-            if slots.is_empty() || entries.len() + glass.len() + slots.len() > MAX_CLUSTERS {
+            detail_px *= 1.25;
+        }
+        for (px, id) in visible.iter().flat_map(|v| &v.detail) {
+            let (ready, want) = pick(&self.pool, *px, *id, detail_px);
+            missing.extend(want.map(|k| (*px, k)));
+            let slots = ready.map_or(&[][..], |k| self.pool.slots(k));
+            if slots.is_empty() || count + slots.len() > MAX_CLUSTERS {
                 late.push(*id);
-            } else {
-                for s in slots {
-                    let list = if s & GLASS_SLOT != 0 { &mut glass } else { &mut entries };
-                    list.push([*id, s & !GLASS_SLOT]);
+                continue;
+            }
+            count += slots.len();
+            whole += ready.map_or(0, |k| self.pool.whole(k));
+            let i = &self.scene.instances[*id as usize];
+            let cut = (slots.len() > 1).then(|| Cut::new(&planes, i, look));
+            let bounds = ready.map_or(&[][..], |k| self.pool.bounds(k));
+            // 動かしている間の木や草と、小さく見える木や草は、三角形ごとに1回だけ光を計算する
+            let far = look.light.is_some() && (view.moving || *px < FAR_PX);
+            let mark = ready.filter(|_| look.light.is_some()).map_or(0, |k| k % crate::pool::LEVELS as u32) << LEVEL_SHIFT;
+            for (s, b) in slots.iter().zip(bounds) {
+                if cut.as_ref().is_some_and(|c| c.hides(b)) {
+                    continue;
                 }
-                self.pool.touch(shape, self.frame);
+                let k = if far && s & (OPEN_SLOT | GLASS_SLOT) == OPEN_SLOT { 5 + (s & SMALL_SLOT != 0) as usize } else if s & GLASS_SLOT != 0 { 4 } else { (s & OPEN_SLOT != 0) as usize * 2 + (s & SMALL_SLOT != 0) as usize };
+                lists[k].push([*id, s & SLOT | mark]);
+            }
+            if let Some(k) = ready {
+                self.pool.touch(k, self.frame);
             }
         }
-        stats.glass = glass.len();
-        entries.append(&mut glass);
+        stats.kinds = std::array::from_fn(|k| lists[k].len() as u32);
+        // 描画量の目標と比べる量。三角形を減らさないときの数との平均にして、段が切り替わっても境目が大きく動かないようにする。
+        let load = (count + whole) / 2;
+        let entries = lists.concat();
         missing.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        let mut seen = std::collections::HashSet::new();
-        missing.retain(|m| seen.insert(m.1));
+        let mut once = std::collections::HashSet::new();
+        missing.retain(|m| once.insert(m.1));
         stats.missing = missing.len();
         missing.truncate(MAX_REQUESTS);
         self.wanted[view.id] = missing.iter().rev().map(|m| m.1).collect();
-        self.streamer.request(self.wanted.concat());
+        if look.light.is_some() && missing.len() < 100 && (!view.moving || self.frame.is_multiple_of(16)) {
+            // 止まっている間は、次に動かし始めたときに使う段を用意する
+            let (height, px) = if view.moving { (seen.1 as f32, detail_px) } else { (h as f32 * view.scale, view.moving_px) };
+            self.ahead = self.ahead(look, height, px / DETAIL_PX);
+        }
+        stats.ahead = self.still_ahead() + self.real.real().filter(|_| look.light.is_some()).map_or(0, |r| r.wanted().len());
+        // 影のための形状は後に回すので、優先度の低い側（先頭）に置く
+        let shadows = self.real.real().filter(|_| look.light.is_some()).map_or(&[][..], |r| r.wanted());
+        self.streamer.request([&self.ahead, shadows, &self.wanted.concat()].concat());
 
         // 階ごとに分けて送ると転送の呼び出しだけで数msかかるので、1回にまとめる
-        let boxes: Vec<u32> = visible.iter().map(|v| &v.boxes).chain([&late]).flatten().copied().collect();
+        let mut boxes: Vec<u32> = visible.iter().map(|v| &v.boxes).chain([&late]).flatten().copied().collect();
+        if look.light.is_some() {
+            // ガラスは最後に、奥の絵と混ぜて描く
+            let (panes, solid): (Vec<u32>, Vec<u32>) = boxes.iter().partition(|k| daylight::pane(&self.scene.instances[**k as usize], &self.scene.looks));
+            stats.panes = panes.len();
+            boxes = [solid, panes].concat();
+        }
         if view.boxes.size() < boxes.len() as u64 * 4 {
             let room = (boxes.len() as u64 * 2).min(self.scene.instances.len() as u64);
             view.boxes = self.gpu.buffer("boxes", room * 4, wgpu::BufferUsages::STORAGE);
@@ -554,48 +748,148 @@ impl Engine {
             pad: Vec2::new(look.dark as u8 as f32, 0.0),
         };
         queue.write_buffer(&view.camera, 0, bytemuck::bytes_of(&uniform));
-        (stats.boxes, stats.clusters) = (boxes.len(), entries.len());
+        (stats.boxes, stats.clusters, stats.boxed) = (boxes.len(), entries.len(), late.len());
 
         // 描画量が目標を超えたら詳細に描く範囲を狭め、余裕ができたら戻す
         let goal = if view.moving { self.cfg.moving_clusters.min(self.cfg.target_clusters) } else { self.cfg.target_clusters };
-        if entries.len() > goal {
-            view.detail_px *= (entries.len() as f32 / goal as f32).sqrt().clamp(1.02, 1.5);
-        } else if entries.len() < goal * 7 / 10 {
+        if look.light.is_some() {
+            // 1コマの時間（pace）と、選んだ数の上限で決めている
+        } else if load > goal {
+            view.detail_px *= (load as f32 / goal as f32).sqrt().clamp(1.02, 1.5);
+        } else if load < goal * 7 / 10 {
             view.detail_px = (view.detail_px * 0.95).max(DETAIL_PX);
         }
 
-        self.draw(view, look, target, w, h, &stats, occlusion.then_some(key));
+        stats.stale |= self.draw(view, look, target, (w, h), seen, &stats, occlusion.then_some(key));
         stats.cpu_ms = start.elapsed().as_secs_f32() * 1e3;
         stats
     }
 
+    /// 画面の外にあって、振り向いたときに要る形状。近くて大きいものほど後ろに並べる。
+    fn ahead(&self, look: &Look, height: f32, ease: f32) -> Vec<u32> {
+        let scale = height / 2.0 / (FOV_Y / 2.0).tan();
+        let room = self.pool.capacity().max(slots_in(self.cfg.geometry_most)) as usize * 3 / 4;
+        if look.cam.ortho > 0.0 || self.pool.used() as usize > room {
+            return vec![];
+        }
+        // (用意する順の重み, 番号)
+        let mut list: Vec<(f32, u32)> = self.scene.chunks.par_iter().flat_map_iter(|c| &c.groups).flat_map_iter(|g| {
+            let away = (look.cam.eye.clamp(g.min, g.max) - look.cam.eye).length();
+            let range = if g.radius * scale < BOX_PX * away { 0..0 } else { g.first as usize..(g.first + g.count) as usize };
+            self.scene.instances[range].iter().filter_map(|i| {
+                let r = Vec3::from(i.half).length();
+                let px = r * scale / ((Vec3::from(i.center) - look.cam.eye).length() - r).max(0.05);
+                if px <= BOX_PX || i.is_box() || look.hidden >> i.category() & 1 == 1 {
+                    return None;
+                }
+                let key = self.pool.follow(crate::pool::key(i.shape, self.pool.level(i, px, ease)));
+                // 大きく見えるものを先にする。形が1つもないものは、箱で描くことになるので、同じ大きさなら先にする。
+                (!self.pool.ready(key)).then(|| (if self.pool.has(i.shape) { px } else { px * 2.0 }, key))
+            })
+        }).collect();
+        list.par_sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let mut once = std::collections::HashSet::new();
+        list.retain(|l| once.insert(l.1));
+        list.truncate(AHEAD);
+        list.iter().rev().map(|l| l.1).collect()
+    }
+
+    /// 描き直さずに、先に用意しておく形状だけを受け取る。戻り値は、残りの数。
+    pub fn fetch(&mut self, view: &mut View) -> usize {
+        self.receive(view);
+        let shadows: Vec<u32> = self.real.real().map_or(&[][..], |r| r.wanted()).iter().map(|k| self.pool.follow(*k)).filter(|k| !self.pool.ready(*k)).collect();
+        let left = self.still_ahead() + shadows.len();
+        self.streamer.request([&self.ahead[..], &shadows].concat());
+        left
+    }
+
+    /// 先に用意しておく形状から、できたものを除く。戻り値は、残りの数。
+    fn still_ahead(&mut self) -> usize {
+        // 三角形を減らせなかった段は、代わりの段を用意する
+        self.ahead.iter_mut().for_each(|k| *k = self.pool.follow(*k));
+        self.ahead.retain(|k| !self.pool.ready(*k));
+        self.ahead.len()
+    }
+
+    /// 形状の置き場を2倍に広げる。上限に達していれば何もしない。
+    fn widen(&mut self) {
+        let (old, most) = (self.pool.capacity(), slots_in(self.cfg.geometry_most));
+        if old >= most {
+            return;
+        }
+        let new = (old * 2).min(most);
+        let to = self.gpu.buffer("geometry", new as u64 * CLUSTER_BYTES as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&self.geometry, 0, &to, 0, self.geometry.size());
+        self.gpu.queue.submit([encoder.finish()]);
+        self.geometry = to;
+        self.generation += 1;
+        self.pool.widen(new);
+    }
+
     /// 完成した形状をGPUへ送る
     fn receive(&mut self, view: &mut View) {
-        let mut sent = 0;
+        // 送る先の区画と、その中身
+        let (mut places, mut bytes) = (vec![], Vec::new());
         // 直前に各画面で使った形状は残す
         let keep = self.frame - self.views as u32;
-        while sent < UPLOAD_CLUSTERS {
-            let Some((shape, data)) = self.streamer.receive() else { break };
-            if !self.pool.slots(shape).is_empty() {
+        while places.len() < UPLOAD_CLUSTERS {
+            let Some(crate::pool::Made { key, link, list: data, bounds, whole }) = self.streamer.receive() else { break };
+            if !self.pool.slots(key).is_empty() {
                 continue;
             }
-            if let Some(slots) = self.pool.allocate(shape, data.len(), keep) {
-                for (s, Cluster(bytes)) in slots.iter().zip(&data) {
-                    self.gpu.queue.write_buffer(&self.geometry, *s as u64 * CLUSTER_BYTES as u64, bytes);
-                }
-                self.pool.mark_glass(shape, data.iter().map(Cluster::is_glass));
-                sent += data.len();
+            if let Some(link) = link {
+                self.pool.relink(key, link);
+                continue;
+            }
+            if data.is_empty() {
+                self.pool.empty(key);
+                continue;
+            }
+            if self.pool.room() < data.len() && matches!(self.real, Light::On(_)) {
+                self.send(&mut places, &mut bytes);
+                self.widen();
+            }
+            if let Some(slots) = self.pool.allocate(key, data.len(), keep) {
+                places.extend_from_slice(slots);
+                data.iter().for_each(|c| bytes.extend_from_slice(&c.0));
+                self.pool.mark(key, data.iter().map(|c| {
+                    let small = if c.is_small() { SMALL_SLOT } else { 0 };
+                    if c.is_glass() { GLASS_SLOT } else if c.is_open() { OPEN_SLOT | small } else { small }
+                }), bounds, whole);
             } else {
                 // 使用中の形状だけで上限に達した。詳細に描く範囲を狭める。
                 view.detail_px *= 1.1;
                 break;
             }
         }
+        self.send(&mut places, &mut bytes);
+    }
+
+    /// クラスタの中身 bytes を、置き場の places の区画へ送る。
+    /// 区画ごとに write_buffer を呼ぶと、そのたびに転送用のバッファが作られてメモリを使うので、1つにまとめて送る。
+    fn send(&self, places: &mut Vec<u32>, bytes: &mut Vec<u8>) {
+        const SIZE: u64 = CLUSTER_BYTES as u64;
+        if places.is_empty() {
+            return;
+        }
+        let from = self.gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("upload"), size: bytes.len() as u64, usage: wgpu::BufferUsages::COPY_SRC, mapped_at_creation: true });
+        from.get_mapped_range_mut(..).expect("作ったばかりのバッファには書き込める").copy_from_slice(bytes);
+        from.unmap();
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        for (k, s) in places.iter().enumerate() {
+            encoder.copy_buffer_to_buffer(&from, k as u64 * SIZE, &self.geometry, *s as u64 * SIZE, SIZE);
+        }
+        self.gpu.queue.submit([encoder.finish()]);
+        places.clear();
+        bytes.clear();
     }
 
     /// 選んだ部材をGPUに描かせる。不透明な形状、直方体、ガラスの順。key があれば、隠れた部材の判定に使う深度も読み戻す。
-    fn draw(&mut self, view: &mut View, look: &Look, target: &wgpu::TextureView, w: u32, h: u32, stats: &Stats, key: Option<crate::occlusion::Key>) {
-        let device = &self.gpu.device;
+    /// 戻り値は、影がまだ仕上がっておらず、もう一度描く必要があるか。
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&mut self, view: &mut View, look: &Look, target: &wgpu::TextureView, (w, h): (u32, u32), seen: (u32, u32), stats: &Stats, key: Option<crate::occlusion::Key>) -> bool {
+        let device = &self.gpu.device.clone();
         if view.attachments.as_ref().is_none_or(|a| a.size != (w, h)) {
             view.depth_map = None;
             let make = |format, extra| {
@@ -619,58 +913,63 @@ impl Engine {
             view.attachments = Some(Attachments { size: (w, h), color, depth, readback });
         }
         if view.bind.as_ref().is_none_or(|b| b.0 != self.generation) {
-            let all = [&view.camera, &self.instances, &view.boxes, &view.entries, &self.geometry, &self.looks.0];
-            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.layout,
-                entries: &[0, 1, 2, 3, 4, 5].map(|i| wgpu::BindGroupEntry {
-                    binding: i as u32,
-                    resource: all[i].as_entire_binding(),
-                }),
-            });
+            let bind = self.gather([&view.camera, &self.instances, &view.boxes, &view.entries, &self.geometry, &self.looks.0]);
             view.bind = Some((self.generation, bind));
         }
-        let (Some(Attachments { color, depth, readback, .. }), Some((_, bind))) = (&mut view.attachments, &view.bind)
-        else {
-            return;
-        };
+        let mut late = false;
         let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let [r, g, b] = look.background.map(f64::from);
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color.as_ref().unwrap_or(target),
-                    depth_slice: None,
-                    resolve_target: color.is_some().then_some(target),
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
-                        store: if color.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            let [boxes, clusters, glass] = &self.pipelines[(look.clip != NO_CLIP) as usize];
-            pass.set_bind_group(0, bind, &[]);
-            pass.set_pipeline(clusters);
-            let solid = (stats.clusters - stats.glass) as u32;
-            pass.draw(0..192, 0..solid);
-            pass.set_pipeline(boxes);
-            pass.draw(0..14, 0..stats.boxes as u32);
-            pass.set_pipeline(glass);
-            pass.draw(0..192, solid..stats.clusters as u32);
+        if let Some(light) = look.light {
+            // 影の画像を描くときに Engine も変えるので、いったん取り出す
+            if let (Light::On(mut real), Some(depth)) = (std::mem::take(&mut self.real), view.attachments.as_ref().map(|a| a.depth.clone())) {
+                late = self.draw_real(&mut real, view, look, &light, &depth, target, (w, h), seen, stats);
+                self.real = Light::On(real);
+            }
+        } else {
+            self.draw_plain(&mut encoder, view, look, target, stats);
         }
-        let slot = key.and_then(|k| readback.encode(&mut encoder, k));
+        let Some(Attachments { readback, .. }) = &mut view.attachments else { return late };
+        let slot = key.and_then(|k| readback.encode(&mut encoder, k, seen));
         self.gpu.queue.submit([encoder.finish()]);
         if let Some(i) = slot {
             readback.map(i);
         }
+        late
+    }
+
+    /// 作図用の、簡単な陰影と輪郭線で描く
+    fn draw_plain(&self, encoder: &mut wgpu::CommandEncoder, view: &View, look: &Look, target: &wgpu::TextureView, stats: &Stats) {
+        let (Some(Attachments { color, depth, .. }), Some((_, bind))) = (&view.attachments, &view.bind) else { return };
+        let [r, g, b] = look.background.map(f64::from);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color.as_ref().unwrap_or(target),
+                depth_slice: None,
+                resolve_target: color.is_some().then_some(target),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
+                    store: if color.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        let [boxes, clusters, glass] = &self.pipelines[(look.clip != NO_CLIP) as usize];
+        pass.set_bind_group(0, bind, &[]);
+        let [solid, small, leaf, few, panes, ..] = stats.spans();
+        pass.set_pipeline(clusters);
+        for (vertices, span) in [(ALL, solid), (FEW, small), (ALL, leaf), (FEW, few)] {
+            pass.draw(vertices, span);
+        }
+        pass.set_pipeline(boxes);
+        pass.draw(0..14, 0..stats.boxes as u32);
+        pass.set_pipeline(glass);
+        pass.draw(ALL, panes);
     }
 }

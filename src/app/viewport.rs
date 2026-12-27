@@ -359,6 +359,9 @@ impl App {
         let ppp = ui.ctx().pixels_per_point();
         let size = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
         let look = self.look(pane);
+        if pane == 1 {
+            self.engine.surround(&look, &self.model);
+        }
         let device = self.engine.gpu.device.clone();
         if self.panes[pane].target.as_ref().is_none_or(|t| t.2 != size) {
             let view = self.engine.gpu.target(size[0], size[1], super::FORMAT).create_view(&Default::default());
@@ -385,8 +388,14 @@ impl App {
         let Some((view, id, _)) = &p.target else { return };
         if p.pending || stopped || p.drawn != Some(key) {
             p.stats = self.engine.render(&mut p.view, &look, view, size[0], size[1]);
-            p.pending = p.stats.missing > 0 || p.stats.stale;
+            p.pending = p.stats.missing > 0 || p.stats.stale || pane == 1 && self.engine.dawning();
             p.drawn = Some(key);
+        } else if p.stats.ahead > 0 {
+            // 手が空いているうちに、振り向いたときに見える部材の形状を用意しておく
+            p.stats.ahead = self.engine.fetch(&mut p.view);
+            // そろったら、影と隅の暗がりに反映するために描き直す
+            p.pending = p.stats.ahead == 0;
+            ui.ctx().request_repaint_after(Duration::from_millis(if p.pending { 0 } else { 60 }));
         }
         if p.view.moving() {
             ui.ctx().request_repaint_after(left);

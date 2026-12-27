@@ -654,7 +654,9 @@ pub struct App {
 
 /// 形状を作るスレッドが、番号からパラメータを調べるための関数。スレッドの数だけ用意する。
 fn sources(model: &Model) -> Vec<crate::pool::Source> {
-    (0..2).map(|_| model.source()).collect()
+    // 画面を描くスレッドと、macOS の処理のために、2つは空けておく
+    let n = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(2).clamp(2, 4));
+    (0..n).map(|_| model.source()).collect()
 }
 
 impl App {
@@ -668,7 +670,7 @@ impl App {
         let (mut model, mut scene) = (Model::default(), Scene::default());
         model.rebuild(&doc.data, &mut scene);
         let sources = sources(&model);
-        let cfg = Config { geometry_mb: 64, ..Default::default() };
+        let cfg = Config { geometry_mb: 64, geometry_most: 192, ..Default::default() };
         let mut engine = Engine::new(gpu, FORMAT, scene, model.shape_count() as u32, sources, cfg);
         let cams = [Camera::plan(Vec2::ZERO, 0.0, 10.0), Camera::look(Vec3::new(-20.0, -30.0, 20.0), Vec3::ZERO)];
         let panes = cams.map(|cam| Pane {
@@ -1013,6 +1015,11 @@ impl App {
                 Range::Cut => Vec2::new(f32::MIN, m + 1.5),
                 Range::Only => Vec2::new(m - 1.3, top + 0.05),
             };
+            // 高画質にしている間は、動かしているときも、レンダリングに近い見た目で描く。作図の道具を使う間は、輪郭線のある表示に戻す。
+            if self.viewer.fine && self.tool == Tool::Select && l.cam.ortho == 0.0 {
+                l.light = Some(crate::daylight::Daylight::new(&self.viewer.light, self.floor()));
+                l.edges = false;
+            }
         }
         l
     }

@@ -16,9 +16,9 @@ mod view;
 // どのフォルダにあっても、crate::doc のように短く書けるようにする
 use data::{asset, doc, ids, save};
 use make::{build, edit, group, trim};
-use solid::{carve, derive, geometry, joint, path, region, roof, sash};
+use solid::{carve, derive, geometry, joint, path, reduce, region, roof, sash};
 use look::{foliage, layers, paint, palette};
-use view::{camera, engine, occlusion, pick, pool, scene};
+use view::{camera, clock, daylight, engine, occlusion, pick, pool, scene};
 use paper::{drawing, sheet, symbols, tables};
 use exchange::{dxf, export, gltf, ifc, ifc_geom, ifc_info, ifc_read, pdf, step, text};
 use check::{bench, measure, model, scenario};
@@ -44,7 +44,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   waits      高画質の表示や図面などで、画面が止まる時間と、結果が出るまでの時間を測る  --file <ファイル>
   import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>  --edit（窓とドアを、編集できる建具に直す）
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
-  render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角（m と度）か --scene <視点の名前>  --samples 128  --hour 18  --dusk 1（夜を暗く写す）  --town 2（街の外側。0 なし、1 低い街並み、2 高い街並み）
+  render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角（m と度）か --scene <視点の名前>  --samples 128  --hour 18  --dusk 1（夜を暗く写す）  --town 2（街の外側。0 なし、1 低い街並み、2 高い街並み）  --moving（動かしている間の3Dと同じ描き方で描き、1コマの時間も測る）
   ui-bench   高層ビルで編集の速さを測る
   sample     見本の建物を作る  --name 2階建ての住宅  --out target/sample.lbim
   catalog    部品をすべて並べた建物を作る  --out target/catalog.lbim
@@ -72,8 +72,10 @@ pub fn main() -> Result<()> {
         Some(p) => PathBuf::from(p),
         None => PathBuf::from(std::env::var("HOME")?).join("Library/Caches/light-bim/model.db"),
     };
+    let geometry_mb = args.number("--geometry-mb", 256)? as u32;
     let cfg = engine::Config {
-        geometry_mb: args.number("--geometry-mb", 256)? as u32,
+        geometry_mb,
+        geometry_most: geometry_mb,
         samples: args.number("--samples", 4)? as u32,
         occlusion: args.number("--occlusion", 1)? != 0,
         target_clusters: args.number("--target-clusters", 40_000)?,

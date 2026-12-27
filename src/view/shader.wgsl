@@ -36,48 +36,71 @@ fn place(i: Instance, n: u32, local: vec3f, at: vec3f, lines: u32) -> Varying {
 }
 
 // 頂点データを読まずに、14頂点の三角形ストリップで直方体を描く
-@vertex
-fn vs_box(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> Varying {
+fn box_corner(v: u32, id: u32) -> Varying {
     let b = 1u << v;
     let corner = vec3f(
         select(-1.0, 1.0, (0x287au & b) != 0u),
         select(-1.0, 1.0, (0x02afu & b) != 0u),
         select(-1.0, 1.0, (0x31e3u & b) != 0u),
     );
-    var i = instances[boxes[n]];
+    var i = instances[id];
     if (i.style & 0xffu) == 5u {
         // 簡略化した壁には開口がないので、窓を壁の表面より少し外へ出して見えるようにする
         i.half.y *= 2.3;
     }
-    return place(i, boxes[n], corner, corner, 8u);
+    return place(i, id, corner, corner, 8u);
 }
 
 fn index_byte(base: u32, v: u32) -> u32 {
     return (clusters[base + v / 4u] >> (8u * (v % 4u))) & 0xffu;
 }
 
+// n 番目に描くクラスタの、clusters の中での先頭。entries の上の3ビットは、三角形を減らした段。
+fn base_of(n: u32) -> u32 { return (entries[n].y & 0x1fffffffu) * 256u; }
+
 // 形状の種類が何万あっても、描画命令は1回で済む
-@vertex
-fn vs_cluster(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> Varying {
+fn cluster_vertex(v: u32, n: u32) -> Varying { return cluster_point(index_byte(base_of(n), v) & 127u, n); }
+
+// n 番目に描くクラスタの、k 番目の頂点
+fn cluster_point(k: u32, n: u32) -> Varying {
     let e = entries[n];
-    let base = e.y * 256u;
     var i = instances[e.x];
     let toned = (i.style & 0x1000u) != 0u;
-    let at = base + 48u + (index_byte(base, v) & 127u) * select(2u, 3u, toned);
+    let at = base_of(n) + 48u + k * select(2u, 3u, toned);
     let xy = unpack2x16snorm(clusters[at]);
-    let z = unpack2x16snorm(clusters[at + 1u]).x;
-    let t = v / 3u * 3u;
-    let lines = (index_byte(base, t) >> 7u) | ((index_byte(base, t + 1u) >> 7u) << 1u)
-        | ((index_byte(base, t + 2u) >> 7u) << 2u);
-    let k = v % 3u;
-    let bary = vec3f(f32(k == 0u), f32(k == 1u), f32(k == 2u));
+    let zm = clusters[at + 1u];
     // 枠・ガラス・ドアは、部材の色ではなく素材の色で描く
-    let material = clusters[at + 1u] >> 16u;
+    let material = zm >> 16u;
     if material == MAT_INNER { i.style |= 0x800u; } else if material != MAT_BASE { i.style = (i.style & 0xffffff00u) | row_of(material); }
-    var out = place(i, e.x, vec3f(xy, z), bary, lines);
+    var out = place(i, e.x, vec3f(xy, unpack2x16snorm(zm).x), vec3f(0.0), 0u);
+    let level = e.y >> 29u;
+    let pattern = looks[i.style & 0xffu].pattern;
+    if level > 0u && (pattern == PAT_WINDOW || pattern == PAT_GLASS || pattern == PAT_FROST) {
+        // 三角形を減らすと、窓のすぐ前にある壁が、窓の面より奥へずれることがある。窓の深度だけを、ずれの分だけ奥へ動かす。
+        let far = out.rel * (1.0 + LOOSE[level] * length(i.half) / max(length(out.rel), 0.1));
+        let p = camera.view_proj * vec4f(far, 1.0);
+        out.clip.z = p.z / p.w * out.clip.w;
+    }
     if toned && looks[row_of(material)].base != 0u { out.tone = vec4f(unpack4x8unorm(clusters[at + 2u]).rgb, 1.0); }
     return out;
 }
+
+// 輪郭線を描くための値を加えたもの
+fn cluster_corner(v: u32, n: u32) -> Varying {
+    var out = cluster_vertex(v, n);
+    let base = base_of(n);
+    let t = v / 3u * 3u;
+    out.lines |= (index_byte(base, t) >> 7u) | ((index_byte(base, t + 1u) >> 7u) << 1u) | ((index_byte(base, t + 2u) >> 7u) << 2u);
+    let k = v % 3u;
+    out.at = vec3f(f32(k == 0u), f32(k == 1u), f32(k == 2u));
+    return out;
+}
+
+@vertex
+fn vs_box(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> Varying { return box_corner(v, boxes[n]); }
+
+@vertex
+fn vs_cluster(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> Varying { return cluster_corner(v, n); }
 
 // 輪郭線の濃さ。部材が画面上で小さいときは、線で塗りつぶさないように薄くする。
 fn outline(in: Varying) -> f32 {
@@ -100,11 +123,6 @@ fn outline(in: Varying) -> f32 {
     if (in.lines & 4u) != 0u { near = min(near, d.y); }
     wide = max(w.x, max(w.y, w.z));
     return (1.0 - smoothstep(0.6, 1.6, near)) * (1.0 - smoothstep(0.15, 0.6, wide));
-}
-
-fn turn(q: vec4f, v: vec3f) -> vec3f {
-    let t = cross(q.xyz, v) + q.w * v;
-    return v + 2.0 * cross(q.xyz, t);
 }
 
 // 間隔 size で並ぶ、幅 w の線の濃さ。px は1画素の大きさ（m）で、細かすぎる線は薄くして、ちらつきを防ぐ。
@@ -133,17 +151,6 @@ fn joints(l: Look, uv: vec2f, px: f32) -> f32 {
         case PAT_CONCRETE, PAT_TILE, PAT_PLANK, PAT_MARBLE, PAT_GRANITE: { return max(ruled(uv.x, j.x, 0.005, px), ruled(uv.y, j.y, 0.005, px)); }
         default: { return 0.0; }
     }
-}
-
-// 面の上の2方向の位置。傾いた屋根では、軒に平行な向きと、登る向きにする。
-fn on_face(p: vec3f, n: vec3f) -> vec2f {
-    let a = abs(n);
-    if a.z > 0.45 {
-        if length(n.xy) < 0.02 { return p.xy; }
-        let g = normalize(n.xy) * sign(n.z);
-        return vec2f(dot(p.xy, vec2f(-g.y, g.x)), -dot(p.xy, g) / a.z);
-    }
-    return select(p.xz, p.yz, a.x > a.y);
 }
 
 // 面の色を決める：仕上げ、目地、選択の色、簡単な日当たり、輪郭線。front が false なら、切断面から見えた裏側。

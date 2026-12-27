@@ -159,6 +159,11 @@ pub fn is_leaf(mat: u8) -> bool {
     mat == LEAF || (MAPLE..=PLUME).contains(&mat) || (crate::paint::LEAVES..crate::paint::CLEAR).contains(&mat)
 }
 
+/// 閉じた立体になっていない素材か。葉は1枚の面で、枝は両端の開いた筒なので、裏の面も描く。
+pub fn is_open(mat: u8) -> bool {
+    is_leaf(mat) || mat == BARK
+}
+
 /// 折れ目に輪郭線を引かない形か。葉の塊と人は、どこも曲面なので、線を引くと網のように見える。
 pub fn is_soft(mesh: &Mesh) -> impl Fn(u32) -> bool + '_ {
     // 画像を貼った形は、画像の継ぎ目で頂点が分かれているので、そこに線が出てしまう
@@ -914,6 +919,7 @@ pub fn half_size(params: &[f32]) -> Vec3 {
 
 pub const CLUSTER_BYTES: usize = 1024;
 pub const CLUSTER_TRIS: usize = 64;
+pub const SMALL_TRIS: usize = 16;
 const INDEX_BYTES: usize = CLUSTER_TRIS * 3;
 /// 1頂点は i16 が4つ（x, y, z, 素材）で8バイト。色を持つ形では、続けて色の4バイト。
 const fn cluster_verts(size: usize) -> usize {
@@ -927,9 +933,50 @@ const fn cluster_verts(size: usize) -> usize {
 #[repr(C, align(4))]
 pub struct Cluster(pub [u8; CLUSTER_BYTES]);
 
+/// クラスタの範囲。画面の外にあるか、裏を向いているかを、頂点を調べずに判定するために使う。
+#[derive(Clone, Copy, Default)]
+pub struct Bounds {
+    /// 頂点の範囲の、中心と、幅の半分。部材の寸法の半分を 127 とした値。
+    pub center: [i8; 3],
+    pub half: [i8; 3],
+    /// 面の向きの平均と、そこからの開き（sin の値）。127 を 1 とする。開きが 127 なら、向きがそろっていない。
+    pub axis: [i8; 3],
+    pub spread: i8,
+}
+
 impl Cluster {
+    /// 範囲を求める。欠けないように、外側へ丸める。half は部材の寸法の半分、toned は、頂点が色を持つか。
+    pub fn bounds(&self, half: Vec3, toned: bool) -> Bounds {
+        let size = if toned { 12 } else { 8 };
+        let at = |v: usize| {
+            let k = INDEX_BYTES + v * size;
+            Vec3::from([0, 2, 4].map(|a| i16::from_le_bytes([self.0[k + a], self.0[k + a + 1]]) as f32 / 32767.0))
+        };
+        let corners = self.0[..INDEX_BYTES].iter().map(|b| (b & 127) as usize);
+        let (min, max) = corners.fold((Vec3::MAX, Vec3::MIN), |(a, b), v| (a.min(at(v)), b.max(at(v))));
+        let center = ((min + max) / 2.0 * 127.0).round();
+        let reach = (max * 127.0 - center).max(center - min * 127.0).ceil().min(Vec3::splat(127.0));
+        // 三角形の数が足りない所は、頂点番号が 0 のままなので、面積 0 として除かれる
+        let normals: Vec<Vec3> = self.0[..INDEX_BYTES].chunks_exact(3).filter_map(|t| {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|v| at((v & 127) as usize) * half);
+            (b - a).cross(c - a).try_normalize()
+        }).collect();
+        let axis = normals.iter().sum::<Vec3>().normalize_or_zero();
+        let least = normals.iter().map(|n| n.dot(axis)).fold(1.0, f32::min);
+        // 向きを i8 に丸めた分の余裕を加える
+        let spread = if least > 0.0 && !self.is_open() { ((1.0 - least * least).sqrt() * 127.0 + 3.0).ceil().min(127.0) } else { 127.0 };
+        let small = |v: Vec3| v.to_array().map(|v| v as i8);
+        Bounds { center: small(center), half: small(reach), axis: small((axis * 127.0).round()), spread: spread as i8 }
+    }
     pub fn is_glass(&self) -> bool {
         is_clear(self.0[INDEX_BYTES + 6])
+    }
+    pub fn is_open(&self) -> bool {
+        is_open(self.0[INDEX_BYTES + 6])
+    }
+    /// 三角形が SMALL_TRIS 個以下か。頂点の処理を短く済ませられる。
+    pub fn is_small(&self) -> bool {
+        self.0[SMALL_TRIS * 3..SMALL_TRIS * 3 + 3].iter().all(|v| v & 127 == 0)
     }
 }
 
@@ -962,26 +1009,47 @@ pub fn sharp_edges(mesh: &Mesh) -> std::collections::HashSet<(u32, u32)> {
     first.into_keys().filter(|k| !smooth.contains(k)).collect()
 }
 
+/// 描き方の違う素材を分ける番号。1 は裏も描く葉など、2 はガラス。
+fn kind(mat: u8) -> u8 {
+    if is_clear(mat) { 2 } else { is_open(mat) as u8 }
+}
+
+/// クラスタに詰める順に並べた三角形。
+/// 三角形の多い形は、同じ向きの面を同じクラスタに集める。裏を向いたクラスタを、まとめて省けるようになる。
+fn grouped(mesh: &Mesh) -> Vec<&[u32]> {
+    let mut order: Vec<&[u32]> = mesh.idx.chunks_exact(3).collect();
+    if order.len() > CLUSTER_TRIS {
+        order.sort_by_cached_key(|t| {
+            let own = kind(mesh.mat.get(t[0] as usize).copied().unwrap_or(BASE));
+            let [a, b, c] = [t[0], t[1], t[2]].map(|v| Vec3::from(mesh.pos[v as usize]));
+            let n = (b - a).cross(c - a);
+            let axis = n.abs().max_position();
+            (own, if own == 1 { 0 } else { axis * 2 + (n[axis] < 0.0) as usize })
+        });
+    }
+    order
+}
+
 /// 形状を、GPUに送る固定長のクラスタ（三角形64個まで）に分ける
 pub fn clusters(mesh: &Mesh, half: Vec3) -> Vec<Cluster> {
     let sharp = sharp_edges(mesh);
     let mat = |v: u32| mesh.mat.get(v as usize).copied().unwrap_or(BASE);
     let size = if mesh.tone.is_empty() { 8 } else { 12 };
-    let mut glass = false;
+    let mut last = 0;
     let mut out = vec![];
     let mut cur = Cluster([0; CLUSTER_BYTES]);
     let (mut verts, mut tris) = (Vec::<u32>::new(), 0);
-    for t in mesh.idx.chunks_exact(3) {
+    for t in grouped(mesh) {
         let added = t.iter().filter(|v| !verts.contains(v)).count();
-        // ガラスは別に描くので、同じクラスタに混ぜない
-        let clear = is_clear(mat(t[0]));
-        if tris == CLUSTER_TRIS || verts.len() + added > cluster_verts(size) || clear != glass && tris > 0 {
+        // ガラスと、裏も描くものは別に描くので、同じクラスタに混ぜない
+        let own = kind(mat(t[0]));
+        if tris == CLUSTER_TRIS || verts.len() + added > cluster_verts(size) || own != last && tris > 0 {
             out.push(cur);
             cur = Cluster([0; CLUSTER_BYTES]);
             verts.clear();
             tris = 0;
         }
-        glass = clear;
+        last = own;
         for (k, v) in t.iter().enumerate() {
             let slot = verts.iter().position(|x| x == v).unwrap_or_else(|| {
                 let at = INDEX_BYTES + verts.len() * size;
@@ -1163,7 +1231,14 @@ mod tests {
         for (k, p) in samples() {
             let m = build(k, &p);
             let half = Vec3::new(p[0], p[1], p[2]) / 2.0;
-            // 復元した全三角形が、元の三角形と同じ順で同じ位置にあること
+            // 並べ替えで、三角形が増えたり減ったりしないこと
+            let order = grouped(&m);
+            let sorted = |mut v: Vec<&[u32]>| {
+                v.sort_unstable();
+                v.concat()
+            };
+            assert_eq!(sorted(order.clone()), sorted(m.idx.chunks_exact(3).collect()), "{k:?}");
+            // 復元した全三角形が、並べ替えた三角形と同じ順で同じ位置にあること
             let mut restored = vec![];
             for c in clusters(&m, half) {
                 for t in c.0[..INDEX_BYTES].chunks_exact(3) {
@@ -1181,7 +1256,7 @@ mod tests {
             assert_eq!(restored.len(), m.idx.len(), "{k:?} の三角形が欠けた");
             // 量子化誤差は寸法の 1/65534 以下。48m の床でも 0.8mm 未満。
             let tol = half.max_element() / 32767.0 * 0.51 * 3f32.sqrt() + 1e-5;
-            for (r, i) in restored.iter().zip(&m.idx) {
+            for (r, i) in restored.iter().zip(order.concat().iter()) {
                 assert!((*r - Vec3::from(m.pos[*i as usize])).length() <= tol, "{k:?}");
             }
         }

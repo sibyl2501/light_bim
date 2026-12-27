@@ -168,7 +168,78 @@ pub fn shot(file: &Path, out: &Path, press: &str) -> Result<()> {
     Ok(())
 }
 
-/// 画面を開かずにレンダリングする。--view は視点の位置（m）と、向き（+x を0とする反時計回りの度、仰角の度）。
+/// 動かしている間の3Dと同じ描き方で、画像を1枚作る。形状と影がそろうまで描いてから、1コマの時間を測る。
+fn moving(gpu: crate::engine::Gpu, (scene, model): (crate::scene::Scene, crate::derive::Model), cam: crate::camera::Camera, set: &crate::render::Settings, ground: f32, out: &Path) -> Result<()> {
+    use crate::daylight::Daylight;
+    // シェーダーは表示する色をそのまま書くので、変換を挟まない形式にする
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let sources = (0..2).map(|_| model.source()).collect();
+    let mut e = crate::engine::Engine::new(gpu, format, scene, model.shape_count() as u32, sources, Default::default());
+    let mut v = e.view();
+    let target = e.gpu.target(set.width, set.height, format);
+    let to = target.create_view(&Default::default());
+    let look = crate::engine::Look { light: Some(Daylight::new(set, ground)), ..crate::engine::Look::new(cam) };
+    let start = std::time::Instant::now();
+    loop {
+        e.surround(&look, &model);
+        if !e.dawning() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    println!("地面と街並みの用意 {:.0}ms", start.elapsed().as_secs_f32() * 1e3);
+    let mut calm = 0;
+    while calm < 3 && start.elapsed().as_secs() < 20 {
+        let s = e.render(&mut v, &look, &to, set.width, set.height);
+        e.gpu.wait()?;
+        calm = if s.missing == 0 && !s.stale { calm + 1 } else { 0 };
+    }
+    println!("そろうまで {:.2}秒", start.elapsed().as_secs_f32());
+    let mut times = vec![];
+    let mut last = Default::default();
+    for _ in 0..40 {
+        let t = std::time::Instant::now();
+        last = e.render(&mut v, &look, &to, set.width, set.height);
+        e.gpu.wait()?;
+        times.push(t.elapsed().as_secs_f32() * 1e3);
+    }
+    times.sort_by(f32::total_cmp);
+    println!("{}×{}  1コマ {:.1}ms（最大 {:.1}ms）  {last:?}", set.width, set.height, times[20], times[39]);
+    // 止まっている間に、画面の外の形状を用意する
+    let (from, first) = (std::time::Instant::now(), last.ahead);
+    while last.ahead > 0 && from.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        last.ahead = e.fetch(&mut v);
+    }
+    println!("画面の外の形状 {first}個を先に用意 {:.1}秒（残り {}）", from.elapsed().as_secs_f32(), last.ahead);
+    // 見回しながら描いたときの時間。解像度は、1コマの時間に合わせて変わる。
+    v.set_moving(true);
+    let mut before = None;
+    let (mut times, mut gpu, mut boxed) = (vec![], vec![], vec![]);
+    for k in 0..90 {
+        let t = std::time::Instant::now();
+        let turn = ((k as f32 * 0.07).sin() * 0.35, (k as f32 * 0.05).sin() * 0.5);
+        let cam = crate::camera::Camera { yaw: cam.yaw + turn.0, eye: cam.eye + cam.axes().1 * turn.1, ..cam };
+        last = e.render(&mut v, &crate::engine::Look { cam, ..look }, &to, set.width, set.height);
+        // アプリと同じように、GPU が前のコマを描いている間に次のコマを用意する
+        let sent = e.gpu.queue.submit([]);
+        if let Some(index) = before.replace(sent) {
+            e.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None })?;
+        }
+        times.push(t.elapsed().as_secs_f32() * 1e3);
+        gpu.push(last.gpu_ms);
+        boxed.push(last.boxed);
+    }
+    let (first, rest) = (times[..10].iter().copied().fold(0.0, f32::max), &mut times[30..]);
+    let n = rest.len();
+    rest.sort_by(f32::total_cmp);
+    gpu[30..].sort_by(f32::total_cmp);
+    println!("解像度 {:.0}%  形状がなく直方体で代用した部材 平均 {:.1}（最大 {}）  置き場 {}/{}（破棄 {}）", last.scale * 100.0, boxed.iter().sum::<usize>() as f32 / boxed.len() as f32, boxed.iter().max().unwrap_or(&0), e.pool.used(), e.pool.capacity(), e.pool.evicted);
+    println!("動かしている間  1コマ {:.1}ms（95% {:.1}ms、最大 {:.1}ms、動かし始め {first:.1}ms）  GPU {:.1}ms  {last:?}", rest[n / 2], rest[n * 19 / 20], rest[n - 1], gpu[30..][n / 2]);
+    crate::bench::save(&e.gpu, &target, out)
+}
+
+/// 画面を開かずにレンダリングする。--moving を付けると、動かしている間の3Dと同じ描き方にする。--view は視点の位置（m）と、向き（+x を0とする反時計回りの度、仰角の度）。
 pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     use crate::render::{Render, Settings, Stock};
     let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(String::as_str);
@@ -193,6 +264,9 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     }
     let ground = doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
     let gpu = crate::engine::Gpu::headless()?;
+    if args.iter().any(|a| a == "--moving") {
+        return moving(gpu, (scene, model), cam, &set, ground, out);
+    }
     let t = std::time::Instant::now();
     let hidden = num("--hidden", saved.map_or(0, |s| s.hidden) as f64) as u32;
     let world = Stock::new(&scene, &model, hidden, crate::engine::NO_CLIP, ground, num("--town", 0.0) as u32).send(&gpu, None)?;

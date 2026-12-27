@@ -171,6 +171,7 @@ impl App {
 
     /// 高画質の表示を破棄する。3Dを表示していない間は、メモリを使わないようにする。
     pub(super) fn drop_live(&mut self, renderer: &mut egui_wgpu::Renderer) {
+        self.engine.dim();
         let Some(l) = self.viewer.live.take() else { return };
         if let Some(id) = l.image {
             renderer.free_texture(&id);
