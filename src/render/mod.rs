@@ -1468,20 +1468,25 @@ mod tests {
         let total = b.total.clone();
         let w = Worker::new(&gpu, b).unwrap();
         // 休む、短く区切る、明るさを変える、のどれをしても、光の計算の結果は変わらない
+        // GPU が遅い機種では全体に時間がかかるので、かかった時間ではなく、20秒間まったく進まないことで止まったと判断する
         let wait = |f: &dyn Fn() -> bool| {
-            let t = Instant::now();
+            let mut last = (w.progress(), Instant::now());
             while !f() {
-                assert!(t.elapsed() < Duration::from_secs(20), "計算が進まない");
+                if w.progress() != last.0 {
+                    last = (w.progress(), Instant::now());
+                }
+                assert!(last.1.elapsed() < Duration::from_secs(20), "計算が進まない（{}標本のうち {:.2} で停止）", w.samples(), last.0);
                 std::thread::sleep(Duration::from_millis(1));
             }
         };
         let tone = |exposure: f32| Tone { exposure, glow: 0.3, vivid: 1.0, dusk: 0.4 };
         wait(&|| w.done() > 3);
         w.order(tone(0.0), true, true);
-        std::thread::sleep(Duration::from_millis(60));
+        // 送り終えた1回分が終わるのを待ってから、進まないことを確かめる
+        std::thread::sleep(Duration::from_millis(500));
         let rest = w.progress();
         std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(w.progress(), rest, "休んでいる間に進んだ");
+        assert!(w.progress() == rest && !w.finished(), "休んでいる間に進んだ（{rest} → {}）", w.progress());
         w.yield_for(Duration::from_millis(20), false);
         w.yield_for(Duration::from_millis(20), true);
         w.away(true);
