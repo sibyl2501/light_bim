@@ -89,12 +89,21 @@ impl Gpu {
             compatible_surface: surface,
             ..Default::default()
         }))?;
+        // CPU と GPU が同じメモリを使う機種では、GPU が読むバッファに直接書き込む
+        let shared = adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu;
+        let direct = if shared { wgpu::Features::MAPPABLE_PRIMARY_BUFFERS } else { wgpu::Features::empty() };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: adapter.features() & direct,
             required_limits: adapter.limits(),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))?;
         Ok(Gpu { adapter, device, queue, programs: Default::default(), gate: Default::default() })
+    }
+
+    /// GPU が読むバッファに、転送用のメモリを使わず直接書き込めるか
+    pub fn shared(&self) -> bool {
+        self.device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
     }
 
     /// 計算を送る。別のスレッドから送るときに使う。

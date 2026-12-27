@@ -245,11 +245,7 @@ impl Stock {
         let world = match old.filter(|o| self.fits(o, &ids)).and_then(|o| self.rearrange(gpu, &o)) {
             Some(w) => w,
             // 使い回せない前の World は、ここまでに破棄している。2つ分のメモリを同時に使わないため。
-            None => {
-                let mut w = self.fresh(&ids)?;
-                w.load(gpu);
-                w
-            }
+            None => self.fresh(&ids, Some(gpu))?,
         };
         // 計算の手順の準備にも時間がかかるので、ここで済ませておく
         give_back();
@@ -257,10 +253,10 @@ impl Stock {
         Ok(world)
     }
 
-    /// World を作る。GPU へは、Render を作るときに送る。
+    /// World を手元に作る。光線の行き先を CPU で調べるときに使い、GPU へは World::load か Render を作るときに送る。
     pub fn make(mut self) -> Result<World> {
         let ids = self.ids();
-        self.fresh(&ids)
+        self.fresh(&ids, None)
     }
 
     /// 使っている形の番号
@@ -299,29 +295,36 @@ impl Stock {
         Some(self.world(p, old.base.clone(), Some([nodes, items, triangles, places, maps, texels])))
     }
 
-    /// 形ごとの階層と三角形から、すべて作る
-    fn fresh(&mut self, ids: &[u32]) -> Result<World> {
+    /// 形ごとの階層と三角形から、すべて作る。gpu があれば、作ったものから GPU へ送り、手元には残さない。
+    fn fresh(&mut self, ids: &[u32], gpu: Option<&Gpu>) -> Result<World> {
         let mut meshes: Vec<(u32, Arc<Shape>, Mesh)> = ids.par_iter().map(|id| self.model.shape(*id)).map(|s| (0, s.clone(), mesh(&s))).collect();
         meshes.iter_mut().zip(ids).for_each(|(m, id)| m.0 = *id);
         // 画像を貼る形を先に並べ、番号だけで見分けられるようにする
         meshes.sort_by_key(|m| m.2.2.is_empty());
-        let (mut n, mut t) = (0, 0);
+        let mut n = 0;
         let mut roots = HashMap::with_capacity(meshes.len());
         for (id, shape, (tree, tris, _)) in &meshes {
             // 面積のない面だけの部材には、描く三角形がない。残すと、光線を追う処理が終わらなくなる。
             roots.insert(*id, (shape.clone(), (!tris.is_empty()).then_some(n)));
-            (n, t) = (n + tree.len() as u32, t + tris.len());
+            n += tree.len() as u32;
         }
         let mut p = self.place(&roots).context("描く部材がありません")?;
         // 部材の階層の節は、部材の数の2倍より少ない。隠した部材を後で出しても入るように、全部材の分を空けておく。
         let room = p.tree.len().max(self.all * 2) as u32;
         p.items.iter_mut().filter(|i| i.root != BOX).for_each(|i| i.root += room);
-        let mut nodes = std::mem::take(&mut p.tree);
+        let mut meshes: Vec<Mesh> = meshes.into_iter().map(|m| m.2).collect();
+        // 芝のある敷地では、近くの地面に敷く芝を1区画だけ持つ
+        let lawn = if self.lawned(&p) { room + n } else { BOX };
+        if lawn != BOX {
+            meshes.push(pack(&crate::foliage::lawn()));
+        }
         // 大きさは先に分かるので、1度で確保する
-        nodes.reserve_exact(room as usize + n as usize - nodes.len());
-        nodes.resize(room as usize, bytemuck::Zeroable::zeroed());
-        let (mut triangles, mut places) = (Vec::with_capacity(t), vec![]);
-        let mut add = |(tree, tris, uv): Mesh| {
+        let sum = |len: fn(&Mesh) -> usize| meshes.iter().map(len).sum::<usize>();
+        let mut nodes = Joined::new(gpu, "nodes", room as usize + sum(|m| m.0.len()));
+        let (mut triangles, mut places) = (Joined::new(gpu, "triangles", sum(|m| m.1.len()).max(1)), Joined::new(gpu, "places", sum(|m| m.2.len())));
+        nodes.extend(std::mem::take(&mut p.tree));
+        nodes.extend((nodes.len()..room as usize).map(|_| bytemuck::Zeroable::zeroed()));
+        for (tree, tris, uv) in meshes {
             let (n, t) = (nodes.len() as u32, triangles.len() as u32);
             nodes.extend(tree.into_iter().map(|mut k| {
                 k.first += if k.count > 0 { t } else { n };
@@ -329,18 +332,22 @@ impl Stock {
             }));
             triangles.extend(tris);
             places.extend(uv);
-            n
-        };
-        for (.., m) in meshes {
-            add(m);
         }
-        // 芝のある敷地では、近くの地面に敷く芝を1区画だけ持つ
-        let lawn = if self.lawned(&p) { add(pack(&crate::foliage::lawn())) } else { BOX };
-        if triangles.is_empty() {
-            triangles.push(bytemuck::Zeroable::zeroed());
+        if triangles.len() == 0 {
+            triangles.extend([bytemuck::Zeroable::zeroed()]);
         }
         let base = Base { room, roots, lawn, images: std::mem::take(&mut self.images), mapped: places.len() as u32 / 3 };
-        Ok(World { nodes, triangles, places, ..self.world(p, base.into(), None) })
+        let mut world = self.world(p, base.into(), None);
+        let (nodes, triangles, places) = (nodes.finish(), triangles.finish(), places.finish());
+        match gpu {
+            Some(gpu) => {
+                let [maps, texels] = world.pictures(gpu);
+                let items = filled(gpu, "items", bytemuck::cast_slice(&std::mem::take(&mut world.items)));
+                world.sent = Some([nodes.1, Some(items), triangles.1, places.1, Some(maps), Some(texels)].map(|b| b.expect("GPU へ送っている")));
+            }
+            None => (world.nodes, world.triangles, world.places) = (nodes.0, triangles.0, places.0),
+        }
+        Ok(world)
     }
 
     fn world(&mut self, p: Placed, base: Arc<Base>, sent: Option<[wgpu::Buffer; 6]>) -> World {
@@ -463,8 +470,9 @@ impl World {
         [filled(gpu, "maps", bytemuck::cast_slice(&maps)), texels]
     }
 
+    /// 階層、部材、三角形の大きさの合計（バイト）
     pub fn bytes(&self) -> usize {
-        std::mem::size_of_val(&self.nodes[..]) + std::mem::size_of_val(&self.items[..]) + std::mem::size_of_val(&self.triangles[..])
+        self.sent.as_ref().map_or(size_of_val(&self.nodes[..]) + size_of_val(&self.items[..]) + size_of_val(&self.triangles[..]), |s| s[..3].iter().map(|b| b.size() as usize).sum())
     }
 
     /// 点 o から d の向きに進む光線が、最初に当たるまでの距離。far より遠ければ None。視点を選ぶときに使う。
@@ -532,7 +540,7 @@ impl World {
     }
 
     pub fn triangles(&self) -> usize {
-        self.triangles.len()
+        self.sent.as_ref().map_or(self.triangles.len(), |s| s[2].size() as usize / size_of::<Triangle>())
     }
 }
 
@@ -977,16 +985,90 @@ pub fn give_back() {
     }
 }
 
+/// 形ごとの階層や三角形を、1本につないだもの。
+///
+/// GPU へ送るときは、PART の分がたまるたびに送る。街並みでは全部で約1GBになり、手元でつないでから送ると、同じ大きさのメモリがもう1つ要る。
+struct Joined<'a, T> {
+    /// まだ送っていない分。GPU へ送らないときは全部。
+    list: Vec<T>,
+    to: Option<(&'a Gpu, wgpu::Buffer)>,
+    /// 送り終えた数
+    sent: usize,
+}
+
+impl<'a, T: bytemuck::Pod> Joined<'a, T> {
+    /// len は、つなぐものの合計の数
+    fn new(gpu: Option<&'a Gpu>, label: &str, len: usize) -> Self {
+        let room = if gpu.is_some() { len.min(PART / size_of::<T>()) } else { len };
+        Joined { list: Vec::with_capacity(room), to: gpu.map(|g| (g, storage(g, label, len * size_of::<T>()))), sent: 0 }
+    }
+
+    fn len(&self) -> usize {
+        self.sent + self.list.len()
+    }
+
+    fn extend(&mut self, items: impl IntoIterator<Item = T>) {
+        for v in items {
+            if self.to.is_some() && self.list.len() == PART / size_of::<T>() {
+                self.send();
+            }
+            self.list.push(v);
+        }
+    }
+
+    fn send(&mut self) {
+        let Some((gpu, buffer)) = self.to.as_ref().filter(|_| !self.list.is_empty()) else { return };
+        put(gpu, buffer, self.sent * size_of::<T>(), bytemuck::cast_slice(&self.list));
+        self.sent += self.list.len();
+        self.list.clear();
+    }
+
+    /// 手元に残したものと、GPU へ送ったもの。どちらか片方だけに内容がある。
+    fn finish(mut self) -> (Vec<T>, Option<wgpu::Buffer>) {
+        self.send();
+        (self.list, self.to.map(|t| t.1))
+    }
+}
+
+/// 一度に GPU へ送る量（バイト）。まとめて送ると、転送用に同じ大きさのメモリをもう1つ使うので、大きなデータは分けて送る。
+const PART: usize = 32 << 20;
+
+/// 計算で読むバッファ
+fn storage(gpu: &Gpu, label: &str, bytes: usize) -> wgpu::Buffer {
+    use wgpu::BufferUsages as U;
+    let direct = if gpu.shared() { U::MAP_WRITE } else { U::empty() };
+    gpu.buffer(label, bytes.max(64) as u64, U::STORAGE | U::UNIFORM | U::COPY_SRC | direct)
+}
+
+/// storage で作ったバッファの、先頭から at バイトの所に書く
+fn put(gpu: &Gpu, buffer: &wgpu::Buffer, at: usize, data: &[u8]) {
+    if buffer.usage().contains(wgpu::BufferUsages::MAP_WRITE) {
+        let range = at as u64..(at + data.len()) as u64;
+        buffer.map_async(wgpu::MapMode::Write, range.clone(), |_| ());
+        // まだ計算に使っていないバッファなので、ふつうは待たずに書き込める
+        let _ = gpu.device.poll(wgpu::PollType::Poll);
+        let view = buffer.get_mapped_range_mut(range.clone()).or_else(|_| {
+            let _ = gpu.wait();
+            buffer.get_mapped_range_mut(range)
+        });
+        // GPU が使えなくなったときだけ、書き込む場所を得られない
+        if let Ok(mut view) = view {
+            view.copy_from_slice(data);
+        }
+        return buffer.unmap();
+    }
+    gpu.queue.write_buffer(buffer, at as u64, data);
+    // 転送用のメモリを、次を送る前に空ける
+    if data.len() > PART / 2 {
+        gpu.flush();
+    }
+}
+
 /// 内容を入れた、計算で読むバッファ
 fn filled(gpu: &Gpu, label: &str, data: &[u8]) -> wgpu::Buffer {
-    let b = gpu.buffer(label, data.len().max(64) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_SRC);
-    // 一度に送ると、転送用に同じ大きさのメモリをもう1つ使うので、大きなデータは分けて送る
-    const PART: usize = 32 << 20;
+    let b = storage(gpu, label, data.len());
     for (k, part) in data.chunks(PART).enumerate() {
-        gpu.queue.write_buffer(&b, (k * PART) as u64, part);
-        if data.len() > PART {
-            gpu.flush();
-        }
+        put(gpu, &b, k * PART, part);
     }
     b
 }

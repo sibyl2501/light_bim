@@ -2418,7 +2418,7 @@ fn cut_faces(dir: &Path) -> Result<()> {
 
 /// 画面を開かずにレンダリングする。--view は視点の位置（m）と、向き（+x を0とする反時計回りの度、仰角の度）。
 pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
-    use crate::render::{Render, Settings, World};
+    use crate::render::{Render, Settings, Stock};
     let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(String::as_str);
     let num = |k: &str, d: f64| get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
     let doc = crate::doc::Doc::view(file)?;
@@ -2440,11 +2440,11 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
         set.focus = crate::render::center_distance(&scene, &model, &crate::engine::Look::new(cam));
     }
     let ground = doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
-    let t = std::time::Instant::now();
-    let mut world = World::with_town(&scene, &model, num("--hidden", saved.map_or(0, |s| s.hidden) as f64) as u32, crate::engine::NO_CLIP, ground, num("--town", 0.0) as u32)?;
-    println!("形状の準備 {:.2}秒  三角形 {}  {:.1}MB", t.elapsed().as_secs_f32(), world.triangles(), world.bytes() as f64 / 1e6);
     let gpu = crate::engine::Gpu::headless()?;
-    world.load(&gpu);
+    let t = std::time::Instant::now();
+    let hidden = num("--hidden", saved.map_or(0, |s| s.hidden) as f64) as u32;
+    let world = Stock::new(&scene, &model, hidden, crate::engine::NO_CLIP, ground, num("--town", 0.0) as u32).send(&gpu, None)?;
+    println!("形状の準備 {:.2}秒  三角形 {}  {:.1}MB", t.elapsed().as_secs_f32(), world.triangles(), world.bytes() as f64 / 1e6);
     let mut r = Render::new(&gpu, &world, &cam, &set);
     r.run(&gpu)?;
     let rays = set.width as f64 * set.height as f64 * r.done as f64 / 1e6;
