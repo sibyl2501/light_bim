@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 const BLOCK: u32 = 8;
 
-/// どの視点・表示条件・モデルの版で描いた深度か
+/// どの視点・表示条件・モデルのバージョンで描いた深度か
 pub type Key = (Look, u32);
 
 /// 縮小した深度。値は「その範囲で最も遠い面までの奥行き（m）」。
@@ -133,7 +133,7 @@ pub struct Readback {
 
 impl Readback {
     /// 深度を8×8画素ごとに縮小する計算と、結果を受け取るバッファを用意する。
-    /// 前の結果を待たずに次を送れるよう、受け取る場所を3つ持つ。
+    /// 前の結果を待たずに次を送れるように、受け取る場所を3つ持つ。
     pub fn new(device: &wgpu::Device, depth: &wgpu::TextureView, w: u32, h: u32, samples: u32) -> Self {
         let kind = if samples > 1 { "texture_depth_multisampled_2d" } else { "texture_depth_2d" };
         let source = format!(

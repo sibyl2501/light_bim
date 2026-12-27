@@ -47,7 +47,7 @@ final class PageModel {
     var tool = ""
     var title = ""
     var rows: [Row] = []
-    /// 折りたたみの開閉。触ったものだけを保存する。
+    /// 折りたたみの開閉。操作したものだけを保存する。
     var open: [String: Bool] = [:]
     init(_ name: String) { self.name = name }
 
@@ -75,7 +75,7 @@ final class PageModel {
     }
 }
 
-/// 項目を、見出しごとに区切って並べる
+/// 項目を見出しごとに区切って並べる
 struct PageView: View {
     let page: PageModel
     let model: Model
@@ -143,7 +143,7 @@ struct RowView: View {
         case "slide": Slide(row: row, send: send)
         case "color": Swatch(label: row.label, rgb: row.value as? [Int] ?? [0, 0, 0]) { send($0) }
         case "buttons":
-            // 名前が長くて1行に入らないときは、縦に並べる
+            // 名前が長くて1行に入らないときは縦に並べる
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) { buttons; Spacer(minLength: 0) }
                 VStack(alignment: .leading, spacing: 6) { buttons }

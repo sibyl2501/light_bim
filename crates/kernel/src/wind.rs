@@ -19,7 +19,7 @@ enum Node {
         back: usize,
         /// back の値に足すと、front の値と同じ基準になる数
         shift: i32,
-        /// この平面の上にある面を、重ならないように分けたものと、裏側へ抜けると増える巻き数
+        /// この平面の上にある面を重ならないように分けたものと、裏側へ抜けると増える巻き数
         polys: Vec<(Poly, i32)>,
     },
 }
@@ -122,7 +122,7 @@ impl Winding {
         }
     }
 
-    /// 多角形 q を、値の違う部分に分ける
+    /// 多角形 q を値の違う部分に分ける
     fn find(&self, b: &mut Body, q: &Poly, mut at: usize, mut sum: i32) -> Result<Found<i32>> {
         loop {
             let Node::Split { plane, front, back, shift, .. } = &self.nodes[at] else { return Ok(Found::Whole(sum)) };

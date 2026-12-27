@@ -489,7 +489,7 @@ impl Pane {
     }
 }
 
-/// 3Dを何としてどこから見るか：視点、隠す分類、表示する高さの範囲
+/// 3Dで何をどこから見るか：視点、隠す分類、表示する高さの範囲
 #[derive(Clone, Copy)]
 pub struct Sight {
     cam: Camera,
@@ -634,7 +634,7 @@ pub struct App {
     marks: u64,
     /// 直近の編集にかかった時間（ms）
     pub edit_ms: f32,
-    /// レンダリングのタブを開いている間だけ控えておく、3Dのタブの見え方。
+    /// レンダリングのタブを開いている間だけ保存しておく、3Dのタブの視点と表示の条件。
     /// 2つのタブの視点を分け、3Dを動かしても計算をやり直さないようにする。
     parked: Option<Sight>,
     /// ほかのアプリを使っているか
@@ -651,7 +651,7 @@ pub struct App {
     dropped: Option<(Selection, Instant)>,
 }
 
-/// 形状を作るスレッドの数だけの、パラメータの引き方
+/// 形状を作るスレッドが、番号からパラメータを調べるための関数。スレッドの数だけ用意する。
 fn sources(model: &Model) -> Vec<crate::pool::Source> {
     (0..2).map(|_| model.source()).collect()
 }
@@ -788,7 +788,7 @@ impl App {
         self.model.veiled.contains(&ty) || self.doc.data.types.get(&ty).is_some_and(|t| self.hidden >> t.role as u32 & 1 == 1)
     }
 
-    /// 隠す分類と符号を替える。見えなくなった部材は、気付かずに消したり動かしたりしないよう、選択から外す。
+    /// 隠す分類と符号を替える。見えなくなった部材は、気づかずに消したり動かしたりしないように、選択から外す。
     pub(crate) fn set_layers(&mut self, hidden: u32, types: HashSet<Id>) {
         self.hidden = hidden;
         self.model.veil(&self.doc.data, &mut self.engine.scene, types);
@@ -938,7 +938,7 @@ impl App {
         }
     }
 
-    /// 選択した部材を控える
+    /// 選択した部材をコピーする
     pub fn copy(&mut self) {
         let list: Vec<(Id, Element)> = self.selected.iter().filter_map(|i| Some((*i, self.doc.data.elements.get(i)?.clone()))).collect();
         if list.is_empty() {
@@ -948,7 +948,7 @@ impl App {
         self.clipboard = Some(Clipboard { doc: self.doc.uid, level: self.level, list });
     }
 
-    /// 控えた部材を作業中の階に貼り付ける。同じ階なら、複写先を選ぶ状態にする。
+    /// コピーした部材を作業中の階に貼り付ける。同じ階なら、複写先を選ぶ状態にする。
     pub fn paste(&mut self) {
         let Some(Clipboard { doc, level: from, list }) = self.clipboard.clone() else { return self.say("コピーした部材がありません") };
         if from == self.level {
@@ -1085,7 +1085,7 @@ impl App {
         let p = &mut self.panes[1];
         (p.cam, p.fitted, p.home, p.pivot, p.before) = (v.cam, v.fitted, v.home, None, None);
         (self.hidden, self.range) = (v.hidden, v.range);
-        // 控えている間に、階が消されていることがある
+        // コピーした後に、階が消されていることがある
         if self.doc.data.levels.contains_key(&v.level) {
             self.level = v.level;
         }
@@ -1126,7 +1126,7 @@ impl App {
         }
     }
 
-    /// メニュー、キー、検索から選ばれた操作を実行する。画面の操作は、すべてここを通る。
+    /// メニュー、キー、検索から選ばれた操作を実行する。画面の操作は、すべてこの関数で処理する。
     pub fn run(&mut self, a: Action) {
         // 図面や表を見ているときに作図の操作を選んだら、作図の画面に戻る
         if !self.layout.modeling() && matches!(a, Action::Tool(_) | Action::Fit | Action::Range(_) | Action::Grids | Action::Check | Action::CopyUp) {
@@ -1288,7 +1288,7 @@ impl App {
             }
             Action::SaveCopy => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("light-bim", &["lbim"]).set_file_name("写し.lbim").save_file() {
-                    // 開いているファイル自身を上書きすると、保存処理と衝突する
+                    // 開いているファイル自身を上書きすると、保存の処理と競合する
                     let same = p.canonicalize().ok().is_some_and(|a| self.doc.path.canonicalize().ok() == Some(a));
                     let result = if same { Err(anyhow::anyhow!("開いているファイルとは別の名前にしてください")) } else { self.doc.copy_to(&p) };
                     self.say(match result {
@@ -1327,12 +1327,12 @@ impl App {
         self.say(text);
     }
 
-    /// 裏で進めている読み込みか書き出しの説明
+    /// 別のスレッドで進めている読み込みか書き出しの説明
     fn doing(&self) -> Option<&str> {
         self.under.busy().or(self.work.ifc.as_ref().map(|_| "IFC を書き出しています…"))
     }
 
-    /// 画面に出す表や図面、視点の候補を、裏で計算しているか（操作の自動確認用）
+    /// 画面に出す表や図面、視点の候補を、別のスレッドで計算しているか（操作の自動確認用）
     pub fn working(&self) -> bool {
         // 表と図面の結果は、そのタブを見ている間だけ受け取る
         self.work.views.is_some()
@@ -1361,7 +1361,7 @@ impl App {
     }
 }
 
-/// 以前の版で作った建物に、新しい符号を加える
+/// 以前のバージョンで作った建物に、新しい符号を加える
 fn add_presets(doc: &mut Doc) {
     let items = build::missing_presets(&doc.data).into_iter().map(|t| (doc.new_id(), Some(Item::Type(t)))).collect();
     doc.commit("新しい符号を追加", items);

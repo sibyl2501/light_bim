@@ -262,7 +262,7 @@ impl Rules {
         if let Ok(r) = serde_json::from_slice(b) {
             return Some(r);
         }
-        // 前の版は、名前だけで引く対応の一覧を保存し、どの建物にも使っていた
+        // 前のバージョンは、名前だけで引く対応の一覧を保存し、どの建物にも使っていた
         let old: BTreeMap<String, (Choice, Option<[u8; 3]>)> = serde_json::from_slice(b).ok()?;
         Some(Rules { shared: old.into_iter().map(|(n, (c, t))| (n, Share::Whole(c, t))).collect(), ..Default::default() })
     }
@@ -418,7 +418,7 @@ mod tests {
         // 選び直した建物では、引き継いだものより優先する
         r.remember("B", &Paint { choice: CONCRETE, tint: None, rgb: Some(pale), ..p.clone() });
         assert_eq!(read(&r, "B", pale), (CONCRETE, None));
-        // 保存して読み直しても同じ。前の版の一覧も読める。
+        // 保存して読み直しても同じ。前のバージョンの一覧も読める。
         assert_eq!(Rules::parse(&serde_json::to_vec(&r).unwrap()), Some(r.clone()));
         r.share(&p, None);
         assert_eq!(read(&r, "C", dark), (PLAIN, Some(dark)));

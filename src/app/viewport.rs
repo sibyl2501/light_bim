@@ -19,12 +19,12 @@ pub(super) const SETTLE: Duration = Duration::from_millis(150);
 
 pub enum Drag {
     Orbit(Vec3),
-    /// 立ち位置を変えずに、向きだけを変える
+    /// 立ち位置を変えずに向きだけを変える
     Look,
     /// 中身は、つかんだ所までの奥行き（m）。平面では使わない。
     Pan(f32),
     Box(Pos2),
-    /// 選択した部材の点を動かす。中身は点の番号と、今の行き先。
+    /// 選択した部材の点を動かす。中身は点の番号と、今の移動先。
     Grip(usize, Option<glam::DVec2>),
     /// 選択した部材をつかんで動かす
     Carry(super::gestures::Carry),
@@ -36,7 +36,7 @@ impl App {
         Screen { rect: self.panes[pane].rect, cam: self.panes[pane].cam }
     }
 
-    /// 階の一覧で隠れる、左側の幅。Swift の画面では、階の一覧を右のナビゲータに出すので隠れない。
+    /// 階の一覧で隠れる左側の幅。Swift の画面では、階の一覧を右のナビゲータに出すので隠れない。
     pub(super) fn inset(&self, pane: usize) -> f32 {
         if pane == 0 && !self.native { super::panels::LEVELS } else { 0.0 }
     }
@@ -285,7 +285,7 @@ impl App {
                     let k = 2.0 * cam.ortho / rect.height();
                     cam.eye += (up * delta.y - right * delta.x) * k;
                 }
-                // 「標準」では、つかんだ所がカーソルに付いてくる速さで動かす
+                // 「標準」では、つかんだ所がカーソルと一緒に動く速さで動かす
                 Some(Drag::Pan(depth)) => cam.eye += (up * delta.y - right * delta.x) * gain * depth * 2.0 * (crate::camera::FOV_Y / 2.0).tan() / rect.height(),
                 _ => {}
             }
@@ -378,7 +378,7 @@ impl App {
         if p.drawn.is_some_and(|d| d.0.cam != look.cam) {
             p.moved = Some(Instant::now());
         }
-        // 視点を動かしている間は、描く量を減らして1コマの時間を短くする。止まったら、元の細かさで描き直す。
+        // 視点を動かしている間は描く量を減らして、1コマの時間を短くする。止まったら元の細かさで描き直す。
         let left = p.moved.map_or(Duration::ZERO, |t| SETTLE.saturating_sub(t.elapsed()));
         let stopped = p.view.moving() && left.is_zero();
         p.view.set_moving(!left.is_zero());
@@ -395,7 +395,7 @@ impl App {
         ui.painter_at(rect).image(*id, to, uv, Color32::WHITE);
     }
 
-    /// 平面に描く通り芯と、その名前、間隔の寸法。3Dでは建物が見やすいよう、描かない。
+    /// 平面に描く通り芯と、その名前、間隔の寸法。3Dでは建物が見やすいように、描かない。
     fn overlay_grid(&self, p: &egui::Painter, s: &Screen) {
         let z = self.work_z();
         let data = &self.doc.data;
@@ -673,7 +673,7 @@ impl App {
             }
             _ => self.viewport(ui, renderer, 0, rect),
         }
-        // 見えていない方の画像は、表示するときに作り直せるので手放す
+        // 見えていない方の画像は、表示するときに作り直せるので破棄する
         for (pane, hidden) in [(0, Layout::Space), (1, Layout::Plan)] {
             if self.layout == hidden {
                 let p = &mut self.panes[pane];

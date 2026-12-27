@@ -1,5 +1,5 @@
 //! 複数の部材をまとめて作る処理：初期の符号、通り芯への一括配置、割付、小屋組、見本の建物。
-//! どれも Edit の材料（IDと内容の組）を返すだけで、適用と記録は呼び出し側が行う。
+//! どれも Edit に入れる内容（IDと内容の組）を返すだけで、適用と記録は呼び出し側が行う。
 
 use crate::derive::shift_level;
 use crate::doc::*;
@@ -84,7 +84,7 @@ fn part_type(p: &crate::parts::Info) -> Type {
     }
 }
 
-/// あとから加えた部品：道路、橋、水辺、店舗、施設など。加えると前の版で開けなくなるので、前からある建物には自動で加えない（save.rs の `version`）。
+/// あとから加えた部品：道路、橋、水辺、店舗、施設など。加えると前のバージョンで開けなくなるので、前からある建物には自動で加えない（save.rs の `version`）。
 pub fn later_parts() -> impl Iterator<Item = &'static crate::parts::Info> {
     crate::parts::PARTS.iter().filter(|p| p.part.later())
 }
@@ -93,7 +93,7 @@ pub fn missing_parts(data: &Data) -> Vec<Type> {
     later_parts().filter(|p| data.types.values().all(|t| t.part != Some(p.part))).map(part_type).collect()
 }
 
-/// 以前の版で作った建物に足りない符号
+/// 以前のバージョンで作った建物に足りない符号
 pub fn missing_presets(data: &Data) -> Vec<Type> {
     let has = |r| data.types.values().any(|t| t.role == r);
     let mut v = if has(Role::Curtain) { vec![] } else { design_presets() };
@@ -317,7 +317,7 @@ pub fn set_grids(doc: &mut Doc, xs: &[f64], ys: &[f64], follow: bool) -> Items {
     items
 }
 
-/// 部材を作りためる道具
+/// 部材を作りためるための型
 pub struct Builder<'a> {
     pub doc: &'a mut Doc,
     pub items: Items,
@@ -622,7 +622,7 @@ impl<'a> Builder<'a> {
                 }
                 t += r.purlin_pitch;
             }
-            // 面どうしの境：水平なら棟木、傾いていれば隅木か谷木。隣の面と2回数えないよう、片方の向きだけを使う。
+            // 面どうしの境：水平なら棟木、傾いていれば隅木か谷木。隣の面と2回数えないように、片方の向きだけを使う。
             for i in 0..f.outline.len() {
                 let (p, q) = (f.outline[i], f.outline[(i + 1) % f.outline.len()]);
                 if (p.x, p.y) > (q.x, q.y) {
@@ -678,7 +678,7 @@ pub fn raise(doc: &mut Doc, a: &Assembly) -> Result<Items, String> {
     if ring.len() != 4 {
         return Err("切妻、片流れ、ヴォールトは、長方形の範囲にだけ架けられます".into());
     }
-    // 最初の辺を横方向とする座標で作る。鏡映で時計回りになった輪郭では、向きを逆に採る。
+    // 最初の辺を横方向とする座標で作る。鏡映で時計回りになった輪郭では、向きを逆にする。
     let d = (ring[1] - ring[0]).normalize_or_zero() * roof::area(&ring).signum();
     let turned = d.distance(DVec2::X) > 1e-9;
     if turned {
@@ -753,7 +753,7 @@ pub fn close_gables(data: &Data, roof: &Items) -> Items {
     out
 }
 
-/// 階段を上る人の頭が当たらないよう、上の床にあける穴
+/// 階段を上る人の頭が当たらないように、上の床にあける穴
 pub fn stair_void(data: &Data, items: &Items, top: f64) -> Vec<Ring> {
     const HEAD: f64 = 2200.0;
     let mut flights = vec![];
@@ -906,10 +906,10 @@ impl Twist {
 
 /// 階の高さを変える。new は (階, 新しい高さ)。
 /// 点の高さは、その点より下で最も近い階からの差で保存している。上の階のすぐ下にある梁や柱の端、軒先は、
-/// そのままだと上の階を動かしたときに置いていかれるので、先に上の階からの差に書き直す。
+/// そのままだと上の階を動かしても元の高さに残ってしまうので、先に上の階からの差に書き直す。
 /// 天井、家具、照明、開口は、床からの高さを保つ。
 pub fn set_levels(data: &Data, new: &[(Id, f64)]) -> Items {
-    /// 上の階に付いていくとみなす、上の階までの距離の上限
+    /// 上の階と一緒に動く部材とみなす、上の階までの距離の上限
     const FRAME: f64 = 400.0;
     const TRIM: f64 = 120.0;
     let sorted = data.sorted_levels();
@@ -1195,7 +1195,7 @@ mod tests {
         d
     }
 
-    /// 階高を変えても、小屋組は形を保ち、梁や柱は上の階に付いていく
+    /// 階高を変えても、小屋組は形を保ち、梁や柱は上の階と一緒に動く
     #[test]
     fn changing_a_storey_keeps_the_frame_together() {
         for (k, t) in [Template::Home, Template::Villa, Template::HighRise].into_iter().enumerate() {

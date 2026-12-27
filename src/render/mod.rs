@@ -54,7 +54,7 @@ pub struct Settings {
     pub glow: f32,
     /// 色の鮮やかさ（1 でそのまま）
     pub vivid: f32,
-    /// 日が沈んだ後の暗さを残す。None は、この設定がなかった版で保存した視点。
+    /// 日が沈んだ後の暗さを残す。None は、この設定がなかったバージョンで保存した視点。
     pub dusk: Option<bool>,
     /// ピントの合わない所のぼけ（0〜1）。レンズの口の広さに当たる。
     pub blur: f32,
@@ -91,7 +91,7 @@ impl Settings {
     }
 
     /// 保存した視点の設定 saved を呼び出す。計算にかける時間は、今の設定を使う。
-    /// 「夜は暗く写す」の設定がなかった版で保存した視点（dusk が None）では、鮮やかさと縦の線の補正は選んだものではなく初期値なので、これも今の設定を使う。
+    /// 「夜は暗く写す」の設定がなかったバージョンで保存した視点（dusk が None）では、鮮やかさと縦の線の補正は選んだものではなく初期値なので、これも今の設定を使う。
     pub fn recall(&self, saved: Settings) -> Settings {
         let mut s = Settings { samples: self.samples, denoise: self.denoise, bounces: self.bounces, ..saved };
         if s.dusk.is_none() {
@@ -191,7 +191,7 @@ const TOWN: u32 = 3;
 struct Base {
     /// 部材の階層のために空けてある節の数。形ごとの階層は、その後に並ぶ。
     room: u32,
-    /// 形の番号から、形と、その階層の先頭（room から数える）を引く表。つぶれた面だけの形には階層がない。
+    /// 形の番号から、形と、その階層の先頭（room から数える）を引く表。面積のない面だけの形には階層がない。
     roots: HashMap<u32, (Arc<Shape>, Option<u32>)>,
     /// 芝の1区画の階層の先頭。なければ BOX。
     lawn: u32,
@@ -244,7 +244,7 @@ impl Stock {
         let ids = self.ids();
         let world = match old.filter(|o| self.fits(o, &ids)).and_then(|o| self.rearrange(gpu, &o)) {
             Some(w) => w,
-            // 使い回せない前の World は、ここまでに手放している。2つ分のメモリを同時に使わないため。
+            // 使い回せない前の World は、ここまでに破棄している。2つ分のメモリを同時に使わないため。
             None => {
                 let mut w = self.fresh(&ids)?;
                 w.load(gpu);
@@ -308,7 +308,7 @@ impl Stock {
         let (mut n, mut t) = (0, 0);
         let mut roots = HashMap::with_capacity(meshes.len());
         for (id, shape, (tree, tris, _)) in &meshes {
-            // つぶれた面だけの部材には、描く三角形がない。残すと、光線を追う処理が終わらなくなる。
+            // 面積のない面だけの部材には、描く三角形がない。残すと、光線を追う処理が終わらなくなる。
             roots.insert(*id, (shape.clone(), (!tris.is_empty()).then_some(n)));
             (n, t) = (n + tree.len() as u32, t + tris.len());
         }
@@ -822,7 +822,7 @@ pub struct Render {
 
 const SMOOTH: usize = 5;
 
-/// GPUで動かす計算の手順。用意に時間が掛かるので、1度だけ作り、視点を変えても使い回す。
+/// GPUで動かす計算の手順。用意に時間がかかるので、1度だけ作り、視点を変えても使い回す。
 pub struct Programs {
     first: wgpu::BindGroupLayout,
     /// 画像を貼った形の有無（1の位）と、街の外側の建物の有無（2の位）ごとの計算。使わない処理を含まない分だけ速い。
@@ -1155,7 +1155,7 @@ mod tests {
         Settings { width: 160, height: 120, samples: 400, bounces: 2, denoise: false, upright: false, lamps: false, hour: 11.7, ..Default::default() }
     }
 
-    /// つぶれた面だけの部材があっても、光線を追う処理が終わる
+    /// 面積のない面だけの部材があっても、光線を追う処理が終わる
     #[test]
     fn members_without_triangles_are_left_out() {
         use crate::asset::{Asset, Content, Shape3};
@@ -1218,7 +1218,7 @@ mod tests {
         assert!(shot(&made, &set) == shot(&World::new(&s, &m, 0, NO_CLIP, 0.0).unwrap(), &set), "編集した後の画像が違う");
     }
 
-    /// 前の版で保存した視点は、選んでいない設定（鮮やかさ、縦の線の補正など）を今の値に保つ
+    /// 前のバージョンで保存した視点は、選んでいない設定（鮮やかさ、縦の線の補正など）を今の値に保つ
     #[test]
     fn old_views_keep_the_current_settings() {
         let now = Settings { vivid: 1.25, dusk: Some(true), upright: false, town: town::HIGH, samples: 512, ..Default::default() };
@@ -1227,7 +1227,7 @@ mod tests {
         // 夜の視点は、明るさを手で下げてあるので、さらに暗くしない
         let night = now.recall(Settings { hour: 21.0, dusk: None, exposure: -1.0, ..Default::default() });
         assert_eq!((night.dusk, night.exposure), (Some(false), -1.0));
-        // 今の版で保存した視点は、保存したとおりに呼び出す
+        // 今のバージョンで保存した視点は、保存したとおりに呼び出す
         let saved = Settings { vivid: 0.6, upright: true, dusk: Some(false), town: town::LOW, ..Default::default() };
         let s = now.recall(saved.clone());
         assert_eq!((s.vivid, s.upright, s.dusk, s.town), (0.6, true, Some(false), town::LOW));
@@ -1328,7 +1328,7 @@ mod tests {
         assert!(got == read(&gpu, &c, true), "画面とは別に進めると結果が変わる");
     }
 
-    /// 照明の選び方を工夫しても、明るさの平均が変わらないこと。夜の床を、数を変えた照明で照らして手計算と比べる。
+    /// 照明の選び方を変えても、明るさの平均が変わらないこと。夜の床を、数を変えた照明で照らして手計算と比べる。
     #[test]
     fn many_lamps_add_up_to_the_calculated_brightness() {
         let mut scene = Scene::default();

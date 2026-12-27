@@ -17,7 +17,7 @@ func draw(_ px: Int) -> CGImage {
     c.addPath(base); c.setFillColor(paper); c.fillPath()
     c.restoreGState()
 
-    // 小さい大きさでは、柱を太くして階を減らし、つぶれないようにする
+    // 小さい大きさでは、柱を太くして階を減らし、線が重なって見えなくなるのを防ぐ
     let small = px <= 32
     let floors = small ? 4 : 6
     let (rise, thick, post) = small ? (0.92, 0.34, 0.26) : (0.60, 0.15, 0.13)

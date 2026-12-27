@@ -37,14 +37,14 @@ pub struct Studio {
     go: Option<crate::camera::Camera>,
     /// 今の画像が、今の視点や設定と違う
     stale: bool,
-    /// 計算を始めたときの、モデルの版（隠すか出しただけの回数を除く）
+    /// 計算を始めたときの、モデルの更新の回数（隠すか出しただけの回数を除く）
     base: u32,
     error: Option<String>,
-    /// ほかのタブを見ている間に控えておく、この画像の視点
+    /// ほかのタブを見ている間に保存しておく、この画像の視点
     pub(super) sight: Option<super::Sight>,
 }
 
-/// 形状を作り直す必要があるかの判断に使う値：モデルの版、隠す分類、表示する高さの範囲、街の外側の種類
+/// 形状を作り直す必要があるかの判断に使う値：モデルの更新の回数、隠す分類、表示する高さの範囲、街の外側の種類
 pub(super) type WorldKey = (u32, u32, Vec2, u32);
 /// 使っている形状と、その条件。作れなかったときは、その理由。
 pub(super) type Held = Option<(WorldKey, Result<Arc<World>, String>)>;
@@ -129,12 +129,12 @@ impl Studio {
         Tone { dusk: if self.settings.dusk == Some(true) { made.night() } else { 0.0 }, ..self.settings.tone() }
     }
 
-    /// 計算の側に、明るさと、途中経過を見せるかを伝える。計算は別のスレッドで進むので、進み具合を見に来る時刻も決める。
+    /// 計算のスレッドに、明るさと、途中経過を見せるかを伝える。計算は別のスレッドで進むので、進み具合を次に確かめる時刻も決める。
     fn follow(&mut self, ctx: &egui::Context, watched: bool) {
         let Some(r) = &self.render else { return };
         if !r.finished() && self.pace.back().is_none_or(|p| p.0.elapsed() > Duration::from_millis(500)) {
             self.pace.push_back((Instant::now(), r.progress()));
-            // 途中で速さが変わっても合うよう、最近の20秒だけを使う
+            // 途中で速さが変わっても合うように、最近の20秒だけを使う
             while self.pace.len() > 2 && self.pace[1].0.elapsed() > Duration::from_secs(20) {
                 self.pace.pop_front();
             }
@@ -149,7 +149,7 @@ impl Studio {
 }
 
 impl App {
-    /// held を、条件 key の形状に替える。別のスレッドで作るので、できるまでは None を返す。
+    /// held を条件 key の形状に替える。別のスレッドで作るので、できるまでは None を返す。
     /// 1つずつ作り、作っている間に条件が変わったら、できてから今の条件で作り直す。
     pub(super) fn stage<'a>(&mut self, key: WorldKey, held: &'a mut Held) -> Option<&'a Result<Arc<World>, String>> {
         while held.as_ref().is_none_or(|h| h.0 != key) {
@@ -197,7 +197,7 @@ impl App {
         self.windows.studio = Some(s);
     }
 
-    /// ほかのタブを見ている間の処理。計算を続け、建物が変わったら、古くなった画像と形状を手放す。
+    /// ほかのタブを見ている間の処理。計算を続け、建物が変わったら、古くなった画像と形状を捨てる。
     pub(super) fn rest(&mut self, ctx: &egui::Context, renderer: &mut egui_wgpu::Renderer) {
         if self.layout == super::Layout::Render {
             return;
@@ -217,7 +217,7 @@ impl App {
         // 部材を隠すか出しただけなら、できた画像は残す
         let version = self.engine.scene.version - self.engine.scene.veils;
         let Some(s) = self.windows.studio.as_mut() else { return };
-        // 計算を始めずに離れたら、3Dの表示から引き継いだ形状を手放す
+        // 計算を始めずに離れたら、3Dの表示から引き継いだ形状を捨てる
         if s.render.is_none() && s.go.is_none() {
             s.world = None;
         }
@@ -272,7 +272,7 @@ impl App {
             if ui.add(act("3Dの視点で作り直す")).on_hover_text("3Dのタブの視点、表示の範囲、隠した部材に合わせて、計算し直します").clicked() {
                 self.see(space);
             }
-            if ui.add(act("3Dをこの視点にする")).on_hover_text("この画像の視点を、3Dのタブに移します").clicked() {
+            if ui.add(act("3Dをこの視点にする")).on_hover_text("この画像の視点を3Dのタブに移します").clicked() {
                 self.parked = Some(now);
             }
         });
@@ -348,7 +348,7 @@ impl App {
             // 視点を動かしている間は待ち、止まってから始める
             let wait = Duration::from_millis(if s.render.is_none() { 0 } else { 250 });
             if s.go.is_none() && s.changed.elapsed() < wait {
-                // どうせ作り直すので、その間は前の計算を休む
+                // どうせ作り直すので、その間は前の計算を止めておく
                 if let Some(r) = &s.render {
                     r.order(s.tone(), true, true);
                 }
@@ -358,7 +358,7 @@ impl App {
             s.base = self.engine.scene.version - self.engine.scene.veils;
             let world = match self.stage(key, &mut s.world) {
                 None => {
-                    // 形状ができるまで、前の計算を休む
+                    // 形状ができるまで、前の計算を止めておく
                     if let Some(r) = &s.render {
                         r.order(s.tone(), true, true);
                     }

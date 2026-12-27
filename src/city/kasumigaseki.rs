@@ -204,7 +204,7 @@ impl Brick {
         self.slate.face(&[vec![top + f - u, top + f + up, top + k + up, top + k - u]], BASE);
     }
 
-    /// 急な勾配の屋根をのせた張り出し。a から b へ進むとき、右側が外。tall は屋根の高さ。
+    /// 急な勾配の屋根を載せた張り出し。a から b へ進むとき、右側が外。tall は屋根の高さ。
     fn pavilion(&mut self, [a, b]: [DVec2; 2], depth: f64, z: f64, tall: f64, dormers: usize) {
         let d = (b - a).normalize_or_zero();
         let ring = [a, b, b + d.perp() * depth, a + d.perp() * depth];

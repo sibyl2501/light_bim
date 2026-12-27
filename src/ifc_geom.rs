@@ -487,7 +487,7 @@ impl<'a> Reader<'a> {
                 };
                 let (Some(a), Some(mut b1)) = (turn(r.at(1)), turn(r.at(2))) else { return vec![] };
                 let full = std::f64::consts::TAU;
-                // a から1周以内になるよう、同じ向きの角度に直す
+                // a から1周以内になるように、同じ向きの角度に直す
                 let gap = if sense { (b1 - a).rem_euclid(full) } else { (a - b1).rem_euclid(full) };
                 let gap = if gap <= 1e-9 { full } else { gap };
                 b1 = if sense { a + gap } else { a - gap };
@@ -688,7 +688,7 @@ impl<'a> Reader<'a> {
                         self.halve(&mut list, &h, self.axes(s.link(0)), op == "INTERSECTION", miss);
                     }
                 } else {
-                    // 引く側は深さを早く使い、参照が循環したファイルで呼び出しが増え続けるのを防ぐ
+                    // 引く側は深さを余分に増やして早く上限に達するようにし、参照が循環したファイルで呼び出しが増え続けるのを防ぐ
                     let tools: Vec<Tris> = self.item(id, depth + 4, miss).iter().map(|p| p.geo.tris()).collect();
                     for x in &mut list {
                         x.cut(&tools, op == "INTERSECTION", miss);

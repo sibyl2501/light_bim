@@ -37,7 +37,7 @@ pub struct Shape3 {
     pub(crate) stamp: Stamp,
 }
 
-/// 求め終えた番号の控え。複製した立体は中身を変えることがあるので、引き継がない。
+/// 求めた番号を保存しておく欄。複製した立体は中身を変えることがあるので、引き継がない。
 #[derive(Debug, Default)]
 pub(crate) struct Stamp(std::sync::OnceLock<u64>);
 
@@ -201,7 +201,7 @@ impl Shape3 {
         v.extend_from_slice(bytemuck::cast_slice(&self.pos));
         v.extend_from_slice(bytemuck::cast_slice(&self.idx));
         v.extend_from_slice(&self.mat);
-        // 画像を使う立体だけ、続きを書く。ない立体は、前の版と同じ並びになる。
+        // 画像を使う立体だけ、続きを書く。画像のない立体は、前のバージョンと同じ並びになる。
         if !(self.uv.is_empty() && self.tone.is_empty() && self.normal.is_empty() && self.coarse.is_none()) {
             let coarse = self.coarse.as_ref().map_or(vec![], |c| c.bytes());
             for n in [self.uv.len(), self.tone.len(), self.normal.len(), coarse.len()] {
@@ -261,7 +261,7 @@ impl Shape3 {
     }
 }
 
-/// 建物のファイルには「種類,大きさ:中身を base64 にした文字」の形で書く
+/// 建物のファイルには「種類,大きさ:中身を base64 にした文字」という書式で書く
 impl Serialize for Content {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let text = |tag: &str, v: &[u8]| format!("{tag}:{}", STANDARD.encode(v));
@@ -303,7 +303,7 @@ impl<'de> Deserialize<'de> for Content {
 }
 
 /// 立体を番号から引く表。形状は別のスレッドで番号だけから作るので、ここに登録しておく。
-/// 建物を閉じたら消えるよう、持ち主にはならない。同じ形を持つ建物を2つ開くことがあるので、番号ごとにすべての持ち主を控える。
+/// 建物を閉じたら消えるように、弱い参照（Weak）だけを持つ。同じ形を持つ建物を2つ開くことがあるので、番号ごとにすべての参照を記録する。
 static SHAPES: LazyLock<RwLock<HashMap<u64, Vec<Weak<Shape3>>>>> = LazyLock::new(Default::default);
 
 impl Asset {
@@ -390,7 +390,7 @@ pub fn load(path: &Path, page: usize, paper: f64) -> Result<Loaded> {
             let k = LIMIT / w.max(h).max(1.0);
             let font: Option<Arc<&'static [u8]>> = crate::text::japanese_font().map(Arc::new);
             let settings = InterpreterSettings {
-                // 埋め込まれていない日本語の文字は、端末のフォントで描く
+                // 埋め込まれていない日本語の文字は、この Mac のフォントで描く
                 font_resolver: Arc::new(move |q| match q {
                     FontQuery::Fallback(f) if f.character_collection.is_some() && font.is_some() => font.clone().map(|f| (f as _, 0)),
                     FontQuery::Fallback(f) => Some(f.pick_standard_font().get_font_data()),

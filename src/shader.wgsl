@@ -26,7 +26,7 @@ struct Varying {
     @location(4) tone: vec4f,
 }
 
-// n は部材の番号。頂点ごとに渡す値を増やさないよう、輪郭線の印と同じ整数に入れる。
+// n は部材の番号。頂点ごとに渡す値を増やさないように、輪郭線の印と同じ整数に入れる。
 fn place(i: Instance, n: u32, local: vec3f, at: vec3f, lines: u32) -> Varying {
     let p = local * i.half;
     let t = cross(i.rot.xyz, p) + i.rot.w * p;
@@ -79,13 +79,13 @@ fn vs_cluster(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) ->
     return out;
 }
 
-// 輪郭線の濃さ。部材が画面上で小さいときは、線で塗りつぶさないよう薄くする。
+// 輪郭線の濃さ。部材が画面上で小さいときは、線で塗りつぶさないように薄くする。
 fn outline(in: Varying) -> f32 {
     let w = fwidth(in.at);
     if (in.lines & 15u) == 8u {
         let a = abs(in.at);
         let d = (1.0 - a) / max(w, vec3f(1e-6));
-        // 3方向のうち1つは面の向きそのものなので除き、残り2方向の近い方を採る
+        // 3方向のうち1つは面の向きそのものなので除き、残り2方向の近い方を使う
         var near = min(d.y, d.z);
         var wide = max(w.y, w.z);
         if a.y >= a.x && a.y >= a.z { near = min(d.x, d.z); wide = max(w.x, w.z); }
@@ -172,7 +172,7 @@ fn shade(in: Varying, front: bool) -> vec4f {
     if !front {
         // 切断面から見える裏面は塗りつぶし、切り口として見せる。選んだ部材は赤のまま塗り、平面でも見分けられるようにする。
         if (in.style & 0x100u) != 0u { return vec4f(base * 0.9, 1.0); }
-        // 暗い背景では、切り口が背景に紛れないよう明るく塗る
+        // 暗い背景では、切り口が背景に紛れないように明るく塗る
         if camera.dark > 0.0 { return vec4f(mix(base * 0.6, vec3f(0.86, 0.88, 0.92), 0.6), 1.0); }
         return vec4f(mix(base * 0.35, vec3f(0.12, 0.14, 0.18), 0.5), 1.0);
     }

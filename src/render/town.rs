@@ -130,7 +130,7 @@ pub fn around(kind: u32, list: &[Instance], model: &Model, base: f32) -> Vec<Ins
                     continue;
                 }
                 let at = (Vec2::new(x as f32, y as f32) + 0.5 + (Vec2::new(k(1), k(2)) - 0.5) * 0.12) * step;
-                // 範囲の端からの距離で、受け持つ帯を分ける
+                // 範囲の端からの距離が、この帯に入る所だけに建てる
                 let gap = (area.lo - at).max(at - area.hi).max(Vec2::ZERO).length();
                 if gap > to || n > 0 && gap <= from {
                     continue;
@@ -146,7 +146,7 @@ pub fn around(kind: u32, list: &[Instance], model: &Model, base: f32) -> Vec<Ins
                 if area.meets(at - half - 8.0, at + half + 8.0) {
                     continue;
                 }
-                // 地面の起伏で浮いて見えないよう、少し埋める
+                // 地面の起伏で浮いて見えないように、少し埋める
                 let sink = 2.0;
                 out.push(Instance { center: [at.x, at.y, base + (h - sink) / 2.0], shape: 0, half: [half.x, half.y, (h + sink) / 2.0], style: scene::BOX, rot: [0.0, 0.0, 0.0, 1.0] });
             }

@@ -657,7 +657,7 @@ impl App {
                 let items = build::missing_parts(&self.doc.data).into_iter().map(|t| (self.doc.new_id(), Some(Item::Type(t)))).collect();
                 self.commit("道路、橋、店舗などの部品を追加", items);
             }
-            p.help("加えると、前の版の LightBIM では開けない建物になります");
+            p.help("加えると、前のバージョンの LightBIM では開けない建物になります");
         }
     }
 

@@ -1,4 +1,4 @@
-// 作図面。指とキーの入力を Rust へ渡し、Rust が直接描く CAMetalLayer を持つ。
+// 作図面。指とキーの入力を Rust へ渡し、Rust が直接描画する CAMetalLayer を持つ。
 
 import AppKit
 import SwiftUI
@@ -47,7 +47,7 @@ final class Canvas: NSView, NSTextInputClient {
     override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation { file(s) == nil ? [] : .copy }
     override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
         guard let u = file(s) else { return false }
-        // 確かめる画面を出すことがあるので、ドラッグの処理を終えてから開く
+        // 確認の画面を出すことがあるので、ドラッグの処理を終えてから開く
         DispatchQueue.main.async { Launch.shared.load(u) }
         return true
     }
@@ -197,7 +197,7 @@ final class Canvas: NSView, NSTextInputClient {
 
     // ---- キー ----
 
-    /// 作図の間は、日本語入力を通さない。寸法を打って Enter を1回押せば確定する。
+    /// 作図の間は日本語入力を使わない。寸法を打って Enter を1回押せば確定する。
     override var inputContext: NSTextInputContext? { editing ? super.inputContext : nil }
 
     private func key(_ e: NSEvent, _ kind: UInt32) {

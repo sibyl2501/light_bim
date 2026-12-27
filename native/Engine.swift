@@ -18,7 +18,7 @@ struct Item: Identifiable, Hashable {
     }
 }
 
-/// 裏の読み込み。part は、分かるときだけ、終わった割合。
+/// 別のスレッドで進めている読み込み。part は、分かるときだけ、終わった割合。
 struct Job: Equatable { let text: String; let part: Double? }
 /// レンダリングの進み具合。button は押せるボタンの名前で、なければ空。
 struct Work: Equatable { let done: Double; let text, button: String; let busy: Bool }
@@ -151,7 +151,7 @@ final class Engine {
         return String(cString: p)
     }
 
-    /// 本体を呼ぶ。すでに呼び出しの途中なら、何もせず nil を返す。
+    /// 本体を呼ぶ。すでに呼び出しの途中なら何もせず nil を返す。
     func enter<T>(_ f: (OpaquePointer) -> T) -> T? {
         guard let core, !busy else { return nil }
         busy = true

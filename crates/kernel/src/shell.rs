@@ -185,7 +185,7 @@ impl Body {
         // 直線ごとに、頂点で区切った区間で、同じ面の逆向きの辺を打ち消す
         let mut half: Vec<Vec<Half>> = vec![vec![]; faces.len()];
         let mut rank = vec![0u32; self.verts.len()];
-        // 頂点と直線の組のうち、前後の区間で、接する面が変わらないもの。輪郭から省ける。
+        // 頂点と直線の組のうち、前後の区間で接する面が変わらないもの。輪郭から省ける。
         let mut plain: HashSet<(u32, u32)> = HashSet::new();
         let mut crowded = false;
         for (l, line) in lines.iter().enumerate() {
@@ -301,7 +301,7 @@ impl Body {
         Ok(out)
     }
 
-    /// 輪郭を外周と穴に分け、穴を、それを囲む外周に付ける
+    /// 輪郭を外周と穴に分け、穴をそれを囲む外周に付ける
     fn nest(&self, loops: Vec<Vec<Half>>, normal: [f64; 3], around: &Around) -> Result<Vec<Rings>> {
         let (mut outer, holes): (Vec<Rings>, Vec<Rings>) = loops.into_iter().map(|r| vec![r]).partition(|r| around.ccw(&r[0]));
         let (u, v) = frame(normal);

@@ -41,7 +41,7 @@ fn changed(v: &Scenery, now: Option<&Settings>) -> bool {
 
 impl App {
     /// 選択した部材を、steps の1つずつで変換する。copy なら元を残し、変換の数だけ写す。
-    /// 小屋組とグループは、まるごと動かしたときに、作り直すための情報と写しの位置も付いていく。
+    /// 小屋組とグループをまるごと動かしたときは、作り直すための情報と写しの位置も一緒に変える。
     pub(super) fn transfer(&mut self, steps: Vec<Step>, copy: bool) -> Items {
         let ids: IdSet = self.selected.iter().copied().collect();
         let mut list: Vec<Id> = ids.iter().copied().collect();
@@ -171,7 +171,7 @@ impl App {
             })
         });
         if let Some((g, n)) = to.filter(|_| !made.is_empty()) {
-            // 番号を先に取り、部材の一覧を写さずに済ませる
+            // 番号を先に取り、部材の一覧を複製せずに済ませる
             let need = made.len() * (self.doc.data.groups[&g].copies.len() - 1);
             let mut ids: Vec<Id> = (0..need).map(|_| self.doc.new_id()).collect();
             items.extend(group::join(&self.doc.data, g, n, &made, || ids.pop().unwrap_or(0)));
@@ -277,7 +277,7 @@ impl App {
             if ui.add(act("独立させる")).on_hover_text("選んだ写しだけをグループから外します。部材は残ります").clicked() {
                 self.ungroup(false);
             }
-            if ui.add(act("すべて解除")).on_hover_text("同じグループの写しを、すべてふつうの部材に戻します").clicked() {
+            if ui.add(act("すべて解除")).on_hover_text("同じグループの写しをすべてふつうの部材に戻します").clicked() {
                 self.ungroup(true);
             }
         });
@@ -366,7 +366,7 @@ impl App {
                 self.save_view(shot.as_deref().cloned());
             }
             if let Some((id, s)) = &current {
-                if changed(s, shot.as_deref()) && ui.add(act("設定を上書き")).on_hover_text("レンズ、日時、明るさなどを、今の設定で保存し直します").clicked() {
+                if changed(s, shot.as_deref()) && ui.add(act("設定を上書き")).on_hover_text("レンズ、日時、明るさなどを今の設定で保存し直します").clicked() {
                     let view = Scenery { shot: shot.as_deref().cloned(), ..s.clone() };
                     self.commit("視点の設定を変更", vec![(*id, Some(Item::Scenery(view)))]);
                 }
@@ -409,7 +409,7 @@ impl App {
         if let Some(k) = p.buttons(&["独立させる", "すべて解除"]) {
             self.ungroup(k == 1);
         }
-        p.help("独立：選んだ写しだけをグループから外します。すべて解除：同じグループの写しを、すべてふつうの部材に戻します");
+        p.help("独立：選んだ写しだけをグループから外します。すべて解除：同じグループの写しをすべてふつうの部材に戻します");
     }
 
     /// 保存した視点の一覧。shot は、視点と一緒に保存する撮影の設定。

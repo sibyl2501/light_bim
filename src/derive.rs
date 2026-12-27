@@ -38,7 +38,7 @@ fn style(skins: &Skins, veiled: &HashSet<Id>, data: &Data, e: &Element) -> Optio
 /// 建物全体の立体と、それを表示用の索引へ反映する処理
 #[derive(Default)]
 pub struct Model {
-    /// plan と net は、裏の計算と共有する（share）。共有している間に編集したら、そのときに複製する。
+    /// plan と net は、別のスレッドの計算と共有する（share）。共有している間に編集したら、そのときに複製する。
     plan: Arc<Plan>,
     shapes: Arc<RwLock<Vec<Arc<Shape>>>>,
     /// 種類ごとに、パラメータ（f32 のビット列）から形状の番号を引く表
@@ -59,7 +59,7 @@ pub struct Model {
 }
 
 impl Model {
-    /// 裏の計算に渡す、今の状態の写し。大きな表は共有するので、すぐに作れる。編集を反映するための表は含まない。
+    /// 別のスレッドの計算に渡す、今の状態の写し。大きな表は共有するので、すぐに作れる。編集を反映するための表は含まない。
     pub fn share(&self) -> Arc<Model> {
         let shapes = Arc::new(RwLock::new(self.shapes.read().unwrap().clone()));
         Arc::new(Model { plan: self.plan.clone(), shapes, net: self.net.clone(), skins: self.skins.clone(), veiled: self.veiled.clone(), ..Default::default() })
@@ -106,7 +106,7 @@ impl Model {
     }
 
     /// 形状をすべて捨て、使っているものだけを作り直す。形状の番号が変わるので、
-    /// 番号が変わるので、番号ごとに形状を保存している Engine も、続けて renew で作り直す。
+    /// 番号ごとに形状を保存している Engine も、続けて renew で作り直す。
     pub fn renumber(&mut self, data: &Data, scene: &mut Scene) {
         self.shapes = Default::default();
         self.shape_ids.clear();
@@ -348,7 +348,7 @@ impl Model {
                 .collect();
             for (id, s, style) in made {
                 let boxed = s.params.is_none();
-                // 同じ寸法の形状は1つだけ持つ。大半は登録済みなので、鍵を複製せずに探す。
+                // 同じ寸法の形状は1つだけ持つ。大半は登録済みなので、キーを複製せずに探す。
                 let shape = s.params.map_or(0, |(kind, params)| {
                     let (known, key): (_, &[u32]) = (self.shape_ids.entry(kind).or_default(), bytemuck::cast_slice(&params));
                     if let Some(n) = known.get(key) {
@@ -440,7 +440,7 @@ impl Model {
                 scene.dirty.push(range.start as u32..range.end as u32);
             }
         }
-        // 隠した部材の奥が見えるよう、隠れた部材の判定を初めからやり直させる
+        // 隠した部材の奥が見えるように、隠れた部材の判定を初めからやり直させる
         (scene.version, scene.veils) = (scene.version + 1, scene.veils + 1);
         scene.vacated.clear();
         scene.forgotten = scene.version;
@@ -1049,7 +1049,7 @@ mod tests {
     }
 
     /// 番号を付け直すと、使っている形状だけが残り、立体は変わらない
-    /// 裏の計算に渡した写しは、その後で編集しても変わらない
+    /// 別のスレッドの計算に渡した写しは、その後で編集しても変わらない
     #[test]
     fn shared_model_keeps_the_state_before_editing() {
         let mut d = Doc::open(&crate::doc::tests::temp("share")).unwrap();

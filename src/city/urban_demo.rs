@@ -1,4 +1,4 @@
-//! 実在の地区データを用意せずに、部品の接地、向き、反復配置を確認する見本。
+//! 実在の地区データを用意しなくても、部品の接地、向き、反復配置を確認できる見本。
 //! 単位は Builder に合わせて mm。水面を 0、歩道と橋面を 3000 とする。
 use crate::build::{self, Builder, Template};
 use crate::doc::{Doc, Item, Level, Material, Role, Scenery, Section, Type};

@@ -40,7 +40,7 @@ impl Entity {
     }
 }
 
-/// 文字コードを、ファイルの先頭に書かれた版と文字の種類から判断して読む
+/// 文字コードを、ファイルの先頭に書かれたバージョンと文字の種類から判断して読む
 fn decode(bytes: &[u8]) -> String {
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(8000)]).into_owned();
     let after = |key: &str| {
@@ -173,7 +173,7 @@ impl Reader {
                 }
             }
             "LWPOLYLINE" => {
-                // 膨らみは、直前の頂点に付く
+                // 膨らみの値は、直前の頂点のもの
                 let mut p: Vec<(DVec2, f64)> = vec![];
                 let mut x = 0.0;
                 for (code, v) in &e.values {

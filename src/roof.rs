@@ -1,5 +1,5 @@
 //! 軒の輪郭（単純な多角形）から、すべての辺が同じ勾配で立ち上がる屋根の面を求める。
-//! 輪郭を内側へ一定の速さで縮め、辺が消えるか、凹んだ角が別の辺に届くたびに
+//! 輪郭を内側へ一定の速さで縮め、辺が消えるか、凹んだ角が別の辺に当たるたびに
 //! 輪郭をつなぎ替える（ストレートスケルトン）。各辺が通った跡がその辺の屋根面になる。
 //!
 //! 後半の Cover は、屋根の下面の高さ。壁の上端を屋根に合わせるときに使う。長さは mm。
@@ -114,7 +114,7 @@ pub fn faces(outline: &[DVec2]) -> Vec<Face> {
     pieces.into_iter().enumerate().flat_map(|(edge, p)| join(&p).into_iter().map(move |outline| Face { edge, outline })).collect()
 }
 
-/// 輪郭を内側へ縮め、辺が消えるか、凹んだ角が別の辺に届くところまで進める。
+/// 輪郭を内側へ縮め、辺が消えるか、凹んだ角が別の辺に当たるところまで進める。
 /// そこで輪郭をつなぎ替え、残った輪郭について同じことを繰り返す。pieces は、各辺が通った跡。
 fn shrink(ring: Vec<Vertex>, edges: &[Edge], pieces: &mut [Vec<[DVec2; 4]>], loops: &mut Vec<Vec<Vertex>>) {
     let n = ring.len();
@@ -124,7 +124,7 @@ fn shrink(ring: Vec<Vertex>, edges: &[Edge], pieces: &mut [Vec<[DVec2; 4]>], loo
     }
     let speed: Vec<DVec2> =
         (0..n).map(|i| velocity(edges[ring[(i + n - 1) % n].edge].dir, edges[ring[i].edge].dir)).collect();
-    // 次に起きること：(時刻, 分割なら (凹んだ角, 届く辺))
+    // 次に起きること：(時刻, 分割なら (凹んだ角, 当たる辺))
     let mut next: (f64, Option<(usize, usize)>) = (f64::MAX, None);
     for i in 0..n {
         let j = (i + 1) % n;
@@ -140,7 +140,7 @@ fn shrink(ring: Vec<Vertex>, edges: &[Edge], pieces: &mut [Vec<[DVec2; 4]>], loo
     for i in 0..n {
         let (before, after) = (edges[ring[(i + n - 1) % n].edge].dir, edges[ring[i].edge].dir);
         if before.perp_dot(after) > -1e-9 {
-            continue; // 凸の角は辺に届かない
+            continue; // 凸の角は辺に当たらない
         }
         for j in 0..n {
             let k = (j + 1) % n;

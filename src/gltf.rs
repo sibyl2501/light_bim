@@ -155,7 +155,7 @@ pub fn read(bytes: &[u8]) -> Result<Model> {
 fn parse(bytes: &[u8], dir: &Path, name: String) -> Result<Model> {
     let word = |i: usize| bytes.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
     let (json, mut own): (&[u8], Option<&[u8]>) = if bytes.starts_with(b"glTF") {
-        ensure!(word(4) == Some(2), "glTF の版が古い。2.0 で書き出してください");
+        ensure!(word(4) == Some(2), "glTF のバージョンが古い。2.0 で書き出してください");
         let (mut at, mut json, mut bin) = (12, None, None);
         while let (Some(n), Some(kind)) = (word(at), word(at + 4)) {
             let body = bytes.get(at + 8..(at + 8).saturating_add(n)).context("ファイルが途中で切れている")?;
@@ -173,7 +173,7 @@ fn parse(bytes: &[u8], dir: &Path, name: String) -> Result<Model> {
     let json: Value = serde_json::from_slice(json).context("glTF として読めない")?;
     let version = json.pointer("/asset/version").and_then(Value::as_str).unwrap_or("");
     ensure!(version.starts_with("2."), "glTF 2.0 のファイルではない");
-    // 対応していない圧縮などが必須になっているファイルは、理由を示して断る
+    // 対応していない圧縮などが必須になっているファイルは、理由を示してエラーにする
     const KNOWN: [&str; 9] = [
         "KHR_mesh_quantization", "KHR_texture_transform", "KHR_materials_unlit", "KHR_materials_pbrSpecularGlossiness", "KHR_materials_emissive_strength",
         "KHR_materials_transmission", "KHR_materials_ior", "KHR_materials_specular", "EXT_texture_webp",
@@ -362,7 +362,7 @@ impl Model {
     pub fn pose(&self, motion: Option<(usize, f32)>) -> Result<Posed> {
         let nodes = list(&self.json, "nodes");
         let places = self.places(motion);
-        // 親から順に、全体での配置を求める。壊れたファイルで参照が循環していても終わるよう、1つの節は1回だけ通る。
+        // 親から順に、全体での配置を求める。おかしなファイルで参照が循環していても終わるように、1つの節は1回だけ通る。
         let mut world: Vec<Option<Mat4>> = vec![None; nodes.len()];
         let scene = list(&self.json, "scenes").get(num(&self.json, "scene").unwrap_or(0));
         let ids = |v: &[Value]| v.iter().filter_map(|n| n.as_u64().map(|n| n as usize)).collect::<Vec<_>>();

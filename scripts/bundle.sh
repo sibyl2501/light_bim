@@ -1,6 +1,6 @@
 #!/bin/sh
 # 起動用の LightBIM.app と、本体を入れた「LightBIM_内部」フォルダを作る（出力: target/dist）。
-# 引数に desktop を付けると、デスクトップに置く。すでにあれば「LightBIM_内部」を差し替え、LightBIM.app はアイコンなどが変わったときだけ替える。
+# 引数に desktop を付けるとデスクトップに置く。すでにあれば「LightBIM_内部」を差し替え、LightBIM.app はアイコンなどが変わったときだけ替える。
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --release
@@ -80,7 +80,7 @@ if pgrep -x LightBIM >/dev/null; then
   echo "LightBIM が起動しています。終了してから、もう一度実行してください。" >&2
   exit 1
 fi
-# 起動用のアプリは、アイコンや設定が変わったときだけ入れ替える。毎回替えると、書類フォルダの使用の許可を聞き直される。
+# 起動用のアプリは、アイコンや設定が変わったときだけ入れ替える。毎回入れ替えると、書類フォルダの使用の許可をもう一度求められる。
 same() { cmp -s "$app/$1" "$to/LightBIM.app/Contents/$1"; }
 if ! { same Info.plist && same Resources/LightBIM.icns; }; then
   rm -rf "$to/LightBIM.app"
@@ -88,7 +88,7 @@ if ! { same Info.plist && same Resources/LightBIM.icns; }; then
   touch "$to/LightBIM.app"
   echo "デスクトップの LightBIM.app を新しくしました"
 fi
-# 途中で失敗しても古い本体が残るよう、写し終えてから入れ替える。前の版は1つだけ残す。
+# 途中で失敗しても古い本体が残るように、写し終えてから入れ替える。前のバージョンは1つだけ残す。
 new=$to/.$inner.new
 rm -rf "$new"
 ditto "$made/$inner" "$new"

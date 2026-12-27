@@ -1,4 +1,4 @@
-//! glTF の3Dモデルを、部品として建物に加える：大きさと姿勢を決める画面、置く準備、人の置き換え。
+//! glTF の3Dモデルを部品として建物に加える：大きさと姿勢を決める画面、置く準備、人の置き換え。
 
 use super::theme::{MUTED, act, field, main_act, muted, row};
 use super::{App, Tool};
@@ -114,7 +114,7 @@ impl App {
             let k = a.height / (s.z * 1000.0).max(1e-6);
             row(ui, "幅と奥行き", |ui| ui.label(format!("{:.0} × {:.0} mm", s.x * k * 1000.0, s.y * k * 1000.0)));
             if people > 0 {
-                ui.checkbox(&mut a.replace, format!("建物にいる人（{people}人）を、このモデルに置き換える"));
+                ui.checkbox(&mut a.replace, format!("建物にいる人（{people}人）をこのモデルに置き換える"));
             }
             if let Some(t) = &a.trouble {
                 ui.label(RichText::new(t).color(super::theme::RED));
@@ -132,7 +132,7 @@ impl App {
 
     /// 決めた大きさと姿勢で、置ける部品にする。符号の番号を返す。
     pub fn add_model(&mut self, name: &str, r: Ready, replace: bool) -> Result<Id> {
-        // 空いている番号を、材料に割り当てる
+        // 空いている番号を材料に割り当てる
         let mut used: Vec<u8> = self.doc.data.paints.values().map(|p| p.slot).collect();
         let mut slots = vec![];
         for p in &r.paints {
@@ -279,7 +279,7 @@ impl App {
         let k = a.height / (s.z * 1000.0).max(1e-6);
         p.info("幅と奥行き", &format!("{:.0} × {:.0} mm", s.x * k * 1000.0, s.y * k * 1000.0));
         if people > 0 {
-            p.check(&format!("建物にいる人（{people}人）を、このモデルに置き換える"), &mut a.replace);
+            p.check(&format!("建物にいる人（{people}人）をこのモデルに置き換える"), &mut a.replace);
         }
         if let Some(t) = &a.trouble {
             p.warn(t);

@@ -91,7 +91,7 @@ impl Body {
         let old = std::mem::take(&mut self.polys);
         let mut keep = vec![];
 
-        // 1. 元の立体の面。範囲が離れている面は、調べるまでもなく外側にある。
+        // 1. 元の立体の面。範囲が離れている面は、調べなくても外側にあると分かる。
         let (near, away): (Vec<Poly>, Vec<Poly>) = old.into_iter().partition(|p| !far && !apart((&p.lo, &p.hi), (&lo, &hi)));
         let mut within = vec![];
         if clip {

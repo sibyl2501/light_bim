@@ -65,7 +65,7 @@ pub fn roof_edges(b: &mut Builder, r: &Roof, from: usize, wall: &[DVec2], over: 
                 continue;
             }
             if r.fascia > 0 {
-                // 角に隙間が出ないよう、両端を板の厚さだけ延ばす
+                // 角に隙間が出ないように、両端を板の厚さだけ延ばす
                 let end = |p: DVec2, e: f64| (p + d * e + out * (fascia / 2.0)).extend(f.z(p + d * e) + 4.0);
                 bars.push((r.fascia, end(p, -fascia), end(q, fascia)));
             }

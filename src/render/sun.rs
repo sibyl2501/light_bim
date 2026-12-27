@@ -37,8 +37,8 @@ pub fn direction(altitude: f64, azimuth: f64, north: f64) -> Vec3 {
 pub const SKY_W: usize = 128;
 pub const SKY_H: usize = 64;
 
-/// 大気での光の散乱を1回だけ考えて、空の各方向の明るさと、地上に届く太陽の明るさを求める。
-/// 夕焼けや、太陽の周りの明るさが自動で出る。
+/// 大気での光の散乱を1回だけ考えて、空の各方向の明るさと、地上に達する太陽の明るさを求める。
+/// 夕焼けや太陽の周りの明るさも、この計算だけで表せる。
 pub fn sky(altitude: f64, haze: f64) -> (Vec<[f32; 4]>, [f32; 3]) {
     // 地球の半径、大気の厚さ（km）、空気分子とちりの散乱係数（1/km）
     const EARTH: f64 = 6360.0;

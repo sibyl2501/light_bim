@@ -286,7 +286,7 @@ mod tests {
         let Body::Wall { openings, .. } = &e.body else { panic!() };
         assert_eq!(openings.iter().map(|o| o.at).collect::<Vec<_>>(), [2000.0]);
         assert_eq!(ends(&trim(&d, 10, DVec2::new(100.0, 0.0), &border).unwrap()), [[0.0, 0.0], [2000.0, 0.0]]);
-        // 境界の壁は、交点まで届いていなくてもよい
+        // 境界の壁は、交点まで達していなくてもよい
         let far = Path::new(DVec2::new(9000.0, 5000.0), DVec2::new(9000.0, 6000.0), 0.0);
         assert_eq!(ends(&trim(&d, 10, DVec2::new(100.0, 0.0), &far).unwrap())[1], [9000.0, 0.0]);
         assert!(trim(&d, 10, DVec2::ZERO, &Path::new(DVec2::Y, DVec2::ONE, 0.0)).is_err());

@@ -671,7 +671,7 @@ impl App {
         self.reveal(&items);
         self.commit(label, items);
         let end = if need == 3 { self.input.points[1] } else { p };
-        // 梁と壁は、続けて描けるよう終点を次の始点にする
+        // 梁と壁は、続けて描けるように終点を次の始点にする
         self.input.points = match self.tool {
             Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing | Tool::Line => vec![end],
             _ => vec![],

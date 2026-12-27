@@ -105,7 +105,7 @@ pub(crate) fn within(p: &Point) -> bool {
 }
 
 impl Body {
-    /// すべての頂点が、座標の範囲に収まるか
+    /// すべての頂点が座標の範囲に収まるか
     pub(crate) fn fits(&self) -> Result<()> {
         let out = self.verts.iter().any(|v| v.pos.iter().any(|v| v.abs() > LIMIT as f64));
         if out { Err(Error::TooLarge) } else { Ok(()) }

@@ -264,7 +264,7 @@ impl Kit {
     fn wall(&mut self, a: (f64, f64), b: (f64, f64), glass: bool, door: Option<f64>) {
         self.walls.push(Screenwall { a: a.into(), b: b.into(), glass, door });
     }
-    /// 間隔 gap 以下になるよう、幅 w と奥行き d の範囲に照明を並べる
+    /// 間隔 gap 以下になるように、幅 w と奥行き d の範囲に照明を並べる
     fn grid(&mut self, l: Lamp, w: f64, d: f64, gap: (f64, f64), warm: bool) {
         for x in along(w, gap.0) {
             for y in along(d, gap.1) {
@@ -301,7 +301,7 @@ fn along(len: f64, gap: f64) -> Vec<f64> {
 fn rows(len: f64, size: f64, gap: f64) -> Vec<f64> {
     let n = ((len + gap) / (size + gap)).floor();
     let step = if n > 1.0 { (len - size) / (n - 1.0) } else { 0.0 };
-    // 詰めすぎず、広く空きすぎもしないよう、間隔に上限を付けて中央に寄せる
+    // 詰めすぎず、広く空きすぎもしないように、間隔に上限を付けて中央に寄せる
     let step = step.min(size + gap * 1.6);
     (0..n.max(0.0) as usize).map(|i| (i as f64 - (n - 1.0) / 2.0) * step).collect()
 }
@@ -363,7 +363,7 @@ pub fn design(u: Use, w: f64, d: f64, out: bool, core: bool, n: usize) -> Kit {
             k.grid(Lamp::Down, w, d, (2400.0, 2400.0), true);
         }
         Use::Theater => {
-            // どの区画でも同じ向きに座れるよう、呼び出す側で向きをそろえる
+            // どの区画でも同じ向きに座れるように、呼び出す側で向きをそろえる
             for y in rows(d - 300.0, 750.0, 250.0) {
                 for x in rows(iw + 400.0, 2600.0, 0.0) {
                     k.put(K::Theater, x, y, 180.0);

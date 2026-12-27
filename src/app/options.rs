@@ -184,7 +184,7 @@ impl App {
         line_edit(ui, &mut self.filter, "名前で絞り込む", w);
         let words = self.filter.trim().to_owned();
         if crate::build::later_parts().any(|p| list.iter().all(|(_, t)| t.part != Some(p.part))) {
-            ui.label(muted("次の部品を加えると、前の版の LightBIM では開けない建物になります。"));
+            ui.label(muted("次の部品を加えると、前のバージョンの LightBIM では開けない建物になります。"));
             if ui.add(act("道路、橋、店舗などの部品を追加")).clicked() {
                 let items = crate::build::missing_parts(&self.doc.data).into_iter()
                     .map(|t| (self.doc.new_id(), Some(Item::Type(t)))).collect();

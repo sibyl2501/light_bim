@@ -4,7 +4,7 @@ use crate::plane::{Meet, Plane};
 use crate::{Error, Result, UNIT};
 use std::collections::HashMap;
 
-/// 面の由来。足し引きした後も、仕上げの色や数量を元の面から引ける。
+/// 面の由来。足し引きした後も、仕上げの色や数量を元の面から調べられる。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct Origin {
     /// 立体を作るときに渡した番号

@@ -1,4 +1,4 @@
-// 一覧表。行の多い建物でも軽く動くよう、見えている行だけを作る NSTableView を使う。
+// 一覧表。行の多い建物でも軽く動くように、見えている行だけを作る NSTableView を使う。
 
 import AppKit
 import SwiftUI

@@ -1,5 +1,5 @@
 //! STEP（IFC のファイル形式）の解析。
-//! 大きなファイルでもメモリを使いすぎないよう、各行の位置だけを記録し、中身は使うときに読む。
+//! 大きなファイルでもメモリを使いすぎないように、各行の位置だけを記録し、中身は使うときに読む。
 
 use anyhow::{Result, bail};
 use std::collections::HashMap;
@@ -93,7 +93,7 @@ impl File {
         let (mut rows, mut kinds) = (HashMap::new(), HashMap::<String, Vec<Ref>>::new());
         let n = bytes.len();
         let (mut i, mut next) = (0, 0);
-        // 文字列とコメントの中の記号に惑わされないよう、; までを順にたどる
+        // 文字列とコメントの中の記号を区切りと取り違えないように、; までを順にたどる
         while i < n {
             if i >= next {
                 told(i as f64 / n as f64)?;

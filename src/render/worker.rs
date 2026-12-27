@@ -47,7 +47,7 @@ struct Share {
     shown: Mutex<Tone>,
 }
 
-/// 裏で進めているレンダリング
+/// 別のスレッドで進めているレンダリング
 pub struct Worker {
     share: Arc<Share>,
     thread: Option<JoinHandle<()>>,
@@ -195,7 +195,7 @@ fn work(gpu: &Gpu, mut r: Render, s: &Share) {
             (stale, shown, plain) = (false, Instant::now(), false);
             *s.shown.lock().unwrap() = r.tone;
         }
-        // 次の分を1つ先に積み、GPUが空く時間をなくす。操作中は積まずに、画面の描画をすぐ通す。
+        // 次の分を1つ先に積み、GPUが空く時間をなくす。操作中は積まずに、画面の描画を優先する。
         let busy = r.started.elapsed().as_micros() < s.busy.load(Relaxed) as u128;
         let keep = (!r.finished() && !busy) as usize;
         while queue.len() > keep {
@@ -224,7 +224,7 @@ fn sent(gpu: &Gpu, r: &Render, plain: bool) -> Sent {
 }
 
 /// 送った計算が終わるまで待つ。GPUが使えなくなったら false。
-/// 待つ関数を使うと、その間は画面の側が計算を送れなくなるので、短く眠りながら確かめる。
+/// 待つ関数を使うと、その間は画面の側が計算を送れなくなるので、短い休止をはさみながら確かめる。
 fn finish(gpu: &Gpu, ended: &AtomicBool, from: Instant, guess: f32) -> bool {
     let guess = Duration::from_secs_f32(guess.min(20.0) * 0.7e-3);
     std::thread::sleep(guess.saturating_sub(from.elapsed()));

@@ -1,4 +1,4 @@
-//! 下図の表示、縮尺と位置の合わせ方、読み込みの画面。IFC の読み込みもここで受け取る。
+//! 下図の表示、縮尺と位置の合わせ方、読み込みの画面。IFC の読み込みの結果もこのファイルで受け取る。
 
 use super::tools::Screen;
 use super::{App, Tool};
@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use super::theme::MUTED;
 
-/// 裏で読み込んだ結果
+/// 別のスレッドで読み込んだ結果
 enum Arrived {
     Underlay(Result<Loaded>),
     Ifc(PathBuf, How, Result<Imported>),
@@ -34,7 +34,7 @@ pub struct Ask {
     paper: f64,
 }
 
-/// 裏で進めている読み込み
+/// 別のスレッドで進めている読み込み
 struct Job {
     text: String,
     result: Receiver<Arrived>,
@@ -66,7 +66,7 @@ impl Underlays {
         self.job.as_ref().map(|j| j.text.as_str())
     }
 
-    /// 裏の読み込みの説明と、終わった割合（分かるときだけ）
+    /// 別のスレッドで進めている読み込みの説明と、終わった割合（分かるときだけ）
     pub fn progress(&self) -> Option<(&str, Option<f32>)> {
         self.job.as_ref().map(|j| (j.text.as_str(), j.watch.as_ref().map(|w| w.part())))
     }
@@ -77,7 +77,7 @@ fn boxes(l: &Lines) -> Vec<[f32; 4]> {
 }
 
 impl App {
-    /// 作図面の背景を、暗い色か明るい色に替える
+    /// 作図面の背景を暗い色か明るい色に替える
     pub fn darken(&mut self, on: bool) {
         super::theme::set_dark(on);
         // 下図の画像は背景に合わせて色を入れ替えているので、作り直す
@@ -130,7 +130,7 @@ impl App {
         std::thread::spawn(move || tx.send(Arrived::Model(crate::gltf::open(&path))));
     }
 
-    /// 画像を調べ、画面用の粗い形を作る。時間がかかるので、裏で行う。
+    /// 画像を調べ、画面用の粗い形を作る。時間がかかるので、別のスレッドで行う。
     pub(super) fn make_model(&mut self, a: super::models::Ask) {
         let (tx, rx) = channel();
         self.under.job = Job::new("3Dモデルを準備しています…", rx);
@@ -140,12 +140,12 @@ impl App {
         });
     }
 
-    /// 裏の処理が異常終了した状態を作る（操作の自動確認用）
+    /// 別のスレッドの処理が異常終了した状態を作る（操作の自動確認用）
     pub fn lose_job(&mut self) {
         self.under.job = Job::new("試験", channel().1);
     }
 
-    /// 裏の読み込みをやめる。建物は変わらない。
+    /// 進めている読み込みをやめる。建物は変わらない。
     pub fn cancel_job(&mut self) {
         let Some(job) = self.under.job.take() else { return };
         if let Some(w) = job.watch {
@@ -154,14 +154,14 @@ impl App {
         self.say("読み込みを中止しました");
     }
 
-    /// 裏の読み込みが終わっていれば、建物に加える
+    /// 別のスレッドの読み込みが終わっていれば、建物に加える
     pub fn receive(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.under.job else { return };
         let arrived = match job.result.try_recv() {
             Ok(a) => a,
             Err(TryRecvError::Empty) => return ctx.request_repaint_after(std::time::Duration::from_millis(100)),
             Err(TryRecvError::Disconnected) => {
-                // 裏の処理が、結果を返さずに終わった
+                // 別のスレッドの処理が、結果を返さずに終わった
                 self.under.job = None;
                 return self.say("読み込みの途中で問題が起きました。ファイルが壊れているか、対応していない書き方が含まれています");
             }
@@ -217,7 +217,7 @@ impl App {
         self.windows.report = Some(report);
         if how == How::View {
             self.run(super::Action::Layout(super::Layout::Space));
-            // 全体を見せておき、候補を選び終えたら、最初の候補の視点に移る
+            // 全体を表示しておき、候補を選び終えたら最初の候補の視点に移る
             self.choose_views(true);
         }
         Ok(())
@@ -233,7 +233,7 @@ impl App {
         self.input.points.clear();
     }
 
-    /// クリックした2点の間が len（mm）になるよう、1点目を動かさずに拡大する
+    /// クリックした2点の間が len（mm）になるように、1点目を動かさずに拡大する
     pub fn scale_underlay(&mut self, len: f64) {
         let ([a, b], Some(id)) = (&self.input.points[..], self.under.current) else { return };
         let (a, now) = (a.truncate(), a.truncate().distance(b.truncate()));
@@ -431,7 +431,7 @@ impl App {
         }
     }
 
-    /// PDF のページと縮尺を尋ねる画面、読み込みの結果
+    /// PDF のページと縮尺を決めてもらう画面、読み込みの結果
     pub(super) fn underlay_dialogs(&mut self, ctx: &egui::Context) {
         let center = |title: &'static str| egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]);
         if let Some(mut a) = self.under.ask.take() {

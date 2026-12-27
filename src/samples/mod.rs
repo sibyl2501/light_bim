@@ -17,7 +17,7 @@ use crate::roof;
 use glam::{DVec2, DVec3};
 use std::collections::HashMap;
 
-/// 部材を名前で置くための道具
+/// 部材を名前で置くための型
 pub struct Kit<'a, 'b> {
     pub b: &'b mut Builder<'a>,
     ty: &'b HashMap<String, Id>,

@@ -1,4 +1,4 @@
-// 右の下半分のレイヤー：部材の分類と符号ごとに、表示を切り替える。
+// 右の下半分のレイヤー：部材の分類と符号ごとに表示を切り替える。
 
 import AppKit
 import SwiftUI
@@ -77,7 +77,7 @@ struct LayerPane: View {
                 Image(systemName: l.on ? "eye" : "eye.slash").font(.system(size: 11)).frame(width: 24, height: 22).contentShape(.rect)
             }
             .buttonStyle(.plain).foregroundStyle(l.on && shown && !l.partly ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
-            .help("\(l.on ? "隠す" : "表示する")　⌥を押しながらで、これだけを表示")
+            .help("\(l.on ? "隠す" : "表示する")　⌥を押しながらクリックすると、これだけを表示")
             .accessibilityLabel("\(l.name)の表示").accessibilityValue(l.on ? (l.partly ? "一部を表示" : "表示") : "非表示")
         }
         .padding(.leading, 6).padding(.trailing, 6).contentShape(.rect)

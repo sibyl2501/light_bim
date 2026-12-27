@@ -1,4 +1,4 @@
-//! egui の画面のウィンドウと入力。画面に出さずに同じUIを動かす Headless もここに置き、
+//! egui の画面のウィンドウと入力。画面に出さずに同じUIを動かす Headless もこのファイルに置き、
 //! 実際のクリックやキー入力と同じ流れで操作を試せるようにする。
 
 use super::{App, Pace};
@@ -128,7 +128,7 @@ impl Headless {
         self.shell.app.engine.gpu.wait()
     }
 
-    /// 読み込みなどが落ち着くまで進める
+    /// 読み込みなどが終わるまで進める
     pub fn settle(&mut self) -> Result<()> {
         let from = Instant::now();
         while from.elapsed() < Duration::from_secs(20) {
@@ -286,11 +286,11 @@ struct Running {
     calls: [u32; 2],
 }
 
-/// イベントの待ち受けを、外から起こす理由
+/// イベントの待ち受けを、外から再開させる理由
 enum Wake {
-    /// 動作の確認で、一定の間隔で送られる印
+    /// 動作の確認で、一定の間隔で送られる合図
     Tick,
-    /// 別のスレッドが、描き直しを求めた
+    /// 別のスレッドが描き直しを要求した
     Repaint,
 }
 
@@ -381,7 +381,7 @@ pub fn run(path: PathBuf, trial: bool) -> Result<()> {
     events.set_control_flow(ControlFlow::Wait);
     let now = Instant::now();
     if trial {
-        // 画面の描き直しに頼らず、一定の間隔で確かめに来る
+        // 画面の描き直しに頼らず、一定の間隔で確かめる
         let wake = events.create_proxy();
         std::thread::spawn(move || while wake.send_event(Wake::Tick).is_ok() { std::thread::sleep(Duration::from_millis(250)) });
     }
@@ -413,7 +413,7 @@ impl Main {
         let mut shell = Shell::new(gpu, config.format, &self.path)?;
         shell.app.remember(super::gestures::settings_file());
         let state = egui_winit::State::new(shell.ctx.clone(), ViewportId::ROOT, el, Some(window.scale_factor() as f32), None, Some(limit));
-        // 図面の書き出しなど、別のスレッドからの求めでも描き直す。画面の側の求めは、描いた後にまとめて受け取る。
+        // 図面の書き出しなど、別のスレッドから要求されたときも描き直す。画面の処理からの要求は、描いた後にまとめて受け取る。
         let (events, main) = (self.events.clone(), std::thread::current().id());
         shell.ctx.set_request_repaint_callback(move |_| {
             if std::thread::current().id() != main {
@@ -450,7 +450,7 @@ impl Running {
     /// 1コマ描く。次に描く時刻が決まっていれば、それまでスレッドを待機させる。
     fn redraw(&mut self, el: &ActiveEventLoop) {
         self.calls[0] += 1;
-        // 過ぎた予約を残すと、隠れている間、待たずに起こされ続ける
+        // 過ぎた予約を残すと、隠れている間、待たずに再開され続ける
         self.wake = None;
         el.set_control_flow(ControlFlow::Wait);
         let start = Instant::now();
@@ -517,7 +517,7 @@ impl ApplicationHandler<Wake> for Main {
         }
     }
 
-    /// ウィンドウに届いた出来事（大きさの変更、入力、隠れたかどうか）を処理する
+    /// ウィンドウのイベント（大きさの変更、入力、隠れたかどうか）を処理する
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(r) = &mut self.run else { return };
         match event {

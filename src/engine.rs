@@ -79,7 +79,7 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     /// レンダリングの計算の手順。初めて使うときに作る。
     pub programs: std::sync::Arc<std::sync::OnceLock<crate::render::Programs>>,
-    /// 計算を送る間と、描画面を設定し直す間に取る
+    /// 計算を送る間と、描画面を設定し直す間に取るロック
     gate: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
@@ -374,7 +374,7 @@ impl Engine {
         let size = size_of::<Instance>() as u64;
         let n = self.scene.instances.len() as u64;
         if self.instances.size() < n * size || self.generation == 0 {
-            // 編集のたびに作り直さずに済むよう、編集用モデルでは余裕を持たせる
+            // 編集のたびに作り直さずに済むように、編集用モデルでは余裕を持たせる
             let room = if self.scene.ids.is_empty() { n.max(1) } else { (n * 3 / 2).max(4096) };
             self.instances = self.gpu.buffer("instances", room * size, wgpu::BufferUsages::STORAGE);
             self.generation += 1;
@@ -603,7 +603,7 @@ impl Engine {
                     })
                     .create_view(&Default::default())
             };
-            // 色は描画後に縮小して捨てるので、Appleシリコンでは主記憶を使わずに済む
+            // 色は描画後に縮小して捨てるので、Appleシリコンではメインメモリを使わずに済む
             let color = (self.cfg.samples > 1).then(|| make(self.format, wgpu::TextureUsages::TRANSIENT_ATTACHMENT));
             let depth = make(wgpu::TextureFormat::Depth32Float, wgpu::TextureUsages::TEXTURE_BINDING);
             let readback = Readback::new(device, &depth, w, h, self.cfg.samples);

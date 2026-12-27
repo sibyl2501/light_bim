@@ -166,7 +166,7 @@ impl Section {
             Section::Block { w, d, h } => format!("{w}×{d}×{h}"),
         }
     }
-    /// 形にならない寸法を弾く
+    /// 形にならない寸法をエラーにする
     pub fn valid(&self) -> bool {
         match *self {
             Section::Rect { b, h } => b > 0.0 && h > 0.0,
@@ -232,7 +232,7 @@ pub struct Type {
     pub model: Option<Id>,
 }
 
-/// 初めの値のままなら保存しない。以前の版と同じ大きさ、同じ内容のファイルになる。
+/// 初めの値のままなら保存しない。以前のバージョンと同じ大きさ、同じ内容のファイルになる。
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
@@ -460,7 +460,7 @@ pub struct Element {
     pub body: Body,
 }
 
-/// 傾きが0なら、前の版と同じ書き方で保存する
+/// 傾きが0なら、前のバージョンと同じ書き方で保存する
 fn upright(lean: &f64) -> bool {
     *lean == 0.0
 }
@@ -643,7 +643,7 @@ impl Room {
     pub fn area(&self) -> f64 {
         (crate::region::size(&self.outline) - self.holes.iter().map(|h| crate::region::size(h)).sum::<f64>()) / 1e6
     }
-    /// 名前を書く位置。へこんだ形や穴のある形でも部屋の内側になるよう、最も広い横幅の中央を採る。
+    /// 名前を書く位置。へこんだ形や穴のある形でも部屋の内側になるように、最も広い横幅の中央にする。
     pub fn center(&self) -> DVec2 {
         let r: Vec<DVec2> = self.outline.iter().map(|p| DVec2::from(*p)).collect();
         let (lo, hi) = r.iter().fold((DVec2::MAX, DVec2::MIN), |(l, h), p| (l.min(*p), h.max(*p)));
@@ -888,7 +888,7 @@ fn items(db: &Connection) -> Result<Data> {
             .into_par_iter()
             .map(|k| {
                 let ((id, end), from) = (ends[k], if k == 0 { 0 } else { ends[k - 1].1 });
-                serde_json::from_str(&text[from..end]).with_context(|| format!("この版では読めない内容がある（番号 {id}）"))
+                serde_json::from_str(&text[from..end]).with_context(|| format!("このバージョンでは読めない内容がある（番号 {id}）"))
             })
             .collect::<Result<_>>()?;
         ends.drain(..).zip(made).for_each(|((id, _), item)| data.set(id, Some(item)));
@@ -913,11 +913,11 @@ pub struct Doc {
     base: usize,
     /// 開いたときに隠れていた、分類（ビットごと）と符号
     pub veil: (u32, Vec<Id>),
-    /// 保存するスレッドへの送り口。読むだけで開いたときは None。
+    /// 保存するスレッドへの送信側。読むだけで開いたときは None。
     writer: Option<Sender<Message>>,
     thread: Option<std::thread::JoinHandle<()>>,
     status: Status,
-    /// 書き込みを終えた後に外れるよう、thread より後に置く
+    /// 書き込みを終えた後に外れるように、thread より後に置く
     _lock: Option<Lock>,
 }
 

@@ -21,11 +21,11 @@ type Result<T> = std::result::Result<T, Error>;
 /// o を原点とする整数の座標に直す（mm）
 fn point(p: DVec3) -> Result<[i64; 3]> {
     let q = (p / STEP).round();
-    // 壊れたファイルの、数でない値もここで断る
+    // おかしな値の入ったファイルにある、数でない値もここでエラーにする
     if q.abs().cmple(DVec3::splat(LIMIT as f64)).all() { Ok(q.to_array().map(|v| v as i64)) } else { Err(Error::TooLarge) }
 }
 
-/// 2つ目の値は、隙間や重なりを直したか
+/// 2つ目の値は、隙間や重なりを直したかどうか
 fn body(t: &Tris, o: DVec3) -> Result<(Body, bool)> {
     let points = t.pos.iter().map(|p| point(*p - o)).collect::<Result<Vec<_>>>()?;
     let tris: Vec<[u32; 3]> = t.idx.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
@@ -117,7 +117,7 @@ pub fn reach(half: Vec3, cuts: &[Void]) -> Vec3 {
 
 type Hollow = Result<Arc<Shape3>>;
 
-/// 計算した形。画面の上でカーソルを動かすたびに同じ形を使うので、最近のものを取っておく。
+/// 計算した形。画面の上でカーソルを動かすたびに同じ形を使うので、最近のものを保存しておく。
 static KEPT: LazyLock<Mutex<(u64, HashMap<Vec<u32>, (u64, Hollow)>)>> = LazyLock::new(Default::default);
 const KEEP: usize = 256;
 
@@ -557,7 +557,7 @@ mod tests {
         let two = pierced(&m, &[c, end]).unwrap();
         assert!((whole - volume(&two) - (1.6 * 1.1 + 0.9 * 2.0) * 0.2).abs() < 1e-6, "{}", whole - volume(&two));
         assert!(clash(&c, &back) && !clash(&c, &end));
-        // 斜めの上端より上にははみ出せる。大きすぎる開口と、上の面は断る。
+        // 斜めの上端より上にははみ出せる。大きすぎる開口はエラーにし、上の面にはあけられない。
         assert!(place(&m, hit, (6000.0, 1000.0, 0.0), 100.0).is_err());
         assert!(place(&m, DVec3::new(0.0, 0.0, 1300.0), (900.0, 1000.0, 0.0), 100.0).is_err());
     }
@@ -644,7 +644,7 @@ mod tests {
             (wall, Some(Item::Element(Element { ty, body: body(vec![]) }))),
         ]);
         let text = serde_json::to_string(&d.data.elements[&wall]).unwrap();
-        assert!(!text.contains("cuts"), "開口がなければ、前の版と同じ書き方にする: {text}");
+        assert!(!text.contains("cuts"), "開口がなければ、前のバージョンと同じ書き方にする: {text}");
         d.commit("開口を追加", vec![(wall, Some(Item::Element(Element { ty, body: body(vec![c]) })))]);
         let built = |d: &Doc| {
             let mut m = Model::default();

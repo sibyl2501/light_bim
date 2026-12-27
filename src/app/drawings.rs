@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
-/// 裏で進めている書き出し
+/// 別のスレッドで進めている書き出し
 struct Job {
     done: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
@@ -41,7 +41,7 @@ pub struct Drawings {
     counting: Option<Later<Vec<Sheet>>>,
     /// 下見している図面
     shown: usize,
-    /// 下見の図形と、裏で作っている途中のもの
+    /// 下見の図形と、別のスレッドで作っている途中のもの
     page: Option<(Key, Page)>,
     making: Option<(Key, Later<Page>)>,
     job: Option<Job>,
@@ -65,7 +65,7 @@ impl Drawings {
         }
     }
 
-    /// 建物の今の内容に合わせて、図面の一覧を作り直す。表の枚数は裏で数え、wait の間に終わらなければ、後から一覧に加える。
+    /// 建物の今の内容に合わせて図面の一覧を作り直す。表の枚数は別のスレッドで数え、wait の間に終わらなければ、後から一覧に加える。
     fn sync(&mut self, app: &App, wait: Duration) {
         let (data, edits) = (&app.doc.data, app.cache.edits);
         let mut wait = wait;
@@ -99,7 +99,7 @@ impl Drawings {
         self.shown = self.list.iter().position(|s| Some(s.0) == shown).unwrap_or(0);
     }
 
-    /// 見ていない間、下見の図形を手放す
+    /// 見ていない間は下見の図形を捨てる
     pub fn rest(&mut self) {
         (self.page, self.making) = (None, None);
     }
@@ -109,7 +109,7 @@ impl Drawings {
         self.list.len()
     }
 
-    /// 下見か、表の枚数を、裏で計算しているか
+    /// 下見か表の枚数を、別のスレッドで計算しているか
     pub fn working(&self) -> bool {
         self.counting.is_some() || self.making.is_some()
     }
@@ -135,7 +135,7 @@ fn start(data: Data, model: Arc<Model>, sheets: Vec<Sheet>, set: Settings, path:
         } else if path.extension().is_some_and(|e| e == "pdf") {
             export::write_pdf(&path, &pages).map(|()| path)
         } else {
-            // PDF でなければ、フォルダーに図面ごとの DXF を書く
+            // PDF でなければ、フォルダに図面ごとの DXF を書く
             export::write_dxf(&path, &set.building, &pages).map(|()| path)
         };
         let _ = tx.send(r);
@@ -149,7 +149,7 @@ impl App {
         Settings { building: export::name(&self.doc.path), date: export::today(), paper, scale }
     }
 
-    /// 図面の書き出しを始める。path が .pdf なら1つのPDF、フォルダーなら図面ごとのDXF。
+    /// 図面の書き出しを始める。path が .pdf なら1つのPDF、フォルダなら図面ごとのDXF。
     pub fn export_drawings(&mut self, path: PathBuf, ctx: &egui::Context) {
         let Some(mut d) = self.windows.drawings.take() else { return };
         d.sync(self, Duration::MAX);
@@ -212,7 +212,7 @@ impl App {
         }
     }
 
-    /// 裏で進めている書き出しが終わったら知らせる。ほかのタブを見ている間も確かめる。
+    /// 別のスレッドで進めている書き出しが終わったら知らせる。ほかのタブを見ている間も確かめる。
     pub(super) fn finish_export(&mut self) {
         let Some(job) = self.windows.drawings.as_ref().and_then(|d| d.job.as_ref()) else { return };
         let r = match job.result.try_recv() {
@@ -329,7 +329,7 @@ impl App {
         }
     }
 
-    /// 下見を、今の条件に合わせる。合っていれば true。違えば別のスレッドで作り始め、できるまで false を返す。
+    /// 下見を今の条件に合わせる。合っていれば true。違えば別のスレッドで作り始め、できるまで false を返す。
     fn make_page(&self, d: &mut Drawings, sheet: Sheet) -> bool {
         loop {
             let key = (sheet, d.paper, d.scale, self.cache.edits, (d.shown + 1, d.list.len()));
@@ -360,7 +360,7 @@ impl App {
 
 /// 図面1枚を画面に描く。at は紙の位置（mm）から画面の位置へ、k は1mmが何点か。
 fn paint(p: &egui::Painter, page: &Page, at: impl Fn(DVec2) -> Pos2, k: f32) {
-    // 画面では1画素より細い線が消えないよう、薄い色で描く
+    // 画面では1画素より細い線が消えないように、薄い色で描く
     let pen = |w: f64| {
         let w = w as f32 * k;
         let ink = (w / 0.7).clamp(0.35, 1.0);
@@ -516,7 +516,7 @@ impl App {
         } else {
             rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}_図面.pdf", export::name(&self.doc.path))).save_file()
         };
-        // 書き出しの進み具合は、画面の側が見に来る
+        // 書き出しの進み具合は、画面の側から定期的に確かめる
         if let Some(p) = to {
             self.export_drawings(p, &egui::Context::default());
         }

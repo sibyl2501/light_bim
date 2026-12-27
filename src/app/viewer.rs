@@ -57,10 +57,10 @@ fn base(site: Option<&Site>) -> Settings {
     s
 }
 
-/// 計算の元になった値：視点、大きさ、日時など、立体の版と範囲
+/// 計算の元になった値：視点、大きさ、日時など、モデルのバージョンと範囲
 type Key = (Camera, [u32; 2], Settings, WorldKey);
 
-/// 裏で選んでいる視点の候補
+/// 別のスレッドで選んでいる視点の候補
 pub struct Choosing {
     found: Later<Result<(Vec<Sight>, Option<World>)>>,
     /// 候補を選ぶために作った形状の条件。高画質の表示が、これを使い回す。
@@ -101,7 +101,7 @@ impl App {
 
     /// 3Dの視点が止まっていれば計算を進め、できた画像を表示に重ねる
     pub(super) fn live(&mut self, ui: &Ui, renderer: &mut egui_wgpu::Renderer, rect: Rect) {
-        // 部材を選んでいる間は、選んだ部材の色が見えるよう、ふだんの表示にする
+        // 部材を選んでいる間は、選んだ部材の色が見えるように、ふだんの表示にする
         let idle = self.viewer.fine && self.selected.is_empty() && self.tool == Tool::Select && self.panes[1].drag.is_none() && self.rendering().is_none();
         if !idle || rect.width() < 40.0 || rect.height() < 40.0 {
             if let Some(l) = &mut self.viewer.live {
@@ -152,7 +152,7 @@ impl App {
         // 粗い画像は見せず、少し整ってから、なめらかに替える
         if w.done() >= 6 {
             if l.shown.is_none() {
-                // 準備で使った作業用のメモリは、GPUへ送り終えた後に空く
+                // 準備で使った作業用のメモリは、GPUへ送り終えた後に解放される
                 crate::render::give_back();
             }
             let t = (l.shown.get_or_insert_with(Instant::now).elapsed().as_secs_f32() / 0.35).min(1.0);
@@ -169,7 +169,7 @@ impl App {
         }
     }
 
-    /// 高画質の表示を手放す。3Dを表示していない間は、メモリを使わないようにする。
+    /// 高画質の表示を破棄する。3Dを表示していない間は、メモリを使わないようにする。
     pub(super) fn drop_live(&mut self, renderer: &mut egui_wgpu::Renderer) {
         let Some(l) = self.viewer.live.take() else { return };
         if let Some(id) = l.image {
@@ -218,7 +218,7 @@ impl App {
         (lo.x <= hi.x).then_some((lo, hi))
     }
 
-    /// 外観と室内の視点を裏で選び、保存した視点に加える。同じ名前の視点は置き換える。
+    /// 外観と室内の視点を別のスレッドで選び、保存した視点に加える。同じ名前の視点は置き換える。
     pub fn suggest_views(&mut self) {
         self.choose_views(false);
     }
@@ -309,7 +309,7 @@ impl App {
             }
         });
         ui.add_space(4.0);
-        ui.checkbox(&mut self.viewer.fine, "視点を止めたら高画質にする").on_hover_text("3Dの表示で、動かす手を止めると、光の反射や影まで計算した表示に替わります");
+        ui.checkbox(&mut self.viewer.fine, "視点を止めたら高画質にする").on_hover_text("3Dの視点を止めると、光の反射や影まで計算した表示に替わります");
         heading(ui, "視点");
         let mut light = self.viewer.light.clone();
         self.view_list(ui, Some(&mut light));
@@ -317,7 +317,7 @@ impl App {
             self.suggest_views();
         }
         heading(ui, "日時と天気");
-        // 値の欄の幅を決めておかないと、1行がはみ出して、右の欄が広がる
+        // 値の欄の幅を決めておかないと、1行がはみ出して右の欄が広がる
         let slide = |ui: &mut Ui, s: Slider| {
             (ui.spacing_mut().slider_width, ui.spacing_mut().interact_size.x) = (110.0, 48.0);
             ui.add(s)
@@ -477,7 +477,7 @@ impl App {
         self.viewer.paint = id;
     }
 
-    /// 仕上げの対応を変えて保存する。別の画面で加えた対応を消さないよう、読み直してから変える。
+    /// 仕上げの対応を変えて保存する。別の画面で加えた対応を消さないように、読み直してから変える。
     pub fn edit_rules(&mut self, change: impl FnOnce(&mut Rules)) {
         let Some(file) = self.rules_file() else { return };
         let mut rules = Rules::load(Some(&file));
@@ -528,7 +528,7 @@ impl App {
         }
         let project = self.project().unwrap_or("").to_owned();
         self.edit_rules(|r| {
-            // ほかの建物にも使うと決めてあれば、そちらも新しい仕上げに替える
+            // ほかの建物にも使う設定なら、その対応も新しい仕上げに替える
             if let Some(color) = r.shares(&old) {
                 r.share(&next, Some(color));
             }
@@ -620,7 +620,7 @@ fn swatch(ui: &mut Ui, on: bool, p: &Paint) -> egui::Response {
 }
 
 impl App {
-    /// 見る画面と、編集の画面を切り替える
+    /// 見る画面と編集の画面を切り替える
     pub(super) fn toggle_viewer(&mut self) {
         self.viewer.on = !self.viewer.on;
         self.tool = Tool::Select;
@@ -658,7 +658,7 @@ impl App {
             }
         }
         p.check("視点を止めたら高画質にする", &mut self.viewer.fine);
-        p.help("3Dの表示で、動かす手を止めると、光の反射や影まで計算した表示に替わります");
+        p.help("3Dの視点を止めると、光の反射や影まで計算した表示に替わります");
         let mut light = self.viewer.light.clone();
         p.fold("保存した視点", true, |p| {
             self.view_rows(p, Some(&mut light));

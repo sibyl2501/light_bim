@@ -42,7 +42,7 @@ impl Kind {
 }
 
 impl Table {
-    /// 表計算ソフトで文字化けしないよう、先頭に印を付けた UTF-8 で書く
+    /// 表計算ソフトで文字化けしないように、先頭に印を付けた UTF-8 で書く
     pub fn csv(&self) -> String {
         let cell = |s: &str| if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_owned() };
         let mut out = String::from("\u{feff}");

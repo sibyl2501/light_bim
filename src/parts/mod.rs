@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
 
 /// 部品の種類。番号は並び順で決まり、PARTS も同じ順に並べる。
-/// 前の版で開ける部品かどうかを番号で見分ける（later、newest）ので、新しいものは末尾に加える。
+/// 前のバージョンで開ける部品かどうかを番号で見分ける（later、newest）ので、新しいものは末尾に加える。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum Part {
@@ -677,7 +677,7 @@ mod tests {
 
     #[test]
     fn parts_are_closed_and_fit_their_size() {
-        // 直す所が一度に分かるよう、すべての部品を調べてから判定する
+        // 直す所が一度に分かるように、すべての部品を調べてから判定する
         let mut bad = vec![];
         for p in &PARTS {
             for k in [1.0, 0.8, 1.5] {

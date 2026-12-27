@@ -965,7 +965,7 @@ fn limit(c: vec3f, most: f32) -> vec3f {
 // valid が false なら、手がかりには使わない（ガラスに映った像など）
 struct Result { light: vec3f, rgb: vec3f, normal: vec3f, depth: f32, valid: bool }
 
-// 視点から出た光線を反射させながら追い、その画素に届く明るさを求める。
+// 視点から出た光線を反射させながら追い、その画素に入る明るさを求める。
 // 面に当たるたびに、太陽と照明から直接届く光を足し、次の向きへ進む。weight は、ここまでの反射で残っている光の割合。
 fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
     var o = origin;

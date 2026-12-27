@@ -14,7 +14,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
 
     // ---- 建物を開く ----
 
-    /// 起動の途中に Finder から頼まれ、まだ開いていないファイル
+    /// 起動の途中に Finder から渡され、まだ開いていないファイル
     private var waiting: URL?
     private let recent = NSMenu(title: "最近使った建物")
 
@@ -31,7 +31,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         if Engine.shared.core == nil { waiting = u } else { load(u); window.makeKeyAndOrderFront(nil) }
     }
 
-    /// 開いた建物を、最近使ったものとして残す
+    /// 開いた建物を、最近使った建物の一覧に加える
     private func note(_ path: String) {
         guard !path.isEmpty, Settings.recent.first != path else { return }
         Settings.recent = Array(([path] + Settings.recent.filter { $0 != path }).prefix(10))
@@ -69,7 +69,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
     }
 
     #if TEST
-    /// 確認のときは、画面を出さずにこの番号のボタンを押したことにする
+    /// 動作の確認のときは、画面を出さずにこの番号のボタンを押したことにする
     var answer: Int?
     var asked = ""
     #endif
@@ -123,7 +123,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         // IFC などは、前の建物を開いてから読み込む
         if let asked, building == nil, Engine.shared.core != nil { DispatchQueue.main.async { shared.load(asked) } }
         guard let error else { return }
-        // ほかの LightBIM で開いている建物は、同時には開けない
+        // ほかの LightBIM で開いている建物は同時には開けない
         DispatchQueue.main.async {
             let a = NSAlert()
             a.messageText = Engine.shared.core == nil ? "建物を開けません" : "前の建物を開けなかったので、別の建物を開きました"
@@ -158,11 +158,11 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         #endif
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { true }
-    /// ウィンドウを閉じるときに、もう確かめたか
+    /// ウィンドウを閉じるときの確認が済んだか
     private var sure = false
     func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply { sure || leave("終了する") ? .terminateNow : .terminateCancel }
     func windowShouldClose(_ w: NSWindow) -> Bool {
-        // 作図のウィンドウを閉じると、アプリも終了する
+        // 作図のウィンドウを閉じるとアプリも終了する
         guard w === window else { return true }
         sure = leave("終了する")
         return sure
@@ -375,7 +375,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         if p.runModal() == .OK, let u = p.url { load(u) }
     }
 
-    /// メニューを開いたときに、選べるかどうかと印をそろえる
+    /// メニューを開いたときに、選べるかどうかとチェックの印を今の状態に合わせる
     @objc func validateMenuItem(_ i: NSMenuItem) -> Bool {
         let id = i.representedObject as? String ?? ""
         let m = model

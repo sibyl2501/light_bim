@@ -198,7 +198,7 @@ fn rgb_of(index: u32) -> [f64; 3] {
     crate::palette::LOOKS[index as usize].rgb.map(f64::from)
 }
 
-/// 部品の素材の名前。geometry.rs の番号の順で、読み込むときに、paint.rs が同じ仕上げを選べる言葉にする。
+/// 部品の素材の名前。geometry.rs の番号の順で、読み込むときに paint.rs が同じ仕上げを選べる言葉にする。
 const LABELS: [&str; geometry::MATERIALS as usize] = [
     "部材", "枠", "ガラス", "木の扉", "陶器", "布", "樹脂 黒", "クロム", "葉", "樹皮", "光る面", "木", "画面", "鏡", "人", "車体", "ゴム", "白い塗装", "リネンの布", "石",
     "白い枠", "アルミの枠", "ブロンズ色の枠", "すりガラス", "熱線反射ガラス", "内側", "亜鉛めっき", "赤い塗装", "Low-Eガラス", "肌", "デニムの布", "紙", "絵", "街の窓",
@@ -377,7 +377,7 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> S
     let project = w.add(format!("IFCPROJECT({g},$,{},$,$,$,$,(#{context}),#{units})", text(name)));
     let at = w.placement(None, DVec3::ZERO, DVec3::Z, DVec3::X);
     let g = w.guid("site", 0);
-    // 敷地の位置と説明。説明がなければ、ほかのソフトでも見えるよう、元にしたデータの出典を入れる。
+    // 敷地の位置と説明。説明がなければ、ほかのソフトでも見えるように、元にしたデータの出典を入れる。
     let land = data.sites.values().next();
     let angle = |v: Option<f64>| v.map_or("$".to_owned(), degrees);
     let source = land.map_or("", |s| &s.source);

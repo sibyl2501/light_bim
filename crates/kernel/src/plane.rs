@@ -61,7 +61,7 @@ impl Plane {
         cross(self.n, o.n)
     }
 
-    /// 向き dir に進むと、平面の表側へ向かうか
+    /// 向き dir に進むと平面の表側へ向かうか
     pub fn slope(&self, dir: [i128; 3]) -> i32 {
         (0..3).fold(I256::from(0), |s, i| s + I256::from(self.n[i] as i128) * I256::from(dir[i])).sign()
     }
@@ -120,15 +120,15 @@ impl Meet {
         (m(self.x[k], o.w) + -m(o.x[k], self.w)).sign().cmp(&0)
     }
 
-    /// 同じ点なら、どの平面から求めても同じ値になる鍵。
-    /// 違う点が同じ鍵になる確率は約 2^-61 で、使う側で side により確かめる。
+    /// 同じ点なら、どの平面から求めても同じ値になるキー。
+    /// 違う点が同じキーになる確率は約 2^-61 で、使う側で side により確かめる。
     pub fn key(&self) -> [u64; 3] {
         let w = inverse(self.w.residue());
         self.x.map(|v| mul_mod(v.residue(), w))
     }
 }
 
-/// 平面2枚の交線の鍵。同じ直線なら、どの平面から求めても同じ値になる。平行なら None。
+/// 平面2枚の交線のキー。同じ直線なら、どの平面から求めても同じ値になる。平行なら None。
 pub fn line_key(a: &Plane, b: &Plane) -> Option<[u64; 6]> {
     let r = |v: i128| I256::from(v).residue();
     let dir = a.meet_direction(b).map(r);

@@ -15,7 +15,7 @@ use egui::{Button, DragValue, Frame, Key, Margin, Modifiers, Panel, Rect, RichTe
 impl App {
     /// 画面全体を組み立てる。1コマごとに1回呼ばれる。
     pub fn ui(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer) {
-        // 修飾キーだけの知らせは、操作とみなさない
+        // 修飾キーだけの入力は、操作とみなさない
         if ui.input(|i| i.pointer.any_down() || i.events.iter().any(|e| !matches!(e, egui::Event::ModifiersChanged(_)))) {
             self.control.touched = std::time::Instant::now();
         }
@@ -87,14 +87,14 @@ impl App {
             self.say("保存できました");
         }
         self.notice.trouble = trouble;
-        // 保存は別のスレッドで進むので、操作の直後は、失敗していないかをもう一度見に来る
+        // 保存は別のスレッドで進むので、操作の直後は、失敗していないかをもう一度確かめる
         if self.notice.trouble.is_some() || self.notice.checked != self.cache.edits {
             self.notice.checked = self.cache.edits;
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(900));
         }
     }
 
-    /// キーボードの操作。文字の入力中は、道具の切り替えなど1文字のキーを働かせない。
+    /// キーボードの操作。文字の入力中は、道具の切り替えなど1文字のキーを無効にする。
     fn keys(&mut self, ui: &mut Ui) {
         let cmd = Modifiers::COMMAND;
         let shift = Modifiers::COMMAND | Modifiers::SHIFT;
@@ -127,7 +127,7 @@ impl App {
         });
         if !typing && modeling && copy {
             self.copy();
-            // 空のクリップボードでは貼り付けの操作が届かないので、文字も入れておく
+            // 空のクリップボードでは貼り付けの操作が伝わらないので、文字も入れておく
             ui.ctx().copy_text("LightBIM の部材".into());
         }
         if !typing && modeling && paste {
@@ -173,7 +173,7 @@ impl App {
                 if taking || shifting {
                     for e in &i.events {
                         if let egui::Event::Text(t) = e {
-                            // 日本語入力のままでも打てるよう、全角の数字と記号も受け付ける
+                            // 日本語入力のままでも打てるように、全角の数字と記号も受け付ける
                             text.extend(t.chars().map(half_width).filter(|c| "0123456789.,+-*/()".contains(*c)));
                         }
                     }
@@ -208,7 +208,7 @@ impl App {
             }
         }
         for a in run {
-            // 見る画面では、道具の切り替えと削除のキーを働かせない
+            // 見る画面では、道具の切り替えと削除のキーを無効にする
             if self.viewer.on && matches!(a, Action::Tool(_) | Action::Delete) {
                 continue;
             }
@@ -254,10 +254,10 @@ impl App {
                     entry(ui, &mut run, a, label(a));
                 }
             });
-            // 表示する分類を続けて切り替えられるよう、外を押すまで閉じない
+            // 表示する分類を続けて切り替えられるように、外を押すまで閉じない
             let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
             egui::containers::menu::MenuButton::new("表示").config(config).ui(ui, |ui| {
-                // 低いウィンドウでも、下の項目まで選べるようにする
+                // 低いウィンドウでも下の項目まで選べるようにする
                 let height = ui.ctx().content_rect().bottom() - ui.cursor().top() - 12.0;
                 ScrollArea::vertical().max_height(height).show(ui, |ui| self.show_menu(ui, &mut run));
             });
@@ -403,7 +403,7 @@ impl App {
     pub(super) fn levels(&mut self, ctx: &egui::Context, view: Rect) {
         let list: Vec<(Id, Level)> = self.doc.data.sorted_levels().into_iter().map(|(i, l)| (i, l.clone())).collect();
         let mut edit: Option<(&str, build::Items)> = None;
-        // 作業階が変わったら、一覧の見える位置まで送る
+        // 作業階が変わったら、一覧の見える位置までスクロールする
         let id = egui::Id::unique("shown level");
         let moved = ctx.data(|d| d.get_temp::<Id>(id)) != Some(self.level);
         ctx.data_mut(|d| d.insert_temp(id, self.level));

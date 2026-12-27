@@ -1,5 +1,5 @@
-//! Swift の画面とのつなぎ。関数の一覧と入力の形は native/light_bim.h にある。
-//! 毎コマの入力と描画は構造体で、操作と状態は JSON で受け渡す。
+//! Swift の画面とのつなぎ。関数の一覧と入力の構造は native/light_bim.h にある。
+//! 1コマごとの入力と描画は構造体で、操作と状態は JSON で受け渡す。
 
 use super::pace::{Clock, Power};
 use super::shell::Shell;
@@ -38,7 +38,7 @@ pub struct Frame {
     wait: f64,
     cursor: u32,
     snapped: u32,
-    /// 作図面の中の、文字の欄を編集しているか
+    /// 作図面の中の文字の欄を編集しているか
     editing: u32,
 }
 
@@ -132,7 +132,7 @@ impl Native {
         shell.app.native = true;
         shell.app.remember(super::gestures::settings_file());
         let main = std::thread::current().id();
-        // 別のスレッドからの求めだけを伝える。画面の側の求めは、描いた後にまとめて返す。
+        // 別のスレッドからの描き直しの要求だけを伝える。画面の処理からの要求は、描いた後にまとめて返す。
         shell.ctx.set_request_repaint_callback(move |_| {
             if std::thread::current().id() != main {
                 wake();
@@ -145,7 +145,7 @@ impl Native {
         })
     }
 
-    /// 操作があったことを伝え、設定と電力の状態に応じて、画面を描き直す頻度を決める
+    /// 操作があったことを伝え、設定と電力の状態に応じて画面を描き直す頻度を決める
     fn touch(&mut self) {
         let now = Instant::now();
         let slow = match self.shell.app.control.pace {
@@ -243,7 +243,7 @@ impl Native {
         }
         use egui::CursorIcon as C;
         Frame {
-            // 1日より先の予約は、描き直しの求めがないことを表す
+            // 1日より先の予約は、描き直しの要求がないことを表す
             wait: if delay.as_secs() > 86_400 { -1.0 } else { delay.as_secs_f64() },
             cursor: match out.cursor_icon {
                 C::Grab => 1,
@@ -311,7 +311,7 @@ impl Native {
             "chosen": self.chosen.1,
             "selected": a.selected.len(),
             "meter": self.meter.1,
-            // 裏の読み込み：説明と、終わった割合（1%刻み）
+            // 別のスレッドで進めている読み込み：説明と、終わった割合（1%刻み）
             "job": a.under.progress().map(|(t, k)| json!({ "text": t, "part": k.map(|k| (k * 100.0).floor() / 100.0) })),
             "rendering": a.rendering().map(|(d, t)| format!("レンダリング {}%", d * 100 / t.max(1))),
             "left": a.rendering().map(|_| a.windows.studio.as_ref().map_or(String::new(), |s| s.left_text())),
@@ -376,7 +376,7 @@ impl Native {
                 }
             }
             "scene" => {
-                // 先に3Dのタブへ移る。レンダリングのタブから移ると、控えていた3Dの視点に戻るため。
+                // 先に3Dのタブへ移る。レンダリングのタブから移ると、保存しておいた3Dの視点に戻るため。
                 a.go(Layout::Space);
                 a.go_view(id("id"), None);
             }
@@ -482,12 +482,12 @@ fn catalog() -> Value {
 }
 
 impl App {
-    /// 設定の画面を作り直す目印。視点は、視点の一覧を出す画面でだけ見る。
+    /// 設定の画面を作り直すかどうかを決める文字列。視点は、視点の一覧を出す画面でだけ含める。
     fn page_stamp(&self) -> String {
         let cam = self.panes[1].cam;
         let eye = if self.viewer.on || self.layout == Layout::Render { format!("{:?}", (cam.eye, cam.yaw, cam.pitch, self.windows.studio.as_ref().is_some_and(|s| s.busy()))) } else { String::new() };
         let job = self.windows.drawings.as_ref().filter(|_| self.exporting()).map(|_| (self.cache.edits, Instant::now().duration_since(self.control.touched).as_millis() / 300));
-        // 裏で計算した表と、図面の一覧の枚数
+        // 別のスレッドで計算した表と、図面の一覧の枚数
         let made = (self.cache.table.as_ref().map(|t| t.0), self.windows.drawings.as_ref().map(|d| d.count()));
         format!("{} {} {} {job:?} {made:?} {eye}", self.cache.edits, self.selected.stamp(), self.level)
     }
@@ -531,7 +531,7 @@ impl App {
             }
             (None, false) => hidden = if on { hidden & !bit } else { hidden | bit },
             (Some(t), false) if on => {
-                // 分類ごと隠しているときは、この符号だけが出るようにする
+                // 分類ごと隠しているときは、この符号だけが表示されるようにする
                 if hidden & bit != 0 {
                     veiled.extend(rest(t));
                     hidden &= !bit;
@@ -543,7 +543,7 @@ impl App {
         self.set_layers(hidden, veiled);
     }
 
-    /// 「一覧表」の中身。計算の途中なら空の表と説明を渡し、終わると page_stamp が変わるので、Swift がもう一度取りに来る。
+    /// 「一覧表」の中身。計算の途中なら空の表と説明を渡す。計算が終わると page_stamp が変わるので、Swift がもう一度この関数を呼ぶ。
     fn table_rows(&mut self) -> Value {
         match self.table(Duration::ZERO) {
             Some((t, _)) => json!({ "head": t.head, "widths": t.widths, "rows": t.rows, "note": t.note }),

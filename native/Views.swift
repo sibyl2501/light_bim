@@ -1,4 +1,4 @@
-// 道具、タブ、ナビゲータ、下の帯
+// 道具、タブ、ナビゲータ、画面の下の帯
 
 import AppKit
 import SwiftUI
@@ -105,7 +105,7 @@ struct ToolPalette: View {
     }
 }
 
-/// クリックで道具を選び、ダブルクリックで設定を開く。1回目のクリックに待ち時間を入れないよう、AppKit で受け取る。
+/// クリックで道具を選び、ダブルクリックで設定を開く。1回目のクリックに待ち時間を入れないように、AppKit で受け取る。
 struct ToolClick: NSViewRepresentable {
     let id: String
     final class Catcher: NSView {
@@ -179,7 +179,7 @@ struct Navigator: View {
     }
     var body: some View {
         List(selection: Binding(get: { now }, set: { s in
-            // 一覧の処理の途中で内容を書き換えないよう、終わってから開く
+            // 一覧の処理の途中で内容を書き換えないように、終わってから開く
             if let s { DispatchQueue.main.async { go(s) } }
         })) {
             Section {

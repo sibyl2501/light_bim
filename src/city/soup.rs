@@ -89,7 +89,7 @@ impl Soup {
         self.idx.chunks_exact(3).map(|t| normal(&[0, 1, 2].map(|i| self.pos[t[i] as usize])).z.max(0.0) / 2.0).sum()
     }
 
-    /// size ごとの区画に分ける。離れた所を、まとめて描画から外せるようにするため。
+    /// size ごとの区画に分ける。離れた所をまとめて描画から外せるようにするため。
     pub fn tiles(&self, size: f64) -> Vec<Soup> {
         let mut out: std::collections::BTreeMap<(i64, i64), (Soup, HashMap<u32, u32>)> = Default::default();
         for t in self.idx.chunks_exact(3) {
@@ -117,7 +117,7 @@ impl Soup {
         }
         let mid = (lo + hi) / 2.0;
         let mut s = Shape3::default();
-        // 同じ位置と素材の頂点をまとめ、つぶれた三角形を除く
+        // 同じ位置と素材の頂点をまとめ、面積のなくなった三角形を除く
         let mut at: HashMap<([i64; 3], u8), u32> = HashMap::new();
         let map: Vec<u32> = turned.iter().zip(&self.mat).map(|(p, m)| {
             let q = *p - mid;

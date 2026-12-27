@@ -4,7 +4,7 @@ use crate::body::Origin;
 use crate::{Body, Cap, Error, Mesh, Op, Point, UNIT, mm};
 use std::collections::{HashMap, HashSet};
 
-// ---- 道具 ----
+// ---- 共通の関数 ----
 
 struct Dice(u64);
 
@@ -196,7 +196,7 @@ fn bad_input_is_refused() {
     assert_eq!(e(Body::cuboid(0, [0; 3], [10, 0, 10])), Error::Flat);
     assert_eq!(e(Body::brick(0, [0; 3], [10, 0, 0], [0, 10, 0], [10, 10, 0])), Error::Flat);
     assert_eq!(e(Body::convex(0, &[[[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 0, 0], [0, 0, 1], [1, 0, 0]]])), Error::Unbounded);
-    // 渡した点は範囲内でも、残りの角が範囲を出る。どの向きでも断る。
+    // 渡した点は範囲内でも、残りの角が範囲を出る。どの向きでもエラーになる。
     let far = crate::LIMIT / 2 + 1;
     let long = [[far, 0, 0], [far, 9, 0], [0, 0, 9]];
     for k in 0..3 {
@@ -608,7 +608,7 @@ fn openings_align_with_a_turned_wall() {
 }
 
 /// 無作為な2つの立体を同じだけ回して丸め、面をそろえてから引く。
-/// 組の数、断った数、残した面のある数、丸めないときと面の数が同じになった数を返す。
+/// 組の数、エラーになった数、残した面のある数、丸めないときと面の数が同じになった数を返す。
 fn random_placed(seeds: std::ops::Range<u64>) -> [usize; 4] {
     let mut n = [0; 4];
     for seed in seeds {
@@ -678,7 +678,7 @@ fn many_placed_solids() {
     println!("[組、断った数、残した面あり、面の数が同じ] ＝ {:?}", random_placed(start..start + get("COUNT", 1000)));
 }
 
-/// 波打った輪どうし。面の数が多く、空間を分ける処理を多く通る。
+/// 波打った輪どうし。面の数が多く、空間を分ける処理が何度も使われる。
 #[test]
 fn curved_meshes_keep_identities() {
     let ring = |part, x: f64, z: f64, (n, m): (usize, usize)| {
@@ -712,7 +712,7 @@ fn aligning_keeps_or_refuses() {
     let faces = |t: &Body| w.subtract(&[t.align(&w).unwrap().body]).unwrap().shell().unwrap().faces.len();
     assert_eq!([0.0, 0.03, 0.05, -0.05].map(|y| faces(&hole(y))), [10; 4]);
     assert_eq!(faces(&hole(0.06)), 12);
-    // 0.04mm の板は、両面が同じ平面に載ってつぶれる
+    // 0.04mm の板は、両面が同じ平面に載って厚さがなくなる
     let thin = cuboid(1, [1000.0, 199.98, 900.0], [2600.0, 200.02, 2000.0]);
     assert_eq!(thin.align(&w).map(|_| ()).unwrap_err(), Error::Flat);
     // 四角錐の頂点には面が4枚集まる。側面の1枚だけを動かすと頂点が決まらないので、その面は残す。

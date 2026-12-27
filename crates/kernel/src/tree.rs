@@ -1,13 +1,13 @@
 //! 立体の内側と外側を調べるための、空間を二分していく木（BSP木）。
 //!
 //! 面の数が多いうちは座標軸に垂直な平面で空間を半分ずつに分け、少なくなったら面そのものの平面で分ける。
-//! 節は、調べる多角形が届いたときに初めて分ける。大きな立体でも、関係のある部分だけを計算すればよい。
+//! 節は、調べる多角形がその範囲に入ったときに初めて分ける。大きな立体でも、関係のある部分だけを計算すればよい。
 
 use crate::body::{Body, Cut, Facing, Origin, Poly, apart};
 use crate::plane::Plane;
 use crate::{Error, Point, Result};
 
-/// 立体から見た、多角形の位置
+/// 立体から見た多角形の位置
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Place {
     Inside,
@@ -60,7 +60,7 @@ pub(crate) const FEW: usize = 12;
 
 impl Tree {
     /// polys は、閉じた立体の表面。面が FEW 以下なら、それを凸の範囲で切り取ったものでもよく、
-    /// その場合に調べられるのは、範囲の中だけ。
+    /// その場合に調べられるのは範囲の中だけ。
     pub fn new(polys: Vec<Poly>) -> Tree {
         if polys.is_empty() {
             return Tree { nodes: vec![Node::Leaf(Place::Outside)] };
@@ -165,7 +165,7 @@ impl Tree {
     }
 
     /// 節 at に入っている面 list を、1枚の平面の表側と裏側に分ける。
-    /// 面が多い間は、座標軸に垂直な平面で範囲を半分にし、少なくなったら、いちばん大きい面の平面を使う。
+    /// 面が多い間は座標軸に垂直な平面で範囲を半分にし、少なくなったら、いちばん大きい面の平面を使う。
     fn expand(&mut self, b: &mut Body, at: usize, list: Vec<Poly>, cell: Option<Cell>) -> Result<()> {
         let cut = cell.filter(|_| list.len() > FEW).and_then(|c| halve(&list, &c).map(|(k, v)| (k, v, c)));
         let plane = match cut {

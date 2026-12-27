@@ -41,7 +41,7 @@ impl App {
 
     /// 平面に線を描く
     pub(super) fn overlay_strokes(&mut self, p: &egui::Painter, s: &Screen) {
-        // 毎回すべての部材を調べないよう、線の番号だけを控えておく
+        // 毎回すべての部材を調べないように、線の番号だけを記録しておく
         if self.cache.strokes.as_ref().is_none_or(|c| c.0 != self.cache.edits) {
             let ids = self.doc.data.elements.iter().filter(|e| e.1.is_line()).map(|e| *e.0).collect();
             self.cache.strokes = Some((self.cache.edits, ids));

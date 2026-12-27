@@ -34,7 +34,7 @@ pub enum Got<T> {
 }
 
 impl<T: Send + 'static> Later<T> {
-    /// 計算を始める。終わると、ctx の画面に描き直しを求める。
+    /// 計算を始める。終わると、ctx の画面を描き直す。
     pub fn start(ctx: &Context, work: impl FnOnce() -> T + Send + 'static) -> Later<T> {
         let ((tx, result), ctx) = (channel(), ctx.clone());
         let thread = std::thread::spawn(move || {

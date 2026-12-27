@@ -1,4 +1,4 @@
-//! わずかにずれた面を、1枚の平面にそろえる。許容誤差を使うのは、カーネルの中でここだけ。
+//! わずかにずれた面を1枚の平面にそろえる。許容誤差を使うのは、カーネルの中でここだけ。
 //!
 //! 面の平面を入れ替えると、頂点は「接する面の平面の交点」として決まり直す。4枚以上の面が集まる頂点では、
 //! 入れ替えた後の平面が1点で交わるとは限らない。そのときは、その頂点に接する面を元の平面に戻す。
@@ -23,7 +23,7 @@ const MANY: usize = 200;
 #[derive(Clone, Debug)]
 pub struct Aligned {
     pub body: Body,
-    /// 近い平面があったが、そろえると頂点が決まらなくなるので、元のまま残した面
+    /// 近い平面があったが、そろえると頂点が決まらなくなるので元のまま残した面
     pub left: Vec<Origin>,
 }
 
@@ -46,9 +46,9 @@ impl Body {
     }
 
     /// 相手 to の面と0.05mm以内でそろう面を、to の面の平面に載せる。
-    /// そろえたために薄い部分がつぶれるときは、エラーを返す。
+    /// そろえたために薄い部分の厚さがなくなるときは、エラーを返す。
     ///
-    /// 隣り合う面が同じ平面に載れば、1枚にまとめる。由来は、大きい方のものになる。
+    /// 隣り合う面が同じ平面に載れば1枚にまとめる。由来は、大きい方のものになる。
     pub fn align(&self, to: &Body) -> Result<Aligned> {
         self.settle(Some(to))
     }
@@ -113,7 +113,7 @@ impl Body {
         b.fill(&g, &sides, &goal, &corners)?;
         b.compact();
         b.fits()?;
-        // 薄い部分がつぶれて裏返ったり、表面が交わったりしていないか
+        // 薄い部分の厚さがなくなって裏返ったり、表面が交わったりしていないか
         if b.gather(|o| o).map_or(true, |g| g.crowded) || b.proper().is_err() {
             return Err(Error::Flat);
         }
@@ -144,7 +144,7 @@ impl Body {
         }).collect()
     }
 
-    /// 隣り合う面を、大きな面から順に、同じ平面に載る範囲でまとめる
+    /// 隣り合う面を大きな面から順に、同じ平面に載る範囲でまとめる
     fn merged(&mut self, g: &Gathered, sides: &[Side]) -> Vec<Facing> {
         let faces = &g.shell.faces;
         let mut next: Vec<Vec<usize>> = vec![vec![]; faces.len()];
@@ -208,7 +208,7 @@ impl Body {
 
     /// 決め直した平面と頂点から、面を作り直す
     fn fill(&mut self, g: &Gathered, sides: &[Side], goal: &[Facing], corners: &[Option<u32>]) -> Result<()> {
-        // 同じ平面に載った隣どうしを、1つの面にする。番号は、最も大きい面のもの。
+        // 同じ平面に載った隣どうしを1つの面にする。番号は、最も大きい面のもの。
         let area: Vec<f64> = (0..goal.len()).map(|f| g.shell.area(f)).collect();
         let mut group: Vec<usize> = (0..goal.len()).collect();
         let mut next: Vec<Vec<usize>> = vec![vec![]; goal.len()];
@@ -239,7 +239,7 @@ impl Body {
             }
         }
         for (f, rim) in rims.iter().enumerate().filter(|r| !r.1.is_empty()) {
-            // なくなった頂点をはさむ辺を、1本につなぐ
+            // なくなった頂点をはさむ辺を1本につなぐ
             let from: HashMap<usize, &Side> = rim.iter().filter(|s| corners[s.ends[0]].is_none()).map(|s| (s.ends[0], *s)).collect();
             let mut edges = vec![];
             let mut used = 0;
@@ -257,7 +257,7 @@ impl Body {
                         return Err(Error::Flat);
                     }
                 };
-                // 辺の向きが変わったら、つぶれて裏返っている
+                // 辺の向きが変わったら、厚さがなくなって裏返っている
                 let (p, q) = (self.verts[a as usize].pos, self.verts[b as usize].pos);
                 let (o, e) = (g.shell.verts[start], g.shell.verts[last.ends[1]]);
                 let ahead = (0..3).map(|k| (q[k] - p[k]) * (e[k] - o[k])).sum::<f64>() > 0.0;
@@ -371,7 +371,7 @@ fn widest(at: &[[f64; 3]]) -> Option<Plane> {
     Some(Plane::through(a, b, c)?.0)
 }
 
-/// 点の集まりが、平面から最も離れている距離
+/// 点の集まりが平面から最も離れている距離
 fn gap(p: &Plane, at: &[[f64; 3]]) -> f64 {
     let n = p.n.map(|v| v as f64);
     let len = n.iter().map(|v| v * v).sum::<f64>().sqrt();

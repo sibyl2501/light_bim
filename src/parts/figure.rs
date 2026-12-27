@@ -182,7 +182,7 @@ fn eyes_mat(p: Vec3) -> u8 {
     if q.length() < 0.0063 && p.y < -0.07 { DARK } else { WHITE }
 }
 
-/// 髪。毛の束に見えるよう、流れに沿った細い起伏を付ける。
+/// 髪。毛の束に見えるように、流れに沿った細い起伏を付ける。
 fn hair(p: Vec3, woman: bool) -> f32 {
     let q = v(p.x.abs(), p.y, p.z);
     let skull = |grow: f32| oval(p, v(0.0, 0.006, 1.612), v(0.0735 + grow, 0.0930 + grow, 0.0860 + grow));
@@ -363,7 +363,7 @@ fn mesh(m: &mut Mesh, f: &(dyn Fn(Vec3) -> f32 + Sync), mat: &dyn Fn(Vec3) -> u8
     let (nx, ny, nz) = (n.x as usize, n.y as usize, n.z as usize);
     let at = |i: usize, j: usize, k: usize| lo + v(i as f32, j as f32, k as f32) * cell;
     let index = |i: usize, j: usize, k: usize| (k * ny + j) * nx + i;
-    // ここで rayon を使うと、待っている間に、同じ人の形を求める別の仕事を引き受けて、互いに待ち合って止まる。
+    // ここで rayon を使うと、待っている間に、同じ人の形を求める別の処理を始めてしまい、互いに待ち合って止まる。
     // そのため、専用のスレッドで高さごとに分けて計算する。
     let mut far = vec![0.0f32; nx * ny * nz];
     let threads = if far.len() < 60_000 { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()).min(8) };
@@ -497,7 +497,7 @@ mod tests {
         let n: usize = (0..4000).into_par_iter().map(|i| {
             let mut m = Mesh::default();
             figure(&mut m, 1.7, Vec2::new(0.3, 0.4), [Pose::Stand, Pose::Walk, Pose::Stroll][i % 3], i % 500 == 0);
-            // 中でも並列に計算する、ほかの仕事を挟む
+            // 中でも並列に計算する、ほかの処理を挟む
             (0..64).into_par_iter().map(|k| m.idx.len() + k).max().unwrap_or(0)
         }).sum();
         assert!(n > 0);

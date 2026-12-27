@@ -867,7 +867,7 @@ impl Town<'_> {
         Ok(())
     }
 
-    /// 建物の外壁、躯体、内装、屋上の灯り
+    /// 建物の外壁、躯体、内装、屋上の照明
     fn buildings(&self, s: &mut Yard, night: &mut Night) {
         use Material::Concrete as RC;
         let top = s.ty(plain("屋上", Role::Roof, RC, 14, [150, 150, 146], [0.0; 2]));
@@ -890,7 +890,7 @@ impl Town<'_> {
                 if let Some((z, q)) = tops.filter(|t| t.0 > high - 18.0).max_by(|a, b| region::size(&a.1.ring).total_cmp(&region::size(&b.1.ring))) {
                     night.beacons(&region::points(&q.ring).into_iter().map(|p| p / 1000.0).collect::<Vec<_>>(), z);
                 }
-                // 写真にある、屋上の縁を縁取る光。一部の高層ビルに付ける。
+                // 写真にある、屋上の縁に沿った光。一部の高層ビルに付ける。
                 if !main.name.is_empty() && pick(seed, 96) < 0.45 || main.name.contains("サウスゲート") {
                     for q in &of {
                         crown(night, q, high);
@@ -1225,7 +1225,7 @@ impl Town<'_> {
         for w in self.ways("highway", &["steps"]).filter(|w| w.line.len() >= 2 && w.tag("tunnel").is_empty() && high(w) >= 0.0) {
             let (p, q) = (w.line[0], w.line[w.line.len() - 1]);
             let (Some(z0), Some(z1)) = (on(p), on(q)) else { continue };
-            // 段差の小さい外構の階段は、地面の傾きに任せる
+            // 段差の小さい外構の階段は作らず、地面の傾きで表す
             if (z1 - z0).abs() < 2.0 || length(&w.line) < 3.0 {
                 continue;
             }

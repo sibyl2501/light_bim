@@ -124,7 +124,7 @@ fn measure() {
             let p = vec2u((x * 2u + 1u) * setup.size.x / 144u, (y * 2u + 1u) * setup.size.y / 96u);
             let i = p.y * setup.size.x + p.x;
             let l = luminance(color(i));
-            // 中央を重く、空を軽く見る
+            // 中央の重みを大きく、空の重みを小さくする
             let c = 1.0 - 0.6 * length(vec2f(f32(x) / 71.0, f32(y) / 47.0) - 0.5);
             let w = c * select(1.0, 0.35, guide_at(i).depth > 9e3);
             sum += log2(max(l, 1e-5)) * w;

@@ -1136,7 +1136,7 @@ fn centered(mut parts: Lump) -> Option<(Arc<Lump>, DVec3, f64)> {
     Some((parts.into(), mid, (hi - lo).length() / 2.0))
 }
 
-/// 四捨五入。ちょうど半分の値は、計算の誤差で上下が入れ替わらないよう、必ず切り上げる。
+/// 四捨五入。ちょうど半分の値は、計算の誤差で上下が入れ替わらないように、必ず切り上げる。
 /// IFC の座標は 0.001mm 単位で書かれることが多く、0.01mm 単位に丸めるときに、半分の値がよく現れる。
 fn steady(p: DVec3) -> DVec3 {
     (p + 0.5 + 1e-5).floor()
@@ -1157,7 +1157,7 @@ fn main_paint(parts: &Lump, slots: &[Option<usize>], clear: impl Fn(usize) -> bo
 fn shape(parts: &Lump, mat: impl Fn(usize) -> u8) -> Shape3 {
     let mut s = Shape3::default();
     for (k, (t, _)) in parts.iter().enumerate() {
-        // 同じ位置の頂点をまとめ、つぶれた三角形を除く
+        // 同じ位置の頂点をまとめ、面積のなくなった三角形を除く
         let mut at: HashMap<[u32; 3], u32> = HashMap::new();
         let map: Vec<u32> = t.pos.iter().map(|p| {
             let q = (steady(*p * 100.0) / 1e5).as_vec3() + Vec3::ZERO;
@@ -1395,7 +1395,7 @@ mod tests {
         let list = |d: &Doc| {
             let mut v: Vec<_> = d.data.elements.values().filter_map(|e| {
                 let Body::Wall { a, b, top, openings, lean, .. } = &e.body else { return None };
-                // 向きが逆に読まれても同じ壁とみなせるよう、始点の小さい方にそろえる
+                // 向きが逆に読まれても同じ壁とみなせるように、始点の小さい方にそろえる
                 let r = |v: f64| (v * 10.0).round() as i64;
                 let mut holes: Vec<_> = openings.iter().map(|o| (r(o.at / 10.0), r(o.sill / 10.0), r(o.w / 10.0), r(o.h / 10.0), o.fill as u8)).collect();
                 holes.sort();

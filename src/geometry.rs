@@ -562,7 +562,7 @@ impl Mesh {
                 let i = if y < 0.0 { 1 } else { 2 };
                 a[i] + (b[i] - a[i]) * t
             };
-            // 上端より上の点を上端まで下げる。開口は上端より下にしかないので、その形は変わらない。
+            // 上端より上の点を上端まで下げる。開口は上端より下にしかないので、開口の形は変わらない。
             self.cells(&|s, y, z| at(s, y, z.min(top(s, y))), &ss, &zs, thick / 2.0, |s, z| !empty(s, z));
             self.mat = (0..self.pos.len()).map(|i| if i % 2 == 1 { INNER } else { BASE }).collect();
             self.weld();
@@ -649,7 +649,7 @@ impl Mesh {
         }
     }
 
-    /// 同じ位置の頂点を1つにまとめ、つぶれた三角形を除く
+    /// 同じ位置の頂点を1つにまとめ、面積のなくなった三角形を除く
     fn weld(&mut self) {
         let mut first: std::collections::HashMap<[u32; 3], u32> = Default::default();
         let (mut pos, mut mat) = (vec![], vec![]);
@@ -896,7 +896,7 @@ pub fn solid(axis: u8, half: f32, s0: f32, s1: f32, rings: &[Vec<P2>]) -> Vec<f3
         1 => [u + half * s, half, v],
         _ => [u, v, half + u * s0.abs() + v * s1.abs()],
     };
-    // 何万回も呼ばれるので、伸ばしながら確保し直さずに済むよう、長さを先に決める
+    // 何万回も呼ばれるので、伸ばしながら確保し直さずに済むように、長さを先に決める
     let mut p = Vec::with_capacity(8 + rings.iter().map(|r| 1 + r.len() * 2).sum::<usize>());
     p.extend([size[0] * 2.0, size[1] * 2.0, size[2] * 2.0, axis as f32, half, s0, s1, rings.len() as f32]);
     for r in rings {
