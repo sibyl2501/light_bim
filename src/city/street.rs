@@ -22,6 +22,8 @@ pub enum Thing {
     Median,
     Person,
     Car,
+    /// ガードレール。長さ 4m。
+    Rail,
 }
 
 /// at は足元の点。angle は度で、部品の正面（-y）を回す角度。
@@ -210,19 +212,24 @@ fn half_width(land: &Land, p: DVec2, c: &Curb) -> (f64, bool) {
     if next == Some(Use::Walk) && w > 5.5 { (w / 2.0, true) } else { (w, false) }
 }
 
-/// 路面に、中心が p、向きが d の、長方形の白線を引く。車道からはみ出すときは引かない。
-pub fn mark(land: &Land, out: &mut Soup, p: DVec2, d: DVec2, long: f64, wide: f64) {
+/// 白線を路面から浮かせる高さ。遠くから見ても、路面と重なってちらつかない値にする。
+const PAINT: f64 = 0.016;
+
+/// 路面に、中心が p、向きが d の、長方形の白線を引く。車道からはみ出すときは引かずに false を返す。
+pub fn mark(land: &Land, out: &mut Soup, p: DVec2, d: DVec2, long: f64, wide: f64) -> bool {
     let (a, b) = (d * long / 2.0, d.perp() * wide / 2.0);
     let ring: Option<Vec<DVec3>> = [p - a - b, p + a - b, p + a + b, p - a + b]
         .iter()
         .map(|q| {
             let i = land.roads.at(*q).filter(|i| matches!(land.roads.list[*i].0, Use::Carriage | Use::Crossing))?;
-            Some(q.extend(land.roads.height(i, *q) + 0.012))
+            Some(q.extend(land.roads.height(i, *q) + PAINT))
         })
         .collect();
+    let done = ring.is_some();
     if let Some(r) = ring {
         out.face(&[r], BASE);
     }
+    done
 }
 
 /// 車線の境、中央線、横断歩道、停止線
@@ -312,6 +319,6 @@ mod tests {
     fn lines_lie_on_the_carriageway() {
         let s = lines(&street());
         assert!(!s.idx.is_empty());
-        assert!(s.pos.iter().all(|p| (0.0..13.0).contains(&p.y) && (p.z - 5.012).abs() < 1e-6));
+        assert!(s.pos.iter().all(|p| (0.0..13.0).contains(&p.y) && (p.z - 5.0 - PAINT).abs() < 1e-6));
     }
 }

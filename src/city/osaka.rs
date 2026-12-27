@@ -231,11 +231,12 @@ impl Ramps {
     }
 }
 
-/// 梅田のデータのフォルダと、中之島のデータのフォルダから、つながった街並みを out に作る
-pub fn command(umeda: &Path, island: &Path, out: &Path) -> Result<()> {
+/// 梅田のデータのフォルダと、中之島のデータのフォルダから、つながった街並みを out に作る。
+/// more は、範囲の外の道路のために加える、地図のデータのフォルダ。
+pub fn command(umeda: &Path, island: &Path, more: Option<&Path>, out: &Path) -> Result<()> {
     ensure!(!out.exists(), "{} がすでにある", out.display());
     let time = std::time::Instant::now();
-    let source = Source::load(&[island, umeda], HERE)?;
+    let source = Source::load(&[island, umeda].into_iter().chain(more).collect::<Vec<_>>(), HERE)?;
     let mut doc = common::create(out, HERE, SOURCE, &[("T.P. -2m", -2000.0), ("水面", river::LEVEL * 1000.0), ("地面", 3000.0), ("歩行者デッキ", umeda::DECK * 1000.0)])?;
 
     // 範囲ごとに確定する。同じ名前の符号は、後の範囲でも共有される。
@@ -279,7 +280,7 @@ fn around(doc: &mut Doc, source: &Source, ramps: &Ramps, walks: &[Overpass], far
     }
     s.things(&ramps.cars());
     walks.iter().for_each(|w| w.build(&mut s));
-    far.build(&mut s, &source.city.buildings, &source.city.lots);
+    far.build(&mut s, &source.city.buildings, &source.city.lots, &source.map.ways);
     s.b.items
 }
 

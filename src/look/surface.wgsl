@@ -300,15 +300,23 @@ fn chamber(q: vec3f, item: u32) -> vec3f {
     return vec3f(floor(side / 3.6), floor((q.z + half_of(item).z - 0.9) / 3.7), f32(tag(item) % 613u));
 }
 
+// 夜の窓の明かりの色。事務所の照明に多い青みのある白を基本にして、warm の割合の階だけを電球色にする。
+// floor は階、room は部屋を表す値。
+fn lamp_tone(floor: vec3f, room: vec3f, warm: f32) -> vec3f {
+    if hash(floor + 21.0) < warm { return mix(vec3f(1.0, 0.70, 0.40), vec3f(1.0, 0.80, 0.56), hash(room + 7.0)); }
+    return mix(vec3f(0.58, 0.79, 1.0), vec3f(0.84, 0.93, 1.0), hash(floor + 23.0) * 0.7 + hash(room + 7.0) * 0.3);
+}
+
 // 遠くの建物の窓から漏れる明かり。q は部材の座標での位置。
 fn window_light(q: vec3f, item: u32) -> vec3f {
     let c = chamber(q, item);
     // 階ごとに、明かりの多い階と少ない階がある
-    let busy = 0.12 + 0.50 * hash(vec3f(c.y, c.z, 2.0));
+    let busy = 0.08 + 0.42 * hash(vec3f(c.y, c.z, 2.0));
     let k = hash(c);
     if k > busy { return vec3f(0.0); }
-    let warm = mix(vec3f(1.0, 0.62, 0.30), vec3f(1.0, 0.86, 0.68), step(0.6, hash(c + 7.0)));
-    return warm * (0.008 + 0.020 * hash(c + 3.0));
+    // 遠景では、近くの建物が1つの部材にまとまっているので、30m ごとの升でも分ける
+    let block = floor(q.xy / 30.0);
+    return lamp_tone(vec3f(block.x, c.y, c.z + block.y * 17.0), c, 0.15) * (0.002 + 0.005 * hash(c + 3.0));
 }
 
 // 想像の建物の面。p は建物の中心からの位置、n は面の向き。
@@ -341,7 +349,8 @@ fn block_face(p: vec3f, n: vec3f, item: u32) -> Surface {
     // 最上部は壁で終える
     if !glass || p.z > half.z - 1.0 { return Surface(wall, 0.85, 0.0); }
     if hash(room) < 0.10 + 0.40 * hash(vec3f(room.yz, 2.0)) {
-        town_light = mix(vec3f(1.0, 0.62, 0.30), vec3f(1.0, 0.86, 0.68), step(0.6, hash(room + 7.0))) * (0.006 + 0.016 * hash(room + 3.0));
+        // 低い住宅では、部屋ごとに色が違う
+        town_light = lamp_tone(select(vec3f(0.0, room.y, k), room, low), room, select(0.15, 0.4, low)) * (0.002 + 0.0045 * hash(room + 3.0));
     }
     return Surface(mix(vec3f(0.035, 0.045, 0.055), vec3f(0.12, 0.13, 0.14), hash(room + 9.0)), 0.25, 0.0);
 }

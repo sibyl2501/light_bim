@@ -12,7 +12,7 @@ use super::gml::{self, Rings, Use};
 use super::far::Far;
 use super::land::{Dem, Land, bounds, inside};
 use super::landmark::{self, Carved, Parts};
-use super::night::{Glow, Night};
+use super::night::{Glow, Night, floor_glow};
 use super::osm::Way;
 use super::program;
 use super::river::{self, Bridge, Form, Viaduct, drape};
@@ -303,7 +303,7 @@ pub fn raise(doc: &mut Doc, source: &Source, place: &Place, over: Over) -> Resul
             w.tags.insert("layer".into(), "0".into());
         }
     }
-    let net = Net::new(&map.ways);
+    let net = Net::new(&map.ways, &city.lots);
     let own: Vec<Vec<DVec2>> = if place.river { std::iter::once(HALL).chain([BANK]).chain(LIBRARY).filter_map(|p| ring_at(&map, p)).collect() } else { vec![] };
     ensure!(!place.river || own.len() == 7, "中央公会堂、日本銀行旧館、図書館の輪郭が揃っていない（{}）", own.len());
     let guests = if place.alone { vec![] } else { common::guests(&city.buildings, place.lo, place.hi) };
@@ -325,7 +325,7 @@ pub fn raise(doc: &mut Doc, source: &Source, place: &Place, over: Over) -> Resul
     }
     let mut lots = city.lots.clone();
     lots.extend(bridges.iter().map(|b| vec![b.ring.iter().map(|p| p.extend(0.0)).collect()]));
-    let paved = net.paved(&lots, &solid, place.lo, place.hi);
+    let paved = net.paved(&lots, &solid, place.lo, place.hi, false);
     let land = Land::bridged(bare.dem, paved, bridges.iter().map(|b| b.span.clone()).collect(), place.lo, place.hi);
     let high = Viaduct::new(&map.ways, place.reach);
     println!("{}  建物 {}  橋 {}  道路の面 {}", place.name, plans.len(), bridges.len(), land.roads.list.len());
@@ -362,7 +362,7 @@ impl Town<'_> {
         self.life(&mut s, &mut night);
         common::lights(&mut s, &night);
         if self.place.alone {
-            Far { dem: &self.area.land.dem, water: self.water, areas: &[(LO, HI)], at: DVec2::ZERO, reach: FAR, tall: 40.0, skyline: SKYLINE }.build(&mut s, all, lots);
+            Far { dem: &self.area.land.dem, water: self.water, areas: &[(LO, HI)], at: DVec2::ZERO, reach: FAR, tall: 40.0, skyline: SKYLINE }.build(&mut s, all, lots, &self.area.map.ways);
         }
         if self.place.river {
             self.shots(&mut s);
@@ -630,7 +630,7 @@ impl Town<'_> {
         for (i, t) in rows.iter().enumerate() {
             s.b.object(ginkgo[(pick(i, 44) * 2.0) as usize], (t.at * 1000.0).round(), snap(t.angle, 45.0));
         }
-        list.extend(self.area.net.cars(land));
+        list.extend(self.area.net.cars(land, false));
         // 高架の下には、高さの足りる所にだけ、人と車を置く
         list.retain(|t| (self.over)(t.at.truncate()).is_none_or(|h| h > 5.0 && matches!(t.of, Thing::Person | Thing::Car)));
         list.extend(self.high.cars(|p| self.place.inner(p)));
@@ -687,7 +687,7 @@ fn lamps(night: &mut Night, b: &frame::Body, seed: usize) {
             let room = (dvec2(p.dot(a), p.dot(a.perp())) / 14.0).floor();
             let m = seed * 977 + k * 61 + (room.x + 40.0) as usize * 13 + (room.y + 40.0) as usize * 7;
             if pick(m, 401) < if k == 0 { 0.9 } else { 0.62 } && pick(i, 402) < 0.95 {
-                night.strip(if pick(seed, 403) < 0.25 { Glow::Warm } else { Glow::White }, (p - a * 1.3).extend(z), (p + a * 1.3).extend(z), 0.3);
+                night.strip(floor_glow(seed, k), (p - a * 1.3).extend(z), (p + a * 1.3).extend(z), 0.3);
             }
         }
     }

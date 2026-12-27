@@ -70,7 +70,7 @@ pub(super) fn street_lamp(m: &mut Mesh, x: f32, y: f32, h: f32) {
     m.loft(&[(circle(0.0, y * 0.75, 0.09, 16), 0.0), (circle(0.0, y * 0.75, 0.08, 16), 0.5), (circle(0.0, y * 0.75, 0.045, 16), h - 0.12)], DARK);
     m.with(DARK, |m| m.bar([0.0, y * 0.75, h - 0.14], [0.0, -y * 0.3, h - 0.06], 0.03));
     soft(m, [-x, -y, h - 0.09], [x, -y * 0.2, h], 0.02, DARK);
-    cube(m, [-x * 0.8, -y * 0.92, h - 0.1], [x * 0.8, -y * 0.28, h - 0.088], LAMP);
+    cube(m, [-x * 0.8, -y * 0.92, h - 0.1], [x * 0.8, -y * 0.28, h - 0.088], LAMP_WHITE);
 }
 
 /// 植栽の鉢

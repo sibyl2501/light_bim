@@ -94,7 +94,7 @@ fn inner(z: f32, inside: f32) -> vec3f {
     let back = probe[9].rgb * 0.282095 * 2.0;
     // 暗くなったら、部屋の照明の分を足す。照明の一つずつは計算せず、どの部屋も同じ明るさとみなす。
     let lamps = select(0.0, (1.0 - smoothstep(0.0, 0.16, setup.sun.z)) * setup.lamp_gain, setup.white == 0u);
-    return (vec3f(1.0, 0.93, 0.84) * luminance(back) * 0.25 + vec3f(1.0, 0.78, 0.52) * ROOM * lamps * inside) / max(around, vec3f(1e-9));
+    return (vec3f(1.0, 0.93, 0.84) * luminance(back) * 0.25 + vec3f(0.86, 0.92, 1.0) * ROOM * lamps * inside) / max(around, vec3f(1e-9));
 }
 
 // ---- 隅の暗がり ----

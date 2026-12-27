@@ -6,7 +6,7 @@
 use super::deck;
 use super::land::inside;
 use super::soup::Soup;
-use super::street::{Spot, Thing};
+use super::street::{Spot, Thing, pick};
 use crate::geometry::BASE;
 use crate::region::Region;
 use glam::{DVec2, DVec3};
@@ -14,9 +14,9 @@ use glam::{DVec2, DVec3};
 /// 光る色
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Glow {
-    /// 事務室や店の白い光
+    /// 事務室、店、道路の、青みのある白い光。夜景の基本の色にする。
     White,
-    /// 電球色
+    /// 電球色。飲食店、橋の灯具と、たまにある黄色い階
     Warm,
     Red,
     /// 車の前照灯
@@ -28,13 +28,22 @@ pub enum Glow {
 impl Glow {
     pub fn tint(self) -> (&'static str, [u8; 3]) {
         match self {
-            Glow::White => ("白", [255, 250, 240]),
+            Glow::White => ("白", [212, 231, 255]),
             Glow::Warm => ("電球色", [255, 206, 142]),
             Glow::Red => ("赤", [255, 38, 30]),
-            Glow::Beam => ("前照灯", [255, 255, 250]),
+            Glow::Beam => ("前照灯", [242, 247, 255]),
             Glow::Blue => ("青", [16, 34, 176]),
         }
     }
+}
+
+/// 事務室や店の、階ごとの光の色。seed は建物、k は階の番号。
+/// 電球色の階が続かないように、RUN 階ごとに、多くても1つだけにする。
+pub fn floor_glow(seed: usize, k: usize) -> Glow {
+    const RUN: usize = 6;
+    let n = seed * 61 + k / RUN;
+    let warm = pick(n, 407) < 0.8 && k % RUN == (pick(n, 408) * RUN as f64) as usize;
+    if warm { Glow::Warm } else { Glow::White }
 }
 
 /// 色ごとに集めた、光る面
@@ -117,6 +126,15 @@ impl Night {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_few_floors_are_warm() {
+        let warm = |seed: usize| (0..24).filter(|k| floor_glow(seed, *k) == Glow::Warm).count();
+        let all: Vec<usize> = (0..200).map(warm).collect();
+        assert!(all.iter().all(|n| *n <= 4));
+        let share = all.iter().sum::<usize>() as f64 / 4800.0;
+        assert!((0.10..0.17).contains(&share), "{share}");
+    }
 
     #[test]
     fn lamps_sit_on_the_outside_and_face_down() {

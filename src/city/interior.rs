@@ -408,6 +408,14 @@ impl Fitter {
         }
     }
 
+    /// 階 k の照明の色をそろえる。客席や客室のほかは、青みのある白にして、たまに電球色の階を混ぜる。
+    fn tone(kit: &mut Kit, of: Use, seed: usize, k: usize) {
+        if !matches!(of, Use::Food | Use::Hotel | Use::Hall | Use::Theater) {
+            let warm = super::night::floor_glow(seed, k) == super::night::Glow::Warm;
+            kit.lamps.iter_mut().for_each(|l| l.3 = warm);
+        }
+    }
+
     /// 照明。街全体では光る面、棟ごとのファイルでは照明器具の部品を置く。
     fn light(&self, s: &mut Yard, kit: &Kit, tall: f64, at: DVec3, dir: DVec2) {
         let turn = dir.to_angle().to_degrees();
@@ -536,6 +544,7 @@ impl Fitter {
             let n = if self.detail { y.n } else if y.core { y.n % 6 } else { y.n % 4 };
             let mut kit = design(y.of, y.size.x, y.size.y, y.out, y.core, n);
             kit.reach(y.size.y, y.gap);
+            Self::tone(&mut kit, y.of, b.seed, k);
             if kit.pieces.is_empty() && kit.lamps.is_empty() {
                 continue;
             }

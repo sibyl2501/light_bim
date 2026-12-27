@@ -17,6 +17,7 @@ const TILE: usize = 256;
 /// これより狭い欠測は、水面ではなく、測れなかった所とみなす（画素数）
 const POND: usize = 60;
 
+#[derive(Clone)]
 pub struct Dem {
     frame: Frame,
     /// 左上のタイルの番号と、画素の数
@@ -484,6 +485,12 @@ impl Roads {
     /// lo〜hi の升にかかる道路の面の、外周と穴
     pub fn near(&self, lo: DVec2, hi: DVec2) -> Vec<Vec<Vec<DVec2>>> {
         self.cells.near(lo, hi).into_iter().map(|i| self.list[i].1.iter().map(|r| flat(r)).collect()).collect()
+    }
+
+    /// lo〜hi の升にかかる車道
+    pub fn driven(&self, lo: DVec2, hi: DVec2) -> Vec<region::Region> {
+        let of = self.cells.near(lo, hi).into_iter().map(|i| &self.list[i]).filter(|r| matches!(r.0, Use::Carriage | Use::Crossing));
+        of.map(|(_, r)| region::Region { outline: mm(&flat(&r[0])), holes: r[1..].iter().map(|h| mm(&flat(h))).collect() }).collect()
     }
 
     /// その点の道路の面

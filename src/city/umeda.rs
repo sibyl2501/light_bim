@@ -305,7 +305,7 @@ pub fn items(doc: &mut Doc, source: &Source, alone: bool) -> Result<crate::build
 /// 建物、道路、地面を求めて、make に渡す
 fn raise<T>(source: &Source, alone: bool, make: impl FnOnce(&Town) -> T) -> Result<T> {
     let Source { city, map, .. } = source;
-    let net = Net::new(&map.ways);
+    let net = Net::new(&map.ways, &city.lots);
     let above = Above::new(&map.ways, &net);
     let guests = if alone { vec![] } else { common::guests(&city.buildings, LO, HI) };
     // 道路を決める前に、建物の輪郭が要る。地面の高さは標高データだけで決める。
@@ -313,7 +313,7 @@ fn raise<T>(source: &Source, alone: bool, make: impl FnOnce(&Town) -> T) -> Resu
     let mut plans = plans(&city.buildings, map, &above, &guests, &bare);
     plans.extend(towers(&map.ways, &bare));
     let solid: Vec<Ring> = plans.iter().filter(|p| !p.name.ends_with("道路の上")).map(|p| mm(&p.outline)).chain(guests.iter().map(|r| mm(r))).collect();
-    let paved = net.paved(&city.lots, &solid, LO, HI);
+    let paved = net.paved(&city.lots, &solid, LO, HI, false);
     let land = Land::new(bare.dem, paved, LO, HI);
     println!("梅田  建物 {}  道路の面 {}", plans.len(), land.roads.list.len());
     Ok(make(&Town { area: Area { land: &land, net: &net, plans: &plans, map, taken: &guests }, above: &above }))
@@ -715,7 +715,7 @@ impl Town<'_> {
         // 駅前の広い道路と広場には、街路樹が少ない
         let plaza = |p: DVec2| p.x.abs() < 180.0 && (-330.0..-90.0).contains(&p.y);
         list.retain(|t| t.of == Thing::Person || !(roofed(t.at.truncate()) || t.of == Thing::Tree && plaza(t.at.truncate()) && (t.at.x * 0.137 + t.at.y * 0.071).fract().abs() < 0.8));
-        list.extend(self.area.net.cars(land));
+        list.extend(self.area.net.cars(land, false));
         // 広場とデッキの上の人
         let hall = Hall::new();
         let mut crowd = Crowd::new();
@@ -736,19 +736,9 @@ impl Town<'_> {
         self.area.signals(s, &blocked, |_| true);
     }
 
-    /// 範囲の外の街。平らな土地なので、地面は粗い升目で表す。
+    /// 範囲の外の街
     fn distance(&self, s: &mut Yard, all: &[gml::Building], lots: &[Rings]) {
-        const S: f64 = 41.0;
-        let dem = &self.area.land.dem;
-        let mut ground = Soup::default();
-        let n = (FAR / S).ceil() as i32;
-        for o in (-n..n).flat_map(|x| (-n..n).map(move |y| dvec2(x as f64, y as f64) * S)) {
-            let mid = o + S / 2.0;
-            if !self.area.inner(mid) && mid.length() <= FAR + 30.0 {
-                ground.face(&[[o, o + dvec2(S, 0.0), o + S, o + dvec2(0.0, S)].map(|p| p.extend(dem.z(p) - 0.25)).to_vec()], BASE);
-            }
-        }
-        Far { dem, water: &[], areas: &[(LO, HI)], at: DVec2::ZERO, reach: FAR, tall: 40.0, skyline: &[] }.build_on(s, all, lots, &ground);
+        Far { dem: &self.area.land.dem, water: &[], areas: &[(LO, HI)], at: DVec2::ZERO, reach: FAR, tall: 40.0, skyline: &[] }.build(s, all, lots, &self.area.map.ways);
     }
 
     /// 保存した視点：位置（m）、向きと仰角（度）、時刻やレンズ

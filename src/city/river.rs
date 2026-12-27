@@ -40,13 +40,15 @@ fn cells(lo: DVec2, hi: DVec2, size: f64) -> Vec<DVec2> {
     (a.x..b.x).flat_map(|x| (a.y..b.y).map(move |y| dvec2(x as f64, y as f64) * size)).collect()
 }
 
-/// 地面に沿わせた面。広い面は升目に切る。
+/// 地面に沿わせた面。車道にかかる所は除く。広い面は升目に切る。
 pub fn drape(land: &Land, list: &[Region], up: f64) -> Soup {
     let mut out = Soup::default();
     for r in list {
         let (lo, hi) = bounds(region::points(&r.outline).into_iter().map(|p| p / 1000.0));
         for o in cells(lo.max(land.lo), hi.min(land.hi), 12.0) {
-            for c in region::common(&r.outline, &r.holes, &square(o, 12.0)[0].outline) {
+            let part = region::common(&r.outline, &r.holes, &square(o, 12.0)[0].outline);
+            let road = if part.is_empty() { vec![] } else { land.roads.driven(o, o + 12.0) };
+            for c in if road.is_empty() { part } else { region::minus(&part, &road) } {
                 out.face(&rings(&c).iter().map(|r| r.iter().map(|p| p.extend(land.z(*p) + up)).collect()).collect::<Vec<_>>(), BASE);
             }
         }
@@ -487,7 +489,7 @@ impl Viaduct {
                         let arm = d.perp() * -side.signum();
                         body.block(c, arm, DVec3::new(0.0, -0.05, 8.9), DVec3::new(2.4, 0.05, 9.0), BASE);
                         let (a, b) = ((c.truncate() + arm * 1.5).extend(HIGH + 8.88), (c.truncate() + arm * 2.4).extend(HIGH + 8.88));
-                        night.strip(Glow::Warm, a, b, 0.34);
+                        night.strip(Glow::White, a, b, 0.34);
                     }
                 }
             }

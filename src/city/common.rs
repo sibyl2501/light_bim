@@ -151,7 +151,7 @@ impl Set<'_> {
     pub fn shopfront(&self, night: &mut Night, land: &Land, p: &Plan) {
         let front = self.foot + self.style.ground.min(5.0) - 0.75;
         if p.span().0 < self.foot + 1.0 && self.high - self.foot > 6.0 {
-            let glow = if pick(self.seed, 95) < 0.6 { Glow::Warm } else { Glow::White };
+            let glow = if pick(self.seed, 95) < 0.3 { Glow::Warm } else { Glow::White };
             night.band(glow, &p.outline, (front, front + 0.16), 0.75, |q, out| matches!(land.roads.of(q + out * 2.5), Some(Use::Walk)));
         }
     }
@@ -247,7 +247,7 @@ impl<'a> Area<'a> {
             let t = match of {
                 Use::Carriage | Use::Crossing => plain("道路 アスファルト", Role::Site, RC, 33, [72, 73, 76], METAL),
                 Use::Walk => plain("道路 歩道", Role::Site, RC, 34, tints[1], [300.0, 300.0]),
-                Use::Island => plain("道路 交通島", Role::Site, RC, 2, [98, 98, 98], METAL),
+                Use::Island => plain("道路 交通島", Role::Site, RC, 14, [150, 150, 146], METAL),
             };
             let id = s.ty(t);
             s.spread(id, &m);
@@ -256,6 +256,7 @@ impl<'a> Area<'a> {
         s.spread(id, base);
         let id = s.ty(plain("道路 白線", Role::Site, PN, 1, [222, 222, 218], METAL));
         s.spread(id, &self.net.lines(self.land));
+        s.things(&self.net.rails(self.land, self.blocked()));
     }
 
     /// 林、芝生、植え込みの範囲に、木（wood の3種）と低木を散らす。

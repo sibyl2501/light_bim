@@ -1,17 +1,23 @@
-//! 細かく作る範囲の外の街。川を除いた地面、道路の輪郭、建物の外形だけを作る。長さは m。
+//! 細かく作る範囲の外の街。川を除いた地面、道路と車線、建物の外形を作る。長さは m。
+//! 道路は、幅の広い道だけに歩道とガードレールを付け、細い道は敷地の全体を車道にする。
 
+use super::common;
 use super::deck::{rings, within};
-use super::gml::{self, Rings};
-use super::land::{Dem, inside};
+use super::gml::{self, Rings, Use};
+use super::land::{Dem, Land, inside};
 use super::landmark::Parts;
+use super::night::Night;
+use super::osm::Way;
+use super::roads::{Net, widen};
 use super::shell::{self, Look, RIBBON, Style};
 use super::site::{METAL, Skin, Yard, center, coat, fit, mm, plain};
 use super::soup::{Soup, normal};
 use super::street::pick;
 use crate::doc::*;
 use crate::geometry::BASE;
-use crate::region::{self, Region};
-use glam::{DVec2, DVec3, dvec2};
+use crate::region::{self, Region, Ring};
+use glam::{DVec2, dvec2};
+use rayon::prelude::*;
 
 pub struct Far<'a> {
     pub dem: &'a Dem,
@@ -28,39 +34,83 @@ pub struct Far<'a> {
 }
 
 impl Far<'_> {
-    /// 高い建物だけに窓を付け、ほかは外形だけにする
-    pub fn build(&self, s: &mut Yard, all: &[gml::Building], lots: &[Rings]) {
-        self.build_on(s, all, lots, &self.ground());
+    /// 細かく作った範囲の中か
+    fn inner(&self, p: DVec2) -> bool {
+        self.areas.iter().any(|a| p.cmpgt(a.0).all() && p.cmplt(a.1).all())
     }
 
-    /// 川と、細かく作る範囲を除いた地面
-    fn ground(&self) -> Soup {
-        let mut ground = Soup::default();
+    /// 道路の網と、その面。lots は道路の敷地、ways は地図の線。
+    fn roads(&self, all: &[gml::Building], lots: &[Rings], ways: &[Way]) -> (Net, Land) {
+        let mut ways: Vec<Way> = ways.iter().filter(|w| !w.tag("highway").is_empty()).cloned().collect();
+        // 川を渡る橋は、地上の道と同じ高さに架ける
+        for w in ways.iter_mut().filter(|w| !w.tag("bridge").is_empty() && !w.tag("highway").starts_with("motorway")) {
+            if w.line.windows(2).any(|s| within(s[0].midpoint(s[1]), self.water)) {
+                w.tags.insert("layer".into(), "0".into());
+            }
+        }
+        let net = Net::new(&ways, lots);
+        let mut solid: Vec<Ring> = self.areas.iter().map(|a| region_of(a.0, a.1).outline).collect();
+        solid.extend(all.iter().map(|b| b.footprint()).filter(|r| !self.inner(center(r)) && center(r).distance(self.at) < self.reach + 60.0).map(|r| mm(&r)));
+        const TILE: f64 = 384.0;
+        let n = (self.reach / TILE).ceil() as i32;
+        let tiles: Vec<DVec2> = (-n..n).flat_map(|x| (-n..n).map(move |y| dvec2(x as f64, y as f64) * TILE)).map(|o| ((self.at + o) / 48.0).round() * 48.0).collect();
+        let mut paved: Vec<gml::Paved> = tiles.par_iter().flat_map_iter(|o| net.paved(lots, &solid, *o, *o + TILE, true)).collect();
+        paved.retain(|p| center(&p.rings[0].iter().map(|q| q.truncate()).collect::<Vec<_>>()).distance(self.at) < self.reach);
+        let land = Land::new(self.dem.clone(), paved, self.at - self.reach - TILE, self.at + self.reach + TILE);
+        (net, land)
+    }
+
+    /// 川、細かく作る範囲、道路を除いた地面
+    fn ground(&self, land: &Land) -> Soup {
         const S: f64 = 30.0;
-        let box_of = |lo: DVec2, hi: DVec2| Region { outline: mm(&[lo, dvec2(hi.x, lo.y), hi, dvec2(lo.x, hi.y)]), holes: vec![] };
-        let mut cut = self.water.to_vec();
-        cut.extend(self.areas.iter().map(|a| box_of(a.0, a.1)));
+        let mut fixed = self.water.to_vec();
+        fixed.extend(self.areas.iter().map(|a| region_of(a.0, a.1)));
         let n = (self.reach / S).ceil() as i32;
         let mid = (self.at / S).round().as_ivec2();
-        for x in mid.x - n..mid.x + n {
-            for y in mid.y - n..mid.y + n {
-                let o = dvec2(x as f64, y as f64) * S;
-                if (o + S / 2.0).distance(self.at) > self.reach + 30.0 {
+        let cells: Vec<DVec2> = (mid.x - n..mid.x + n).flat_map(|x| (mid.y - n..mid.y + n).map(move |y| dvec2(x as f64, y as f64) * S)).filter(|o| (*o + S / 2.0).distance(self.at) <= self.reach + 30.0).collect();
+        let parts: Vec<Soup> = cells.par_iter().map(|o| {
+            let mut out = Soup::default();
+            let mut cut = fixed.clone();
+            cut.extend(land.roads.near(*o, *o + S).iter().map(|r| Region { outline: mm(&r[0]), holes: r[1..].iter().map(|h| mm(h)).collect() }));
+            for r in region::minus(&[region_of(*o, *o + S)], &cut) {
+                out.face(&rings(&r).iter().map(|r| r.iter().map(|p| p.extend(self.dem.z(*p) - 0.05)).collect()).collect::<Vec<_>>(), BASE);
+            }
+            out
+        }).collect();
+        let mut out = Soup::default();
+        parts.into_iter().for_each(|p| out.append(p));
+        out
+    }
+
+    /// 川を渡る橋の、桁の側面と高欄
+    fn bridges(&self, net: &Net, lots: &[Rings]) -> Soup {
+        let mut out = Soup::default();
+        let mut list: Vec<Ring> = lots.iter().map(|r| mm(&r[0].iter().map(|p| p.truncate()).collect::<Vec<_>>())).collect();
+        list.extend(net.roads.iter().filter(|r| r.layer == 0).flat_map(|r| widen(&r.line, r.half)));
+        let areas: Vec<Region> = self.areas.iter().map(|a| region_of(a.0, a.1)).collect();
+        for r in region::minus(&region::meet(&region::union(&list), self.water), &areas).iter().filter(|r| r.area() > 40e6).flat_map(rings) {
+            for i in 0..r.len() {
+                let (a, b) = (r[i], r[(i + 1) % r.len()]);
+                let n = (b - a).normalize_or_zero().perp();
+                let mid = a.midpoint(b);
+                // 岸や、細かく作った範囲と接する辺は除く
+                if mid.distance(self.at) > self.reach || !within(mid - n * 0.5, self.water) || self.inner(mid - n * 0.5) {
                     continue;
                 }
-                for r in region::minus(&[box_of(o, o + S)], &cut) {
-                    ground.face(&rings(&r).iter().map(|r| r.iter().map(|p| p.extend(self.dem.z(*p) - 0.25)).collect()).collect::<Vec<_>>(), BASE);
+                let z = |p: DVec2, up: f64| p.extend(self.dem.z(p) + up);
+                let (c, d) = (a + n * 0.3, b + n * 0.3);
+                for f in [[z(a, -1.5), z(b, -1.5), z(b, 1.1), z(a, 1.1)], [z(a, 1.1), z(b, 1.1), z(d, 1.1), z(c, 1.1)], [z(d, 0.0), z(c, 0.0), z(c, 1.1), z(d, 1.1)]] {
+                    out.face(&[f.to_vec()], BASE);
                 }
             }
         }
-        ground
+        out
     }
 
-    /// 地面の形を渡して、街を作る
-    pub fn build_on(&self, s: &mut Yard, all: &[gml::Building], lots: &[Rings], ground: &Soup) {
-        let inner = |p: DVec2| self.areas.iter().any(|a| p.cmpgt(a.0).all() && p.cmplt(a.1).all());
+    /// 街を作る。高い建物だけに窓を付け、ほかは外形だけにする。
+    pub fn build(&self, s: &mut Yard, all: &[gml::Building], lots: &[Rings], ways: &[Way]) {
+        let inner = |p: DVec2| self.inner(p);
         use Material::Concrete as RC;
-        let z = |p: DVec2| self.dem.z(p);
         const TINTS: [[u8; 3]; 5] = [[186, 182, 174], [168, 156, 140], [204, 202, 196], [150, 154, 158], [140, 130, 120]];
         let mut sets: Vec<(Soup, Soup)> = TINTS.iter().map(|_| Default::default()).collect();
         for (i, b) in all.iter().enumerate() {
@@ -104,25 +154,34 @@ impl Far<'_> {
                 s.lump(top, &t, 0.0);
             }
         }
-        let mut road = Soup::default();
-        for r in lots {
-            let c = center(&r[0].iter().map(|p| p.truncate()).collect::<Vec<_>>());
-            if !inner(c) && c.distance(self.at) < self.reach {
-                // 川の上の道路は、橋として少し持ち上げる
-                let up = if within(c, self.water) { 1.2 } else { -0.05 };
-                let mut ring: Vec<Vec<DVec3>> = r.iter().map(|r| r.iter().map(|p| p.truncate().extend(z(p.truncate()) + up)).collect()).collect();
-                // 上を向く順にそろえる
-                if normal(&ring[0]).z < 0.0 {
-                    ring.iter_mut().for_each(|r| r.reverse());
-                }
-                road.face(&ring, BASE);
-            }
-        }
-        for (t, m) in [(plain("遠景 地面", Role::Site, RC, 14, [146, 143, 136], METAL), ground), (plain("遠景 道路", Role::Site, RC, 33, [84, 85, 88], METAL), &road)] {
+        let (net, land) = self.roads(all, lots, ways);
+        let of = |of: &[Use]| {
+            let mut m = Soup::default();
+            land.paving().into_iter().filter(|p| of.contains(&p.0)).for_each(|p| m.append(p.1));
+            m
+        };
+        for (t, m) in [
+            (plain("遠景 地面", Role::Site, RC, 14, [146, 143, 136], METAL), self.ground(&land)),
+            (plain("遠景 道路", Role::Site, RC, 33, [72, 73, 76], METAL), of(&[Use::Carriage, Use::Crossing])),
+            // 歩道と橋には、外壁と同じ色を使って、色の種類を増やさない
+            (plain("遠景 歩道", Role::Site, RC, 14, TINTS[1], METAL), of(&[Use::Walk, Use::Island])),
+            (plain("遠景 橋", Role::Beam, RC, 14, TINTS[0], METAL), self.bridges(&net, lots)),
+            (plain("道路 白線", Role::Site, Material::Panel, 1, [222, 222, 218], METAL), net.lines(&land)),
+        ] {
             let id = s.ty(t);
-            for t in m.tiles(440.0) {
+            for t in m.tiles(220.0) {
                 s.lump(id, &t, 0.0);
             }
         }
+        let cars = net.cars(&land, true);
+        let mut night = Night::default();
+        night.cars(&cars);
+        common::lights(s, &night);
+        s.things(&cars);
+        s.things(&net.rails(&land, |p| self.inner(p)));
     }
+}
+
+fn region_of(lo: DVec2, hi: DVec2) -> Region {
+    Region { outline: mm(&[lo, dvec2(hi.x, lo.y), hi, dvec2(lo.x, hi.y)]), holes: vec![] }
 }

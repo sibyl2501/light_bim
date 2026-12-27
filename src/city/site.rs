@@ -162,6 +162,7 @@ impl<'a> Yard<'a> {
         let yard = [("敷地の木 高さ6m", 4500.0, 6000.0), ("敷地の木 高さ7.5m", 5200.0, 7500.0)].map(|(n, w, h)| self.ty(part(n, Part::Tree, [w, w, h], None)));
         let hedge = self.ty(part("植え込み", Part::Hedge, [2300.0, 1100.0, 900.0], None));
         let lamp = self.ty(part("街路灯 高さ8m", Part::StreetLamp, [300.0, 2200.0, 8000.0], None));
+        let rail = self.ty(part("ガードレール", Part::Guardrail, Part::Guardrail.info().size, None));
         let people = [(Part::Walker, [128, 92, 62]), (Part::Woman, [232, 226, 214]), (Part::Person, [62, 66, 78]), (Part::Walker, [44, 50, 64]), (Part::Woman, [96, 104, 122]), (Part::Walker, [88, 90, 94])];
         let people = people.map(|(p, c)| self.ty(part(&format!("人物 {} {:02x}{:02x}{:02x}", p.info().name, c[0], c[1], c[2]), p, p.info().size, Some(c))));
         let cars = [(Part::Car, [236, 236, 234]), (Part::Car, [28, 30, 34]), (Part::Van, [32, 33, 36]), (Part::Car, [34, 52, 92]), (Part::Car, [160, 162, 166]), (Part::Van, [230, 230, 226]), (Part::Car, [30, 32, 34])];
@@ -175,8 +176,15 @@ impl<'a> Yard<'a> {
                 Thing::Lamp | Thing::Median => lamp,
                 Thing::Person => people[(r * people.len() as f64) as usize],
                 Thing::Car => cars[(r * cars.len() as f64) as usize],
+                Thing::Rail => rail,
             };
-            self.b.object(id, (t.at * 1000.0).round(), snap(t.angle, if matches!(t.of, Thing::Tree | Thing::Yard) { 45.0 } else { 5.0 }));
+            let step = match t.of {
+                Thing::Tree | Thing::Yard => 45.0,
+                // 続けて並べるので、つなぎ目がずれないようにする
+                Thing::Rail => 0.5,
+                _ => 5.0,
+            };
+            self.b.object(id, (t.at * 1000.0).round(), snap(t.angle, step));
         }
     }
 }

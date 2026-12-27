@@ -808,7 +808,7 @@ fn below_(center: Vec3, half: Vec3) -> Vec3 {
 
 /// 照明器具の光源。glow は、日の当たる面の明るさ（約10万ルクス）を基準にした値。
 fn light(p: Part, center: Vec3, half: Vec3) -> Light {
-    let rgb = LOOKS[crate::palette::of_material(if p == Part::LightRows { LAMP_WHITE } else { LAMP }) as usize].linear();
+    let rgb = LOOKS[crate::palette::of_material(if matches!(p, Part::LightRows | Part::StreetLamp) { LAMP_WHITE } else { LAMP }) as usize].linear();
     // 範囲に並べた照明は、合計の光束が同じ、1枚の円い光源で表す
     let sheet = |lux: f32| {
         // lux は、器具から出る光束を、照らす床の面積で割った値
