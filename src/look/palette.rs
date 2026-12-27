@@ -117,6 +117,12 @@ pub fn shared() -> String {
     mats.chain(patterns).chain(roles).collect::<String>() + include_str!("shared.wgsl")
 }
 
+/// 素材の色と空の計算。レンダリングと、動かしている間の3Dで、同じ見た目にするために共通にする。
+pub const SURFACE: &str = concat!(include_str!("surface.wgsl"), "\n");
+pub const SKY: &str = concat!(include_str!("sky.wgsl"), "\n");
+/// 露出と階調の変換
+pub const TONE: &str = concat!(include_str!("tone.wgsl"), "\n");
+
 /// 画面と計算で使う素材の表の大きさ。後ろの半分は、色や目地を変えた符号のために使う。
 pub const SLOTS: usize = 256;
 const FREE: usize = 128;

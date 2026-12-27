@@ -24,7 +24,6 @@ struct Setup {
 @group(0) @binding(6) var image: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(7) var<uniform> step: vec4u;
 
-fn luminance(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 fn pack(v: vec4f) -> vec2u { return vec2u(pack2x16float(v.xy), pack2x16float(v.zw)); }
 fn unpack(v: vec2u) -> vec4f { return vec4f(unpack2x16float(v.x), unpack2x16float(v.y)); }
 
@@ -106,63 +105,13 @@ fn color(i: u32) -> vec3f {
     return total[i].rgb / max(f32(setup.frame), 1.0);
 }
 
-// 露出を決めるときの、明るい方から数えた画素の割合と、そこに許す明るさ（白く飛び始めるのは 2 前後）
-const BRIGHT = 0.04;
-const WHITE = 1.8;
+fn seen(p: vec2u) -> vec4f {
+    let i = p.y * setup.size.x + p.x;
+    return vec4f(color(i), guide_at(i).depth);
+}
 
-// 画面の明るさの平均（対数）から露出を決める
 @compute @workgroup_size(1)
-fn measure() {
-    var sum = 0.0;
-    var n = 0.0;
-    // 15mより遠い物と空が写っている画素
-    var far = 0.0;
-    // 明るさを4分の1段ごとに数えたもの
-    var count = array<f32, 128>();
-    for (var y = 0u; y < 48u; y++) {
-        for (var x = 0u; x < 72u; x++) {
-            let p = vec2u((x * 2u + 1u) * setup.size.x / 144u, (y * 2u + 1u) * setup.size.y / 96u);
-            let i = p.y * setup.size.x + p.x;
-            let l = luminance(color(i));
-            // 中央の重みを大きく、空の重みを小さくする
-            let c = 1.0 - 0.6 * length(vec2f(f32(x) / 71.0, f32(y) / 47.0) - 0.5);
-            let w = c * select(1.0, 0.35, guide_at(i).depth > 9e3);
-            sum += log2(max(l, 1e-5)) * w;
-            n += w;
-            if guide_at(i).depth > 15.0 { far += 1.0; }
-            count[u32(clamp((log2(max(l, 1e-5)) + 18.0) * 4.0, 0.0, 127.0))] += 1.0;
-        }
-    }
-    let mean = sum / n;
-    var k = 0.31 / exp2(mean);
-    if setup.dusk > 0.0 {
-        // 平均だけで決めると、夜も昼と同じ明るさになる。暗い景色ほど控えめに写し、窓や照明が白く飛ばないようにする。
-        // 明かりのついた室内は夕方の屋外と同じくらい明るいので、遠くまで見えるかどうかで見分け、ふだんに近い明るさで写す。
-        let open = smoothstep(0.12, 0.35, far / (72.0 * 48.0));
-        let edge = mix(-10.5, -8.5, open);
-        let dark = 1.0 - smoothstep(edge, edge + 2.5, mean);
-        var top = 127u;
-        var above = count[127];
-        while top > 0u && above < BRIGHT * 72.0 * 48.0 { top -= 1u; above += count[top]; }
-        let night = min(k * exp2(-1.6 * dark), WHITE / exp2(f32(top) / 4.0 - 18.0));
-        k = exp2(mix(log2(k), log2(night), setup.dusk));
-    }
-    meter[0] = k;
-}
-
-// AgX による階調の変換（Benjamin Wrensch の近似式）
-fn agx(v: vec3f) -> vec3f {
-    let m = mat3x3f(vec3f(0.842479062, 0.0423282422, 0.0423756950), vec3f(0.0784335999, 0.878468636, 0.0784336000), vec3f(0.0792237451, 0.0791661274, 0.879142973));
-    let e = clamp((log2(max(m * v, vec3f(1e-10))) + 12.47393) / (4.026069 + 12.47393), vec3f(0.0), vec3f(1.0));
-    let e2 = e * e;
-    let e4 = e2 * e2;
-    var c = 15.5 * e4 * e2 - 40.14 * e4 * e + 31.96 * e4 - 6.868 * e2 * e + 0.4298 * e2 + 0.1191 * e - 0.00232;
-    // 少しだけ締まった見た目にする
-    c = pow(max(c, vec3f(0.0)), vec3f(1.14));
-    c = max(vec3f(luminance(c)) + (c - luminance(c)) * 1.16, vec3f(0.0));
-    let back = mat3x3f(vec3f(1.19687900, -0.0528968517, -0.0529716355), vec3f(-0.0980208811, 1.15190313, -0.0980434501), vec3f(-0.0990297504, -0.0989611768, 1.15107367));
-    return clamp(back * c, vec3f(0.0), vec3f(1.0));
-}
+fn measure() { meter[0] = metered(); }
 
 // ---- 明るい所からにじむ光。縦横8分の1の画像を output に作り、縦と横に分けてぼかす ----
 
@@ -236,9 +185,5 @@ fn develop(@builtin(global_invocation_id) id: vec3u) {
     let i = id.y * setup.size.x + id.x;
     var light = color(i) * meter[0] * setup.exposure;
     if setup.glow > 0.0 { light += halo(id.xy) * setup.glow; }
-    // 明るさを変えずに、灰色からの離れ方だけを変える
-    var c = agx(light);
-    let gray = vec3f(luminance(c));
-    c = clamp(gray + (c - gray) * setup.vivid, vec3f(0.0), vec3f(1.0));
-    textureStore(image, id.xy, vec4f(c, 1.0));
+    textureStore(image, id.xy, vec4f(toned(light), 1.0));
 }

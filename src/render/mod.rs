@@ -375,31 +375,19 @@ impl Stock {
         // 想像の建物は、本物の部材の後に並べて見分ける
         let real = list.len();
         if self.town != town::NONE && self.clip == crate::engine::NO_CLIP {
-            let base = list.iter().filter(|i| i.category() == crate::derive::GROUND).map(|i| (i.half[0] * i.half[1], if i.is_box() { i.center[2] + i.half[2] } else { i.center[2] - i.half[2] }));
-            let base = base.max_by(|a, b| a.0.total_cmp(&b.0)).map_or(self.ground, |b| b.1);
-            list.extend(town::around(self.town, &list, model, base));
+            list.extend(town::beyond(self.town, &list, model, self.ground));
             tags.extend((real..list.len()).map(|k| tag(k as u32)));
         }
         let boxes: Vec<_> = list.iter().map(|i| (Vec3::from(i.center) - i.world_half(), Vec3::from(i.center) + i.world_half())).collect();
         // 部材ごとに向きを変えて調べ直すので、葉には1つだけ入れる（2つより、室内で7〜9%速い）
         let (tree, order) = bvh::build(&boxes, 1);
         let mut lights = vec![];
-        // 敷地の面のうち、いちばん広いもの：(広さ, 上面の高さ, 素材)
-        let mut site = (100.0f32, self.ground, 20u32);
+        let (ground, ground_look) = ground(&list, model, self.ground);
         let items: Vec<Item> = order
             .iter()
             .map(|k| {
                 let i = &list[*k as usize];
                 let look = i.style & 255;
-                let area = i.half[0] * i.half[1] * 4.0;
-                if i.category() == crate::derive::GROUND && area > site.0 {
-                    // 敷地の外側にも、同じ地面を続ける。起伏のある地形では、いちばん低い所の高さにする。
-                    if i.is_box() {
-                        site = (area, i.center[2] + i.half[2] - 0.001, look);
-                    } else if let Some(m) = terrain(i, model) {
-                        site = (area, i.center[2] - i.half[2] + 0.001, m);
-                    }
-                }
                 if !i.is_box() {
                     let s = &roots[&i.shape].0;
                     if s.kind == Kind::Part {
@@ -413,7 +401,7 @@ impl Stock {
                 Item { center: i.center, root: root.unwrap_or(BOX), half: i.half, look: look | side << 8 | tags[*k as usize] << 16, rot: i.rot }
             })
             .collect();
-        Some(Placed { tree, items, lights, ground: site.1, ground_look: site.2, town: list.len() > real, core })
+        Some(Placed { tree, items, lights, ground, ground_look, town: list.len() > real, core })
     }
 }
 
@@ -545,6 +533,23 @@ impl World {
     }
 }
 
+/// 敷地の外へ続ける地面の (高さ, 素材)。敷地の面のうち、いちばん広いものに合わせる。なければ、高さ ground の芝にする。
+/// 起伏のある地形では、いちばん低い所の高さにする。
+pub fn ground(list: &[Instance], model: &Model, ground: f32) -> (f32, u32) {
+    let mut site = (100.0f32, ground, 20u32);
+    for i in list.iter().filter(|i| i.category() == crate::derive::GROUND) {
+        let area = i.half[0] * i.half[1] * 4.0;
+        if area > site.0 {
+            if i.is_box() {
+                site = (area, i.center[2] + i.half[2] - 0.001, i.style & 255);
+            } else if let Some(m) = terrain(i, model) {
+                site = (area, i.center[2] - i.half[2] + 0.001, m);
+            }
+        }
+    }
+    (site.1, site.2)
+}
+
 /// 取り込んだ地形なら、表面の素材の表での位置
 fn terrain(i: &Instance, model: &Model) -> Option<u32> {
     let s = model.shape(i.shape);
@@ -562,7 +567,7 @@ pub fn center_distance(scene: &Scene, model: &Model, look: &crate::engine::Look)
 }
 
 /// 部材のIDから決まる、0〜65535 の番号。続きのIDでも、似た値にならないようにする。
-fn tag(id: u32) -> u32 {
+pub fn tag(id: u32) -> u32 {
     let h = (id ^ id >> 15).wrapping_mul(0x2C1B_3C6D);
     (h ^ h >> 12).wrapping_mul(0x297A_2D39) >> 16
 }
@@ -578,12 +583,25 @@ fn side(category: u32) -> u32 {
 }
 
 fn mesh(s: &Shape) -> Mesh {
-    // 植栽は、葉を1枚ずつ作った形に替える
-    let plant = (s.kind == Kind::Part).then(|| Part::from_u8(s.params[3] as u8)).flatten();
-    let plant = plant.and_then(|p| crate::foliage::grow(p, s.params[0] / 2.0, s.params[1] / 2.0, s.params[2]));
-    let made = plant.unwrap_or_else(|| geometry::finest(s.kind, &s.params));
+    let made = plant(s).unwrap_or_else(|| geometry::finest(s.kind, &s.params));
     // 取り込んだ木は、葉の塊の表面に葉を付ける
     pack(&if s.kind == Kind::Mesh { crate::foliage::clothe(made) } else { made })
+}
+
+/// 植栽なら、葉を1枚ずつ作った形
+fn plant(s: &Shape) -> Option<geometry::Mesh> {
+    let part = (s.kind == Kind::Part).then(|| Part::from_u8(s.params[3] as u8)).flatten()?;
+    crate::foliage::grow(part, s.params[0] / 2.0, s.params[1] / 2.0, s.params[2])
+}
+
+/// レンダリングで、作図用の形 built の代わりに使う細かい形。同じ形を使うなら None。
+pub fn detailed(s: &Shape, built: &geometry::Mesh) -> Option<geometry::Mesh> {
+    let made = match s.kind {
+        Kind::Part => plant(s)?,
+        Kind::Mesh => crate::foliage::clothe(geometry::finest(s.kind, &s.params)),
+        _ => return None,
+    };
+    (made.triangles() != built.triangles()).then_some(made)
 }
 
 /// 三角形を、計算用の階層と並びにする
@@ -959,7 +977,7 @@ impl Programs {
         };
         let first = layout(13, &[7, 8], false);
         let second = layout(8, &[4, 5], true);
-        let finish_module = module(device, "finish", include_str!("finish.wgsl").into());
+        let finish_module = module(device, "finish", format!("{}{}", crate::palette::TONE, include_str!("finish.wgsl")));
         let finish = ["prepare", "smooth_", "measure", "develop", "bright", "spread_x", "spread_y"].map(|e| pipeline(device, &finish_module, &second, e));
         Programs { first, trace: Default::default(), second, finish }
     }
@@ -967,7 +985,7 @@ impl Programs {
     /// 光を追う手順。初めて使うときに作る。
     fn trace(&self, device: &wgpu::Device, mapped: bool, town: bool) -> wgpu::ComputePipeline {
         let make = || {
-            let source = crate::palette::shared() + &format!("const MAPPED = {mapped};\nconst TOWN = {town};\n") + include_str!("trace.wgsl");
+            let source = crate::palette::shared() + &format!("const MAPPED = {mapped};\nconst TOWN = {town};\n") + crate::palette::SURFACE + crate::palette::SKY + include_str!("trace.wgsl");
             pipeline(device, &module(device, "trace", source), &self.first, "main")
         };
         self.trace[mapped as usize + 2 * town as usize].get_or_init(make).clone()

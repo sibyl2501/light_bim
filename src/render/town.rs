@@ -115,8 +115,15 @@ fn tall(kind: u32, r: f32, hill: f32) -> f32 {
     h * lerp(0.55, 1.15, hill)
 }
 
+/// 範囲の外に、敷地の地面の高さに合わせて建物を並べる。敷地がなければ、地面の高さは ground。
+pub fn beyond(kind: u32, list: &[Instance], model: &Model, ground: f32) -> Vec<Instance> {
+    let site = list.iter().filter(|i| i.category() == crate::derive::GROUND);
+    let site = site.map(|i| (i.half[0] * i.half[1], if i.is_box() { i.center[2] + i.half[2] } else { i.center[2] - i.half[2] }));
+    around(kind, list, model, site.max_by(|a, b| a.0.total_cmp(&b.0)).map_or(ground, |b| b.1))
+}
+
 /// 範囲の外に建物を並べる。base は地面の高さ。
-pub fn around(kind: u32, list: &[Instance], model: &Model, base: f32) -> Vec<Instance> {
+fn around(kind: u32, list: &[Instance], model: &Model, base: f32) -> Vec<Instance> {
     let area = Area::new(list, model);
     let mut out = vec![];
     let mut from = 0.0;
