@@ -158,6 +158,22 @@ pub struct Count {
     pub stairs: usize,
 }
 
+impl std::ops::AddAssign for Count {
+    fn add_assign(&mut self, n: Count) {
+        self.columns += n.columns;
+        self.beams += n.beams;
+        self.slabs += n.slabs;
+        self.walls += n.walls;
+        self.stairs += n.stairs;
+    }
+}
+
+impl std::fmt::Display for Count {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "躯体  柱 {}  大梁 {}  床 {}  コアの壁 {}  階段 {}", self.columns, self.beams, self.slabs, self.walls, self.stairs)
+    }
+}
+
 /// 階ごとの床の範囲。積み重なった部分の境目が、床の高さと少しずれていても、床に穴ができないようにする。
 pub fn plates(b: &Body) -> Vec<Vec<Region>> {
     // 屋根の面どうしの細いすき間は、1つの床の中の継ぎ目なので、ふさぐ

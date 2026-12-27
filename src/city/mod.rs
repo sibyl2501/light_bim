@@ -25,11 +25,15 @@
 //! - osaka.rs：梅田、中之島、その間の街をつないだ街並み
 //! - far.rs：細かく作る範囲の外の街
 //! - source.rs：元のデータの読み込み
-//! - umeda.rs：梅田の範囲、建物ごとの外観、観覧車、視点
+//! - umeda.rs：梅田の範囲、建物ごとの外観、デッキと高架、視点
+//! - canopy.rs、train.rs、wheel.rs：梅田の、公園の大屋根、電車、観覧車
+//! - common.rs：どの街並みでも同じ処理（建物の照合と組分け、地面、歩道の人と照明）
 //!
 //! 元のデータはリポジトリに入れない。入手元と使い方は docs/verification-22.md にある。
 
+mod canopy;
 mod classic;
+mod common;
 mod deck;
 mod far;
 mod frame;
@@ -55,8 +59,10 @@ mod source;
 mod station;
 mod street;
 mod tower;
+mod train;
 mod umeda;
 mod urban_demo;
+mod wheel;
 
 pub use kasumigaseki::command as kasumigaseki;
 pub use nakanoshima::command as nakanoshima;

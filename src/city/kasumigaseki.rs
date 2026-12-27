@@ -3,14 +3,14 @@
 //! 建物の外形と道路は PLATEAU による。PLATEAU に入っていない庁舎は、OpenStreetMap の輪郭と階数から作る。
 //! 窓割り、外壁の色、街路樹や街灯の位置は、実測ではなく、見た目が近くなるように選んだもの。
 
+use super::common;
 use super::gml::{self, Use};
 use super::land::{self, Cells, Dem, Land, bounds, inside};
 use super::shell::{self, FINS, GLAZED, GRID, MASONRY, RIBBON, Style};
-use super::site::{Body3, Plan, SLAB, Skin, TILE, Yard, center, fit, mm, part, plain, skin, snap};
+use super::site::{Body3, Plan, SLAB, Skin, TILE, Yard, center, coat, fit, mm, part, plain, skin, snap};
 use super::soup::Soup;
 use super::street::{self, Mood, Spread, pick};
 use super::{Frame, osm};
-use crate::build::Template;
 use crate::doc::*;
 use crate::geometry::{BASE, WINDOW};
 use crate::parts::Part;
@@ -94,7 +94,7 @@ fn plans(city: Vec<gml::Building>, map: Vec<osm::Building>, land: &Land) -> Vec<
     let mut out: Vec<Plan> = vec![];
     let mut cells = Cells::new(40.0);
     for (i, b) in city.into_iter().enumerate() {
-        let outline: Vec<DVec2> = if b.outline.len() >= 3 { b.outline.iter().map(|p| p.truncate()).collect() } else { b.faces[0].rings[0].iter().map(|p| p.truncate()).collect() };
+        let outline = b.footprint();
         if !within(center(&outline)) {
             continue;
         }
@@ -347,15 +347,8 @@ pub fn command(dir: &Path, out: &Path) -> Result<()> {
 
     let land = Land::new(Dem::load(HERE, &land::tiles(dir)?)?, city.roads, LO, HI);
     let plans = plans(city.buildings, map.buildings, &land);
-    let mut doc = Doc::open(out)?;
-    crate::build::create(&mut doc, Template::Blank);
     // 高さは東京湾平均海面（T.P.）から測る
-    let levels = [("T.P. 0m", 0.0), ("桜田通り", 8000.0)].map(|(n, z)| (doc.new_id(), Some(Item::Level(Level { name: n.into(), z }))));
-    doc.commit("階を作成", levels.into());
-    // 出典は、建物のファイルと、書き出す IFC の両方に残る
-    let site = crate::doc::Site { latitude: Some(HERE.lat), longitude: Some(HERE.lon), north: 0.0, source: SOURCE.into(), ..Default::default() };
-    let id = doc.new_id();
-    doc.commit("敷地の位置と出典を記録", vec![(id, Some(Item::Site(site)))]);
+    let mut doc = common::create(out, HERE, SOURCE, &[("T.P. 0m", 0.0), ("桜田通り", 8000.0)])?;
     let items = compose(&mut doc, &land, &plans, &map.trees);
     doc.commit("霞が関の街並みを配置", items);
     println!("{} 部材  {:.1}秒", doc.data.elements.len(), time.elapsed().as_secs_f32());
@@ -423,7 +416,7 @@ fn compose(doc: &mut Doc, land: &Land, plans: &[Plan], trees: &[DVec2]) -> crate
             Body3::Raised(holes, z) => shell::from_outline(&p.outline, holes, &fit(k.style, p.storeys, z.1 - z.0 - 1.0), *z, None),
             Body3::Brick(_) => continue,
         };
-        let id = s.ty(plain(&format!("外壁 {} {:02x}{:02x}{:02x}", FINISHES[k.finish as usize - 1], k.tint[0], k.tint[1], k.tint[2]), Role::Wall, RC, k.finish, k.tint, k.joint));
+        let id = s.ty(coat(&k));
         s.lump(id, &shell.wall, angle);
         s.lump(top, &shell.top, angle);
     }

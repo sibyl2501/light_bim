@@ -18,6 +18,16 @@ pub struct Building {
     pub holes: Vec<Vec<DVec2>>,
 }
 
+impl Building {
+    /// 高さ（m）。測っていなければ、階数から見積もる。
+    pub fn tall(&self) -> f64 {
+        self.height.unwrap_or(match self.storeys {
+            0 => 7.0,
+            n => 1.5 + n as f64 * 3.7,
+        })
+    }
+}
+
 /// 道路、線路、緑地、屋根などの線や輪郭。点なら、line は1点だけになる。
 #[derive(Clone, Debug, Default)]
 pub struct Way {
@@ -32,6 +42,10 @@ impl Way {
     }
     pub fn num(&self, k: &str) -> Option<f64> {
         self.tag(k).trim_end_matches('m').trim().parse().ok()
+    }
+    /// 重なりの順。地上は 0、デッキや高架は 1 以上、地下は負。
+    pub fn layer(&self) -> f64 {
+        self.num("layer").unwrap_or(0.0)
     }
     /// 閉じた線の輪郭（反時計回り）
     pub fn ring(&self) -> Option<Vec<DVec2>> {

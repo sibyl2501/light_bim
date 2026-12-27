@@ -4,7 +4,7 @@
 use super::Frame;
 use anyhow::{Result, bail};
 use flate2::read::GzDecoder;
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
@@ -36,6 +36,14 @@ pub struct Building {
     pub faces: Vec<Face>,
     /// 真上から見た輪郭
     pub outline: Vec<DVec3>,
+}
+
+impl Building {
+    /// 真上から見た輪郭。輪郭のないデータでは、最初の面で代える。
+    pub fn footprint(&self) -> Vec<DVec2> {
+        let r = if self.outline.len() >= 3 { &self.outline } else { &self.faces[0].rings[0] };
+        r.iter().map(|p| p.truncate()).collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

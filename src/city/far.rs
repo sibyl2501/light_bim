@@ -3,18 +3,15 @@
 use super::deck::{rings, within};
 use super::gml::{self, Rings};
 use super::land::{Dem, inside};
-use super::nakanoshima::{coat, footprint};
 use super::landmark::Parts;
 use super::shell::{self, Look, RIBBON, Style};
-use super::site::{Skin, Yard, center, fit, mm, plain};
+use super::site::{METAL, Skin, Yard, center, coat, fit, mm, plain};
 use super::soup::{Soup, normal};
 use super::street::pick;
 use crate::doc::*;
 use crate::geometry::BASE;
 use crate::region::{self, Region};
 use glam::{DVec2, DVec3, dvec2};
-
-const METAL: [f64; 2] = [0.0; 2];
 
 pub struct Far<'a> {
     pub dem: &'a Dem,
@@ -33,18 +30,46 @@ pub struct Far<'a> {
 impl Far<'_> {
     /// 高い建物だけに窓を付け、ほかは外形だけにする
     pub fn build(&self, s: &mut Yard, all: &[gml::Building], lots: &[Rings]) {
+        self.build_on(s, all, lots, &self.ground());
+    }
+
+    /// 川と、細かく作る範囲を除いた地面
+    fn ground(&self) -> Soup {
+        let mut ground = Soup::default();
+        const S: f64 = 30.0;
+        let box_of = |lo: DVec2, hi: DVec2| Region { outline: mm(&[lo, dvec2(hi.x, lo.y), hi, dvec2(lo.x, hi.y)]), holes: vec![] };
+        let mut cut = self.water.to_vec();
+        cut.extend(self.areas.iter().map(|a| box_of(a.0, a.1)));
+        let n = (self.reach / S).ceil() as i32;
+        let mid = (self.at / S).round().as_ivec2();
+        for x in mid.x - n..mid.x + n {
+            for y in mid.y - n..mid.y + n {
+                let o = dvec2(x as f64, y as f64) * S;
+                if (o + S / 2.0).distance(self.at) > self.reach + 30.0 {
+                    continue;
+                }
+                for r in region::minus(&[box_of(o, o + S)], &cut) {
+                    ground.face(&rings(&r).iter().map(|r| r.iter().map(|p| p.extend(self.dem.z(*p) - 0.25)).collect()).collect::<Vec<_>>(), BASE);
+                }
+            }
+        }
+        ground
+    }
+
+    /// 地面の形を渡して、街を作る
+    pub fn build_on(&self, s: &mut Yard, all: &[gml::Building], lots: &[Rings], ground: &Soup) {
         let inner = |p: DVec2| self.areas.iter().any(|a| p.cmpgt(a.0).all() && p.cmplt(a.1).all());
         use Material::Concrete as RC;
         let z = |p: DVec2| self.dem.z(p);
         const TINTS: [[u8; 3]; 5] = [[186, 182, 174], [168, 156, 140], [204, 202, 196], [150, 154, 158], [140, 130, 120]];
         let mut sets: Vec<(Soup, Soup)> = TINTS.iter().map(|_| Default::default()).collect();
         for (i, b) in all.iter().enumerate() {
-            let c = center(&footprint(b));
+            let c = center(&b.footprint());
             if inner(c) || c.distance(self.at) > self.reach {
                 continue;
             }
             let (low, high) = b.faces.iter().flat_map(|f| &f.rings[0]).fold((f64::MAX, f64::MIN), |(l, h), q| (l.min(q.z), h.max(q.z)));
-            if let Some((_, name, k)) = self.skyline.iter().find(|t| inside(dvec2(t.0.0, t.0.1), &footprint(b))) {
+            if let Some((_, name, k)) = self.skyline.iter().find(|t| inside(dvec2(t.0.0, t.0.1), &b.footprint())) {
                 let look = Look { style: fit(k.style, b.storeys, high - low), parts: Parts::of(name, low), cut: None };
                 let shell = shell::dressed(&b.faces, &look, low, None);
                 for (k, m) in std::iter::once((k, &shell.wall)).chain(shell.coats.iter().map(|c| (&c.0, &c.1))) {
@@ -79,25 +104,7 @@ impl Far<'_> {
                 s.lump(top, &t, 0.0);
             }
         }
-        // 川を除いた地面と、道路
-        let (mut ground, mut road) = (Soup::default(), Soup::default());
-        const S: f64 = 30.0;
-        let box_of = |lo: DVec2, hi: DVec2| Region { outline: mm(&[lo, dvec2(hi.x, lo.y), hi, dvec2(lo.x, hi.y)]), holes: vec![] };
-        let mut cut = self.water.to_vec();
-        cut.extend(self.areas.iter().map(|a| box_of(a.0, a.1)));
-        let n = (self.reach / S).ceil() as i32;
-        let mid = (self.at / S).round().as_ivec2();
-        for x in mid.x - n..mid.x + n {
-            for y in mid.y - n..mid.y + n {
-                let o = dvec2(x as f64, y as f64) * S;
-                if (o + S / 2.0).distance(self.at) > self.reach + 30.0 {
-                    continue;
-                }
-                for r in region::minus(&[box_of(o, o + S)], &cut) {
-                    ground.face(&rings(&r).iter().map(|r| r.iter().map(|p| p.extend(z(*p) - 0.25)).collect()).collect::<Vec<_>>(), BASE);
-                }
-            }
-        }
+        let mut road = Soup::default();
         for r in lots {
             let c = center(&r[0].iter().map(|p| p.truncate()).collect::<Vec<_>>());
             if !inner(c) && c.distance(self.at) < self.reach {
@@ -111,12 +118,11 @@ impl Far<'_> {
                 road.face(&ring, BASE);
             }
         }
-        for (t, m) in [(plain("遠景 地面", Role::Site, RC, 14, [146, 143, 136], METAL), &ground), (plain("遠景 道路", Role::Site, RC, 33, [84, 85, 88], METAL), &road)] {
+        for (t, m) in [(plain("遠景 地面", Role::Site, RC, 14, [146, 143, 136], METAL), ground), (plain("遠景 道路", Role::Site, RC, 33, [84, 85, 88], METAL), &road)] {
             let id = s.ty(t);
             for t in m.tiles(440.0) {
                 s.lump(id, &t, 0.0);
             }
         }
-    
     }
 }

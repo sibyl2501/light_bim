@@ -6,14 +6,12 @@
 use super::classic::lathe;
 use super::frame::Prism;
 use super::shell::{FINS, GLAZED, GRID, MASONRY, RIBBON, Relief, Style};
-use super::site::{SLAB, Skin, TILE, Yard, mm, plain, skin};
+use super::site::{METAL, SLAB, Skin, TILE, Yard, mm, plain, skin};
 use super::soup::{Soup, normal};
 use crate::doc::*;
 use crate::geometry::{BASE, TINT};
 use crate::region::{self, Region};
 use glam::{DVec2, DVec3, dvec2};
-
-const METAL: [f64; 2] = [0.0; 2];
 
 /// 建物の一部の外観。上から順に調べ、最初に当てはまったものを使う。
 #[derive(Clone, Copy)]

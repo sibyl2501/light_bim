@@ -1,11 +1,12 @@
 //! 街並みを組み立てるときの共通の処理：外壁の仕上げ、建物1棟の情報、部材の配置、視点。
 
 use super::Frame;
+use super::frame::Prism;
 use super::gml;
 use super::gml::Use;
 use super::land::{Land, bounds};
-use super::shell::Style;
-use super::soup::Soup;
+use super::shell::{self, Style};
+use super::soup::{Soup, normal};
 use super::street::{Spot, Thing, pick};
 use crate::asset::{Asset, Content};
 use crate::build::Builder;
@@ -31,6 +32,8 @@ pub const fn skin(finish: u8, tint: [u8; 3], joint: [f64; 2], style: Style) -> S
     Skin { finish, tint, joint, style }
 }
 
+/// 目地のない仕上げ
+pub const METAL: [f64; 2] = [0.0; 2];
 pub const TILE: [f64; 2] = [227.0, 60.0];
 pub const SLAB: [f64; 2] = [1200.0, 900.0];
 
@@ -50,6 +53,44 @@ pub enum Body3 {
     Raised(Vec<Vec<DVec2>>, (f64, f64)),
     /// 法務省旧本館
     Brick(f64),
+}
+
+impl Plan {
+    /// 足元と上端の高さ
+    pub fn span(&self) -> (f64, f64) {
+        match &self.body {
+            Body3::Faces(f) => f.iter().flat_map(|f| &f.rings[0]).fold((f64::MAX, f64::MIN), |(l, h), q| (l.min(q.z), h.max(q.z))),
+            Body3::Raised(_, z) => *z,
+            Body3::Brick(z) => (*z, *z),
+        }
+    }
+
+    /// 屋根の面ごとの、柱状の立体に分ける（mm）
+    pub fn prisms(&self) -> Vec<Prism> {
+        match &self.body {
+            Body3::Faces(list) => {
+                let low = self.span().0;
+                list.iter().filter(|f| normal(&f.rings[0]).normalize_or_zero().z > 0.05).map(|f| {
+                    let z = f.rings[0].iter().map(|q| q.z).fold(f64::MAX, f64::min);
+                    // PLATEAU の屋根にはパラペットがないので、躯体の側で下げる分を足しておく
+                    Prism { ring: mm(&f.rings[0].iter().map(|q| q.truncate()).collect::<Vec<_>>()), z: (low * 1000.0, (z + shell::PARAPET.1) * 1000.0), over: false }
+                }).collect()
+            }
+            Body3::Raised(_, z) => vec![Prism { ring: mm(&self.outline), z: (z.0 * 1000.0, z.1 * 1000.0), over: self.name.ends_with("道路の上") }],
+            Body3::Brick(_) => vec![],
+        }
+    }
+}
+
+/// 外壁の符号
+pub fn coat(k: &Skin) -> Type {
+    let name = format!("外壁 {} {:02x}{:02x}{:02x}", FINISHES[k.finish as usize - 1], k.tint[0], k.tint[1], k.tint[2]);
+    plain(&name, Role::Wall, Material::Concrete, k.finish, k.tint, k.joint)
+}
+
+/// 名前の一部が known にあれば、その外観。なければ、common から番号 i ごとに選ぶ。
+pub fn choose(known: &[(&str, Skin)], common: &[Skin], name: &str, i: usize) -> Skin {
+    known.iter().find(|k| name.contains(k.0)).map_or_else(|| common[(pick(i, 77) * common.len() as f64) as usize], |k| k.1)
 }
 
 pub fn mm(r: &[DVec2]) -> region::Ring {

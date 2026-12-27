@@ -4,6 +4,7 @@
 //! 2つの範囲の間（桜橋、曽根崎新地、北新地、西天満）は、nakanoshima.rs の処理に範囲と外観を渡して作る。
 //! 長さは m。原点は中之島と同じ。
 
+use super::common;
 use super::deck;
 use super::far::Far;
 use super::nakanoshima::{self, HERE, ISLAND, Place, SKYLINE};
@@ -12,12 +13,12 @@ use super::overpass::{self, Overpass};
 use super::river;
 use super::roads::{steps, widen};
 use super::shell::{GLAZED, GRID, RIBBON, Style};
-use super::site::{SLAB, Skin, TILE, Yard, plain, skin};
+use super::site::{METAL, SLAB, Skin, TILE, Yard, plain, skin};
 use super::soup::Soup;
 use super::source::Source;
 use super::street::{Spot, Spread, Thing, heading, pick};
 use super::umeda;
-use crate::build::{Items, Template};
+use crate::build::Items;
 use crate::doc::*;
 use crate::geometry::BASE;
 use crate::render::{Settings, town};
@@ -27,8 +28,6 @@ use std::collections::HashMap;
 use std::path::Path;
 
 const SOURCE: &str = "3D都市モデル（Project PLATEAU）大阪市（2025年度）、地理院タイル（標高タイル）、© OpenStreetMap contributors（ODbL）を加工して作成。窓割りと外壁の色は推定。梅田、中之島、その間の街を合わせたもの";
-
-const METAL: [f64; 2] = [0.0; 2];
 
 /// 川と高速道路を作る、原点からの距離
 const REACH: f64 = 1500.0;
@@ -237,13 +236,7 @@ pub fn command(umeda: &Path, island: &Path, out: &Path) -> Result<()> {
     ensure!(!out.exists(), "{} がすでにある", out.display());
     let time = std::time::Instant::now();
     let source = Source::load(&[island, umeda], HERE)?;
-    let mut doc = Doc::open(out)?;
-    crate::build::create(&mut doc, Template::Blank);
-    let levels = [("T.P. -2m", -2000.0), ("水面", river::LEVEL * 1000.0), ("地面", 3000.0), ("歩行者デッキ", umeda::DECK * 1000.0)].map(|(n, z)| (doc.new_id(), Some(Item::Level(Level { name: n.into(), z }))));
-    doc.commit("階を作成", levels.into());
-    let site = Site { latitude: Some(HERE.lat), longitude: Some(HERE.lon), north: 0.0, source: SOURCE.into(), ..Default::default() };
-    let id = doc.new_id();
-    doc.commit("敷地の位置と出典を記録", vec![(id, Some(Item::Site(site)))]);
+    let mut doc = common::create(out, HERE, SOURCE, &[("T.P. -2m", -2000.0), ("水面", river::LEVEL * 1000.0), ("地面", 3000.0), ("歩行者デッキ", umeda::DECK * 1000.0)])?;
 
     // 範囲ごとに確定する。同じ名前の符号は、後の範囲でも共有される。
     let (water, dem) = nakanoshima::shore(&source, REACH)?;
@@ -269,9 +262,7 @@ pub fn command(umeda: &Path, island: &Path, out: &Path) -> Result<()> {
     let areas: Vec<(DVec2, DVec2)> = places.iter().map(|p| (p.lo, p.hi)).chain([(ISLAND.lo, ISLAND.hi), (lo, hi)]).collect();
     let items = around(&mut doc, &source, &ramps, &walks, &Far { dem: &dem, water: &water, areas: &areas, at: MIDDLE, reach: FAR, tall: 14.0, skyline: SKYLINE });
     doc.commit("高架の道路と、範囲の外の街を配置", items);
-    println!("{} 部材  {:.1}秒", doc.data.elements.len(), time.elapsed().as_secs_f32());
-    drop(doc);
-    crate::save::forget(out)
+    common::finish(doc, out, time)
 }
 
 /// 新御堂筋の高架、歩道橋、全体の遠景

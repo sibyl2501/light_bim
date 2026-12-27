@@ -5,11 +5,12 @@
 //! 窓割り、外壁の色、夜の照明は、実測ではなく、見た目が近くなるように選んだもの。
 
 use super::classic::{self, Classic};
+use super::common::{self, Area, Crowd, Gather, Set};
 use super::deck::{rings, within};
-use super::frame::{self, Prism};
+use super::frame;
 use super::gml::{self, Rings, Use};
 use super::far::Far;
-use super::land::{Cells, Dem, Land, bounds, inside};
+use super::land::{Dem, Land, bounds, inside};
 use super::landmark::{self, Carved, Parts};
 use super::night::{Glow, Night};
 use super::osm::Way;
@@ -18,11 +19,10 @@ use super::river::{self, Bridge, Form, Viaduct, drape};
 use super::roads::{Net, steps};
 use super::source::Source;
 use super::shell::{self, FINS, GLAZED, GRID, Look, MASONRY, RIBBON, Style};
-use super::site::{self, Body3, Plan, SLAB, Skin, TILE, Yard, center, fit, mm, part, plain, skin, snap};
-use super::soup::{Soup, normal};
-use super::street::{self, Mood, Spot, Spread, Thing, heading, pick};
+use super::site::{self, Body3, METAL, Plan, SLAB, Skin, TILE, Yard, center, choose, mm, part, plain, skin, snap};
+use super::soup::Soup;
+use super::street::{self, Mood, Spot, Spread, Thing, pick};
 use super::{Frame, osm};
-use crate::build::Template;
 use crate::doc::*;
 use crate::geometry::{BASE, GLASS, WINDOW};
 use crate::parts::Part;
@@ -42,8 +42,6 @@ const HI: DVec2 = DVec2::new(530.0, 300.0);
 const FAR: f64 = 900.0;
 /// これより広い建物には、柱、梁、床を作り、中の明かりが見えるようにする（m²）
 const FRAMED: f64 = 420.0;
-
-const METAL: [f64; 2] = [0.0; 2];
 
 /// 名前の分かる建物の外観。名前の一部が合うものを、上から順に探す。
 const KNOWN: &[(&str, Skin)] = &[
@@ -202,16 +200,10 @@ impl Place {
     fn look(&self, name: &str, i: usize) -> Skin {
         look(self.known, name, i)
     }
-
-    /// 中心は範囲の外にあるが、範囲の中へ入り込んでいる建物の輪郭
-    fn guests(&self, city: &[gml::Building]) -> Vec<Vec<DVec2>> {
-        let over = |r: &Vec<DVec2>| { let (a, b) = bounds(r.iter().copied()); a.cmplt(self.hi).all() && b.cmpgt(self.lo).all() };
-        if self.alone { vec![] } else { city.iter().map(footprint).filter(|r| !self.inner(center(r)) && over(r)).collect() }
-    }
 }
 
 fn look(known: &[(&str, Skin)], name: &str, i: usize) -> Skin {
-    known.iter().find(|k| name.contains(k.0)).map_or(COMMON[(pick(i, 77) * COMMON.len() as f64) as usize], |k| k.1)
+    choose(known, &COMMON, name, i)
 }
 
 fn low(name: &str) -> Option<Skin> {
@@ -222,20 +214,9 @@ fn area(r: &[DVec2]) -> f64 {
     crate::roof::area(r).abs()
 }
 
-pub fn footprint(b: &gml::Building) -> Vec<DVec2> {
-    let r = if b.outline.len() >= 3 { &b.outline } else { &b.faces[0].rings[0] };
-    r.iter().map(|p| p.truncate()).collect()
-}
-
-/// 高さの分からない建物の高さ
-fn guess(b: &osm::Building) -> f64 {
-    if b.name.contains("こども本の森") {
-        return 11.5;
-    }
-    b.height.unwrap_or(match b.storeys {
-        0 => 7.0,
-        n => 1.5 + n as f64 * 3.7,
-    })
+/// 地図の建物の高さ
+fn tall(b: &osm::Building) -> f64 {
+    if b.name.contains("こども本の森") { 11.5 } else { b.tall() }
 }
 
 /// 地図の建物のうち、点を含む輪郭
@@ -247,8 +228,7 @@ fn ring_at(map: &osm::Map, p: (f64, f64)) -> Option<Vec<DVec2>> {
 /// 2つの出典の建物をまとめる
 fn plans(city: &[gml::Building], map: &osm::Map, own: &[Vec<DVec2>], land: &Land, place: &Place) -> Vec<Plan> {
     let (inner, look) = (|p: DVec2| place.inner(p), |name: &str, i: usize| place.look(name, i));
-    let mut out: Vec<Plan> = vec![];
-    let mut cells = Cells::new(40.0);
+    let mut out = Gather::new();
     // 個別に作る建物と重なるものは除く
     let taken = |r: &[DVec2]| own.iter().any(|o| region::overlap(&mm(r), &mm(o)) > region::size(&mm(r)) * 0.3);
     let base = |r: &[DVec2]| r.iter().map(|p| land.z(*p)).fold(f64::MAX, f64::min);
@@ -262,80 +242,28 @@ fn plans(city: &[gml::Building], map: &osm::Map, own: &[Vec<DVec2>], land: &Land
         let top = if name.contains("ステーションワン") { top } else { landmark::tower(name, top) };
         let podium = format!("{name} 低層部");
         for (n, r, h) in [(podium.as_str(), outline, *foot), (name, rings(&top).remove(0), *high)] {
-            let (lo, hi) = bounds(r.iter().copied());
-            cells.add(lo, hi, out.len());
-            out.push(Plan { skin: low(n).unwrap_or_else(|| look(n, 0)), name: n.into(), storeys: 0, outline: r, body: Body3::Raised(vec![], (z - 0.5, z + h)) });
+            out.add(Plan { skin: low(n).unwrap_or_else(|| look(n, 0)), name: n.into(), storeys: 0, outline: r, body: Body3::Raised(vec![], (z - 0.5, z + h)) });
         }
     }
-    let special = out.len();
-    let hits = |cells: &Cells, out: &[Plan], r: &[DVec2], upto: usize| -> f64 {
-        let (lo, hi) = bounds(r.iter().copied());
-        cells.near(lo, hi).into_iter().filter(|k| *k < upto).map(|k| region::overlap(&mm(r), &mm(&out[k].outline))).sum()
-    };
+    let special = out.list.len();
     for (i, b) in city.iter().enumerate() {
-        let outline = footprint(b);
+        let outline = b.footprint();
         let size = area(&outline);
-        if !inner(center(&outline)) || size < 12.0 || GONE.iter().any(|p| inside(dvec2(p.0, p.1), &outline)) || taken(&outline) || hits(&cells, &out, &outline, special) > size * 0.3e6 {
+        if !inner(center(&outline)) || size < 12.0 || GONE.iter().any(|p| inside(dvec2(p.0, p.1), &outline)) || taken(&outline) || out.overlaps(&outline).iter().filter(|h| h.1 < special).map(|h| h.0).sum::<f64>() > size * 0.3e6 {
             continue;
         }
-        let (lo, hi) = bounds(outline.iter().copied());
-        cells.add(lo, hi, out.len());
         let name = place.alias.iter().find(|a| b.name.is_empty() && inside(dvec2(a.0.0, a.0.1), &outline)).map_or(b.name.as_str(), |a| a.1).to_string();
-        out.push(Plan { skin: look(&name, i), name, storeys: b.storeys, outline, body: Body3::Faces(b.faces.clone()) });
+        out.add(Plan { skin: look(&name, i), name, storeys: b.storeys, outline, body: Body3::Faces(b.faces.clone()) });
     }
-    let known = out.len();
+    let known = out.list.len();
     for (i, b) in map.buildings.iter().enumerate() {
-        if !inner(center(&b.outline)) || area(&b.outline) < 25.0 || taken(&b.outline) {
-            continue;
-        }
-        let ring = mm(&b.outline);
-        let (lo, hi) = bounds(b.outline.iter().copied());
-        let near: Vec<(f64, usize)> = cells.near(lo, hi).into_iter().map(|k| (region::overlap(&ring, &mm(&out[k].outline)), k)).collect();
-        if near.iter().map(|h| h.0).sum::<f64>() > region::size(&ring) * 0.3 {
-            for (a, k) in near {
-                // 同じ建物なら、名前だけを使う
-                if (special..known).contains(&k) && !b.name.is_empty() && out[k].name.is_empty() && a > region::size(&mm(&out[k].outline)) * 0.5 {
-                    out[k].skin = look(&b.name, k);
-                    out[k].name = b.name.clone();
-                }
-            }
+        if !inner(center(&b.outline)) || area(&b.outline) < 25.0 || taken(&b.outline) || out.covers(b, special..known, look) {
             continue;
         }
         let z = base(&b.outline);
-        out.push(Plan { skin: look(&b.name, i + 5000), name: b.name.clone(), storeys: b.storeys, outline: b.outline.clone(), body: Body3::Raised(b.holes.clone(), (z - 0.5, z + guess(b))) });
+        out.list.push(Plan { skin: look(&b.name, i + 5000), name: b.name.clone(), storeys: b.storeys, outline: b.outline.clone(), body: Body3::Raised(b.holes.clone(), (z - 0.5, z + tall(b))) });
     }
-    out
-}
-
-/// 外壁の符号
-pub fn coat(k: &Skin) -> Type {
-    let name = format!("外壁 {} {:02x}{:02x}{:02x}", FINISHES[k.finish as usize - 1], k.tint[0], k.tint[1], k.tint[2]);
-    plain(&name, Role::Wall, Material::Concrete, k.finish, k.tint, k.joint)
-}
-
-/// 建物の足元と上端の高さ
-fn span(p: &Plan) -> (f64, f64) {
-    match &p.body {
-        Body3::Faces(f) => f.iter().flat_map(|f| &f.rings[0]).fold((f64::MAX, f64::MIN), |(l, h), q| (l.min(q.z), h.max(q.z))),
-        Body3::Raised(_, z) => *z,
-        Body3::Brick(z) => (*z, *z),
-    }
-}
-
-/// 建物を、屋根の面ごとの柱状の立体に分ける（mm）
-fn prisms(p: &Plan) -> Vec<Prism> {
-    match &p.body {
-        Body3::Faces(list) => {
-            let low = span(p).0;
-            list.iter().filter(|f| normal(&f.rings[0]).normalize_or_zero().z > 0.05).map(|f| {
-                let z = f.rings[0].iter().map(|q| q.z).fold(f64::MAX, f64::min);
-                // PLATEAU の屋根にはパラペットがないので、躯体の側で下げる分を足しておく
-                Prism { ring: mm(&f.rings[0].iter().map(|q| q.truncate()).collect::<Vec<_>>()), z: (low * 1000.0, (z + shell::PARAPET.1) * 1000.0), over: false }
-            }).collect()
-        }
-        Body3::Raised(_, z) => vec![Prism { ring: mm(&p.outline), z: (z.0 * 1000.0, z.1 * 1000.0), over: false }],
-        Body3::Brick(_) => vec![],
-    }
+    out.list
 }
 
 /// 街並み全体を out に作る
@@ -343,18 +271,10 @@ pub fn command(dir: &Path, out: &Path) -> Result<()> {
     ensure!(!out.exists(), "{} がすでにある", out.display());
     let time = std::time::Instant::now();
     let source = Source::load(&[dir], HERE)?;
-    let mut doc = Doc::open(out)?;
-    crate::build::create(&mut doc, Template::Blank);
-    let levels = [("水面", river::LEVEL * 1000.0), ("地面", 3000.0)].map(|(n, z)| (doc.new_id(), Some(Item::Level(Level { name: n.into(), z }))));
-    doc.commit("階を作成", levels.into());
-    let site = Site { latitude: Some(HERE.lat), longitude: Some(HERE.lon), north: 0.0, source: SOURCE.into(), ..Default::default() };
-    let id = doc.new_id();
-    doc.commit("敷地の位置と出典を記録", vec![(id, Some(Item::Site(site)))]);
+    let mut doc = common::create(out, HERE, SOURCE, &[("水面", river::LEVEL * 1000.0), ("地面", 3000.0)])?;
     let items = raise(&mut doc, &source, &ISLAND, &|_| None)?;
     doc.commit("淀屋橋と中之島の街並みを配置", items);
-    println!("{} 部材  {:.1}秒", doc.data.elements.len(), time.elapsed().as_secs_f32());
-    drop(doc);
-    crate::save::forget(out)
+    common::finish(doc, out, time)
 }
 
 /// 川の水面と、水面を除いて岸の高さで埋めた標高
@@ -386,7 +306,7 @@ pub fn raise(doc: &mut Doc, source: &Source, place: &Place, over: Over) -> Resul
     let net = Net::new(&map.ways);
     let own: Vec<Vec<DVec2>> = if place.river { std::iter::once(HALL).chain([BANK]).chain(LIBRARY).filter_map(|p| ring_at(&map, p)).collect() } else { vec![] };
     ensure!(!place.river || own.len() == 7, "中央公会堂、日本銀行旧館、図書館の輪郭が揃っていない（{}）", own.len());
-    let guests = place.guests(&city.buildings);
+    let guests = if place.alone { vec![] } else { common::guests(&city.buildings, place.lo, place.hi) };
     // 道路を決める前に、建物の輪郭が要る。地面の高さは標高データだけで決める。
     let bare = Land::new(dem, vec![], place.lo, place.hi);
     let taken: Vec<Vec<DVec2>> = own.iter().chain(&guests).cloned().collect();
@@ -409,22 +329,19 @@ pub fn raise(doc: &mut Doc, source: &Source, place: &Place, over: Over) -> Resul
     let land = Land::bridged(bare.dem, paved, bridges.iter().map(|b| b.span.clone()).collect(), place.lo, place.hi);
     let high = Viaduct::new(&map.ways, place.reach);
     println!("{}  建物 {}  橋 {}  道路の面 {}", place.name, plans.len(), bridges.len(), land.roads.list.len());
-    let town = Town { place, land: &land, net: &net, plans: &plans, map: &map, water: &water, bridges: &bridges, high: &high, own: &own, guests: &guests, over };
+    let area = Area { land: &land, net: &net, plans: &plans, map: &map, taken: &taken };
+    let town = Town { place, area, water: &water, bridges: &bridges, high: &high, own: &own, over };
     Ok(town.compose(doc, &city.buildings, &city.lots))
 }
 
 struct Town<'a> {
     place: &'a Place,
-    land: &'a Land,
-    net: &'a Net,
-    plans: &'a [Plan],
-    map: &'a osm::Map,
+    area: Area<'a>,
     water: &'a [Region],
     bridges: &'a [Bridge],
     high: &'a Viaduct,
+    /// classic.rs で個別に作る建物の輪郭
     own: &'a [Vec<DVec2>],
-    /// 隣の範囲から入り込んでいる建物の輪郭
-    guests: &'a [Vec<DVec2>],
     over: Over<'a>,
 }
 
@@ -443,35 +360,14 @@ impl Town<'_> {
             self.classics(&mut s, &mut night);
         }
         self.life(&mut s, &mut night);
-        for (g, m) in &night.lit {
-            let (name, tint) = g.tint();
-            let id = s.ty(plain(&format!("照明 {name}"), Role::Object, Material::Panel, 41, tint, METAL));
-            s.spread(id, m);
-        }
-        let id = s.ty(plain("照明の枠", Role::Object, Material::Steel, 1, [150, 152, 154], METAL));
-        s.spread(id, &night.frame);
+        common::lights(&mut s, &night);
         if self.place.alone {
-            Far { dem: &self.land.dem, water: self.water, areas: &[(LO, HI)], at: DVec2::ZERO, reach: FAR, tall: 40.0, skyline: SKYLINE }.build(&mut s, all, lots);
+            Far { dem: &self.area.land.dem, water: self.water, areas: &[(LO, HI)], at: DVec2::ZERO, reach: FAR, tall: 40.0, skyline: SKYLINE }.build(&mut s, all, lots);
         }
         if self.place.river {
             self.shots(&mut s);
         }
         s.b.items
-    }
-
-    fn ways<'b>(&'b self, k: &'b str, v: &'b [&'b str]) -> impl Iterator<Item = &'b Way> {
-        self.map.ways.iter().filter(move |w| v.contains(&w.tag(k)) && w.line.iter().any(|p| self.place.inner(*p)))
-    }
-
-    /// 建物のある所か
-    fn blocked(&self) -> impl Fn(DVec2) -> bool + '_ {
-        let list: Vec<&Vec<DVec2>> = self.plans.iter().map(|p| &p.outline).chain(self.own).chain(self.guests).collect();
-        let mut foot = Cells::new(20.0);
-        for (i, r) in list.iter().enumerate() {
-            let (lo, hi) = bounds(r.iter().copied());
-            foot.add(lo, hi, i);
-        }
-        move |p| foot.near(p, p).into_iter().any(|i| inside(p, list[i]))
     }
 
     /// 橋の上か
@@ -486,23 +382,8 @@ impl Town<'_> {
 
     /// 地面、車道と歩道、白線
     fn ground(&self, s: &mut Yard) {
-        use Material::{Concrete as RC, Panel as PN};
-        let (stone, base) = river::ground(self.land, self.water);
-        let id = s.ty(plain("敷地の舗装", Role::Site, RC, 34, [152, 147, 138], [300.0, 300.0]));
-        s.spread(id, &stone);
-        for (of, m) in self.land.paving() {
-            let t = match of {
-                Use::Carriage | Use::Crossing => plain("道路 アスファルト", Role::Site, RC, 33, [72, 73, 76], METAL),
-                Use::Walk => plain("道路 歩道", Role::Site, RC, 34, [158, 148, 134], [300.0, 300.0]),
-                Use::Island => plain("道路 交通島", Role::Site, RC, 2, [98, 98, 98], METAL),
-            };
-            let id = s.ty(t);
-            s.spread(id, &m);
-        }
-        let id = s.ty(plain("道路の下地", Role::Site, RC, 33, [72, 73, 76], METAL));
-        s.spread(id, &base);
-        let id = s.ty(plain("道路 白線", Role::Site, PN, 1, [222, 222, 218], METAL));
-        s.spread(id, &self.net.lines(self.land));
+        let (stone, base) = river::ground(self.area.land, self.water);
+        self.area.ground(s, &stone, &base, [[152, 147, 138], [158, 148, 134]]);
     }
 
     /// 水面、護岸、橋、高速道路、船
@@ -513,7 +394,7 @@ impl Town<'_> {
             s.spread(id, m);
         };
         put(plain("川の水面", Role::Site, PN, 35, [30, 46, 42], METAL), &river::surface(self.water));
-        let (wall, cap, rail) = river::banks(self.land, self.water, self.place.reach + 50.0);
+        let (wall, cap, rail) = river::banks(self.area.land, self.water, self.place.reach + 50.0);
         put(plain("護岸", Role::Site, RC, 31, [128, 122, 110], [900.0, 450.0]), &wall);
         put(plain("護岸の笠石", Role::Site, RC, 31, [176, 172, 162], SLAB), &cap);
         put(plain("川沿いの柵", Role::Railing, ST, 1, [96, 100, 100], METAL), &rail);
@@ -530,12 +411,12 @@ impl Town<'_> {
         }
         put(plain("橋の灯具と鉄の高欄", Role::Railing, ST, 1, [52, 66, 58], METAL), &iron);
         put(plain("橋の小アーチの奥", Role::Object, RC, 2, [58, 56, 54], METAL), &dark);
-        let blocked = self.blocked();
+        let blocked = self.area.blocked();
         let free = |p: DVec2| {
             let near = |r: f64| (0..8).map(move |i| p + DVec2::from_angle(i as f64 * TAU / 8.0) * r);
-            !blocked(p) && !near(3.0).any(|q| self.aloft(q) || blocked(q)) && !near(2.4).any(|q| matches!(self.land.roads.of(q), Some(Use::Carriage | Use::Crossing)))
+            !blocked(p) && !near(3.0).any(|q| self.aloft(q) || blocked(q)) && !near(2.4).any(|q| matches!(self.area.land.roads.of(q), Some(Use::Carriage | Use::Crossing)))
         };
-        let foot = |p: DVec2| if within(p, self.water) { river::LEVEL - 1.5 } else { self.land.z(p) - 0.5 };
+        let foot = |p: DVec2| if within(p, self.water) { river::LEVEL - 1.5 } else { self.area.land.z(p) - 0.5 };
         let h = self.high.build(foot, free, blue, night);
         put(plain("高速道路の路面", Role::Floor, RC, 33, [82, 83, 86], METAL), &h.top);
         put(plain("高速道路の鋼の桁", Role::Beam, ST, 1, [206, 200, 166], METAL), &h.beam);
@@ -555,7 +436,7 @@ impl Town<'_> {
             }
         }
         // 船着場
-        let piers: Vec<Ring> = self.ways("man_made", &["pier"]).filter_map(|w| w.ring()).map(|r| mm(&r)).collect();
+        let piers: Vec<Ring> = self.area.ways("man_made", &["pier"]).filter_map(|w| w.ring()).map(|r| mm(&r)).collect();
         let mut pier = Soup::default();
         super::deck::slab(&mut pier, &region::union(&piers), river::LEVEL + 0.7, 0.8);
         put(plain("船着場", Role::Floor, RC, 34, [150, 146, 138], METAL), &pier);
@@ -580,9 +461,9 @@ impl Town<'_> {
     /// 芝生、花壇、植え込み、公園の木
     fn greens(&self, s: &mut Yard) {
         use Material::Panel as PN;
-        let solid: Vec<Region> = region::union(&self.plans.iter().map(|p| mm(&p.outline)).chain(self.own.iter().map(|r| mm(r))).collect::<Vec<_>>());
+        let solid: Vec<Region> = region::union(&self.area.plans.iter().map(|p| mm(&p.outline)).chain(self.own.iter().map(|r| mm(r))).collect::<Vec<_>>());
         let open = |list: Vec<Ring>| region::minus(&region::minus(&region::union(&list), &solid), self.water);
-        let of = |k: &str, v: &[&str]| self.ways(k, v).filter_map(|w| w.ring()).collect::<Vec<_>>();
+        let of = |k: &str, v: &[&str]| self.area.ways(k, v).filter_map(|w| w.ring()).collect::<Vec<_>>();
         let rings_of = |list: &[Vec<DVec2>]| list.iter().map(|r| mm(r)).collect::<Vec<_>>();
         let beds = of("landuse", &["flowerbed"]);
         let soil = open(rings_of(&beds));
@@ -590,17 +471,17 @@ impl Town<'_> {
         grass.extend(rings_of(&of("natural", &["wood", "shrubbery", "scrub"])));
         let grass = region::minus(&open(grass), &soil);
         let id = s.ty(plain("芝生", Role::Site, PN, 11, [98, 118, 62], METAL));
-        s.spread(id, &drape(self.land, &grass, 0.10));
+        s.spread(id, &drape(self.area.land, &grass, 0.10));
         let id = s.ty(plain("花壇の土", Role::Site, PN, 14, [92, 74, 56], METAL));
-        s.spread(id, &drape(self.land, &soil, 0.12));
-        let ponds: Vec<Ring> = self.ways("natural", &["water"]).filter(|w| w.tag("water") != "river").filter_map(|w| w.ring()).map(|r| mm(&r)).collect();
+        s.spread(id, &drape(self.area.land, &soil, 0.12));
+        let ponds: Vec<Ring> = self.area.ways("natural", &["water"]).filter(|w| w.tag("water") != "river").filter_map(|w| w.ring()).map(|r| mm(&r)).collect();
         let id = s.ty(plain("公園の池", Role::Site, PN, 35, [46, 66, 68], METAL));
-        s.spread(id, &drape(self.land, &open(ponds), 0.11));
+        s.spread(id, &drape(self.area.land, &open(ponds), 0.11));
 
-        let blocked = self.blocked();
+        let blocked = self.area.blocked();
         let mut used = Spread::new();
-        self.map.trees.iter().for_each(|p| used.add(*p));
-        let put = |s: &mut Yard, id: Id, p: DVec2, up: f64, angle: f64| s.b.object(id, (p.extend(self.land.roads.z(p).unwrap_or(self.land.z(p)) + up) * 1000.0).round(), angle);
+        self.area.map.trees.iter().for_each(|p| used.add(*p));
+        let put = |s: &mut Yard, id: Id, p: DVec2, up: f64, angle: f64| s.b.object(id, (p.extend(self.area.land.roads.z(p).unwrap_or(self.area.land.z(p)) + up) * 1000.0).round(), angle);
         // ばら園などの花
         let flowers = [("ばら 赤", [196, 44, 58]), ("ばら 桃", [232, 142, 160]), ("ばら 白", [240, 234, 222]), ("ばら 黄", [234, 196, 70])].map(|(n, c)| s.ty(part(n, Part::Flowers, [1500.0, 900.0, 750.0], Some(c))));
         let mut n = 0;
@@ -617,25 +498,9 @@ impl Town<'_> {
             }
         }
         let wood = [("公園の木 高さ7m", 5000.0, 7000.0), ("公園の木 高さ9m", 6400.0, 9000.0), ("公園の木 高さ12m", 8400.0, 12_000.0)].map(|(n, w, h)| s.ty(part(n, Part::Tree, [w, w, h], None)));
-        let bush = s.ty(part("低木", Part::Shrub, [1300.0, 1300.0, 900.0], None));
-        let clear = |used: &Spread, p: DVec2, gap: f64| used.clear(p, gap) && !blocked(p) && !blocked(p + 2.0) && !blocked(p - 2.0) && self.land.roads.at(p).is_none() && self.dry(p) && !within(p, &self.high.list);
-        for (k, v, gap, tree) in [("landuse", &["forest"][..], 5.0, true), ("natural", &["wood"][..], 6.0, true), ("landuse", &["grass"][..], 9.0, true), ("natural", &["shrubbery", "scrub"][..], 1.5, false)] {
-            for r in self.ways(k, v).filter_map(|w| w.ring()) {
-                let (lo, hi) = bounds(r.iter().copied());
-                let size = ((hi - lo) / (gap * 0.6)).ceil();
-                for i in 0..(size.x * size.y).min(4000.0) as usize {
-                    n += 1;
-                    let p = lo + (hi - lo) * dvec2(pick(n, 31), pick(n, 32));
-                    // 広い芝生の中央は、空けておく
-                    let mid = gap == 9.0 && area(&r) > 500.0 && (0..8).all(|i| inside(p + DVec2::from_angle(i as f64 * TAU / 8.0) * 6.0, &r));
-                    if inside(p, &r) && !mid && clear(&used, p, gap * (0.75 + 0.4 * pick(i, 33))) {
-                        used.add(p);
-                        put(s, if tree { wood[(pick(n, 34) * 3.0) as usize] } else { bush }, p, 0.05, snap(pick(n, 35) * 360.0, 45.0));
-                    }
-                }
-            }
-        }
-        for w in self.ways("natural", &["tree_row"]) {
+        let free = |p: DVec2| !blocked(p) && !blocked(p + 2.0) && !blocked(p - 2.0) && self.dry(p) && !within(p, &self.high.list);
+        self.area.grove(s, wood, (500.0, 6.0), &mut used, &mut n, free);
+        for w in self.area.ways("natural", &["tree_row"]) {
             for (p, _) in steps(&w.line, 7.0) {
                 if used.clear(p, 3.5) && !blocked(p) && self.dry(p) {
                     used.add(p);
@@ -645,7 +510,7 @@ impl Town<'_> {
             }
         }
         let hedge = s.ty(part("植え込み", Part::Hedge, [2100.0, 700.0, 900.0], None));
-        for w in self.ways("barrier", &["hedge"]) {
+        for w in self.area.ways("barrier", &["hedge"]) {
             for (p, d) in steps(&w.line, 2.0) {
                 if self.place.inner(p) && !within(p, self.water) {
                     put(s, hedge, p, 0.0, snap(d.to_angle().to_degrees(), 5.0));
@@ -658,58 +523,39 @@ impl Town<'_> {
     fn buildings(&self, s: &mut Yard, night: &mut Night) {
         let top = s.ty(plain("屋上", Role::Roof, Material::Concrete, 14, [150, 150, 146], METAL));
         let mut total = frame::Count::default();
-        // 低層部と高層部に分かれた建物は、同じ組にする
-        let mut sets: std::collections::BTreeMap<String, Vec<&Plan>> = Default::default();
-        for (i, p) in self.plans.iter().enumerate() {
-            let key = TOWERS.iter().find(|t| p.name.starts_with(t.0)).map_or_else(|| format!("{i:05}"), |t| t.0.into());
-            sets.entry(key).or_default().push(p);
-        }
-        for (seed, of) in sets.into_values().enumerate() {
-            let main = of.iter().copied().max_by(|a, b| span(a).1.total_cmp(&span(b).1)).expect("1棟以上ある");
-            let (low, high) = of.iter().map(|p| span(p)).fold((f64::MAX, f64::MIN), |(l, h), s| (l.min(s.0), h.max(s.1)));
-            let style = fit(main.skin.style, main.storeys, high - low);
-            let foot = if matches!(main.body, Body3::Raised(..)) { low + 0.5 } else { low };
-            let size = of.iter().map(|p| area(&p.outline)).fold(0.0, f64::max);
-            let levels = shell::levels(&style, foot, high);
-            let framed = size > FRAMED && !levels.is_empty() && !main.name.contains("こども本の森");
-            for p in &of {
-                self.shell(s, p, &Style { ground: style.ground, floor: style.floor, ..p.skin.style }, foot, top, framed.then_some(&levels[..]));
-                landmark::extras(s, &p.name, &p.outline, foot, span(p).1);
-                // 歩道に面した1階の上に、店先の光の帯を付ける
-                let front = foot + style.ground.min(5.0) - 0.75;
-                if span(p).0 < foot + 1.0 && high - foot > 6.0 && pick(seed, 94) < 0.6 {
-                    night.band(if pick(seed, 95) < 0.6 { Glow::Warm } else { Glow::White }, &p.outline, (front, front + 0.16), 0.75, |q, out| matches!(self.land.roads.of(q + out * 2.5), Some(Use::Walk)));
+        for (seed, set) in common::sets(self.area.plans, |p| TOWERS.iter().find(|t| p.name.starts_with(t.0)).map(|t| t.0)).into_iter().enumerate() {
+            let set = Set { seed, ..set };
+            let (main, foot, high) = (set.main, set.foot, set.high);
+            let levels = shell::levels(&set.style, foot, high);
+            let framed = set.size > FRAMED && !levels.is_empty() && !main.name.contains("こども本の森");
+            for p in &set.of {
+                self.shell(s, p, &set.style_of(p), foot, top, framed.then_some(&levels[..]));
+                landmark::extras(s, &p.name, &p.outline, foot, p.span().1);
+                if pick(seed, 94) < 0.6 {
+                    set.shopfront(night, self.area.land, p);
                 }
             }
-            let tops: Vec<Prism> = of.iter().flat_map(|p| match Carved::of(&p.name, &p.outline, foot) { Some(c) => c.prisms(prisms(p)), None => prisms(p) }).collect();
             if high - foot > 60.0 {
-                if let Some(q) = tops.iter().filter(|q| q.z.1 / 1000.0 > high - 18.0).max_by(|a, b| region::size(&a.ring).total_cmp(&region::size(&b.ring))) {
+                if let Some(q) = set.prisms().iter().filter(|q| q.z.1 / 1000.0 > high - 18.0).max_by(|a, b| region::size(&a.ring).total_cmp(&region::size(&b.ring))) {
                     night.beacons(&region::points(&q.ring).into_iter().map(|p| p / 1000.0).collect::<Vec<_>>(), q.z.1 / 1000.0 - shell::PARAPET.1);
                 }
             }
             if !framed {
                 continue;
             }
-            let mut floors = vec![self.land.z(center(&main.outline)).max(foot) + 0.12];
-            floors.extend(&levels);
-            let uses = program::usual(&main.name, size, floors.len(), seed);
-            let body = frame::Body { prisms: tops, angle: shell::axis(&main.outline), floors: floors.iter().map(|z| (z * 1000.0).round()).collect(), voids: vec![], seed, uses, zones: vec![] };
-            let n = frame::build(s, &body).0;
-            total.columns += n.columns;
-            total.beams += n.beams;
-            total.slabs += n.slabs;
-            total.walls += n.walls;
-            total.stairs += n.stairs;
+            let uses = program::usual(&main.name, set.size, levels.len() + 1, seed);
+            let body = set.body(self.area.land, &levels, uses);
+            total += frame::build(s, &body).0;
             lamps(night, &body, seed);
         }
-        if let Some(p) = self.plans.iter().find(|p| p.name.contains("こども本の森")) {
+        if let Some(p) = self.area.plans.iter().find(|p| p.name.contains("こども本の森")) {
             // 外へ張り出す、薄い屋根
             let mut eaves = Soup::default();
-            super::deck::slab(&mut eaves, &region::grow(&[Region { outline: mm(&p.outline), holes: vec![] }], 1500.0), span(p).1 + 0.05, 0.4);
+            super::deck::slab(&mut eaves, &region::grow(&[Region { outline: mm(&p.outline), holes: vec![] }], 1500.0), p.span().1 + 0.05, 0.4);
             let id = s.ty(plain("こども本の森の屋根", Role::Roof, Material::Concrete, 2, [184, 183, 178], METAL));
             s.lump(id, &eaves, 0.0);
             // 川沿いのテラスにある、青いりんごの彫刻
-            let (at, z) = (APPLE, self.land.z(APPLE));
+            let (at, z) = (APPLE, self.area.land.z(APPLE));
             let (mut apple, mut stem) = (Soup::default(), Soup::default());
             classic::lathe(&mut apple, at, 0.0, 28, &(0..=20).map(|i| {
                 let t = i as f64 / 20.0 * std::f64::consts::PI;
@@ -723,36 +569,28 @@ impl Town<'_> {
             }
         }
         if self.place.signs {
-            site::signs(s, self.land, self.plans);
+            site::signs(s, self.area.land, self.area.plans);
         }
-        println!("躯体  柱 {}  大梁 {}  床 {}  コアの壁 {}  階段 {}", total.columns, total.beams, total.slabs, total.walls, total.stairs);
+        println!("{total}");
     }
 
     /// 1棟の外壁と屋上。foot は、低層部などを合わせた建物全体の足元の高さ。
     fn shell(&self, s: &mut Yard, p: &Plan, style: &Style, foot: f64, top: Id, open: Option<&[f64]>) {
-        let angle = shell::axis(&p.outline);
         let cut = Carved::of(&p.name, &p.outline, foot);
         let look = Look { style: *style, parts: Parts::of(&p.name, foot), cut: cut.as_ref() };
         let shell = match &p.body {
-            Body3::Faces(f) => shell::dressed(f, &look, span(p).0, open),
+            Body3::Faces(f) => shell::dressed(f, &look, p.span().0, open),
             Body3::Raised(holes, z) => shell::raised(&p.outline, holes, &look, *z, open),
             Body3::Brick(_) => return,
         };
-        for (k, m) in std::iter::once((&p.skin, &shell.wall)).chain(shell.coats.iter().map(|c| (&c.0, &c.1))) {
-            let id = s.ty(coat(k));
-            s.lump(id, m, angle);
-        }
         // 低層部の上のくぼみには、舗装が要らない
-        if let Some(c) = cut.filter(|c| c.z < foot + 20.0) {
-            c.pave(s, self.land.z(center(&p.outline)).max(foot) + 0.1);
-        }
-        s.lump(top, &shell.top, angle);
+        common::clad(s, self.area.land, p, &shell, cut.as_ref().filter(|c| c.z < foot + 20.0), foot, top);
     }
 
     /// 中央公会堂、日銀旧館、図書館
     fn classics(&self, s: &mut Yard, night: &mut Night) {
         use Material::{Concrete as RC, Panel as PN, Steel as ST};
-        let z = |r: &[DVec2]| r.iter().map(|p| self.land.z(*p)).sum::<f64>() / r.len() as f64;
+        let z = |r: &[DVec2]| r.iter().map(|p| self.area.land.z(*p)).sum::<f64>() / r.len() as f64;
         let [hall, bank, main, north, south, ..] = self.own else { return };
         let list = [classic::hall(hall, z(hall), night), classic::bank(bank, z(bank), night), classic::library(&[main.clone(), north.clone(), south.clone()], z(main), night)];
         for (name, tint, c) in [("公会堂", [186, 182, 170], &list[0]), ("日銀旧館", [158, 158, 154], &list[1]), ("図書館", [166, 162, 152], &list[2])] {
@@ -778,54 +616,33 @@ impl Town<'_> {
 
     /// 街路樹、街灯、信号機、人、車
     fn life(&self, s: &mut Yard, night: &mut Night) {
-        let blocked = self.blocked();
-        let land = self.land;
-        let trees: Vec<DVec2> = self.map.trees.iter().copied().filter(|p| !within(*p, self.water) && !within(*p, &self.high.list)).collect();
+        let blocked = self.area.blocked();
+        let land = self.area.land;
+        let trees: Vec<DVec2> = self.area.map.trees.iter().copied().filter(|p| !within(*p, self.water) && !within(*p, &self.high.list)).collect();
         let mut list = street::furnish(land, &trees, Mood { yards: false, cars: false, crowd: self.place.crowd }, &blocked);
         // 橋には、専用の灯具があるので、木と街灯を置かない
         list.retain(|t| { let p = t.at.truncate(); matches!(t.of, Thing::Person | Thing::Car) || !self.aloft(p) && !within(p, &self.high.list) });
         // 御堂筋のいちょう並木は、ほかの街路樹と分ける
-        let line: Vec<&Way> = self.ways("name", &["御堂筋"]).filter(|w| !w.tag("highway").is_empty()).collect();
+        let line: Vec<&Way> = self.area.ways("name", &["御堂筋"]).filter(|w| !w.tag("highway").is_empty()).collect();
         let near = |p: DVec2| line.iter().any(|w| w.line.windows(2).any(|q| { let d = q[1] - q[0]; p.distance(q[0] + d * ((p - q[0]).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0)) < 30.0 }));
         let ginkgo = [("いちょう 高さ13m", 6200.0, 13_000.0), ("いちょう 高さ15m", 7000.0, 15_000.0)].map(|(n, w, h)| s.ty(part(n, Part::Tree, [w, w, h], Some([150, 152, 58]))));
         let (rows, mut list): (Vec<Spot>, Vec<Spot>) = list.into_iter().partition(|t| t.of == Thing::Tree && (self.over)(t.at.truncate()).is_none() && near(t.at.truncate()));
         for (i, t) in rows.iter().enumerate() {
             s.b.object(ginkgo[(pick(i, 44) * 2.0) as usize], (t.at * 1000.0).round(), snap(t.angle, 45.0));
         }
-        list.extend(self.net.cars(land));
+        list.extend(self.area.net.cars(land));
         // 高架の下には、高さの足りる所にだけ、人と車を置く
         list.retain(|t| (self.over)(t.at.truncate()).is_none_or(|h| h > 5.0 && matches!(t.of, Thing::Person | Thing::Car)));
         list.extend(self.high.cars(|p| self.place.inner(p)));
         // 公園と川沿いの歩道の人と、低い庭園灯
-        let paths = || self.ways("highway", &["footway", "pedestrian", "path"]).filter(|w| w.tag("tunnel").is_empty() && w.tag("footway").is_empty() && w.num("layer").unwrap_or(0.0) == 0.0);
-        let post = s.ty(part("庭園灯", Part::Bollard, [160.0, 160.0, 900.0], None));
-        let (mut crowd, mut used) = (Spread::new(), Spread::new());
-        for (k, w) in paths().enumerate() {
-            for (i, (p, d)) in steps(&w.line, 2.0).into_iter().enumerate() {
-                let n = i + k * 1000 + 100_000;
-                let q = p + d.perp() * (pick(n, 72) - 0.5) * 3.0;
-                if pick(n, 71) < 0.09 && !blocked(q) && !matches!(land.roads.of(q), Some(Use::Carriage | Use::Crossing)) && self.dry(q) && crowd.clear(q, 1.6) {
-                    crowd.add(q);
-                    list.push(Spot { of: Thing::Person, at: q.extend(land.roads.z(q).unwrap_or(land.z(q))), angle: heading(DVec2::from_angle(pick(n, 74) * TAU)) });
-                }
-            }
-            for (p, d) in steps(&w.line, 10.0) {
-                let q = p + d.perp() * 1.9;
-                if used.clear(q, 9.0) && !blocked(q) && land.roads.of(q).is_none() && self.dry(q) {
-                    used.add(q);
-                    s.b.object(post, (q.extend(land.z(q)) * 1000.0).round(), 0.0);
-                }
-            }
-        }
+        let free = |p: DVec2| !blocked(p) && self.dry(p);
+        let mut crowd = Crowd::new();
+        self.area.people(&mut crowd, 0.09, free);
+        self.area.bollards(s, 10.0, free);
+        list.extend(crowd.list);
         night.cars(&list);
         s.things(&list);
-        let (cars, walks) = self.net.lights(land, &blocked);
-        for (list, p) in [(cars, Part::TrafficSignal), (walks, Part::WalkSignal)] {
-            let id = s.ty(part(p.info().name, p, p.info().size, None));
-            for (q, a) in list.into_iter().filter(|l| (self.over)(l.0).is_none()) {
-                s.b.object(id, (q.extend(land.roads.z(q).unwrap_or(land.z(q))) * 1000.0).round(), snap(a, 5.0));
-            }
-        }
+        self.area.signals(s, &blocked, |p| (self.over)(p).is_none());
     }
 
     /// 保存した視点：位置（m）、向きと仰角（度）、時刻やレンズ
@@ -924,7 +741,7 @@ mod tests {
         // 3階の床から屋根までが 2.5m しかない部分と、4m ある部分
         let ring = |x: f64| mm(&crate::build::corners(dvec2(x, 0.0), dvec2(x + 30.0, 30.0)));
         let top = |z: f64| (0.0, (z + shell::PARAPET.1) * 1000.0);
-        let prisms = vec![Prism { ring: ring(0.0), z: top(10.5), over: false }, Prism { ring: ring(30.0), z: top(12.0), over: false }];
+        let prisms = vec![frame::Prism { ring: ring(0.0), z: top(10.5), over: false }, frame::Prism { ring: ring(30.0), z: top(12.0), over: false }];
         let body = frame::Body { prisms, angle: 0.0, floors: vec![0.0, 4000.0, 8000.0], voids: vec![], seed: 1, uses: vec![], zones: vec![] };
         let mut night = Night::default();
         lamps(&mut night, &body, 1);
