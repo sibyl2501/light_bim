@@ -8,9 +8,10 @@ use super::deck;
 use super::far::Far;
 use super::nakanoshima::{self, HERE, ISLAND, Place, SKYLINE};
 use super::osm::Way;
+use super::overpass::{self, Overpass};
 use super::river;
 use super::roads::{steps, widen};
-use super::shell::{FINS, GLAZED, GRID, RIBBON, Style};
+use super::shell::{GLAZED, GRID, RIBBON, Style};
 use super::site::{SLAB, Skin, TILE, Yard, plain, skin};
 use super::soup::Soup;
 use super::source::Source;
@@ -35,19 +36,29 @@ const REACH: f64 = 1500.0;
 const MIDDLE: DVec2 = dvec2(-260.0, 565.0);
 const FAR: f64 = 1250.0;
 
-/// 間の街の、名前の分かる建物の外観。色と窓割りは推定。
+/// 間の街の、名前の分かる建物の外観。写真のあるものは、色と窓割りを写真に合わせた。ほかは推定。
 const KNOWN: &[(&str, Skin)] = &[
-    // 梅田の範囲にある第3、第4ビルと同じ外観
-    ("大阪駅前第", skin(8, [120, 110, 100], TILE, Style { bay: 3.0, pier: 0.9, band: 1.7, ..GRID })),
-    ("ハービス", skin(31, [196, 174, 154], SLAB, Style { bay: 3.2, pier: 1.1, band: 1.5, ..GRID })),
+    // 白い外壁に、正方形に近い窓が並ぶ
+    ("大阪駅前第3", skin(31, [218, 216, 210], SLAB, Style { floor: 4.0, ground: 9.0, bay: 3.2, pier: 1.5, band: 2.0, deep: 0.4, lift: 0.4, ..GRID })),
+    // 第1、第2ビル。PLATEAU の名前は、第2ビルに入っている役所のもの。
+    ("大阪駅前第", umeda::OFFICE),
+    ("大阪労働局", umeda::OFFICE),
+    ("ハービス", umeda::HARBIS),
+    // 梅田新道の交差点に面した、角の丸い建物と、その西の濃い灰色のホテル
+    ("梅田新道の角の丸いビル", skin(31, [184, 179, 168], SLAB, Style { floor: 4.1, ground: 8.5, band: 2.2, lift: 0.2, ..RIBBON })),
+    ("ル・フレール", skin(31, [112, 112, 114], SLAB, Style { floor: 3.8, band: 1.7, lift: 0.3, ..RIBBON })),
+    ("PLAZA UMESHIN", skin(8, [124, 62, 50], TILE, Style { floor: 3.8, bay: 3.4, pier: 2.0, band: 2.3, ..GRID })),
+    ("幸田 ビル", skin(8, [122, 64, 52], TILE, Style { floor: 3.9, ground: 6.0, bay: 6.2, pier: 1.0, band: 2.2, deep: 0.3, lift: 0.4, split: 0.25, ..GRID })),
+    ("梅新 スクエア", skin(6, [172, 178, 178], METAL, Style { floor: 3.8, bay: 1.8, pier: 0.12, band: 1.1, ..GLAZED })),
+    ("国道 ビル", skin(14, [92, 95, 100], METAL, Style { floor: 3.8, bay: 3.4, pier: 1.5, band: 2.1, ..GRID })),
     ("ブリーゼタワー", skin(6, [196, 204, 208], METAL, Style { floor: 4.3, bay: 1.8, pier: 0.16, band: 0.5, deep: 0.4, lift: 0.12, ..GLAZED })),
-    ("フェニックスタワー", skin(31, [176, 170, 162], SLAB, Style { floor: 4.2, ground: 8.0, bay: 3.2, pier: 0.9, band: 1.2, deep: 0.45, ..GRID })),
+    ("フェニックスタワ", skin(31, [168, 164, 156], SLAB, Style { floor: 4.2, ground: 8.0, band: 1.7, lift: 0.5, ..RIBBON })),
     ("御堂筋フロントタワー", skin(6, [150, 166, 176], METAL, Style { floor: 4.3, bay: 3.2, pier: 0.2, band: 0.7, deep: 0.35, ..GLAZED })),
     ("リゾート トラスト", skin(31, [194, 184, 168], SLAB, Style { floor: 3.7, bay: 3.4, pier: 1.1, band: 1.4, ..GRID })),
-    ("梅新第一生命", skin(31, [168, 160, 150], SLAB, FINS)),
+    ("梅新第一生命", skin(6, [156, 170, 168], METAL, Style { floor: 4.0, ground: 8.0, bay: 1.9, pier: 0.12, band: 0.9, ..GLAZED })),
     ("モントレ", skin(8, [188, 160, 128], TILE, Style { floor: 3.3, bay: 3.2, pier: 1.6, band: 1.6, ..GRID })),
     ("エルシエント", skin(8, [196, 186, 168], TILE, Style { floor: 3.2, bay: 3.0, pier: 1.4, band: 1.5, ..GRID })),
-    ("総領事館", skin(31, [186, 180, 168], SLAB, Style { floor: 3.9, bay: 3.2, pier: 1.4, band: 1.8, ..GRID })),
+    ("総領事館", skin(31, [186, 184, 176], SLAB, Style { floor: 3.9, ground: 9.0, band: 2.3, lift: 0.35, ..RIBBON })),
     ("レジデンスタワー", skin(14, [208, 204, 196], METAL, Style { floor: 3.2, band: 1.2, lift: 0.9, ..RIBBON })),
     ("宇治電", skin(6, [168, 178, 184], METAL, GLAZED)),
     ("NTT", skin(8, [178, 170, 156], TILE, Style { bay: 3.4, pier: 1.8, band: 2.1, ..GRID })),
@@ -59,10 +70,19 @@ fn station() -> DVec2 {
     (p * 1000.0).round() / 1000.0
 }
 
+/// 名前のない建物のうち、外観の分かるもの：建物の中の1点と、KNOWN の名前
+const ALIAS: &[((f64, f64), &str)] = &[((-388.0, 590.0), "大阪駅前第3ビル"), ((-300.0, 487.0), "梅田新道の角の丸いビル")];
+
+/// 国道1号をまたぐ、梅田新道の交差点と、その東の交差点の歩道橋
+const OVERPASSES: [overpass::Form; 2] = [
+    overpass::Form { lo: dvec2(-262.0, 495.0), hi: dvec2(-215.0, 552.0), girder: [134, 158, 184], rail: [134, 158, 184] },
+    overpass::Form { lo: dvec2(-180.0, 470.0), hi: dvec2(-90.0, 560.0), girder: [44, 54, 74], rail: [124, 36, 44] },
+];
+
 /// 間の街を作る範囲。地図のデータがある所を、梅田と中之島の縁に合わせた3つの長方形に分ける。
 fn places() -> [Place; 3] {
     let (south, west, north) = (station() + umeda::LO, station().x + umeda::LO.x, ISLAND.hi.y);
-    let place = |name, signs: bool, lo, hi| Place { name, lo, hi, reach: REACH, known: KNOWN, crowd: if signs { 3.5 } else { 2.0 }, signs, river: false, alone: false };
+    let place = |name, signs: bool, lo, hi| Place { name, lo, hi, reach: REACH, known: KNOWN, alias: ALIAS, crowd: if signs { 3.5 } else { 2.0 }, signs, river: false, alone: false };
     const EDGE: (f64, f64) = (-560.0, 20.0);
     [
         place("曽根崎新地と北新地", true, dvec2(EDGE.0, north), dvec2(EDGE.1, south.y)),
@@ -231,7 +251,8 @@ pub fn command(umeda: &Path, island: &Path, out: &Path) -> Result<()> {
     // 梅田の範囲の高架は umeda.rs、川の橋は nakanoshima.rs が作る
     let free = |p: DVec2| p.distance(MIDDLE) < FAR && p.y > ISLAND.hi.y && !(p.cmpgt(lo).all() && p.cmplt(hi).all());
     let ramps = Ramps::new(&source.map.ways, |p| dem.z(p), free);
-    let over = |p: DVec2| ramps.over(p, |q| dem.z(q));
+    let walks: Vec<Overpass> = OVERPASSES.iter().map(|f| Overpass::new(f, &source.map.ways, |p| dem.z(p))).collect();
+    let over = |p: DVec2| walks.iter().filter_map(|w| w.over(p)).chain(ramps.over(p, |q| dem.z(q))).reduce(f64::min);
     let shots = shots(&mut doc);
     doc.commit("視点を保存", shots);
     let mut items = nakanoshima::raise(&mut doc, &source, &Place { reach: REACH, alone: false, ..ISLAND }, &over)?;
@@ -246,15 +267,15 @@ pub fn command(umeda: &Path, island: &Path, out: &Path) -> Result<()> {
     shift(&mut items, station(), "梅田");
     doc.commit("梅田の街並みを配置", items);
     let areas: Vec<(DVec2, DVec2)> = places.iter().map(|p| (p.lo, p.hi)).chain([(ISLAND.lo, ISLAND.hi), (lo, hi)]).collect();
-    let items = around(&mut doc, &source, &ramps, &Far { dem: &dem, water: &water, areas: &areas, at: MIDDLE, reach: FAR, tall: 14.0, skyline: SKYLINE });
+    let items = around(&mut doc, &source, &ramps, &walks, &Far { dem: &dem, water: &water, areas: &areas, at: MIDDLE, reach: FAR, tall: 14.0, skyline: SKYLINE });
     doc.commit("高架の道路と、範囲の外の街を配置", items);
     println!("{} 部材  {:.1}秒", doc.data.elements.len(), time.elapsed().as_secs_f32());
     drop(doc);
     crate::save::forget(out)
 }
 
-/// 新御堂筋の高架と、全体の遠景
-fn around(doc: &mut Doc, source: &Source, ramps: &Ramps, far: &Far) -> Items {
+/// 新御堂筋の高架、歩道橋、全体の遠景
+fn around(doc: &mut Doc, source: &Source, ramps: &Ramps, walks: &[Overpass], far: &Far) -> Items {
     let dem = far.dem;
     let mut s = Yard::new(doc, "大阪", HERE);
     let roads: Vec<_> = source.map.ways.iter().filter(|w| matches!(w.tag("highway"), "trunk" | "primary" | "secondary" | "tertiary" | "residential" | "unclassified") && w.num("layer").unwrap_or(0.0) == 0.0 && w.line.len() > 1 && w.line.iter().any(|p| ramps.lines.iter().any(|l| l.0.iter().any(|q| q.truncate().distance(*p) < 60.0)))).flat_map(|w| widen(&w.line, 4.0)).collect();
@@ -266,6 +287,7 @@ fn around(doc: &mut Doc, source: &Source, ramps: &Ramps, far: &Far) -> Items {
         s.spread(id, m);
     }
     s.things(&ramps.cars());
+    walks.iter().for_each(|w| w.build(&mut s));
     far.build(&mut s, &source.city.buildings, &source.city.lots);
     s.b.items
 }

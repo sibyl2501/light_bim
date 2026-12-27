@@ -10,7 +10,8 @@ use super::land::{Cells, Land, bounds, inside};
 use super::night::{Glow, Night};
 use super::osm::Way;
 use super::roads::{Net, steps, widen};
-use super::shell::{self, FINS, GLAZED, GRID, RIBBON, Style};
+use super::landmark::{self, Carved, Parts};
+use super::shell::{self, FINS, GLAZED, GRID, Look, RIBBON, Style};
 use super::site::{Body3, Plan, SLAB, Skin, TILE, Yard, center, fit, mm, part, plain, signs, skin, snap};
 use super::soup::Soup;
 use super::source::Source;
@@ -46,28 +47,35 @@ const PLATFORM: f64 = 8.9;
 
 const METAL: [f64; 2] = [0.0; 2];
 
+/// 大阪駅前第1、第2、第4ビル。暗い灰色の細い格子に、窓が隙間なく並ぶ。第1ビルは、写真がないので同じとみなす。
+pub const OFFICE: Skin = skin(14, [112, 111, 108], METAL, Style { floor: 3.8, ground: 6.0, bay: 1.6, pier: 0.3, band: 1.3, deep: 0.3, lift: 0.15, ..GRID });
+/// ハービスOSAKA とハービスENT
+pub const HARBIS: Skin = skin(31, [172, 170, 164], SLAB, Style { floor: 4.2, ground: 7.0, bay: 3.2, pier: 1.1, band: 1.7, ..GRID });
+
 /// 名前の分かる建物の外観。名前の一部が合うものを、上から順に探す。
 const KNOWN: &[(&str, Skin)] = &[
-    ("グラングリーン", skin(6, [150, 160, 166], METAL, Style { floor: 4.3, bay: 3.2, pier: 0.25, band: 0.7, deep: 0.35, lift: 0.2, ..GLAZED })),
-    ("南館 ゲート", skin(6, [142, 150, 156], METAL, Style { floor: 4.4, bay: 3.2, pier: 0.3, band: 0.7, deep: 0.45, lift: 0.18, ..GLAZED })),
+    ("グラングリーン", skin(6, [112, 121, 128], METAL, Style { floor: 4.3, bay: 3.2, pier: 0.25, band: 0.7, deep: 0.35, lift: 0.2, ..GLAZED })),
+    ("南館 ゲート", skin(6, [108, 116, 122], METAL, Style { floor: 4.4, bay: 3.2, pier: 0.3, band: 0.7, deep: 0.45, lift: 0.18, ..GLAZED })),
     ("南館 サウス", skin(31, [170, 158, 144], SLAB, Style { floor: 4.2, bay: 3.6, pier: 0.9, band: 1.2, ..GRID })),
     ("ヨドバシ梅田タワー", skin(31, [186, 180, 170], SLAB, Style { floor: 3.4, bay: 3.4, pier: 0.8, band: 1.1, deep: 0.3, lift: 0.22, ..GRID })),
     ("ノースゲート", skin(6, [184, 190, 194], METAL, Style { floor: 4.3, bay: 3.2, pier: 0.3, band: 1.1, deep: 0.4, lift: 0.25, ..GLAZED })),
-    ("サウスゲート", skin(31, [204, 200, 192], SLAB, Style { floor: 3.9, bay: 3.6, pier: 1.1, band: 1.6, ..GRID })),
+    ("サウスゲート", skin(31, [214, 213, 208], SLAB, Style { floor: 3.7, band: 1.7, lift: 0.4, gable: 46.0, ..RIBBON })),
     ("ツインタワーズ・ノース", skin(31, [200, 192, 178], SLAB, Style { floor: 4.3, bay: 3.2, pier: 0.7, band: 1.0, deep: 0.5, lift: 0.15, ..FINS })),
-    ("ツインタワーズ・サウス", skin(6, [206, 210, 212], METAL, Style { floor: 4.4, bay: 3.0, pier: 0.35, band: 0.7, deep: 0.6, lift: 0.15, ..GLAZED })),
+    ("ツインタワーズ・サウス", skin(6, [214, 217, 218], METAL, Style { floor: 4.4, bay: 3.0, pier: 0.8, band: 0.8, deep: 0.6, lift: 0.15, ..GLAZED })),
     ("阪急グランドビル", skin(31, [190, 182, 170], SLAB, Style { bay: 3.0, pier: 1.0, band: 1.4, ..GRID })),
     ("HEP FIVE", skin(22, [206, 202, 194], METAL, Style { floor: 4.6, ground: 6.0, band: 3.7, lift: 0.22, ..RIBBON })),
     ("HEP NAVIO", skin(22, [150, 151, 154], METAL, Style { floor: 4.6, ground: 6.0, band: 3.5, lift: 0.25, ..RIBBON })),
     ("大阪富国生命", skin(6, [158, 172, 182], METAL, Style { bay: 1.8, pier: 0.1, band: 0.3, ..GLAZED })),
-    ("大阪駅前第", skin(8, [120, 110, 100], TILE, Style { bay: 3.0, pier: 0.9, band: 1.7, ..GRID })),
+    ("大阪駅前第", OFFICE),
     ("ヒルトン", skin(31, [226, 226, 222], SLAB, Style { floor: 3.4, ground: 6.0, band: 1.9, lift: 0.35, ..RIBBON })),
-    ("ハービス", skin(31, [196, 174, 154], SLAB, Style { bay: 3.2, pier: 1.1, band: 1.5, ..GRID })),
+    ("ハービス", HARBIS),
     ("イノゲート", skin(6, [206, 210, 212], METAL, Style { floor: 4.4, bay: 3.2, pier: 0.2, band: 1.2, deep: 0.3, lift: 0.35, ..GLAZED })),
     ("JPタワー", skin(6, [180, 188, 194], METAL, Style { floor: 4.4, bay: 3.2, pier: 0.35, band: 0.8, deep: 0.5, lift: 0.2, ..GLAZED })),
-    ("大阪第一生命", skin(6, [162, 172, 178], METAL, GLAZED)),
-    ("DTタワー", skin(6, [168, 178, 186], METAL, Style { floor: 4.2, bay: 1.7, pier: 0.16, band: 0.6, deep: 0.45, lift: 0.12, ..GLAZED })),
+    ("大阪第一生命", skin(31, [148, 147, 144], SLAB, Style { floor: 3.9, ground: 6.0, band: 2.0, lift: 0.3, ..RIBBON })),
+    ("NTTドコモ", skin(6, [96, 108, 120], METAL, Style { floor: 4.2, bay: 1.7, pier: 0.16, band: 0.9, deep: 0.3, lift: 0.12, ..GLAZED })),
+    ("DTタワー", skin(6, [96, 108, 120], METAL, Style { floor: 4.2, bay: 1.7, pier: 0.16, band: 0.6, deep: 0.45, lift: 0.12, ..GLAZED })),
     ("OIT", skin(6, [186, 196, 202], METAL, GLAZED)),
+    ("JRE梅田スクエア", skin(14, [136, 138, 138], METAL, Style { floor: 4.0, band: 1.5, lift: 0.4, ..RIBBON })),
     ("ヤンマー", skin(6, [150, 164, 160], METAL, GLAZED)),
     ("EST", skin(22, [176, 170, 162], METAL, RIBBON)),
     ("大阪梅田", skin(31, [176, 164, 146], SLAB, Style { floor: 5.0, ground: 6.0, bay: 5.0, pier: 1.2, band: 1.8, ..GRID })),
@@ -77,19 +85,6 @@ const KNOWN: &[(&str, Skin)] = &[
     ("南館", skin(6, [208, 212, 210], METAL, Style { floor: 4.3, bay: 1.8, pier: 0.18, band: 0.9, deep: 0.45, lift: 0.12, ..GLAZED })),
 ];
 
-/// 低層部の外観が高層部と違う建物：名前、低層部の上端（m）、外観。上端がこの高さより低い壁に使う。
-const LOW: &[(&str, f64, Skin)] = &[
-    // ベージュの外壁に、横に長い窓
-    // 窓の少ない、灰白色のパネル
-    ("サウスゲート", 74.0, skin(1, [198, 197, 192], METAL, Style { floor: 4.6, ground: 8.0, bay: 7.2, pier: 5.0, band: 2.7, deep: 0.25, lift: 0.18, ..GRID })),
-    ("ツインタワーズ・ノース", 64.0, skin(31, [214, 202, 188], SLAB, Style { floor: 5.0, ground: 7.0, bay: 4.6, pier: 2.4, band: 2.7, deep: 0.3, lift: 0.4, ..GRID })),
-    ("ノースゲート", 66.0, skin(31, [202, 192, 176], SLAB, Style { floor: 5.0, ground: 7.0, band: 3.1, lift: 0.3, ..RIBBON })),
-    // 縦のルーバー
-    ("南館", 58.0, skin(1, [186, 178, 166], METAL, Style { floor: 5.0, ground: 6.5, bay: 1.3, pier: 0.4, band: 1.6, deep: 0.55, lift: 0.12, ..GRID })),
-    ("北館", 58.0, skin(1, [186, 178, 166], METAL, Style { floor: 5.0, ground: 6.5, bay: 1.3, pier: 0.4, band: 1.6, deep: 0.55, lift: 0.12, ..GRID })),
-    // 白い縦の板を、階ごとに互い違いに並べる
-    ("ツインタワーズ・サウス", 52.0, skin(1, [226, 226, 222], METAL, Style { floor: 5.2, ground: 7.0, bay: 2.4, pier: 1.15, band: 0.5, deep: 0.7, lift: 0.1, stagger: true, ..GRID })),
-];
 
 /// 名前の分からない建物の外観。商業地なので、明るいタイルとガラスを混ぜる。
 const COMMON: [Skin; 10] = [
@@ -199,11 +194,13 @@ fn plans(city: &[gml::Building], map: &osm::Map, above: &Above, guests: &[Vec<DV
     }
     let known = out.len();
     for (i, b) in map.buildings.iter().enumerate() {
-        if !within(center(&b.outline)) || crate::roof::area(&b.outline) < 25.0 || SPECIAL.iter().any(|n| b.name.contains(n)) {
+        if !within(center(&b.outline)) || crate::roof::area(&b.outline) < 25.0 || SPECIAL.iter().any(|n| b.name.replace("大阪駅前", "").contains(n)) {
             continue;
         }
         let ring = mm(&b.outline);
-        if guests.iter().any(|g| region::overlap(&ring, &mm(g)) > region::size(&ring) * 0.3) {
+        // 大屋根は canopy で作る。大きな山の真下を含む輪郭が、普通の建物としても入っている。
+        let arch = RIDGE[0] + (RIDGE[1] - RIDGE[0]).normalize() * SWELL[1].0;
+        if inside(arch, &b.outline) || guests.iter().any(|g| region::overlap(&ring, &mm(g)) > region::size(&ring) * 0.3) {
             continue;
         }
         let (lo, hi) = bounds(b.outline.iter().copied());
@@ -227,7 +224,7 @@ fn plans(city: &[gml::Building], map: &osm::Map, above: &Above, guests: &[Vec<DV
     out
 }
 
-/// 部分ごとの高さから、個別に作る建物
+/// 部分ごとの高さから、個別に作る建物。名前の一部で探すが、「大阪駅前第4ビル」などは大阪駅に含めない。
 const SPECIAL: [&str; 5] = ["JPタワー大阪", "ツインタワーズ・サウス", "大阪駅", "南館 ゲートタワー", "南館 サウスタワー"];
 
 /// 部分ごとに、範囲と高さの分かっている建物。at を含む輪郭を使う。
@@ -405,14 +402,29 @@ impl Wheel {
     }
 }
 
-/// うめきた公園の大屋根：縁が低く、内側がなだらかに盛り上がる、薄く白い屋根と細い柱
-fn dome(ring: &[DVec2], z: f64, roof: &mut Soup, post: &mut Soup) {
+/// うめきた公園の大屋根の軸：地面に付く南西の端と、北東の端
+const RIDGE: [DVec2; 2] = [dvec2(-343.0, 2.0), dvec2(-291.0, 111.0)];
+/// 軸に沿った断面：南西の端からの距離と、稜線の高さ。広場の大きなアーチ、案内所の棟、カフェの棟の順に山がある。
+const SWELL: [(f64, f64); 9] = [(0.0, 0.6), (21.0, 13.5), (47.0, 5.0), (62.0, 7.0), (75.0, 4.6), (83.0, 4.6), (99.0, 7.5), (114.0, 4.2), (121.0, 3.4)];
+
+/// 大屋根の、軸に沿った位置と、地面からの高さ。縁に近いほど低い。
+fn swell(p: DVec2, edge: f64) -> (f64, f64) {
+    let along = (p - RIDGE[0]).dot((RIDGE[1] - RIDGE[0]).normalize());
+    let t = along.clamp(SWELL[0].0, SWELL[SWELL.len() - 1].0);
+    let i = SWELL.windows(2).position(|w| t <= w[1].0).unwrap_or(SWELL.len() - 2);
+    let (a, b) = (SWELL[i], SWELL[i + 1]);
+    let ridge = a.1 + (b.1 - a.1) * (1.0 - ((t - a.0) / (b.0 - a.0) * std::f64::consts::PI).cos()) / 2.0;
+    (along, ridge * (1.0 - 0.36 * (1.0 - edge / 12.0).max(0.0).powi(2)))
+}
+
+/// 起伏のある大屋根。1.5m の升目に切って、断面図の高さに合わせる。アーチの下には柱を立てず、ほかの棟はガラスで囲む。
+fn canopy(ring: &[DVec2], z: f64, roof: &mut Soup, post: &mut Soup) {
     let edge = |p: DVec2| (0..ring.len()).map(|i| {
         let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
         let d = b - a;
         p.distance(a + d * ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0))
     }).fold(f64::MAX, f64::min);
-    let height = |p: DVec2| z + 4.0 + 6.2 * (1.0 - (-edge(p) / 7.0).exp());
+    let height = |p: DVec2| z + swell(p, edge(p)).1;
     let (lo, hi) = bounds(ring.iter().copied());
     const S: f64 = 1.5;
     let (a, b) = ((lo / S).floor().as_ivec2(), (hi / S).ceil().as_ivec2());
@@ -423,7 +435,7 @@ fn dome(ring: &[DVec2], z: f64, roof: &mut Soup, post: &mut Soup) {
             for r in region::common(&shape, &[], &mm(&[o, o + dvec2(S, 0.0), o + S, o + dvec2(0.0, S)])) {
                 for part in rings(&r).iter().take(1) {
                     let up: Vec<DVec3> = part.iter().map(|p| p.extend(height(*p))).collect();
-                    let down: Vec<DVec3> = up.iter().rev().map(|p| *p - DVec3::Z * 0.12).collect();
+                    let down: Vec<DVec3> = up.iter().rev().map(|p| *p - DVec3::Z * 0.3).collect();
                     // 曲面なので、三角形に分けてから加える
                     for i in 1..up.len() - 1 {
                         roof.face(&[vec![up[0], up[i], up[i + 1]]], BASE);
@@ -433,8 +445,35 @@ fn dome(ring: &[DVec2], z: f64, roof: &mut Soup, post: &mut Soup) {
             }
         }
     }
-    for p in deck::posts(&[Region { outline: shape, holes: vec![] }], 0.4, 6.5, |p| edge(p) > 1.0) {
-        post.column(p.extend(z), 0.07, height(p) - z - 0.1, BASE);
+    // 屋根の縁
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        let (p, q) = (a.extend(height(a)), b.extend(height(b)));
+        let side = vec![p - DVec3::Z * 0.3, q - DVec3::Z * 0.3, q, p];
+        roof.face(std::slice::from_ref(&side), BASE);
+        roof.face(&[side.into_iter().rev().collect()], BASE);
+    }
+    let whole = [Region { outline: shape, holes: vec![] }];
+    for p in deck::posts(&whole, 0.4, 6.5, |p| edge(p) > 1.0 && swell(p, 0.0).0 > 48.0) {
+        post.column(p.extend(z), 0.07, height(p) - z - 0.2, BASE);
+    }
+    // 案内所とカフェの棟を囲むガラス
+    for r in region::grow(&whole, -3500.0) {
+        let r = rings(&r).remove(0);
+        for i in 0..r.len() {
+            let (a, d) = (r[i], r[(i + 1) % r.len()] - r[i]);
+            let n = (d.length() / 1.8).ceil().max(1.0);
+            for k in 0..n as usize {
+                let (p, q) = (a + d * (k as f64 / n), a + d * ((k + 1) as f64 / n));
+                let along = swell((p + q) / 2.0, 0.0).0;
+                if (49.0..73.5).contains(&along) || (85.0..112.0).contains(&along) {
+                    let pane = vec![p.extend(z), q.extend(z), q.extend(height(q) - 0.25), p.extend(height(p) - 0.25)];
+                    roof.face(std::slice::from_ref(&pane), GLASS);
+                    roof.face(&[pane.into_iter().rev().collect()], GLASS);
+                    post.block(p.extend(z), d.normalize_or_zero(), DVec3::new(-0.04, -0.06, 0.0), DVec3::new(0.04, 0.06, height(p) - z - 0.25), BASE);
+                }
+            }
+        }
     }
 }
 
@@ -710,7 +749,7 @@ impl Town<'_> {
     fn sets(&self) -> Vec<Set<'_>> {
         let mut sets: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
         for (i, p) in self.plans.iter().enumerate() {
-            let key = TEAMS.iter().find(|n| p.name.starts_with(**n)).map_or_else(|| format!("{i:05}"), |n| n.to_string());
+            let key = TEAMS.iter().find(|n| p.name.starts_with(**n) && !p.name.starts_with("大阪駅前")).map_or_else(|| format!("{i:05}"), |n| n.to_string());
             sets.entry(key).or_default().push(i);
         }
         sets.into_values().map(|list| {
@@ -744,7 +783,7 @@ impl Town<'_> {
             }
         }
         frame::Body {
-            prisms: of.iter().flat_map(|p| prisms(p)).collect(),
+            prisms: of.iter().flat_map(|p| match Carved::of(&p.name, &p.outline, foot) { Some(c) => c.prisms(prisms(p)), None => prisms(p) }).collect(),
             angle: shell::axis(&main.outline),
             floors: floors.iter().map(|z| (z * 1000.0).round()).collect(),
             voids,
@@ -766,10 +805,10 @@ impl Town<'_> {
         }
         ensure!(!best.is_empty(), "「{only}」という建物はない");
         let mut lots: Vec<tower::Lot> = best.into_iter().map(|(title, s)| {
-            let low = LOW.iter().find(|l| s.main.name.contains(l.0));
             let body = self.body(&s.of, s.main, s.foot, &s.levels, s.uses, s.known, s.seed);
-            // 低層部の外観が違う建物では、その高さまでの階に低層部の外壁を付ける
-            let skins = body.floors.iter().map(|z| low.filter(|l| z / 1000.0 + 2.5 < l.1).map_or(s.main.skin, |l| l.2)).collect();
+            // 高さによって外観が違う建物では、階ごとに、その高さの外壁を付ける
+            let parts = Parts::of(&s.main.name, s.foot);
+            let skins = body.floors.iter().map(|z| parts.storey(center(&s.main.outline), z / 1000.0 + 2.5).unwrap_or(s.main.skin)).collect();
             tower::Lot { title, body, skins, here: HERE, source: SOURCE.into() }
         }).collect();
         lots.sort_by_key(|l| program::PROGRAMS.iter().position(|p| p.title == l.title));
@@ -794,7 +833,8 @@ impl Town<'_> {
             // 小さな建物と低い建物には、躯体を作らない
             let framed = size > 60.0 && !levels.is_empty();
             for p in &of {
-                self.shell(s, p, &Style { ground: style.ground, floor: style.floor, ..p.skin.style }, top, framed.then_some(&levels[..]));
+                self.shell(s, p, &Style { ground: style.ground, floor: style.floor, ..p.skin.style }, foot, top, framed.then_some(&levels[..]));
+                landmark::extras(s, &p.name, &p.outline, foot, span(p).1);
                 // 歩道に面した1階の上に、店先の光の帯を付ける
                 let front = foot + style.ground.min(5.0) - 0.75;
                 if span(p).0 < foot + 1.0 && high - foot > 6.0 {
@@ -835,42 +875,16 @@ impl Town<'_> {
         signs(s, self.land, self.plans);
     }
 
-    /// 1棟の外壁と屋上
-    fn shell(&self, s: &mut Yard, p: &Plan, style: &Style, top: Id, open: Option<&[f64]>) {
+    /// 1棟の外壁と屋上。foot は、低層部などを合わせた建物全体の足元の高さ。
+    fn shell(&self, s: &mut Yard, p: &Plan, style: &Style, foot: f64, top: Id, open: Option<&[f64]>) {
         let angle = shell::axis(&p.outline);
-        let mut k = p.skin;
-        let mut style = *style;
-        let low = LOW.iter().find(|l| p.name.contains(l.0));
-        if let (Some(l), Body3::Raised(_, z)) = (low, &p.body) {
-            if z.1 < l.1 {
-                k = l.2;
-                style = Style { floor: style.floor, ground: style.ground, ..k.style };
-            }
-        }
-        let style = &style;
+        let cut = Carved::of(&p.name, &p.outline, foot);
+        let look = Look { style: *style, parts: Parts::of(&p.name, foot), cut: cut.as_ref() };
         let shell = match &p.body {
             Body3::Faces(f) => {
                 let mut list: Vec<gml::Face> = f.iter().filter(|f| !WHEEL.covers(f)).cloned().collect();
                 if p.name.contains("ノースゲート") {
                     list = Hall::new().open(list);
-                }
-                if let Some(l) = low {
-                    let (under, over): (Vec<_>, Vec<_>) = list.into_iter().partition(|f| {
-                        let r = &f.rings[0];
-                        super::soup::normal(r).normalize_or_zero().z.abs() < 0.05 && r.iter().map(|q| q.z).fold(f64::MIN, f64::max) < l.1
-                    });
-                    // サウスゲートビルの角の、曲面の部分は、床から天井までのガラスになっている
-                    let (bay, under): (Vec<_>, Vec<_>) = under.into_iter().partition(|f| {
-                        let tip = p.outline.iter().copied().max_by(|a, b| (a.x - a.y).total_cmp(&(b.x - b.y))).unwrap_or_default();
-                        p.name.contains("サウスゲート") && width(f) < 9.0 && span_of(f) > 8.0 && center(&f.rings[0].iter().map(|q| q.truncate()).collect::<Vec<_>>()).distance(tip) < 24.0
-                    });
-                    let b = shell::from_faces(&bay, &Style { floor: style.floor, ground: style.ground, ..GLAZED }, span(p).0, open);
-                    let id = s.ty(coat(&skin(6, [150, 160, 164], METAL, GLAZED)));
-                    s.lump(id, &b.wall, angle);
-                    let b = shell::from_faces(&under, &Style { floor: style.floor, ground: style.ground, ..l.2.style }, span(p).0, open);
-                    let id = s.ty(coat(&l.2));
-                    s.lump(id, &b.wall, angle);
-                    list = over;
                 }
                 // ガラスの屋根になっている所は、屋上の面に穴をあける
                 for (_, at, size, ..) in VOIDS.iter().filter(|v| v.4) {
@@ -883,18 +897,23 @@ impl Town<'_> {
                     }
                 }
                 let whole = f.iter().all(|f| !WHEEL.covers(f));
-                let mut b = shell::from_faces(&list, style, span(p).0, open);
+                let mut b = shell::dressed(&list, &look, span(p).0, open);
                 if !whole {
                     // 観覧車の形を除いた所を、屋上の床でふさぐ
                     b.top.block(WHEEL.c.with_z(0.0), WHEEL.d, DVec3::new(-36.0, -4.6, 44.6), DVec3::new(36.0, 4.6, 45.3), BASE);
                 }
                 b
             }
-            Body3::Raised(holes, z) => shell::from_outline(&p.outline, holes, style, *z, open),
+            Body3::Raised(holes, z) => shell::raised(&p.outline, holes, &look, *z, open),
             Body3::Brick(_) => return,
         };
-        let id = s.ty(coat(&k));
-        s.lump(id, &shell.wall, angle);
+        for (k, m) in std::iter::once((&p.skin, &shell.wall)).chain(shell.coats.iter().map(|c| (&c.0, &c.1))) {
+            let id = s.ty(coat(k));
+            s.lump(id, m, angle);
+        }
+        if let Some(c) = &cut {
+            c.pave(s, self.land.z(center(&p.outline)).max(foot) + 0.1);
+        }
         s.lump(top, &shell.top, angle);
     }
 
@@ -1086,9 +1105,9 @@ impl Town<'_> {
         for w in self.map.ways.iter().filter(|w| w.tag("roof:shape") == "dome") {
             if let Some(r) = w.ring() {
                 let z = land.z(center(&r));
-                dome(&r, z, &mut white, &mut thin);
-                for p in deck::posts(&[Region { outline: mm(&r), holes: vec![] }], 0.4, 7.5, |p| land.roads.of(p).is_none()) {
-                    s.b.object(bulb, (p.extend(z + 4.6) * 1000.0).round(), 0.0);
+                canopy(&r, z, &mut white, &mut thin);
+                for p in deck::posts(&[Region { outline: mm(&r), holes: vec![] }], 0.4, 7.5, |p| land.roads.of(p).is_none() && swell(p, 0.0).0 > 6.0) {
+                    s.b.object(bulb, (p.extend(z + swell(p, 0.0).1 - 0.5) * 1000.0).round(), 0.0);
                 }
             }
         }
@@ -1323,11 +1342,15 @@ mod tests {
     }
 
     #[test]
-    fn domes_cover_their_outline() {
-        let ring: Vec<DVec2> = (0..24).map(|i| DVec2::from_angle(i as f64 / 24.0 * TAU) * 12.0).collect();
+    fn the_park_roof_follows_the_section() {
+        let u = (RIDGE[1] - RIDGE[0]).normalize();
+        let ring = [(0.0, -12.0), (118.0, -12.0), (118.0, 12.0), (0.0, 12.0)].map(|p| RIDGE[0] + u * p.0 + u.perp() * p.1);
         let (mut roof, mut post) = (Soup::default(), Soup::default());
-        dome(&ring, 1.0, &mut roof, &mut post);
-        assert!((roof.seen_from_above() - crate::roof::area(&ring)).abs() < 0.5, "{}", roof.seen_from_above());
-        assert!(!post.idx.is_empty() && roof.pos.iter().all(|p| (4.8..11.3).contains(&p.z)));
+        canopy(&ring, 1.0, &mut roof, &mut post);
+        assert!((roof.seen_from_above() - 118.0 * 24.0).abs() < 1.0, "{}", roof.seen_from_above());
+        // 最も高いのは広場のアーチで、その下には柱がない
+        let top = roof.pos.iter().copied().max_by(|a, b| a.z.total_cmp(&b.z)).unwrap();
+        assert!((13.5..14.6).contains(&top.z) && ((top.truncate() - RIDGE[0]).dot(u) - 21.0).abs() < 2.0, "{top}");
+        assert!(!post.idx.is_empty() && post.pos.iter().all(|p| (p.truncate() - RIDGE[0]).dot(u) > 47.0));
     }
 }

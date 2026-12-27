@@ -10,13 +10,14 @@ use super::frame::{self, Prism};
 use super::gml::{self, Rings, Use};
 use super::far::Far;
 use super::land::{Cells, Dem, Land, bounds, inside};
+use super::landmark::{self, Carved, Parts};
 use super::night::{Glow, Night};
 use super::osm::Way;
 use super::program;
 use super::river::{self, Bridge, Form, Viaduct, drape};
 use super::roads::{Net, steps};
 use super::source::Source;
-use super::shell::{self, FINS, GLAZED, GRID, MASONRY, RIBBON, Style};
+use super::shell::{self, FINS, GLAZED, GRID, Look, MASONRY, RIBBON, Style};
 use super::site::{self, Body3, Plan, SLAB, Skin, TILE, Yard, center, fit, mm, part, plain, skin, snap};
 use super::soup::{Soup, normal};
 use super::street::{self, Mood, Spot, Spread, Thing, heading, pick};
@@ -46,12 +47,12 @@ const METAL: [f64; 2] = [0.0; 2];
 
 /// 名前の分かる建物の外観。名前の一部が合うものを、上から順に探す。
 const KNOWN: &[(&str, Skin)] = &[
-    // 明るい御影石。太い柱型の間に、奥まった窓が縦に並ぶ。
-    ("大阪市役所", skin(31, [196, 190, 178], SLAB, Style { floor: 5.0, ground: 6.0, bay: 3.9, pier: 1.3, band: 1.5, deep: 1.1, lift: 0.7, ..GRID })),
+    // 明るい御影石。各階を回る石の帯と、間隔の狭い柱型の間に、奥まった窓が並ぶ。
+    ("大阪市役所", skin(31, [196, 190, 178], SLAB, Style { floor: 4.2, ground: 6.0, bay: 3.4, pier: 0.85, band: 1.15, deep: 0.7, lift: 0.85, ..GRID })),
     // 大きな石の面に、小さい窓が点々と並ぶ
     ("日本銀行", skin(31, [180, 173, 160], SLAB, Style { floor: 4.8, ground: 6.5, bay: 6.4, pier: 4.9, band: 3.3, deep: 0.3, lift: 0.24, ..GRID })),
     // 淀屋橋駅の東西の高層ビル。低層部は LOW で変える。
-    ("ステーションワン", skin(6, [206, 206, 202], METAL, Style { floor: 4.4, ground: 8.0, bay: 3.2, pier: 0.75, band: 1.0, deep: 0.75, lift: 0.7, ..GRID })),
+    ("ステーションワン", skin(31, [134, 132, 126], SLAB, Style { floor: 4.4, ground: 8.0, bay: 3.2, pier: 0.75, band: 1.0, deep: 0.75, lift: 0.7, ..GRID })),
     ("ゲートタワー", skin(6, [188, 188, 184], METAL, Style { floor: 4.4, bay: 3.2, pier: 0.45, band: 1.1, deep: 0.6, lift: 0.7, ..GRID })),
     ("日本生命淀屋橋", skin(6, [176, 172, 164], METAL, Style { floor: 4.6, bay: 3.2, pier: 0.5, band: 0.8, deep: 0.6, lift: 0.2, ..GLAZED })),
     // 平らな石の壁に、小さい窓
@@ -78,23 +79,29 @@ const KNOWN: &[(&str, Skin)] = &[
     ("北浜レトロ", skin(3, [150, 72, 52], TILE, MASONRY)),
 ];
 
-/// 範囲の西の外にあって、川からよく見える超高層ビルの外観：建物の中の1点と、外観
-pub const SKYLINE: &[((f64, f64), Skin)] = &[
+const FESTIVAL: Skin = skin(6, [204, 206, 204], METAL, Style { floor: 4.3, bay: 1.8, pier: 0.34, band: 1.1, deep: 0.5, lift: 0.15, ..GLAZED });
+const AQUA: Skin = skin(1, [172, 154, 126], METAL, Style { floor: 4.2, bay: 1.6, pier: 0.5, band: 1.0, deep: 0.6, lift: 0.12, ..FINS });
+
+/// 範囲の西の外にあって、遠くからよく見える高層ビル：建物の中の1点、landmark.rs で部分ごとの外観を探すときの名前、外観
+pub const SKYLINE: &[((f64, f64), &str, Skin)] = &[
     // 中之島セントラルタワー：明るい格子
-    ((-506.0, 32.0), skin(14, [178, 180, 178], METAL, Style { floor: 4.6, bay: 3.2, pier: 0.9, band: 1.5, deep: 0.5, lift: 0.4, ..GRID })),
+    ((-506.0, 32.0), "", skin(14, [178, 180, 178], METAL, Style { floor: 4.6, bay: 3.2, pier: 0.9, band: 1.5, deep: 0.5, lift: 0.4, ..GRID })),
     // 大阪三井物産ビル
-    ((-560.0, 28.0), skin(6, [150, 166, 178], METAL, Style { floor: 4.3, bay: 1.8, pier: 0.14, band: 0.6, deep: 0.3, ..GLAZED })),
-    // 中之島フェスティバルタワーと、ウエスト：灰褐色の横の帯
-    ((-646.0, -3.0), skin(6, [138, 138, 134], METAL, Style { floor: 4.5, band: 1.6, lift: 0.4, ..RIBBON })),
-    ((-734.0, -9.0), skin(6, [138, 138, 134], METAL, Style { floor: 4.5, band: 1.6, lift: 0.4, ..RIBBON })),
+    ((-560.0, 28.0), "", skin(6, [150, 166, 178], METAL, Style { floor: 4.3, bay: 1.8, pier: 0.14, band: 0.6, deep: 0.3, ..GLAZED })),
+    ((-646.0, -3.0), "中之島フェスティバルタワー 東", FESTIVAL),
+    ((-734.0, -9.0), "中之島フェスティバルタワー 西", FESTIVAL),
+    ((-863.0, -38.0), "中之島三井ビルディング", skin(31, [172, 170, 164], SLAB, Style { floor: 4.1, ..FINS })),
+    // アクア堂島：ブロンズ色の縦の材が密に並ぶ3棟
+    ((-665.0, 189.0), "", AQUA),
+    ((-601.0, 202.0), "", AQUA),
+    // 梅田スカイビル：青いガラスとアルミの板。2棟をつなぐ頂部の形は、元のデータによる。
+    ((-1264.0, 1309.0), "", skin(6, [126, 152, 174], METAL, Style { floor: 4.0, bay: 3.6, pier: 0.5, band: 1.3, deep: 0.15, lift: 0.12, ..GLAZED })),
 ];
 
 /// 低層部の外観が高層部と違う建物の、低層部の外観
 const LOW: &[(&str, Skin)] = &[
-    ("ステーションワン", skin(6, [206, 206, 202], METAL, Style { floor: 4.4, ground: 8.0, bay: 3.2, pier: 0.85, band: 1.1, deep: 0.9, lift: 0.8, ..GRID })),
     // 石のひさしが、各階に深く張り出す
     ("ゲートタワー", skin(31, [146, 145, 141], SLAB, Style { floor: 4.6, ground: 7.5, bay: 6.4, pier: 0.5, band: 1.0, deep: 0.5, lift: 1.1, ..GRID })),
-    ("取引所", skin(31, [196, 188, 170], SLAB, Style { floor: 5.2, ground: 7.5, bay: 4.2, pier: 1.7, band: 1.8, deep: 0.8, lift: 0.3, ..MASONRY })),
 ];
 
 /// 名前の分からない建物の外観。写真に合わせて、灰色の石と黒いガラスを多くする。
@@ -131,10 +138,10 @@ const GONE: &[(f64, f64)] = &[
 /// 全体の高さと輪郭は OpenStreetMap による。低層部の高さは、御堂筋の軒の線（50m）に合わせた推定。
 const TOWERS: &[(&str, (f64, f64), f64, f64, f64)] = &[
     ("淀屋橋ゲートタワー", (-290.0, -165.0), 50.0, 135.0, 4.0),
-    ("淀屋橋ステーションワン", (-190.0, -175.0), 50.0, 149.2, 3.5),
+    ("淀屋橋ステーションワン", (-190.0, -175.0), 50.0, 149.2, 0.6),
     // 低層部と高層部の境が分からないので、低層部は1階分だけにする
     ("日本生命淀屋橋ビル", (-111.0, -175.0), 9.0, 123.0, 1.5),
-    ("大阪取引所", (340.0, -240.0), 25.0, 127.4, 9.0),
+    ("大阪取引所", (340.0, -240.0), 22.0, 127.4, 6.0),
 ];
 
 /// classic.rs で作る建物。同じ場所の、ほかの出典の建物は使わない。
@@ -172,6 +179,8 @@ pub struct Place {
     pub reach: f64,
     /// 名前の分かる建物の外観
     pub known: &'static [(&'static str, Skin)],
+    /// 名前のない建物に付ける名前：建物の中の1点と、known の名前
+    pub alias: &'static [((f64, f64), &'static str)],
     /// 歩道の人の多さ
     pub crowd: f64,
     /// 壁から突き出す看板を付けるか
@@ -183,7 +192,7 @@ pub struct Place {
 }
 
 /// 淀屋橋と中之島の範囲
-pub const ISLAND: Place = Place { name: "中之島", lo: LO, hi: HI, reach: FAR, known: KNOWN, crowd: 1.6, signs: false, river: true, alone: true };
+pub const ISLAND: Place = Place { name: "中之島", lo: LO, hi: HI, reach: FAR, known: KNOWN, alias: ALIAS, crowd: 1.6, signs: false, river: true, alone: true };
 
 impl Place {
     fn inner(&self, p: DVec2) -> bool {
@@ -247,7 +256,10 @@ fn plans(city: &[gml::Building], map: &osm::Map, own: &[Vec<DVec2>], land: &Land
         let Some(outline) = ring_at(map, *at) else { continue };
         let z = base(&outline);
         let whole = [Region { outline: mm(&outline), holes: vec![] }];
+        let whole = if name.contains("ステーションワン") { [landmark::tower(name, whole[0].clone())] } else { whole };
+        let outline = rings(&whole[0]).remove(0);
         let Some(top) = region::grow(&whole, -back * 1000.0).into_iter().max_by(|a, b| a.area().total_cmp(&b.area())) else { continue };
+        let top = if name.contains("ステーションワン") { top } else { landmark::tower(name, top) };
         let podium = format!("{name} 低層部");
         for (n, r, h) in [(podium.as_str(), outline, *foot), (name, rings(&top).remove(0), *high)] {
             let (lo, hi) = bounds(r.iter().copied());
@@ -268,7 +280,7 @@ fn plans(city: &[gml::Building], map: &osm::Map, own: &[Vec<DVec2>], land: &Land
         }
         let (lo, hi) = bounds(outline.iter().copied());
         cells.add(lo, hi, out.len());
-        let name = ALIAS.iter().find(|a| b.name.is_empty() && inside(dvec2(a.0.0, a.0.1), &outline)).map_or(b.name.as_str(), |a| a.1).to_string();
+        let name = place.alias.iter().find(|a| b.name.is_empty() && inside(dvec2(a.0.0, a.0.1), &outline)).map_or(b.name.as_str(), |a| a.1).to_string();
         out.push(Plan { skin: look(&name, i), name, storeys: b.storeys, outline, body: Body3::Faces(b.faces.clone()) });
     }
     let known = out.len();
@@ -661,14 +673,15 @@ impl Town<'_> {
             let levels = shell::levels(&style, foot, high);
             let framed = size > FRAMED && !levels.is_empty() && !main.name.contains("こども本の森");
             for p in &of {
-                self.shell(s, p, &Style { ground: style.ground, floor: style.floor, ..p.skin.style }, top, framed.then_some(&levels[..]));
+                self.shell(s, p, &Style { ground: style.ground, floor: style.floor, ..p.skin.style }, foot, top, framed.then_some(&levels[..]));
+                landmark::extras(s, &p.name, &p.outline, foot, span(p).1);
                 // 歩道に面した1階の上に、店先の光の帯を付ける
                 let front = foot + style.ground.min(5.0) - 0.75;
                 if span(p).0 < foot + 1.0 && high - foot > 6.0 && pick(seed, 94) < 0.6 {
                     night.band(if pick(seed, 95) < 0.6 { Glow::Warm } else { Glow::White }, &p.outline, (front, front + 0.16), 0.75, |q, out| matches!(self.land.roads.of(q + out * 2.5), Some(Use::Walk)));
                 }
             }
-            let tops: Vec<Prism> = of.iter().flat_map(|p| prisms(p)).collect();
+            let tops: Vec<Prism> = of.iter().flat_map(|p| match Carved::of(&p.name, &p.outline, foot) { Some(c) => c.prisms(prisms(p)), None => prisms(p) }).collect();
             if high - foot > 60.0 {
                 if let Some(q) = tops.iter().filter(|q| q.z.1 / 1000.0 > high - 18.0).max_by(|a, b| region::size(&a.ring).total_cmp(&region::size(&b.ring))) {
                     night.beacons(&region::points(&q.ring).into_iter().map(|p| p / 1000.0).collect::<Vec<_>>(), q.z.1 / 1000.0 - shell::PARAPET.1);
@@ -715,16 +728,24 @@ impl Town<'_> {
         println!("躯体  柱 {}  大梁 {}  床 {}  コアの壁 {}  階段 {}", total.columns, total.beams, total.slabs, total.walls, total.stairs);
     }
 
-    /// 1棟の外壁と屋上
-    fn shell(&self, s: &mut Yard, p: &Plan, style: &Style, top: Id, open: Option<&[f64]>) {
+    /// 1棟の外壁と屋上。foot は、低層部などを合わせた建物全体の足元の高さ。
+    fn shell(&self, s: &mut Yard, p: &Plan, style: &Style, foot: f64, top: Id, open: Option<&[f64]>) {
         let angle = shell::axis(&p.outline);
+        let cut = Carved::of(&p.name, &p.outline, foot);
+        let look = Look { style: *style, parts: Parts::of(&p.name, foot), cut: cut.as_ref() };
         let shell = match &p.body {
-            Body3::Faces(f) => shell::from_faces(f, style, span(p).0, open),
-            Body3::Raised(holes, z) => shell::from_outline(&p.outline, holes, style, *z, open),
+            Body3::Faces(f) => shell::dressed(f, &look, span(p).0, open),
+            Body3::Raised(holes, z) => shell::raised(&p.outline, holes, &look, *z, open),
             Body3::Brick(_) => return,
         };
-        let id = s.ty(coat(&p.skin));
-        s.lump(id, &shell.wall, angle);
+        for (k, m) in std::iter::once((&p.skin, &shell.wall)).chain(shell.coats.iter().map(|c| (&c.0, &c.1))) {
+            let id = s.ty(coat(k));
+            s.lump(id, m, angle);
+        }
+        // 低層部の上のくぼみには、舗装が要らない
+        if let Some(c) = cut.filter(|c| c.z < foot + 20.0) {
+            c.pave(s, self.land.z(center(&p.outline)).max(foot) + 0.1);
+        }
         s.lump(top, &shell.top, angle);
     }
 
@@ -887,7 +908,7 @@ mod tests {
     fn names_choose_the_look() {
         assert!(look(KNOWN, "大阪市役所", 0) != look(KNOWN, "日本銀行(大阪支店)", 0));
         assert!(low("淀屋橋ゲートタワー 低層部").is_some() && low("淀屋橋ゲートタワー").is_none());
-        assert!(KNOWN.iter().map(|k| k.1).chain(LOW.iter().map(|l| l.1)).chain(SKYLINE.iter().map(|k| k.1)).chain(COMMON).all(|k| (1..=FINISHES.len()).contains(&(k.finish as usize))));
+        assert!(KNOWN.iter().map(|k| k.1).chain(LOW.iter().map(|l| l.1)).chain(SKYLINE.iter().map(|k| k.2)).chain(COMMON).all(|k| (1..=FINISHES.len()).contains(&(k.finish as usize))));
     }
 
     #[test]

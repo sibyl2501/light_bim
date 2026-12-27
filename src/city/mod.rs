@@ -12,6 +12,7 @@
 //! - tower.rs：主要な建物の、1棟ずつのファイルと図面
 //! - night.rs：夜の照明
 //! - land.rs：標高データと、地面、道路
+//! - landmark.rs：図面と写真を参照した建物の、部分ごとの外観と、箱では表せない形
 //! - shell.rs：建物の外形と窓割り
 //! - site.rs：仕上げの指定、部材の配置、視点の共通の処理
 //! - soup.rs：面から三角形の立体を作る
@@ -36,10 +37,12 @@ mod gml;
 mod interior;
 mod kasumigaseki;
 mod land;
+mod landmark;
 mod nakanoshima;
 mod night;
 mod osaka;
 mod osm;
+mod overpass;
 mod plan;
 mod plaza;
 mod program;

@@ -4,7 +4,8 @@ use super::deck::{rings, within};
 use super::gml::{self, Rings};
 use super::land::{Dem, inside};
 use super::nakanoshima::{coat, footprint};
-use super::shell::{self, RIBBON, Style};
+use super::landmark::Parts;
+use super::shell::{self, Look, RIBBON, Style};
 use super::site::{Skin, Yard, center, fit, mm, plain};
 use super::soup::{Soup, normal};
 use super::street::pick;
@@ -25,8 +26,8 @@ pub struct Far<'a> {
     pub reach: f64,
     /// 窓を付ける建物の高さ。これより低い建物は、外形だけにする。
     pub tall: f64,
-    /// 外観を決めてある建物：建物の中の1点と、外観
-    pub skyline: &'a [((f64, f64), Skin)],
+    /// 外観を決めてある建物：建物の中の1点、部分ごとの外観を探すときの名前、外観
+    pub skyline: &'a [((f64, f64), &'static str, Skin)],
 }
 
 impl Far<'_> {
@@ -43,10 +44,13 @@ impl Far<'_> {
                 continue;
             }
             let (low, high) = b.faces.iter().flat_map(|f| &f.rings[0]).fold((f64::MAX, f64::MIN), |(l, h), q| (l.min(q.z), h.max(q.z)));
-            if let Some((_, k)) = self.skyline.iter().find(|t| inside(dvec2(t.0.0, t.0.1), &footprint(b))) {
-                let shell = shell::from_faces(&b.faces, &fit(k.style, b.storeys, high - low), low, None);
-                let id = s.ty(coat(k));
-                s.lump(id, &shell.wall, 0.0);
+            if let Some((_, name, k)) = self.skyline.iter().find(|t| inside(dvec2(t.0.0, t.0.1), &footprint(b))) {
+                let look = Look { style: fit(k.style, b.storeys, high - low), parts: Parts::of(name, low), cut: None };
+                let shell = shell::dressed(&b.faces, &look, low, None);
+                for (k, m) in std::iter::once((k, &shell.wall)).chain(shell.coats.iter().map(|c| (&c.0, &c.1))) {
+                    let id = s.ty(coat(k));
+                    s.lump(id, m, 0.0);
+                }
                 let id = s.ty(plain("遠景 屋上", Role::Roof, RC, 14, [148, 148, 144], METAL));
                 s.lump(id, &shell.top, 0.0);
                 continue;
