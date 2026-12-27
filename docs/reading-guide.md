@@ -176,7 +176,7 @@ flowchart LR
 | 実在する街並み | `city/` 以下。`gml.rs` 3D都市モデル（CityGML）、`osm.rs` OpenStreetMap、`land.rs` 標高と道路、`shell.rs` 窓割り、`street.rs` 街路樹や白線、`roads.rs` 中心線から作る道路、`deck.rs` 歩行者デッキと高架、`frame.rs` 建物の躯体、`night.rs` 夜の照明、`program.rs` 階ごとの用途、`plan.rs` 1区画の設計、`interior.rs` 内装の割り付け、`plaza.rs` ガラス屋根の吹き抜け、`station.rs` 大阪駅、`tower.rs` 1棟ずつのファイルと図面、`common.rs` どの街並みでも同じ処理（建物の照合と組分け、地面、歩道の人と照明）、`kasumigaseki.rs` 霞が関の組み立て、`umeda.rs` 梅田の組み立て、`canopy.rs`・`train.rs`・`wheel.rs` 梅田の公園の大屋根、電車、観覧車、`river.rs` 川と橋、`classic.rs` 歴史的建築、`nakanoshima.rs` 中之島の組み立て、`osaka.rs` 梅田から中之島までをつないだ街並み、`landmark.rs` 図面と写真を参照した建物の部分ごとの外観、`overpass.rs` 歩道橋、`far.rs` 範囲の外の街、`source.rs` 元のデータの読み込み |
 | 立体の計算 | `solid/` 以下。`joint.rs` 取り合い、`derive.rs` 変更の反映、`geometry.rs` 三角形、`sash.rs` 窓とドア、`reduce.rs` 遠くの部材の三角形を減らす、`path.rs` 円弧、`roof.rs` 屋根、`region.rs` 多角形と部屋、`carve.rs` 立体の足し引き |
 | 部品と材料 | `parts/` 部品の一覧（`mod.rs`）と、分類ごとの形（`figure.rs` は人、ほかは家具、水まわり、設備、外構、道路、店舗など）、`look/` の `foliage.rs` レンダリング用の植栽、`palette.rs` 色と質感、`paint.rs` 取り込んだ材料と仕上げの対応、`layers.rs` 層の材料、`shared.wgsl` すべてのシェーダーの共通部分、`surface.wgsl`、`sky.wgsl`、`tone.wgsl` 素材、空、階調の計算（レンダリングと3Dで共通） |
-| 画面に描く | `view/` 以下。`scene.rs` 索引、`engine.rs` 1コマの処理、`pool.rs` 形状の用意、`occlusion.rs` 隠れた部材の判定、`pick.rs` 選択、`camera.rs` 視点、`shader.wgsl` 画面のシェーダー、`daylight.rs` レンダリングに近い見た目の3D（`real.wgsl` 素材と光、`weld.wgsl` 頂点の並び、`probe.wgsl` 空からの光、`develop.wgsl` 仕上げ）、`clock.rs` GPU の時間 |
+| 画面に描く | `view/` 以下。`scene.rs` 索引、`engine.rs` 1コマの処理、`pool.rs` 形状の用意、`occlusion.rs` 隠れた部材の判定、`pick.rs` 選択、`camera.rs` 視点、`shader.wgsl` 画面のシェーダー、`shadow.rs` 影の画像と、ふだんの3Dに付ける影（`cast.wgsl` 影の画像、`sunlit.wgsl` 影の読み取り、`shade.wgsl` 影の付いた面）、`daylight.rs` レンダリングに近い見た目の3D（`real.wgsl` 素材と光、`weld.wgsl` 頂点の並び、`probe.wgsl` 空からの光、`develop.wgsl` 仕上げ）、`clock.rs` GPU の時間 |
 | 画面（Swift） | `native/` 以下。`Main.swift` 起動とメニュー、`Engine.swift` Rust の呼び出しと画面の状態、`Canvas.swift` 作図面、`Views.swift` 道具とタブとナビゲータ、`Layers.swift` レイヤー、`Page.swift` 設定の欄、`Settings.swift` 仕上げと検索、`Table.swift` 一覧表、`Icons.swift` 道具のアイコン、`light_bim.h` Rust の関数の一覧 |
 | 操作の処理 | `app/` 以下。`mod.rs` 状態と操作、`native.rs` Swift とのつなぎ、`viewport.rs` 平面と3D、`tools.rs` 作図とスナップ、`gestures.rs` 指の操作、`groups.rs` 移動・複写と保存した視点、`lines.rs` 平面の線、`underlay.rs` 下図と読み込み、`pace.rs` 描き直す頻度、`later.rs` 重い計算を別のスレッドで進める仕組み、`choices.rs` どちらの画面からも使う選択肢と操作 |
 | 設定の項目 | `app/` の `page.rs` 項目を並べる部品、`pages.rs` 道具と部材、`asks.rs` 小さなウィンドウ、`drawings.rs` 図面、`tables.rs` 表、`render.rs` レンダリング、`viewer.rs` 見る画面、`models.rs` 3Dモデル |
@@ -215,7 +215,8 @@ flowchart LR
 - 同じ形は1つだけ持つ（`Model::place` の `shape_ids`）：寸法が同じ部材は形状を共有する
 - 見えない所は調べない（`Engine::cull`）：まとまり → 32個の組 → 部材の順に、視野の外と隠れた所を省く
 - 遠くは直方体で描く（`DETAIL_PX`）：画面で小さく見える部材には正確な形を使わない
-- 視点を動かしている間は描く量を減らす（`View::set_moving`）：高画質の表示を使っているときは、解像度を下げ、足りなければ三角形を減らした段を使う（`View::pace`、`Pool::level`）。使っていないときは、直方体で描く範囲を広げる（`Config::moving_clusters`）。止まったら、どちらも元に戻す
+- 3Dは、三角形を減らした段を使って形を保つ（`Pool::level`、`Look::chain`）：画面での大きさから段を選ぶので、大きな建物は遠くからでも箱にならない。ふだんの3Dは、葉を塊にまとめた段を使い、視点を動かしている間も解像度を下げない。リアルな表示（`Look::light`）のときだけ、動かしている間の解像度をGPUの時間に合わせて下げる（`View::pace`）
+- 描くものの選び出しを並列に進める（`Engine::cull` の `Sorted`）：範囲ごとに別のスレッドで選び、元の順につなぐ。30万部材の街並みで、1コマの時間が約5ms 短くなった
 - 重い計算は別のスレッドで進める（`Later`、`Model::share`）：建物のデータは複製せずに共有し、計算中に編集したときだけ複製する。図面の下見、数量表、視点の候補、レンダリング用の形状、IFC の書き出しに使う
 - 番号を付けて、前の結果を使い回す（`Cache`、`Scene::version`）：番号が前と同じなら求め直さない
 - 使わなくなった形状はまとめて捨てる（`Model::bloated`、`renumber`）：1つずつ番号を使い回すと、別のスレッドで作りかけの形状と取り違えるおそれがある。不要な分が十分たまったときと、別の建物を開いたときに、番号を付け直す

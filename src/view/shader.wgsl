@@ -156,6 +156,8 @@ fn joints(l: Look, uv: vec2f, px: f32) -> f32 {
 // 光の来る向きと、日光が届く割合。影を付けるときは、面ごとに shade.wgsl が書き換える。
 var<private> sun_from = vec3f(-0.352, -0.616, 0.704);
 var<private> sun_share = 1.0;
+// 日陰で、面の向きによって付ける明るさの差
+var<private> sun_fill = 0.0;
 
 // 面の色を決める：仕上げ、目地、選択の色、簡単な日当たり、輪郭線。front が false なら、切断面から見えた裏側。
 fn shade(in: Varying, front: bool) -> vec4f {
@@ -187,7 +189,7 @@ fn shade(in: Varying, front: bool) -> vec4f {
         if camera.dark > 0.0 { return vec4f(mix(base * 0.6, vec3f(0.86, 0.88, 0.92), 0.6), 1.0); }
         return vec4f(mix(base * 0.35, vec3f(0.12, 0.14, 0.18), 0.5), 1.0);
     }
-    let sun = max(dot(n, sun_from), 0.0) * sun_share;
+    let sun = max(dot(n, sun_from), 0.0) * sun_share + sun_fill * (0.5 + 0.5 * dot(n, vec3f(-0.352, -0.616, 0.704)));
     let sky = 0.5 + 0.5 * n.z;
     let color = base * (0.30 + 0.25 * sky + 0.55 * sun);
     let edge = select(color * 0.25, color * 0.35 + 0.42, camera.dark > 0.0 && camera.ortho > 0.0);

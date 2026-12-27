@@ -19,6 +19,7 @@ fn face_sun(in: Varying) {
     n = select(n, -n, dot(n, in.rel) > 0.0);
     sun_from = setup.sun;
     sun_share = select(0.0, sunlit(in.rel, n, true), dot(n, setup.sun) > 0.0);
+    sun_fill = 0.32 * (1.0 - sun_share);
 }
 
 @fragment

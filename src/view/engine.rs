@@ -780,10 +780,10 @@ impl Engine {
             let (height, px) = if view.moving { (seen.1 as f32, detail_px) } else { (h as f32 * view.scale, view.moving_px) };
             self.ahead = self.ahead(look, height, px / DETAIL_PX);
         }
-        // 影のための形状は後に回すので、優先度の低い側（先頭）に置く
+        // 影のための形状は、画面に見えている形状より後に作る
         let shadows = if solid { self.shadows() } else { vec![] };
         stats.ahead = self.still_ahead() + shadows.len();
-        self.streamer.request([&self.ahead[..], &shadows, &self.wanted.concat()].concat());
+        self.streamer.request([self.later(shadows), self.wanted.concat()].concat());
 
         // 階ごとに分けて送ると転送の呼び出しだけで数msかかるので、1回にまとめる
         let mut boxes: Vec<u32> = visible.iter().map(|v| &v.boxes).chain([&late]).flatten().copied().collect();
@@ -831,11 +831,15 @@ impl Engine {
         stats
     }
 
+    /// 画面に見えていない形状も用意してよい、置き場の使用量の上限
+    pub(super) fn roomy(&self) -> usize {
+        self.pool.capacity().max(slots_in(self.cfg.geometry_most)) as usize * 3 / 4
+    }
+
     /// 画面の外にあって、振り向いたときに要る形状。近くて大きいものほど後ろに並べる。
     fn ahead(&self, look: &Look, height: f32, ease: f32) -> Vec<u32> {
         let scale = height / 2.0 / (FOV_Y / 2.0).tan();
-        let room = self.pool.capacity().max(slots_in(self.cfg.geometry_most)) as usize * 3 / 4;
-        if look.cam.ortho > 0.0 || self.pool.used() as usize > room {
+        if look.cam.ortho > 0.0 || self.pool.used() as usize > self.roomy() {
             return vec![];
         }
         // (用意する順の重み, 番号)
@@ -865,15 +869,23 @@ impl Engine {
         self.receive(view);
         let shadows: Vec<u32> = self.shadows().iter().map(|k| self.pool.follow(*k)).filter(|k| !self.pool.ready(*k)).collect();
         let left = self.still_ahead() + shadows.len();
-        self.streamer.request([&self.ahead[..], &shadows].concat());
+        self.streamer.request(self.later(shadows));
         left
+    }
+
+    /// 画面に見えていない形状を、作る順の逆に並べる。
+    /// リアルな表示では影を先にし、簡単な陰影では、動かしたときに見えてくる形状を先にする。
+    fn later(&self, shadows: Vec<u32>) -> Vec<u32> {
+        let ahead = self.ahead.clone();
+        if self.real.real().is_some() { [ahead, shadows].concat() } else { [shadows, ahead].concat() }
     }
 
     /// 影の画像のために足りない形状
     fn shadows(&self) -> Vec<u32> {
         match (self.real.real(), &self.shade) {
             (Some(r), _) => r.wanted().to_vec(),
-            (None, Some(s)) => s.caster.wanted.clone(),
+            // 簡単な陰影の影は、画面に見える形状の置き場を減らさない範囲でだけ作る
+            (None, Some(s)) if (self.pool.used() as usize) < self.roomy() => s.caster.wanted.clone(),
             _ => vec![],
         }
     }

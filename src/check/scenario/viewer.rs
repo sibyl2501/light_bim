@@ -28,7 +28,9 @@ pub(super) fn viewer(dir: &Path, out: &Path) -> Result<()> {
     let (scenes, paints) = (ui.app().doc.data.scenes.len(), ui.app().doc.data.paints.len());
     ensure!(ui.app().viewer.on && ui.app().layout == Layout::Space && scenes >= 5 && paints > 20, "見る画面にならない: 視点 {scenes} 材料 {paints}");
     let names: Vec<String> = ui.app().doc.data.scenes.values().map(|s| s.name.clone()).collect();
-    // 視点を止めておくと、高画質の表示に替わる
+    plain_space(&mut ui, out)?;
+    // リアルな表示にして視点を止めておくと、高画質の計算が始まる
+    ui.app().toggle_fine();
     let wait = |ui: &mut Headless, n: u32| -> Result<f32> {
         let t = std::time::Instant::now();
         // ほかの処理がGPUを使っていると遅くなるので、かかった時間ではなく、進んでいるかで判定する
@@ -110,6 +112,26 @@ pub(super) fn viewer(dir: &Path, out: &Path) -> Result<()> {
     ui.app().commit("周辺を消す", gone);
     ensure!(ui.app().doc.data.elements.len() == n, "周辺が残っている");
     println!("見る画面の試験: 視点 {scenes}（{}）  材料 {paints}  高画質の画像が出るまで {time:.1}秒、視点を変えた後 {again:.1}秒  メモリ {:.0}MB", names.join("、"), crate::bench::mb(crate::bench::footprint().0));
+    Ok(())
+}
+
+/// 初めの3Dは簡単な陰影で描き、高画質の計算をしない。影は切り替えられ、消すと元の画像に戻る。
+fn plain_space(ui: &mut Headless, out: &Path) -> Result<()> {
+    let look = |ui: &mut Headless, file: &str| {
+        ui.save(&out.join(file))?;
+        ui.pixels()
+    };
+    ensure!(!ui.app().viewer.fine && !ui.app().viewer.shade, "初めから、影かリアルな表示が選ばれている");
+    let plain = look(ui, "40-viewer-plain.png")?;
+    ui.app().toggle_shade();
+    let shade = look(ui, "40-viewer-shade.png")?;
+    ui.app().toggle_shade();
+    let back = look(ui, "40-viewer-plain.png")?;
+    ensure!(ui.app().live_done().is_none(), "リアルな表示を選んでいないのに、高画質の計算をしている");
+    // 影の付いた所は暗くなり、消すと元に戻る
+    let darker = plain.iter().zip(&shade).filter(|(a, b)| **a > **b + 20).count();
+    let changed = plain.iter().zip(&back).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+    ensure!(darker > plain.len() / 200 && changed < plain.len() / 2000, "影の切り替えが画像に表れない: 暗くなった値 {darker}、戻らない値 {changed}、全体 {}", plain.len());
     Ok(())
 }
 

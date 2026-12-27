@@ -253,9 +253,14 @@ impl Headless {
 
     /// 画面上の1点の色（倍率1のとき）
     pub fn pixel(&mut self, x: u32, y: u32) -> Result<[u8; 3]> {
-        let data = crate::bench::read(&self.shell.app.engine.gpu, &self.texture)?;
+        let data = self.pixels()?;
         let i = ((y * self.texture.width() + x) * 4) as usize;
         Ok([data[i], data[i + 1], data[i + 2]])
+    }
+
+    /// 今の画面の画素。左上から順に、1画素につき4つの値を並べる。
+    pub fn pixels(&self) -> Result<Vec<u8>> {
+        crate::bench::read(&self.shell.app.engine.gpu, &self.texture)
     }
 
     pub fn save(&mut self, path: &Path) -> Result<()> {

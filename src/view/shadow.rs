@@ -276,8 +276,9 @@ impl Engine {
         let mut missing = 0;
         for (px, id) in detail {
             let i = &self.scene.instances[id as usize];
-            // 影の縁はぼかすので、ずれは2画素まで許す
-            let (ready, want) = self.pool.choose(i.shape, self.pool.level(i, px, 2.0, chain));
+            // 影の縁はぼかすので、ずれは2画素まで許す。簡単な陰影では、さらに粗い形で済ませる。
+            let ease = if chain == 0 { 2.0 } else { 5.0 };
+            let (ready, want) = self.pool.choose(i.shape, self.pool.level(i, px, ease, chain));
             // 簡単な陰影の影は、細かさが違っても見分けにくいので、画面用にできている段で済ませる
             if let Some(k) = want.filter(|_| ready.is_none() || chain == 0) {
                 missing += 1;
@@ -367,7 +368,8 @@ impl Engine {
         // 中心は、写す範囲の3割ずれるまで動かさない。画素の境目にそろえて、影の縁が揺れるのを防ぐ。
         let current = old.key == key && old.half == half && [across, along].iter().all(|a| (center - old.center).dot(*a).abs() < half * 0.3);
         // 形状がそろっていないときは、できた分を加えて描き直す
-        let done = c.wanted.is_empty() && self.ahead.is_empty();
+        // 動かしている間は形状が増え続けるので、間を空ける方の扱いにする
+        let done = !r.moving && c.wanted.is_empty() && self.ahead.is_empty();
         if current && !old.stale(self.pool.made, self.frame, done) {
             return old;
         }
@@ -400,6 +402,10 @@ impl Engine {
         let mut r = self.round(&mut s.caster, look, range, range.0.z, moving);
         self.cast_sun(&mut s.caster, &mut r, &mut s.sun, sun, look);
         s.caster.tidy();
+        if self.pool.used() as usize > self.roomy() {
+            // 画面に見える形状の置き場を残すため、影だけに使う形状はあきらめる
+            s.caster.wanted.clear();
+        }
         let (across, along) = sides(sun);
         let setup = Setup { sun: sun.extend(0.0), across: across.extend(0.0), along: along.extend(0.0), maps: s.sun.casts.map(|c| c.from(look.cam.eye)) };
         self.gpu.queue.write_buffer(&s.setup, 0, bytemuck::bytes_of(&setup));

@@ -214,7 +214,10 @@ pub(super) fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     ui.app().control.speed = Speed::Even;
     ensure!((ui.app().control.hand, ui.app().control.pace) == (Hand::Mouse, Pace::Half), "画面の動きの設定が残らない");
     ui.app().run(Action::Hand(Hand::Trackpad));
+    ui.app().toggle_shade();
     ui.app().remember(Some(file));
+    ensure!(ui.app().viewer.shade && !ui.app().viewer.fine, "3Dの影の設定が残らない");
+    ui.app().toggle_shade();
     ui.app().control.speed = Speed::Even;
     ensure!((ui.app().control.hand, ui.app().control.pace) == (Hand::Trackpad, Pace::Half), "操作を変えると、画面の動きの設定が消える");
     ui.app().run(Action::Pace(Pace::Auto));
