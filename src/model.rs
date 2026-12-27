@@ -287,7 +287,7 @@ pub fn create(path: &Path, elements: usize, unique_percent: u32) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // 途中で中断しても壊れたファイルを残さないよう、別名で作ってから置き換える
+    // 途中で中断しても不完全なファイルを残さないように、別名で作ってから置き換える
     let tmp = path.with_extension("tmp");
     let _ = std::fs::remove_file(&tmp);
     let mut db = Connection::open(&tmp)?;

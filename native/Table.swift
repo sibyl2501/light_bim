@@ -1,4 +1,4 @@
-// 一覧表。行の多い建物でも軽く動くよう、見えている行だけを作る NSTableView を使う。
+// 一覧表。行の多い建物でも軽く動くように、見えている行だけを作る NSTableView を使う。
 
 import AppKit
 import SwiftUI
@@ -17,14 +17,23 @@ struct TableData: Equatable {
     }
 }
 
+/// 一覧表の画面：行の数、注記、CSV の書き出し、表
 struct TablePage: View {
     let model: Model
     @State private var data = TableData()
+    /// 表を計算している間の説明
+    @State private var wait: String?
+    @State private var shown: Int?
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("\(data.rows.count) 行").foregroundStyle(.secondary)
-                Text(data.note).foregroundStyle(.secondary).lineLimit(1).help(data.note)
+                if let wait {
+                    ProgressView().controlSize(.small)
+                    Text(wait).foregroundStyle(.secondary)
+                } else {
+                    Text("\(data.rows.count) 行").foregroundStyle(.secondary)
+                    Text(data.note).foregroundStyle(.secondary).lineLimit(1).help(data.note)
+                }
                 Spacer()
                 Button("CSVに書き出す…") { Engine.shared.ask(["do": "csv"]) }
             }.font(.callout).padding(.horizontal, 12).padding(.vertical, 6)
@@ -35,10 +44,15 @@ struct TablePage: View {
         .onAppear(perform: load).onChange(of: model.table) { load() }.onChange(of: model.form) { load() }
     }
     private func load() {
-        if let j = Engine.shared.ask(["do": "rows"]) as? JSON { data = TableData(j) }
+        guard let j = Engine.shared.ask(["do": "rows"]) as? JSON else { return }
+        wait = j["wait"] as? String
+        // 編集した後の計算では、終わるまで前の表を残す。別の表に替えたときは、前の表を消す。
+        if wait == nil || shown != model.table { data = TableData(j) }
+        shown = model.table
     }
 }
 
+/// 表の本体。見出しでの並べ替えと、選んだ行のコピーができる。
 struct Grid2: NSViewRepresentable {
     let data: TableData
 

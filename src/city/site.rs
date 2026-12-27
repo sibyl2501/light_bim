@@ -1,4 +1,4 @@
-//! 街並みを組み立てるときの共通の道具：外壁の仕上げ、建物1棟の情報、部材の配置、視点。
+//! 街並みを組み立てるときの共通の処理：外壁の仕上げ、建物1棟の情報、部材の配置、視点。
 
 use super::Frame;
 use super::gml;
@@ -64,7 +64,7 @@ pub fn fit(style: Style, storeys: u32, tall: f64) -> Style {
     if storeys < 2 { style } else { Style { floor: ((tall - style.ground) / (storeys - 1) as f64).clamp(3.3, 5.0), ..style } }
 }
 
-/// 部材を加える道具
+/// 部材を加えるための型
 pub struct Yard<'a> {
     pub b: Builder<'a>,
     /// これから加える視点で隠す分類（Scenery::hidden）
@@ -98,7 +98,7 @@ impl<'a> Yard<'a> {
         self.b.add(ty, Body::Mesh { at, angle: angle.to_degrees(), flip: false, shape: id, cuts: vec![] });
     }
 
-    /// 広い面。まとめて描画から外せるよう、区画に分ける。
+    /// 広い面。まとめて描画から外せるように、区画に分ける。
     pub fn spread(&mut self, ty: Id, s: &Soup) {
         for t in s.tiles(110.0) {
             self.lump(ty, &t, 0.0);

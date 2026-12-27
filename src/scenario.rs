@@ -387,6 +387,24 @@ fn sheets(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     ensure!(std::fs::read(&pdf)?.starts_with(b"%PDF"), "PDFができない");
+    // IFC は、書き出しを始めたときの内容で書く。その後の編集は含まない。
+    let ifc = out.join("sheet.ifc");
+    let _ = std::fs::remove_file(&ifc);
+    ui.app().export_ifc(ifc.clone());
+    ui.app().run(Action::SelectAll);
+    ui.app().run(Action::Delete);
+    ui.app().run(Action::Quantities);
+    ui.settle()?;
+    ensure!(ui.find("部材がありません。", 0).is_ok(), "編集した後の数量表が古い");
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while ui.app().exporting_ifc() && std::time::Instant::now() < limit {
+        ui.step(vec![])?;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    ensure!(std::fs::read_to_string(&ifc)?.contains("IFCCOLUMN"), "IFC に、書き出しを始めたときの柱がない");
+    ui.app().run(Action::Undo);
+    ui.settle()?;
+    ensure!(ui.find("部材がありません。", 0).is_err(), "元に戻した後の数量表が古い");
 
     for (t, name) in [(Template::House, "house"), (Template::Concrete, "concrete"), (Template::Tower, "tower"), (Template::Twisted, "twisted"), (Template::Home, "home")] {
         ui.app().open(&dir.join(format!("{name}.lbim")), Some(t))?;
@@ -575,7 +593,7 @@ pub fn bench(out: &Path, skip: usize, limit: usize) -> Result<()> {
             })?);
         }
         report("5階の階高を変える（上の全部材が動く）", v);
-        // 前の版と比べられるよう、ここまでの操作の後のメモリも記録する
+        // 前のバージョンと比べられるように、ここまでの操作の後のメモリも記録する
         println!("| {n} | メモリ {:.0}MB |", mb(footprint().0));
         let (ty, id) = (columns[0].1.ty, columns[0].0);
         for (name, section) in [("柱の符号の仕上げを変える", false), ("柱の符号の断面を変える", true)] {
@@ -629,7 +647,7 @@ fn clicks(ui: &mut Headless, list: &[(f64, f64)]) -> Result<()> {
     Ok(())
 }
 
-/// 壁の両端の位置（mm）。向きによらないよう、小さい方を先にする。
+/// 壁の両端の位置（mm）。向きによらないように、小さい方を先にする。
 fn walls(ui: &mut Headless) -> Vec<[i64; 4]> {
     let mut v: Vec<_> = ui.app().doc.data.elements.values().filter_map(|e| if let Body::Wall { a, b, .. } = &e.body {
         let (p, q) = ((a.x.round() as i64, a.y.round() as i64), (b.x.round() as i64, b.y.round() as i64));
@@ -788,7 +806,7 @@ fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
         ensure!(ui.app().layout == layout, "{tab} に切り替わらない: {:?}", ui.app().layout);
         ui.find(inside, 0)?;
     }
-    // キーでも切り替わり、図面のタブでは道具や削除のキーが働かない
+    // キーでも切り替わり、図面のタブでは道具や削除のキーが無効になる
     let n = ui.app().doc.data.elements.len();
     ui.app().run(Action::SelectAll);
     ui.modifiers = Modifiers::COMMAND;
@@ -840,7 +858,7 @@ fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     let (eye, c) = (ui.app().panes[1].cam.eye, ui.app().screen(1).rect.center());
     ui.drag([c.x, c.y], [c.x + 90.0, c.y - 20.0], PointerButton::Primary)?;
     ensure!(ui.app().panes[1].cam.eye.distance(eye) > 1.0 && ui.app().selected.is_empty(), "画像の上で視点が回らない");
-    // 建物を変えると、ほかのタブにいる間に古い画像を手放す
+    // 建物を変えると、ほかのタブにいる間に古い画像を破棄する
     ui.app().run(Action::Layout(Layout::Plan));
     ui.app().run(Action::GridSlabs);
     ui.settle()?;
@@ -872,7 +890,7 @@ fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.pinch(1.25)?;
     let far = ui.app().panes[1].cam.eye.y;
     ensure!((-500.0..-460.0).contains(&far), "遠くから近づくのが遅い: y = {far}");
-    // 地面の近くで地平線を指しても、一度に遠くへ飛ばない
+    // 地面の近くで地平線を指しても、1回の操作で遠くまで移動しない
     ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(60.0, 60.0, 1.6), yaw: 45f32.to_radians(), pitch: -0.001, ortho: 0.0, shift: 0.0 };
     ui.settle()?;
     let eye = ui.app().panes[1].cam.eye;
@@ -996,7 +1014,7 @@ fn finishing(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 裏の読み込みが終わるまで画面を進める
+/// 別のスレッドの読み込みが終わるまで画面を進める
 fn wait(ui: &mut Headless) -> Result<()> {
     let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while ui.app().under.busy().is_some() && std::time::Instant::now() < limit {
@@ -1159,7 +1177,7 @@ fn ends(ui: &mut Headless, id: Id) -> Vec<glam::DVec2> {
     ui.app().doc.data.elements[&id].points()[..2].iter().map(|p| p.xy()).collect()
 }
 
-/// 1秒30コマに抑えると、続けて起きた操作が1コマにまとまって届く。まとまっても、結果が変わらないこと。
+/// 1秒30コマに抑えると、続けて起きた操作が1コマにまとまって伝わる。まとまっても、結果が変わらないこと。
 fn batched(ui: &mut Headless, wall: Id) -> Result<()> {
     use egui::{Event, MouseWheelSource, MouseWheelUnit, TouchPhase, pos2, vec2};
     ui.app().run(Action::Layout(Layout::Plan));
@@ -1197,7 +1215,7 @@ fn batched(ui: &mut Headless, wall: Id) -> Result<()> {
     ensure!((by - vec2(30.0, 12.0)).length() < 0.5, "まとまった2本指の動きが抜ける: {by:?}");
     ui.app().panes[0].cam = cam;
     ui.settle()?;
-    // つかんで動かす操作。動きと、指を離したことが同じコマに届いても、離した位置に置く。
+    // つかんで動かす操作。動きと、指を離したことが同じコマに伝わっても、離した位置に置く。
     let home = ends(ui, wall);
     ui.app().selected = [wall].into();
     ui.drag(a, b, PointerButton::Primary)?;
@@ -1434,7 +1452,7 @@ fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.app().remember(None);
     ui.app().control.speed = Speed::Even;
     batched(ui, wall)?;
-    // 低いウィンドウでも、「表示」のメニューを送って、いちばん下の設定を選べる
+    // 低いウィンドウでも、「表示」のメニューをスクロールして、いちばん下の設定を選べる
     let mut low = Headless::new(&dir.join("low.lbim"), 1100.0, 500.0, 1.0)?;
     low.settle()?;
     let p = low.find("表示", 0)?.center();
@@ -1481,6 +1499,11 @@ fn background(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.app().open(&dir.join("background.lbim"), Some(Template::Museum))?;
     ui.app().run(Action::Render);
     ui.app().windows.studio.as_mut().unwrap().settings.samples = 100_000;
+    // 形状は別のスレッドで準備するので、計算が始まるまで待つ
+    let t = Instant::now();
+    while state(ui).is_none() && t.elapsed() < Duration::from_secs(20) {
+        ui.step(vec![])?;
+    }
     run(ui, 400)?;
     let (own, first) = (ui.app().panes[1].cam, state(ui).map(|s| s.0));
     ensure!(first.is_some(), "レンダリングが始まらない");
@@ -1561,7 +1584,7 @@ fn background(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     let without = frames(ui)?;
     println!("平面を操作するときの1フレーム（中央値、95%）: 計算中 {:.1} {:.1}ms  計算なし {:.1} {:.1}ms", with.0, with.1, without.0, without.1);
 
-    // 建物を変えると古い画像を手放し、戻ったときに同じ視点で作り直す
+    // 建物を変えると古い画像を破棄し、戻ったときに同じ視点で作り直す
     ui.app().run(Action::SelectAll);
     ui.app().run(Action::Rotate);
     ui.step(vec![])?;
@@ -1613,6 +1636,11 @@ fn viewer(dir: &Path, out: &Path) -> Result<()> {
     ui.key(Key::Escape)?;
     let i = crate::ifc_read::load(&ifc, How::View, &Default::default())?;
     ui.app().open_ifc(&dir.join("viewed.lbim"), i, How::View)?;
+    // 視点の候補は別のスレッドで選び、選び終えたら最初の候補に移る
+    ensure!(ui.app().working(), "視点の候補を選び始めない");
+    ui.settle()?;
+    let first = ui.app().doc.data.scenes.values().next().context("視点の候補がない")?.eye;
+    ensure!(ui.app().panes[1].cam.eye == glam::Vec3::from(first), "最初の候補の視点に移らない");
     ui.app().windows.report = None;
     let (scenes, paints) = (ui.app().doc.data.scenes.len(), ui.app().doc.data.paints.len());
     ensure!(ui.app().viewer.on && ui.app().layout == Layout::Space && scenes >= 5 && paints > 20, "見る画面にならない: 視点 {scenes} 材料 {paints}");
@@ -1689,6 +1717,7 @@ fn viewer(dir: &Path, out: &Path) -> Result<()> {
         ui.app().put_around(kind);
         ensure!(ui.app().doc.data.elements.len() > n + 30, "{name}が置かれない");
         ui.app().run(Action::SuggestViews);
+        ui.settle()?;
         ui.app().look_from_name(&names[0]);
         ui.settle()?;
         wait(&mut ui, 40)?;
@@ -1701,7 +1730,7 @@ fn viewer(dir: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 右の欄を送り、その文字を見える所に出す。画面の外の文字は探せないので、上の端まで戻してから、少しずつ下へ送る。
+/// 右の欄をスクロールし、その文字を見える所に出す。画面の外の文字は探せないので、上の端まで戻してから、少しずつ下へ進める。
 fn reveal(ui: &mut Headless, text: &str) -> Result<()> {
     ui.hover(1200.0, 500.0)?;
     (0..20).try_for_each(|_| ui.swipe(0.0, 600.0))?;
@@ -1736,7 +1765,7 @@ fn carried_finishes(ui: &mut Headless, dir: &Path, out: &Path, ifc: &Path, id: I
         doc.commit("読み込み", items);
         doc.data.paints.values().find(|q| (&q.name, q.rgb) == (&p.name, p.rgb)).map(|q| (q.choice, q.tint)).context("同じ材料がない")
     };
-    // 右の欄を送り、見える所に出してから押す
+    // 右の欄をスクロールし、見える所に出してから押す
     let press = |ui: &mut Headless, text: &str| -> Result<()> {
         reveal(ui, text)?;
         let c = ui.find(text, 0)?.center();
@@ -1916,6 +1945,60 @@ pub fn navigate(file: &Path) -> Result<()> {
     // 1回の2本指の操作は、9コマに分けて進む
     measure(&mut ui, "回転", &mut |ui, i| { ui.swipe(if i % 2 == 0 { 60.0 } else { -60.0 }, 0.0)?; Ok(9) })?;
     measure(&mut ui, "カーソルを動かす", &mut |ui, i| { ui.hover(c.x + (i % 8) as f32 * 20.0, c.y)?; Ok(1) })?;
+    // 動かしている間は粗く描くので、止めた後に、初めからその視点で描いた場合と同じ細かさに戻るかを比べる
+    ui.pinch(1.2)?;
+    let moving = ui.app().panes[1].stats;
+    ui.settle()?;
+    let (cam, moved) = (ui.app().panes[1].cam, ui.app().panes[1].stats);
+    drop(ui);
+    let mut ui = Headless::new(file, 1320.0, 820.0, 2.0)?;
+    ui.app().viewer.fine = false;
+    ui.app().run(Action::Layout(Layout::Space));
+    ui.step(vec![])?;
+    ui.app().panes[1].cam = cam;
+    ui.settle()?;
+    let fresh = ui.app().panes[1].stats;
+    println!("詳しく描く三角形の組と、詳しく描く大きさの境目: 動かしている間 {} {:.1}px  止めた後 {} {:.1}px  初めからその視点 {} {:.1}px", moving.clusters, moving.detail_px, moved.clusters, moved.detail_px, fresh.clusters, fresh.detail_px);
+    Ok(())
+}
+
+/// 時間のかかる操作を1つずつ行い、画面の処理が止まった時間の最長と、結果が出るまでの時間を測る
+pub fn waits(file: &Path) -> Result<()> {
+    use std::time::Instant;
+    let t = Instant::now();
+    let mut ui = Headless::new(file, 1320.0, 820.0, 2.0)?;
+    println!("| 操作 | 画面が止まった最長の時間 ms | 結果が出るまで ms | メモリ MB | それまでの最大 MB |\n|---|---|---|---|---|\n| 建物を開く | − | {:.0} | | |", t.elapsed().as_secs_f32() * 1e3);
+    ui.app().viewer.fine = false;
+    let mut measure = |name: &str, start: &mut dyn FnMut(&mut Headless), done: &dyn Fn(&mut Headless) -> bool| -> Result<()> {
+        ui.settle()?;
+        let from = Instant::now();
+        start(&mut ui);
+        ui.step(vec![])?;
+        let mut worst = from.elapsed();
+        while !done(&mut ui) {
+            ensure!(from.elapsed().as_secs() < 60, "{name}：結果が出ない");
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            let t = Instant::now();
+            ui.step(vec![])?;
+            worst = worst.max(t.elapsed());
+        }
+        let (now, most) = crate::bench::footprint();
+        println!("| {name} | {:.0} | {:.0} | {:.0} | {:.0} |", worst.as_secs_f32() * 1e3, from.elapsed().as_secs_f32() * 1e3, crate::bench::mb(now), crate::bench::mb(most));
+        Ok(())
+    };
+    let shown = |ui: &mut Headless| ui.app().live_done().is_some_and(|d| d >= 6);
+    measure("3Dの画面にする", &mut |ui| ui.app().run(Action::Layout(Layout::Space)), &|ui| !ui.app().panes[1].busy())?;
+    measure("高画質の表示にする", &mut |ui| ui.app().viewer.fine = true, &shown)?;
+    measure("分類を1つ隠す", &mut |ui| ui.app().hidden = 1 << Role::Object as u32, &shown)?;
+    measure("隠した分類を戻す", &mut |ui| ui.app().hidden = 0, &shown)?;
+    let idle = |ui: &mut Headless| !ui.app().working();
+    measure("視点の候補を選ぶ", &mut |ui| ui.app().run(Action::SuggestViews), &idle)?;
+    measure("平面図を下見する", &mut |ui| ui.app().run(Action::Drawings), &|ui| ui.app().sheet_page().is_some())?;
+    measure("数量表を開く", &mut |ui| ui.app().run(Action::Quantities), &idle)?;
+    measure("数量表を開き直す", &mut |ui| { ui.app().run(Action::Layout(Layout::Plan)); ui.app().run(Action::Quantities) }, &idle)?;
+    let ifc = std::env::temp_dir().join(format!("light-bim-waits-{}.ifc", std::process::id()));
+    measure("IFCを書き出す", &mut |ui| ui.app().export_ifc(ifc.clone()), &|ui| !ui.app().exporting_ifc())?;
+    let _ = std::fs::remove_file(&ifc);
     Ok(())
 }
 
@@ -2133,7 +2216,7 @@ fn exchange(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     let id = *ui.app().doc.data.underlays.keys().next().unwrap();
     ui.app().commit("下図を削除", vec![(id, None)]);
 
-    // 裏の読み込みが結果を返さずに終わっても、読み込み中のままにならない
+    // 別のスレッドの読み込みが結果を返さずに終わっても、読み込み中のままにならない
     ui.app().lose_job();
     ui.step(vec![])?;
     ensure!(ui.app().under.busy().is_none(), "失敗した読み込みが終わらない");
@@ -2349,8 +2432,8 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     let base = saved.and_then(|s| s.shot.clone());
     let set = Settings {
         width: num("--width", 1280.0) as u32, height: num("--height", 720.0) as u32, samples: num("--samples", 128.0) as u32,
-        month: num("--month", 4.0) as u32, day: num("--day", 20.0) as u32, hour: num("--hour", 10.0), lens: num("--lens", 22.0) as f32,
-        exposure: num("--exposure", 0.0) as f32, blur: num("--blur", 0.0) as f32, focus: num("--focus", 0.0) as f32, glow: num("--glow", 0.3) as f32, haze: num("--haze", 1.0), vivid: num("--vivid", 1.0) as f32, white: get("--white") == Some("1"), clouds: num("--clouds", 0.45) as f32, denoise: get("--denoise") != Some("0"), ..Default::default()
+        month: num("--month", 4.0) as u32, day: num("--day", 20.0) as u32, hour: num("--hour", 10.0), lens: num("--lens", 22.0) as f32, town: num("--town", 0.0) as u32,
+        exposure: num("--exposure", 0.0) as f32, blur: num("--blur", 0.0) as f32, focus: num("--focus", 0.0) as f32, glow: num("--glow", 0.3) as f32, dusk: Some(get("--dusk") == Some("1")), haze: num("--haze", 1.0), vivid: num("--vivid", 1.0) as f32, white: get("--white") == Some("1"), clouds: num("--clouds", 0.45) as f32, denoise: get("--denoise") != Some("0"), ..Default::default()
     };
     let mut set = base.map_or(set.clone(), |b| Settings { samples: set.samples, width: num("--width", b.width as f64) as u32, height: num("--height", b.height as f64) as u32, hour: num("--hour", b.hour), ..b });
     if set.focus <= 0.0 && set.blur > 0.0 {
@@ -2358,7 +2441,7 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     }
     let ground = doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
     let t = std::time::Instant::now();
-    let mut world = World::new(&scene, &model, num("--hidden", saved.map_or(0, |s| s.hidden) as f64) as u32, crate::engine::NO_CLIP, ground)?;
+    let mut world = World::with_town(&scene, &model, num("--hidden", saved.map_or(0, |s| s.hidden) as f64) as u32, crate::engine::NO_CLIP, ground, num("--town", 0.0) as u32)?;
     println!("形状の準備 {:.2}秒  三角形 {}  {:.1}MB", t.elapsed().as_secs_f32(), world.triangles(), world.bytes() as f64 / 1e6);
     let gpu = crate::engine::Gpu::headless()?;
     world.load(&gpu);

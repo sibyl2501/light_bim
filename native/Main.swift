@@ -14,6 +14,89 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
 
     // ---- 建物を開く ----
 
+    /// 起動の途中に Finder から渡され、まだ開いていないファイル
+    private var waiting: URL?
+    private let recent = NSMenu(title: "最近使った建物")
+
+    /// 建物か IFC を開く。メニュー、Finder、作図面へのドラッグで使う。
+    func load(_ u: URL) {
+        let path = u.path(percentEncoded: false)
+        let other = ["lbim", "ifc"].contains(u.pathExtension.lowercased()) && path != model.path
+        if other, !leave("別の建物を開く") { return }
+        Engine.shared.ask(["do": "load", "path": path])
+    }
+
+    func application(_ a: NSApplication, open urls: [URL]) {
+        guard let u = urls.first else { return }
+        if Engine.shared.core == nil { waiting = u } else { load(u); window.makeKeyAndOrderFront(nil) }
+    }
+
+    /// 開いた建物を、最近使った建物の一覧に加える
+    private func note(_ path: String) {
+        guard !path.isEmpty, Settings.recent.first != path else { return }
+        Settings.recent = Array(([path] + Settings.recent.filter { $0 != path }).prefix(10))
+        #if !TEST
+        // Dock のアイコンのメニューにも出す
+        NSDocumentController.shared.noteNewRecentDocumentURL(URL(filePath: path))
+        #endif
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === recent else { return }
+        menu.removeAllItems()
+        let list = Settings.recent.filter { $0 != model.path && FileManager.default.fileExists(atPath: $0) }
+        let name = { (p: String) in URL(filePath: p).deletingPathExtension().lastPathComponent }
+        for p in list {
+            // 同じ名前の建物が別の場所にもあれば、フォルダの名前で区別する
+            let same = list.filter { name($0) == name(p) }.count > 1
+            let i = NSMenuItem(title: name(p) + (same ? "（\(URL(filePath: p).deletingLastPathComponent().lastPathComponent)）" : ""), action: #selector(reopen(_:)), keyEquivalent: "")
+            (i.target, i.representedObject, i.toolTip) = (self, p, p)
+            menu.addItem(i)
+        }
+        if list.isEmpty {
+            menu.addItem(NSMenuItem(title: "ほかの建物はありません", action: nil, keyEquivalent: ""))
+        } else {
+            menu.addItem(.separator())
+            let i = NSMenuItem(title: "一覧を消去", action: #selector(forget), keyEquivalent: "")
+            i.target = self
+            menu.addItem(i)
+        }
+    }
+    @objc private func reopen(_ i: NSMenuItem) { if let p = i.representedObject as? String { load(URL(filePath: p)) } }
+    @objc private func forget() {
+        Settings.recent = []
+        NSDocumentController.shared.clearRecentDocuments(nil)
+    }
+
+    #if TEST
+    /// 動作の確認のときは、画面を出さずにこの番号のボタンを押したことにする
+    var answer: Int?
+    var asked = ""
+    #endif
+
+    /// 保存していないレンダリングの画像があれば、失われる前に確かめる。続けてよければ true。
+    func leave(_ what: String) -> Bool {
+        guard let j = Engine.shared.ask(["do": "unsaved"]) as? JSON, j["any"] as? Bool == true else { return true }
+        let busy = j["busy"] as? Bool ?? false
+        let a = NSAlert()
+        a.messageText = busy ? "レンダリングの途中です" : "レンダリングの画像を保存していません"
+        a.informativeText = "\(what)と、\(busy ? "計算が止まり、" : "")今の画像は失われます。"
+        a.addButton(withTitle: busy ? "途中の画像を保存…" : "画像を保存…")
+        a.addButton(withTitle: "キャンセル")
+        a.addButton(withTitle: "保存せずに\(what)").hasDestructiveAction = true
+        #if TEST
+        asked = a.messageText
+        let r = NSApplication.ModalResponse(rawValue: 1000 + (answer ?? 1))
+        #else
+        let r = a.runModal()
+        #endif
+        switch r {
+        case .alertFirstButtonReturn: return Engine.shared.ask(["do": "picture"]) as? Bool ?? false
+        case .alertThirdButtonReturn: return true
+        default: return false
+        }
+    }
+
     static var folder: URL { FileManager.default.homeDirectoryForCurrentUser.appending(path: "Documents/LightBIM") }
 
     /// 最後に更新した建物。なければ新しいファイル。
@@ -24,7 +107,10 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
     }
 
     static func open(_ layer: CAMetalLayer, _ size: CGSize, _ scale: CGFloat) {
-        let given = CommandLine.arguments.dropFirst().first { $0.hasSuffix(".lbim") }
+        let asked = shared.waiting
+        shared.waiting = nil
+        let building = asked.flatMap { $0.pathExtension.lowercased() == "lbim" ? $0.path(percentEncoded: false) : nil }
+        let given = building ?? CommandLine.arguments.dropFirst().first { $0.hasSuffix(".lbim") }
         let last = UserDefaults.standard.string(forKey: "last").flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
         let start = latest
         var error: String?
@@ -34,8 +120,10 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         }
         // メニューには、本体から受け取った道具や分類の一覧を使う
         NSApp.mainMenu = shared.menu()
+        // IFC などは、前の建物を開いてから読み込む
+        if let asked, building == nil, Engine.shared.core != nil { DispatchQueue.main.async { shared.load(asked) } }
         guard let error else { return }
-        // ほかの LightBIM で開いている建物は、同時には開けない
+        // ほかの LightBIM で開いている建物は同時には開けない
         DispatchQueue.main.async {
             let a = NSAlert()
             a.messageText = Engine.shared.core == nil ? "建物を開けません" : "前の建物を開けなかったので、別の建物を開きました"
@@ -70,6 +158,15 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         #endif
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { true }
+    /// ウィンドウを閉じるときの確認が済んだか
+    private var sure = false
+    func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply { sure || leave("終了する") ? .terminateNow : .terminateCancel }
+    func windowShouldClose(_ w: NSWindow) -> Bool {
+        // 作図のウィンドウを閉じるとアプリも終了する
+        guard w === window else { return true }
+        sure = leave("終了する")
+        return sure
+    }
     func applicationWillTerminate(_ n: Notification) {
         if !model.path.isEmpty { UserDefaults.standard.set(model.path, forKey: "last") }
         Engine.shared.close()
@@ -89,6 +186,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         withObservationTracking {
             window.title = model.building.isEmpty ? "LightBIM" : model.building
             window.representedURL = model.path.isEmpty ? nil : URL(filePath: model.path)
+            note(model.path)
         } onChange: { DispatchQueue.main.async { Launch.shared.title() } }
     }
 
@@ -198,6 +296,12 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         }
         func f(_ n: Int) -> String { String(UnicodeScalar(UInt32(NSF1FunctionKey + n - 1))!) }
 
+        recent.delegate = self
+        let recents = NSMenuItem(title: recent.title, action: nil, keyEquivalent: "")
+        // メニューを作り直したときは、前のものから外してから入れる
+        recent.supermenu?.items.first { $0.submenu === recent }?.submenu = nil
+        recents.submenu = recent
+
         let services = NSMenu(title: "サービス")
         NSApp.servicesMenu = services
         let serviceItem = NSMenuItem(title: "サービス", action: nil, keyEquivalent: "")
@@ -212,7 +316,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
             app("LightBIM を終了", #selector(NSApplication.terminate(_:)), "q"),
         ])
         add("ファイル", [
-            act("新しい建物…", "New", "n"), app("開く…", #selector(open), "o", own: true), act("写しを保存…", "SaveCopy", "s", [.command, .shift]), line(),
+            act("新しい建物…", "New", "n"), app("開く…", #selector(open), "o", own: true), recents, act("写しを保存…", "SaveCopy", "s", [.command, .shift]), line(),
             sub("IFC", [act("開いて見る…", "ViewIfc"), act("編集用に読み込む…", "OpenIfc"), line(), act("書き出す…", "Ifc")]),
             act("下図を読み込む…", "LoadUnderlay"), act("3Dモデル（glTF）を加える…", "LoadModel"), line(),
             app("閉じる", #selector(NSWindow.performClose(_:)), "w"),
@@ -268,10 +372,10 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         let p = NSOpenPanel()
         p.allowedContentTypes = [.init(filenameExtension: "lbim") ?? .data]
         p.directoryURL = model.path.isEmpty ? nil : URL(filePath: model.path).deletingLastPathComponent()
-        if p.runModal() == .OK, let u = p.url { Engine.shared.ask(["do": "open", "path": u.path(percentEncoded: false)]) }
+        if p.runModal() == .OK, let u = p.url { load(u) }
     }
 
-    /// メニューを開いたときに、選べるかどうかと印をそろえる
+    /// メニューを開いたときに、選べるかどうかとチェックの印を今の状態に合わせる
     @objc func validateMenuItem(_ i: NSMenuItem) -> Bool {
         let id = i.representedObject as? String ?? ""
         let m = model
@@ -296,7 +400,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
 
 // 文字の欄を使っているときは文字に、作図面を使っているときは部材に対して働く
 extension Canvas {
-    @objc func copy(_ sender: Any?) { engine.run("Copy") }
+    @objc func copy(_ sender: Any?) { if engine.model.layout == "Render" { engine.copyPicture() } else { engine.run("Copy") } }
     @objc func paste(_ sender: Any?) { engine.run("Paste") }
     override func selectAll(_ sender: Any?) { engine.run("SelectAll") }
 }

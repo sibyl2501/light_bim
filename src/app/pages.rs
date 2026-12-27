@@ -273,6 +273,7 @@ fn outline(p: &mut Page, o: &mut Options) {
     }
 }
 
+/// 小屋組の設定
 fn roof_options(p: &mut Page, o: &mut Options) {
     p.choose("種類", &mut o.roof, &ROOFS);
     if o.roof == RoofKind::Hip {
@@ -299,6 +300,7 @@ fn roof_options(p: &mut Page, o: &mut Options) {
     }
 }
 
+/// 開口と建具の設定
 fn opening_options(p: &mut Page, o: &mut Options) {
     let mut now = FITTINGS.iter().position(|f| f.1 == o.fill && f.2 == o.opening).unwrap_or(usize::MAX);
     let list: Vec<(usize, &str)> = FITTINGS.iter().map(|f| f.0).enumerate().collect();
@@ -655,7 +657,7 @@ impl App {
                 let items = build::missing_parts(&self.doc.data).into_iter().map(|t| (self.doc.new_id(), Some(Item::Type(t)))).collect();
                 self.commit("道路、橋、店舗などの部品を追加", items);
             }
-            p.help("加えると、前の版の LightBIM では開けない建物になります");
+            p.help("加えると、前のバージョンの LightBIM では開けない建物になります");
         }
     }
 

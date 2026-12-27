@@ -1,4 +1,4 @@
-// 作図面。指とキーの入力を Rust へ渡し、Rust が直接描く CAMetalLayer を持つ。
+// 作図面。指とキーの入力を Rust へ渡し、Rust が直接描画する CAMetalLayer を持つ。
 
 import AppKit
 import SwiftUI
@@ -6,10 +6,15 @@ import SwiftUI
 final class Canvas: NSView, NSTextInputClient {
     private let metal = CAMetalLayer()
     private var link: CADisplayLink?
+    /// 次に描く時刻の予約
     private var later: DispatchWorkItem?
+    /// 吸着した回数。増えたら振動で知らせる。
     private var snapped: UInt32 = 0
+    /// 最後に振動させた時刻
     private var felt = 0.0
+    /// 作図面の中の文字の欄に入力しているか
     private(set) var editing = false
+    /// 日本語入力で変換中の文字
     private var marked = ""
     /// 最後に描いたコマにかかった時間（ms）。動作の確認に使う。
     private(set) var frames: [Double] = []
@@ -42,7 +47,8 @@ final class Canvas: NSView, NSTextInputClient {
     override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation { file(s) == nil ? [] : .copy }
     override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
         guard let u = file(s) else { return false }
-        engine.ask(["do": "load", "path": u.path(percentEncoded: false)])
+        // 確認の画面を出すことがあるので、ドラッグの処理を終えてから開く
+        DispatchQueue.main.async { Launch.shared.load(u) }
         return true
     }
 
@@ -103,6 +109,7 @@ final class Canvas: NSView, NSTextInputClient {
         link?.isPaused = false
     }
 
+    /// 画面の更新に合わせて1コマ描き、次に描く時刻を決める
     @objc private func tick() {
         let start = CACurrentMediaTime()
         guard let f = engine.enter({ lb_draw($0) }) else { return }
@@ -152,6 +159,7 @@ final class Canvas: NSView, NSTextInputClient {
         return (f.contains(.shift) ? 1 : 0) | (f.contains(.control) ? 2 : 0) | (f.contains(.option) ? 4 : 0) | (f.contains(.command) ? 8 : 0)
     }
 
+    /// 入力を Rust に渡し、次の更新で描き直す。kind の番号は light_bim.h にある。
     private func send(_ e: NSEvent, _ kind: UInt32, _ change: (inout LightBimInput) -> Void = { _ in }) {
         var i = LightBimInput()
         i.kind = kind
@@ -189,7 +197,7 @@ final class Canvas: NSView, NSTextInputClient {
 
     // ---- キー ----
 
-    /// 作図の間は、日本語入力を通さない。寸法を打って Enter を1回押せば確定する。
+    /// 作図の間は日本語入力を使わない。寸法を打って Enter を1回押せば確定する。
     override var inputContext: NSTextInputContext? { editing ? super.inputContext : nil }
 
     private func key(_ e: NSEvent, _ kind: UInt32) {

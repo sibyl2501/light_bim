@@ -27,11 +27,13 @@ pub struct Config {
     pub occlusion: bool,
     /// 1フレームに描くクラスタ数の目標。超えたら、詳細に描く範囲を一時的に狭める。
     pub target_clusters: usize,
+    /// 視点を動かしている間の目標。止まったら target_clusters に戻し、細かく描き直す。
+    pub moving_clusters: usize,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { geometry_mb: 256, samples: 4, occlusion: true, target_clusters: 40_000 }
+        Config { geometry_mb: 256, samples: 4, occlusion: true, target_clusters: 40_000, moving_clusters: 28_000 }
     }
 }
 
@@ -61,7 +63,7 @@ pub struct Stats {
     pub clusters: usize,
     /// clusters のうち、ガラスの数
     pub glass: usize,
-    /// 正確な形状で描くべきだが、まだ届いていない形状の数
+    /// 正確な形状で描く必要があるのに、まだ用意できていない形状の数
     pub missing: usize,
     /// 隠れた部材の判定に使った深度が、今と違う視点のもの
     pub stale: bool,
@@ -77,7 +79,7 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     /// レンダリングの計算の手順。初めて使うときに作る。
     pub programs: std::sync::Arc<std::sync::OnceLock<crate::render::Programs>>,
-    /// 計算を送る間と、描画面を設定し直す間に取る
+    /// 計算を送る間と、描画面を設定し直す間に取るロック
     gate: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
@@ -99,6 +101,15 @@ impl Gpu {
     pub fn submit(&self, commands: wgpu::CommandBuffer) {
         let _gate = self.gate.lock().unwrap();
         self.queue.submit([commands]);
+    }
+
+    /// たまっている転送を GPU に送り、終わるまで待つ。転送用のメモリを空けるために使う。
+    pub fn flush(&self) {
+        {
+            let _gate = self.gate.lock().unwrap();
+            self.queue.submit([]);
+        }
+        let _ = self.wait();
     }
 
     /// 描画面の大きさなどを設定し直す。GPUの処理がすべて終わるのを待つので、
@@ -183,8 +194,27 @@ pub struct View {
     /// 部材を変えた後に手直しした深度か。描き直して、新しい深度に置き換える。
     patched: bool,
     detail_px: f32,
+    /// 視点を動かしているか
+    moving: bool,
+    /// 前に動かしていたときの detail_px。次に動かし始めるとき、最初のコマから軽く描くために使う。
+    moving_px: f32,
 }
 
+impl View {
+    pub fn moving(&self) -> bool {
+        self.moving
+    }
+
+    /// 視点を動かし始めたか、止まったことを伝える。止まったら、いちばん細かい設定に戻す。
+    pub fn set_moving(&mut self, on: bool) {
+        if self.moving != on {
+            (self.detail_px, self.moving_px) = if on { (self.detail_px.max(self.moving_px), self.moving_px) } else { (DETAIL_PX, self.detail_px) };
+            self.moving = on;
+        }
+    }
+}
+
+/// 3Dと平面の描画。部材の索引、GPU の形状キャッシュ、描画の手順を持つ。
 pub struct Engine {
     pub gpu: Gpu,
     pub scene: Scene,
@@ -330,6 +360,8 @@ impl Engine {
             depth_map: None,
             patched: false,
             detail_px: DETAIL_PX,
+            moving: false,
+            moving_px: DETAIL_PX,
         }
     }
 
@@ -342,7 +374,7 @@ impl Engine {
         let size = size_of::<Instance>() as u64;
         let n = self.scene.instances.len() as u64;
         if self.instances.size() < n * size || self.generation == 0 {
-            // 編集のたびに作り直さずに済むよう、編集用モデルでは余裕を持たせる
+            // 編集のたびに作り直さずに済むように、編集用モデルでは余裕を持たせる
             let room = if self.scene.ids.is_empty() { n.max(1) } else { (n * 3 / 2).max(4096) };
             self.instances = self.gpu.buffer("instances", room * size, wgpu::BufferUsages::STORAGE);
             self.generation += 1;
@@ -429,7 +461,7 @@ impl Engine {
             .collect()
     }
 
-    /// 1コマ描く。変わった部材を送り、見える部材を選び、足りない形状を頼み、GPUに描かせる。
+    /// 1コマ描く。変わった部材を GPU へ送り、見える部材を選び、足りない形状の作成を別のスレッドに依頼してから、描画する。
     pub fn render(&mut self, view: &mut View, look: &Look, target: &wgpu::TextureView, w: u32, h: u32) -> Stats {
         let start = Instant::now();
         let aspect = w as f32 / h as f32;
@@ -516,7 +548,7 @@ impl Engine {
         (stats.boxes, stats.clusters) = (boxes.len(), entries.len());
 
         // 描画量が目標を超えたら詳細に描く範囲を狭め、余裕ができたら戻す
-        let goal = self.cfg.target_clusters;
+        let goal = if view.moving { self.cfg.moving_clusters.min(self.cfg.target_clusters) } else { self.cfg.target_clusters };
         if entries.len() > goal {
             view.detail_px *= (entries.len() as f32 / goal as f32).sqrt().clamp(1.02, 1.5);
         } else if entries.len() < goal * 7 / 10 {
@@ -571,7 +603,7 @@ impl Engine {
                     })
                     .create_view(&Default::default())
             };
-            // 色は描画後に縮小して捨てるので、Appleシリコンでは主記憶を使わずに済む
+            // 色は描画後に縮小して捨てるので、Appleシリコンではメインメモリを使わずに済む
             let color = (self.cfg.samples > 1).then(|| make(self.format, wgpu::TextureUsages::TRANSIENT_ATTACHMENT));
             let depth = make(wgpu::TextureFormat::Depth32Float, wgpu::TextureUsages::TEXTURE_BINDING);
             let readback = Readback::new(device, &depth, w, h, self.cfg.samples);

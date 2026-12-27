@@ -66,7 +66,7 @@ impl Body {
 
     /// つながった部分ごとに、外側から偶数番目なら外向き、奇数番目（空洞）なら内向きにそろえる
     fn orient(&mut self) -> Result<()> {
-        // 頂点を共有する面を、1つの部分とする
+        // 頂点を共有する面を1つの部分とする
         let mut root: Vec<u32> = (0..self.verts.len() as u32).collect();
         fn top(root: &mut [u32], mut v: u32) -> u32 {
             while root[v as usize] != v {
@@ -142,7 +142,7 @@ impl Body {
         if ok { Ok(()) } else { Err(Error::Tangled) }
     }
 
-    /// どちらかの多角形の内部（縁を除く）に、もう一方が触れるか
+    /// どちらかの多角形の内部（縁を除く）にもう一方が触れるか
     fn collide(&mut self, p: &Poly, q: &Poly) -> Result<bool> {
         if p.on.plane == q.on.plane {
             // 凸の多角形は、どちらかの辺で分けられるときに限り、重ならない

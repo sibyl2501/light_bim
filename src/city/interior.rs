@@ -117,7 +117,7 @@ fn bays(b: &Body, f: &Bones, k: usize, step: f64) -> Vec<Bay> {
             let fixed = matches!(of, Use::Theater | Use::Station);
             let (x, y) = if fixed { (DVec2::X, DVec2::Y) } else { front.map_or((DVec2::X, DVec2::Y), |d| (d.0, d.1)) };
             let size = if x.x != 0.0 { half * 2.0 } else { dvec2(half.y, half.x) * 2.0 };
-            // 同じ形を多くの区画で使えるよう、寸法をそろえる。余りは通路の側に残す。
+            // 同じ形を多くの区画で使えるように、寸法をそろえる。余りは通路の側に残す。
             let whole = (size / step).floor() * step;
             let at = world(mid + y * (size.y - whole.y) / 2.0);
             let near = f.cores.iter().any(|(c, h, _)| {
@@ -146,7 +146,7 @@ struct Form {
     rough: Vec<(DVec3, DVec3, u8)>,
 }
 
-/// 部品を、街全体で使う形にする。角の丸い板や細い脚は、見分けの付かない直方体に置き換えて、三角形を減らす。
+/// 部品を、街全体で使う形にする。角の丸い板や細い脚は、見た目の変わらない直方体に置き換えて、三角形を減らす。
 fn form(k: K) -> Form {
     let [w, d, h] = k.size().map(|v| (v / 1000.0) as f32);
     let mut mesh = crate::parts::build(k.info().part, w, d, h);
@@ -194,7 +194,7 @@ fn form(k: K) -> Form {
             let c = |x: f64, y: f64| DVec3::new(x, y, lo.z);
             fine.face(&[vec![c(lo.x, lo.y), c(lo.x, hi.y), c(hi.x, hi.y), c(hi.x, lo.y)]], mat);
         } else {
-            // 車やマネキンのような細かい曲面は、頂点を粗い格子に寄せて、つぶれた三角形を除く
+            // 車やマネキンのような細かい曲面は、頂点を粗い格子に寄せて、面積のなくなった三角形を除く
             let cell = if g.len() > 300 { whole * 0.028 } else { 0.0 };
             let snap = |q: DVec3| if cell > 0.0 { ((q - lo) / cell).round() * cell + lo } else { q };
             for t in g.chunks_exact(3) {
@@ -245,7 +245,7 @@ fn sign(kit: &Kit, h: f64) -> u64 {
 /// 間仕切りの厚さ
 const THIN: f64 = 100.0;
 
-/// 内装を加える道具。建物をまたいで、同じ形を使い回す。
+/// 内装を加えるための型。建物をまたいで、同じ形を使い回す。
 #[derive(Default)]
 pub struct Fitter {
     /// 1つずつ動かせる部品として置く（棟ごとのファイル）
@@ -480,7 +480,7 @@ impl Fitter {
         (self.made.len() + self.lobby.len(), self.by.values().sum())
     }
 
-    /// 1つの階
+    /// 1つの階の内装。区画ごとに設計を割り付け、天井と部屋も作る。k は階の順番。
     #[allow(clippy::too_many_arguments)]
     fn floor(&mut self, s: &mut Yard, b: &Body, f: &Bones, k: usize, list: &[Bay], ceil: Id, level: Option<Id>) {
         (self.floor, self.taken, self.lines) = (k + 1, vec![], vec![]);

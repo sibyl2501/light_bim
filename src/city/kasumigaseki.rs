@@ -204,7 +204,7 @@ impl Brick {
         self.slate.face(&[vec![top + f - u, top + f + up, top + k + up, top + k - u]], BASE);
     }
 
-    /// 急な勾配の屋根をのせた張り出し。a から b へ進むとき、右側が外。tall は屋根の高さ。
+    /// 急な勾配の屋根を載せた張り出し。a から b へ進むとき、右側が外。tall は屋根の高さ。
     fn pavilion(&mut self, [a, b]: [DVec2; 2], depth: f64, z: f64, tall: f64, dormers: usize) {
         let d = (b - a).normalize_or_zero();
         let ring = [a, b, b + d.perp() * depth, a + d.perp() * depth];
@@ -362,6 +362,7 @@ pub fn command(dir: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 街並みの部材をすべて作る：地面と道路、建物、公園、街路樹、車、人、視点
 fn compose(doc: &mut Doc, land: &Land, plans: &[Plan], trees: &[DVec2]) -> crate::build::Items {
     use Material::{Concrete as RC, Panel as PN};
     let mut s = Yard::new(doc, "霞が関", HERE);

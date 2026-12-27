@@ -28,6 +28,7 @@ struct Order {
     stop: bool,
 }
 
+/// 画面の側と、計算のスレッドが共有する値
 struct Share {
     order: Mutex<Order>,
     changed: Condvar,
@@ -46,7 +47,7 @@ struct Share {
     shown: Mutex<Tone>,
 }
 
-/// 裏で進めているレンダリング
+/// 別のスレッドで進めているレンダリング
 pub struct Worker {
     share: Arc<Share>,
     thread: Option<JoinHandle<()>>,
@@ -160,7 +161,7 @@ fn work(gpu: &Gpu, mut r: Render, s: &Share) {
         r.settings.samples = s.limit.load(Relaxed);
         {
             let mut o = s.order.lock().unwrap();
-            while !o.stop && (o.pause || r.finished() && !stale && o.tone == r.settings.tone()) {
+            while !o.stop && (o.pause || r.finished() && !stale && o.tone == r.tone) {
                 // 休んでいる間は、Macがこのアプリの動作を抑えてもよい
                 awake = None;
                 o = s.changed.wait(o).unwrap();
@@ -169,7 +170,7 @@ fn work(gpu: &Gpu, mut r: Render, s: &Share) {
             if o.stop {
                 return;
             }
-            if o.tone != r.settings.tone() {
+            if o.tone != r.tone {
                 r.adjust(o.tone);
                 stale = true;
             }
@@ -192,9 +193,9 @@ fn work(gpu: &Gpu, mut r: Render, s: &Share) {
         if mixed {
             r.develop(gpu);
             (stale, shown, plain) = (false, Instant::now(), false);
-            *s.shown.lock().unwrap() = r.settings.tone();
+            *s.shown.lock().unwrap() = r.tone;
         }
-        // 次の分を1つ先に積み、GPUが空く時間をなくす。操作中は積まずに、画面の描画をすぐ通す。
+        // 次の分を1つ先に積み、GPUが空く時間をなくす。操作中は積まずに、画面の描画を優先する。
         let busy = r.started.elapsed().as_micros() < s.busy.load(Relaxed) as u128;
         let keep = (!r.finished() && !busy) as usize;
         while queue.len() > keep {
@@ -223,7 +224,7 @@ fn sent(gpu: &Gpu, r: &Render, plain: bool) -> Sent {
 }
 
 /// 送った計算が終わるまで待つ。GPUが使えなくなったら false。
-/// 待つ関数を使うと、その間は画面の側が計算を送れなくなるので、短く眠りながら確かめる。
+/// 待つ関数を使うと、その間は画面の側が計算を送れなくなるので、短い休止をはさみながら確かめる。
 fn finish(gpu: &Gpu, ended: &AtomicBool, from: Instant, guess: f32) -> bool {
     let guess = Duration::from_secs_f32(guess.min(20.0) * 0.7e-3);
     std::thread::sleep(guess.saturating_sub(from.elapsed()));

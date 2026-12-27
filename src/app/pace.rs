@@ -1,4 +1,4 @@
-//! 画面を描き直す頻度。ふだんは画面に合わせて描き、レンダリングや省電力を優先する間だけ、1秒30コマに抑える。
+//! 画面を描き直す頻度。ふだんは画面に合わせて描き、レンダリングや省電力を優先する間だけ1秒30コマに抑える。
 
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,7 @@ impl Pace {
 
 /// 抑えるときのコマの間隔。60Hzの画面の2回分にそろえる。
 const GAP: Duration = Duration::from_nanos(33_333_333);
-/// 操作の途中で滑らかさが変わらないよう、これだけ止まった後にだけ切り替える
+/// 操作の途中で滑らかさが変わらないように、これだけ止まった後にだけ切り替える
 const PAUSE: Duration = Duration::from_millis(300);
 /// 熱が下がってから、抑えるのをやめるまでの時間
 const COOL: Duration = Duration::from_secs(30);
@@ -52,7 +52,7 @@ impl Clock {
         if self.slow { t.max(self.next) } else { t }
     }
 
-    /// t に描き始めた。続けて描くときは、間隔が画面とずれないよう、前の予定からの間隔で次を決める。
+    /// t に描き始めた。続けて描くときは、間隔が画面とずれないように、前の予定からの間隔で次を決める。
     pub fn drew(&mut self, t: Instant) {
         let on_time = t >= self.next && t - self.next < GAP / 2;
         self.next = if on_time { self.next } else { t } + GAP;
@@ -74,7 +74,7 @@ pub struct Power {
 }
 
 impl Power {
-    /// 描き直しを抑えるべきか。Macに尋ねるのは2秒に1回まで。
+    /// 描き直しを抑えるべきか。Macの状態を調べるのは2秒に1回まで。
     pub fn tight(&mut self, now: Instant) -> bool {
         if self.checked.is_none_or(|t| now.saturating_duration_since(t) > Duration::from_secs(2)) {
             self.checked = Some(now);
@@ -124,7 +124,7 @@ mod tests {
         let first = t + 400 * MS;
         assert_eq!(c.at(first), first);
         c.drew(first);
-        // 起きるのが毎回2ms遅れても、ずれは積み重ならない
+        // 描き始めが毎回2ms遅れても、ずれは積み重ならない
         for k in 1..100u32 {
             let due = c.at(first);
             assert_eq!(due, first + GAP * k);

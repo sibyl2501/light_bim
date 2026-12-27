@@ -38,7 +38,8 @@ fn style(skins: &Skins, veiled: &HashSet<Id>, data: &Data, e: &Element) -> Optio
 /// 建物全体の立体と、それを表示用の索引へ反映する処理
 #[derive(Default)]
 pub struct Model {
-    plan: Plan,
+    /// plan と net は、別のスレッドの計算と共有する（share）。共有している間に編集したら、そのときに複製する。
+    plan: Arc<Plan>,
     shapes: Arc<RwLock<Vec<Arc<Shape>>>>,
     /// 種類ごとに、パラメータ（f32 のビット列）から形状の番号を引く表
     shape_ids: HashMap<Kind, HashMap<Vec<u32>, u32, Build>>,
@@ -47,7 +48,7 @@ pub struct Model {
     chunk_ids: HashMap<(i32, i32, i32), usize, Build>,
     /// 部材が入っているまとまり
     home: IdMap<usize>,
-    pub net: IdMap<Net>,
+    pub net: Arc<IdMap<Net>>,
     /// 選択中の部材の印と、それを求めたときの選択の番号、指している部材
     flags: IdMap<u32>,
     shown: u64,
@@ -58,6 +59,12 @@ pub struct Model {
 }
 
 impl Model {
+    /// 別のスレッドの計算に渡す、今の状態の写し。大きな表は共有するので、すぐに作れる。編集を反映するための表は含まない。
+    pub fn share(&self) -> Arc<Model> {
+        let shapes = Arc::new(RwLock::new(self.shapes.read().unwrap().clone()));
+        Arc::new(Model { plan: self.plan.clone(), shapes, net: self.net.clone(), skins: self.skins.clone(), veiled: self.veiled.clone(), ..Default::default() })
+    }
+
     pub fn source(&self) -> Source {
         let shapes = self.shapes.clone();
         Box::new(move |id| {
@@ -99,7 +106,7 @@ impl Model {
     }
 
     /// 形状をすべて捨て、使っているものだけを作り直す。形状の番号が変わるので、
-    /// 番号で形状を覚えている側（Engine）も、続けて renew で作り直す。
+    /// 番号ごとに形状を保存している Engine も、続けて renew で作り直す。
     pub fn renumber(&mut self, data: &Data, scene: &mut Scene) {
         self.shapes = Default::default();
         self.shape_ids.clear();
@@ -157,10 +164,11 @@ impl Model {
 
     /// 全部材を求め直す
     pub fn rebuild(&mut self, data: &Data, scene: &mut Scene) {
-        self.plan = Plan::default();
+        let mut plan = Plan::default();
         for (id, e) in &data.elements {
-            self.plan.insert(*id, e, data);
+            plan.insert(*id, e, data);
         }
+        self.plan = plan.into();
         self.dress(data, scene);
         let all: IdSet = data.elements.keys().chain(self.home.keys()).copied().collect();
         self.place(data, scene, &all);
@@ -243,6 +251,7 @@ impl Model {
         if most {
             touched.extend(data.elements.keys());
         }
+        let plan = Arc::make_mut(&mut self.plan);
         for m in &moves {
             let (id, before, after) = m;
             // 平面の線には立体がないので、索引だけを直す
@@ -251,12 +260,12 @@ impl Model {
             }
             // 高さだけが変わった部材は、平面の索引はそのままでよい
             let still = !direct.contains(id) && after.is_some_and(|e| !types.contains_key(&e.ty));
-            if still && most && self.plan.roofs.is_empty() {
+            if still && most && plan.roofs.is_empty() {
                 continue;
             }
             let (old, new) = (before.map(|e| cells(e, size(e.ty))).unwrap_or_default(), after.map(|e| cells(e, section_size(e, data))).unwrap_or_default());
-            replace(&mut self.plan.cells, *id, &old, &new);
-            replace(&mut self.plan.spots, *id, &before.map(spots).unwrap_or_default(), &after.map(spots).unwrap_or_default());
+            replace(&mut plan.cells, *id, &old, &new);
+            replace(&mut plan.spots, *id, &before.map(spots).unwrap_or_default(), &after.map(spots).unwrap_or_default());
             // 階の高さが変わったときは、前の高さが分からないので、全部の高さを対象にする
             let tall = |e: &Element, h: f64| if levels.is_empty() { span(e, h, data) } else { (f64::MIN, f64::MAX) };
             let (was, now) = (before.map(|e| tall(e, size(e.ty).1)), after.map(|e| tall(e, section_size(e, data).1)));
@@ -266,10 +275,10 @@ impl Model {
                     *h = (h.0.min(z.0), h.1.max(z.1));
                 }
             }
-            roofs.extend(self.plan.roofs.remove(id));
+            roofs.extend(plan.roofs.remove(id));
             if let Some(c) = after.and_then(|e| Cover::new(e, data)) {
                 roofs.push(c.bounds());
-                self.plan.roofs.insert(*id, c.bounds());
+                plan.roofs.insert(*id, c.bounds());
             }
         }
         if !roofs.is_empty() {
@@ -321,11 +330,12 @@ impl Model {
         let mut list: Vec<Id> = ids.iter().copied().collect();
         list.par_sort_unstable();
         let mut groups: HashMap<usize, Vec<(Instance, Id)>> = HashMap::new();
+        let net = Arc::make_mut(&mut self.net);
         for id in ids {
             if let Some(c) = self.home.remove(id) {
                 groups.entry(c).or_default();
             }
-            self.net.remove(id);
+            net.remove(id);
         }
         // 立体は少しずつ求め、一時的に使うメモリを抑える
         for part in list.chunks(1 << 14) {
@@ -338,7 +348,7 @@ impl Model {
                 .collect();
             for (id, s, style) in made {
                 let boxed = s.params.is_none();
-                // 同じ寸法の形状は1つだけ持つ。大半は登録済みなので、鍵を複製せずに探す。
+                // 同じ寸法の形状は1つだけ持つ。大半は登録済みなので、キーを複製せずに探す。
                 let shape = s.params.map_or(0, |(kind, params)| {
                     let (known, key): (_, &[u32]) = (self.shape_ids.entry(kind).or_default(), bytemuck::cast_slice(&params));
                     if let Some(n) = known.get(key) {
@@ -353,7 +363,8 @@ impl Model {
                 let k = (s.center / DVec3::new(24.0, 24.0, 8.0)).floor().as_ivec3();
                 let next = self.chunk_ids.len();
                 let c = *self.chunk_ids.entry((k.x, k.y, k.z)).or_insert(next);
-                let flags = self.flag(id);
+                let hovered = if self.hovered == Some(id) { HOVERED } else { 0 };
+                let flags = self.flags.get(&id).copied().unwrap_or(0) | hovered;
                 let i = Instance {
                     // 床と梁の上面が同じ高さだと、面が重なってちらつくので、表示だけ床を2mm上げる
                     center: (s.center + DVec3::Z * if style >> CATEGORY_SHIFT == Role::Floor as u32 { 0.002 } else { 0.0 }).as_vec3().into(),
@@ -364,7 +375,7 @@ impl Model {
                 };
                 groups.entry(c).or_default().push((i, id));
                 self.home.insert(id, c);
-                self.net.insert(id, s.net);
+                net.insert(id, s.net);
             }
         }
         let mut order: Vec<_> = groups.into_iter().collect();
@@ -429,7 +440,7 @@ impl Model {
                 scene.dirty.push(range.start as u32..range.end as u32);
             }
         }
-        // 隠した部材の奥が見えるよう、隠れた部材の判定を初めからやり直させる
+        // 隠した部材の奥が見えるように、隠れた部材の判定を初めからやり直させる
         (scene.version, scene.veils) = (scene.version + 1, scene.veils + 1);
         scene.vacated.clear();
         scene.forgotten = scene.version;
@@ -1038,6 +1049,25 @@ mod tests {
     }
 
     /// 番号を付け直すと、使っている形状だけが残り、立体は変わらない
+    /// 別のスレッドの計算に渡した写しは、その後で編集しても変わらない
+    #[test]
+    fn shared_model_keeps_the_state_before_editing() {
+        let mut d = Doc::open(&crate::doc::tests::temp("share")).unwrap();
+        crate::build::create(&mut d, crate::build::Template::House);
+        let (mut m, mut s) = (Model::default(), Scene::default());
+        m.rebuild(&d.data, &mut s);
+        let (data, old) = (d.data.clone(), m.share());
+        let ids: Vec<Id> = data.elements.keys().copied().collect();
+        let volume = |m: &Model, data: &Data| m.solids(data, &ids).iter().map(|s| s.1.net.volume).sum::<f64>();
+        let (count, net, was) = (old.shape_count(), old.net.len(), volume(&old, &data));
+        let gone = ids.iter().take(ids.len() / 2).map(|i| (*i, None)).collect();
+        let changes = d.commit("消す", gone);
+        m.update(&d.data, &mut s, &changes);
+        m.renumber(&d.data, &mut s);
+        assert!(m.net.len() < net);
+        assert_eq!((old.shape_count(), old.net.len(), volume(&old, &data)), (count, net, was));
+    }
+
     #[test]
     fn renumbering_drops_unused_shapes() {
         let path = std::env::temp_dir().join(format!("light-bim-renumber-{}.lbim", std::process::id()));

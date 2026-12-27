@@ -91,7 +91,7 @@ impl Dem {
             }
             let wet = pond.len() >= POND;
             let z = if n == 0 { 0.0 } else if wet { low - 0.3 } else { sum / n as f32 };
-            // 埋めた値を、続きの欠測の岸として数えないよう、まとめて書く
+            // 埋めた値を、続きの欠測の岸として数えないように、まとめて書く
             for i in pond {
                 (self.z[i], self.water[i]) = (z, wet);
             }

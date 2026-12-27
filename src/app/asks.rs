@@ -70,6 +70,7 @@ impl App {
         }
     }
 
+    /// 通り芯の間隔を変える画面
     pub(super) fn grids_page(&mut self, p: &mut Page) {
         p.title = "通り芯".into();
         let Some((mut xs, mut ys, mut follow)) = self.windows.grids.take() else { return };
@@ -95,6 +96,7 @@ impl App {
         self.windows.grids = (!done).then_some((xs, ys, follow));
     }
 
+    /// 選んだ部材を上の階へまとめて複写する画面
     pub(super) fn copy_page(&mut self, p: &mut Page) {
         p.title = "上の階へ複写".into();
         let Some((mut from, mut to, mut twist)) = self.windows.copy_up else { return };
@@ -129,12 +131,13 @@ impl App {
         self.windows.copy_up = (!done).then_some((from, to, twist));
     }
 
+    /// 躯体の点検の結果。行を選ぶと、その部材を選んで表示する。
     pub(super) fn checks_page(&mut self, p: &mut Page) {
         p.title = "躯体の点検".into();
         let Some(list) = self.windows.checks.take() else { return };
         p.note("支えのない柱や梁、重なりなどを探します。構造計算ではありません。");
         p.info("結果", &if list.is_empty() { "問題は見つかりませんでした".into() } else { format!("{}件（クリックで選択して表示）", number(list.len() as f64)) });
-        // 多いときは、初めの500件だけを並べる
+        // 多いときは初めの500件だけを並べる
         let lines = list.iter().take(500).map(|(id, text)| Line { text: text.clone(), on: self.selected.contains(id), ..Default::default() }).collect();
         let hit = p.list("点検", lines);
         if list.len() > 500 {

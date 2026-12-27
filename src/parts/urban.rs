@@ -1,5 +1,5 @@
 //! 街路と水辺の部品。寸法は mm で形の比率を定め、build が指定した外寸に合わせる。
-//! 正面は -Y。繰り返し配置しても共通の形を使えるよう、配置場所には依存しない。
+//! 正面は -Y。繰り返し配置しても共通の形を使えるように、配置場所には依存しない。
 use super::*;
 
 fn post(m: &mut Mesh, x: f32, y: f32, r: f32, bottom: f32, top: f32, mat: u8) {
@@ -64,6 +64,7 @@ pub(super) fn tile(m: &mut Mesh, warning: bool) {
     }
 }
 
+/// バス停の上屋
 pub(super) fn shelter(m: &mut Mesh) {
     for x in [-1900., 0., 1900.] {
         cube(m, [x - 50., 570., 0.], [x + 50., 670., 2550.], FRAME);
@@ -99,6 +100,7 @@ pub(super) fn grate(m: &mut Mesh) {
     }
 }
 
+/// トラス歩道橋
 pub(super) fn bridge(m: &mut Mesh) {
     cube(m, [-6000., -1400., 180.], [6000., 1400., 320.], WOOD);
     for x in -3..=3 {
@@ -128,6 +130,7 @@ pub(super) fn bridge(m: &mut Mesh) {
     }
 }
 
+/// 橋脚
 pub(super) fn pier(m: &mut Mesh) {
     m.stand(
         &[

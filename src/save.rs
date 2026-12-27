@@ -1,25 +1,31 @@
-//! 建物のファイルへの書き込み。編集を待たせないよう、別のスレッドで順番に行う。
+//! 建物のファイルへの書き込み。編集を待たせないように、別のスレッドで順番に行う。
 //!
-//! 書けなかった変更は捨てず、書けるまで順番を保って待たせる。その間に終了しても失わないよう、
+//! 書けなかった変更は捨てず、書けるまで順番を保って待たせる。その間に終了しても失わないように、
 //! 待っている変更は「建物.lbim.pending」に控えておき、次に開いたときに書き込む。
 
 use crate::doc::{Change, Id, Item};
 use anyhow::{Context, Result, anyhow, bail};
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
+use rayon::prelude::*;
+use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::File;
+use std::io::{BufWriter, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// ファイルの形式の版。前の版で読めなくなる変更（項目の種類の追加など）をしたら増やす。
+/// ファイルの形式のバージョン。前のバージョンで読めなくなる変更（項目の種類の追加など）をしたら増やす。
 pub const FORMAT: i64 = 13;
-/// 開いたファイルに付ける版。新しい形式で加えた内容（`version`）を書くまでは、前の版の LightBIM でも開ける。
+/// 開いたファイルに付ける形式のバージョン。新しい形式で加えた内容（`version`）を書くまでは、前のバージョンの LightBIM でも開ける。
 const BASE: i64 = 9;
 
-/// 内容を読める最も古い形式。それより前の版では、読めないか、保存し直すと失われる。
+/// 内容を読める最も古い形式。それより前のバージョンでは、読めないか、保存し直すと失われる。
 /// 形式10は道路や水辺の部品と敷地の出典や説明、形式11は平面に描く線、形式12は仕上げの「発光面」、
 /// 形式13は店舗や施設の部品と、道路、橋、植栽の区画を加えた。
 fn version(i: &Item) -> i64 {
@@ -34,6 +40,13 @@ fn version(i: &Item) -> i64 {
         _ => BASE,
     }
 }
+
+/// 1回分の変更の JSON がこの大きさ（バイト）以上なら、履歴には圧縮して書く。
+/// 圧縮した分は文字列ではなくバイト列になる。形式のバージョンは上げない。前のバージョンでも建物は開けて、
+/// その操作を元に戻すときだけ「読めない」というエラーになり、内容は変わらない。
+const LARGE: usize = 64 << 10;
+/// 圧縮するときに、まとめて1つにする変更の数。分けておくと、書くときも元に戻すときも並列に処理できる。
+const PART: usize = 2048;
 
 /// 書けないときに、やり直すまでの間隔
 const RETRY: Duration = Duration::from_millis(400);
@@ -54,6 +67,8 @@ pub enum Message {
     Apply(Record),
     Load { seq: i64, reply: Sender<Result<Vec<Change>>> },
     Copy { to: PathBuf, reply: Sender<Result<()>> },
+    /// 隠している分類と符号。編集ではないので、履歴には残さない。
+    Hide(u32, Vec<Id>),
 }
 
 /// 保存できていないときの理由。保存できたら None に戻る。
@@ -77,6 +92,29 @@ fn meta(db: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
     db.query_row("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0)).optional()
 }
 
+/// meta の表で、隠している符号に付ける名前の始まり
+const VEIL: &str = "veil:";
+
+fn hide(db: &mut Connection, roles: u32, types: &[Id]) -> rusqlite::Result<()> {
+    let tx = db.transaction()?;
+    tx.execute("DELETE FROM meta WHERE key = 'hidden' OR key LIKE 'veil:%'", [])?;
+    if roles != 0 {
+        tx.execute("INSERT INTO meta VALUES ('hidden', ?)", [roles])?;
+    }
+    for t in types {
+        tx.execute("INSERT INTO meta VALUES (?, 1)", [format!("{VEIL}{t}")])?;
+    }
+    tx.commit()
+}
+
+/// 前に開いていたときに隠していた、分類と符号
+pub fn hidden(db: &Connection) -> rusqlite::Result<(u32, Vec<Id>)> {
+    let mut q = db.prepare("SELECT key FROM meta WHERE key LIKE 'veil:%'")?;
+    let mut types: Vec<Id> = q.query_map([], |r| r.get::<_, String>(0))?.filter_map(|k| k.ok()?.strip_prefix(VEIL)?.parse().ok()).collect();
+    types.sort_unstable();
+    Ok((meta(db, "hidden")?.unwrap_or(0) as u32, types))
+}
+
 /// ファイルを使っている間、ほかの画面で開けないようにする印。閉じるか、異常終了すれば自動で外れる。
 pub struct Lock {
     _file: File,
@@ -85,7 +123,7 @@ pub struct Lock {
 impl Lock {
     /// ファイルを、この画面だけで使う印を付ける。すでに別の画面で開いていれば失敗する。
     pub fn take(path: &Path) -> Result<Lock> {
-        // 建物の隣に余分なファイルを作らないよう、一時フォルダに、場所から決まる名前で置く
+        // 建物の隣に余分なファイルを作らないように、一時フォルダに、場所から決まる名前で置く
         let dir = std::env::temp_dir().join("light-bim-locks");
         std::fs::create_dir_all(&dir)?;
         let name = path.file_name().context("ファイルの名前がない")?;
@@ -95,8 +133,8 @@ impl Lock {
         let file = File::options().create(true).truncate(false).write(true).open(dir.join(format!("{key:016x}.lock")))?;
         match file.try_lock() {
             Ok(()) => Ok(Lock { _file: file }),
-            Err(std::fs::TryLockError::WouldBlock) => bail!("「{}」は、ほかの LightBIM で開いています。変更が失われないよう、先にそちらを閉じてください", name.to_string_lossy()),
-            // 排他の仕組みがない場所では、開けなくなるより、印なしで開く
+            Err(std::fs::TryLockError::WouldBlock) => bail!("「{}」は、ほかの LightBIM で開いています。変更が失われないように、先にそちらを閉じてください", name.to_string_lossy()),
+            // 排他の仕組みがない場所では、開けなくなるのを避けるため、印を付けずに開く
             Err(std::fs::TryLockError::Error(_)) => Ok(Lock { _file: file }),
         }
     }
@@ -114,7 +152,7 @@ pub fn open(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
     )
     .with_context(|| format!("{} に書き込めない", path.display()))?;
-    // 開いただけでは、前の版で読めなくしない
+    // 開いただけでは、前のバージョンで読めなくしない
     if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? < BASE {
         db.pragma_update(None, "user_version", BASE)?;
     }
@@ -144,7 +182,7 @@ pub fn connect(path: &Path) -> Result<Connection> {
         bail!(strange());
     }
     if version > FORMAT {
-        bail!("このファイルは、新しい版の LightBIM で作られています（形式 {version}、この版が読めるのは {FORMAT} まで）。「LightBIM_内部」フォルダを新しいものに差し替えてください");
+        bail!("このファイルは、新しいバージョンの LightBIM で作られています（形式 {version}、このバージョンで読めるのは {FORMAT} まで）。「LightBIM_内部」フォルダを新しいものに差し替えてください");
     }
     Ok(db)
 }
@@ -177,7 +215,7 @@ pub fn write_loop(mut db: Connection, path: PathBuf, rx: Receiver<Message>, stat
     // 控えに入っている変更の数
     let mut noted = 0;
     loop {
-        // 届いている分を受け取る。書けていない間は、次に試すまで待ちながら受け取る。
+        // 送られてきた分を受け取る。書けていない間は、次に試すまで待ちながら受け取る。
         let stuck = status.lock().unwrap().is_some();
         if closing.is_none() {
             let first = if queue.is_empty() {
@@ -222,14 +260,16 @@ pub fn write_loop(mut db: Connection, path: PathBuf, rx: Receiver<Message>, stat
                 },
                 Message::Load { seq, reply } => {
                     let read = || -> Result<Vec<Change>> {
-                        let json: String = db.query_row("SELECT changes FROM history WHERE seq = ?", [seq], |r| r.get(0))?;
-                        Ok(serde_json::from_str(&json)?)
+                        let v: Value = db.query_row("SELECT changes FROM history WHERE seq = ?", [seq], |r| r.get(0))?;
+                        unpack(v)
                     };
                     let _ = reply.send(read());
                 }
                 Message::Copy { to, reply } => {
                     let _ = reply.send(copy(&db, &to));
                 }
+                // 書けなくても、失うのは表示の状態だけなので、やり直さない
+                Message::Hide(roles, types) => drop(hide(&mut db, roles, &types)),
             }
         }
         if noted > 0 && queue.is_empty() {
@@ -237,9 +277,9 @@ pub fn write_loop(mut db: Connection, path: PathBuf, rx: Receiver<Message>, stat
             noted = 0;
         }
         if !queue.is_empty() {
-            // 書けない間に頼まれた読み出しは、画面を待たせないよう、すぐに断る
+            // 書けない間に頼まれた読み出しは、画面を待たせないように、すぐに失敗を返す
             queue.retain(|m| match m {
-                Message::Apply(_) => true,
+                Message::Apply(_) | Message::Hide(..) => true,
                 Message::Load { reply, .. } => {
                     let _ = reply.send(Err(refused()));
                     false
@@ -277,7 +317,7 @@ fn note(db: &Connection, path: &Path, queue: &VecDeque<Message>) -> Result<()> {
 }
 
 fn copy(db: &Connection, to: &Path) -> Result<()> {
-    // 途中で失敗しても元のファイルを壊さないよう、別名で作ってから置き換える
+    // 途中で失敗しても元のファイルを残せるように、別名で作ってから置き換える
     let tmp = to.with_extension("lbim-tmp");
     let _ = std::fs::remove_file(&tmp);
     db.execute("VACUUM INTO ?", [tmp.to_string_lossy()])?;
@@ -285,9 +325,10 @@ fn copy(db: &Connection, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// JSON にする。先に長さを数えて、必要な分だけの領域を使う。
-/// 伸ばしながら書くと、大きな変更では途中の領域が空いたまま残り、メモリの使用量が増える。
-fn json(v: &impl Serialize) -> Result<String> {
+/// 履歴に書く値にする。大きな変更は PART 個ずつ JSON にして圧縮し、
+/// 「長さ（4バイト）、中身」の順につなぐ。
+/// 先に長さを数えて、小さな変更では必要な分だけの領域を使い、大きな変更では JSON の全体をメモリに置かない。
+fn pack(changes: &[Change]) -> Result<Value> {
     struct Count(usize);
     impl std::io::Write for Count {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
@@ -299,16 +340,49 @@ fn json(v: &impl Serialize) -> Result<String> {
         }
     }
     let mut n = Count(0);
-    serde_json::to_writer(&mut n, v)?;
+    serde_json::to_writer(&mut n, changes)?;
+    if n.0 >= LARGE {
+        let parts: Vec<Vec<u8>> = changes
+            .par_chunks(PART)
+            .map(|c| {
+                let mut out = BufWriter::with_capacity(LARGE, ZlibEncoder::new(vec![], Compression::fast()));
+                serde_json::to_writer(&mut out, c)?;
+                Ok(out.into_inner().map_err(|e| e.into_error())?.finish()?)
+            })
+            .collect::<Result<_>>()?;
+        return Ok(Value::Blob(parts.iter().flat_map(|p| [&(p.len() as u32).to_le_bytes(), p.as_slice()].concat()).collect()));
+    }
     let mut out = Vec::with_capacity(n.0);
-    serde_json::to_writer(&mut out, v)?;
-    Ok(String::from_utf8(out)?)
+    serde_json::to_writer(&mut out, changes)?;
+    Ok(Value::Text(String::from_utf8(out)?))
+}
+
+/// 履歴の値を変更の一覧に戻す
+fn unpack(v: Value) -> Result<Vec<Change>> {
+    match v {
+        Value::Text(json) => Ok(serde_json::from_str(&json)?),
+        Value::Blob(packed) => {
+            let (mut parts, mut rest) = (vec![], packed.as_slice());
+            while let Some((n, after)) = rest.split_first_chunk() {
+                let (part, next) = after.split_at_checked(u32::from_le_bytes(*n) as usize).context("履歴が途中で切れている")?;
+                parts.push(part);
+                rest = next;
+            }
+            let read = |part: &&[u8]| -> Result<Vec<Change>> {
+                let mut json = vec![];
+                ZlibDecoder::new(*part).read_to_end(&mut json)?;
+                Ok(serde_json::from_slice(&json)?)
+            };
+            Ok(parts.par_iter().map(read).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect())
+        }
+        _ => bail!("履歴の内容が正しくない"),
+    }
 }
 
 /// 1回の操作を、履歴と一緒に1つのまとまり（トランザクション）として書く
 fn write(db: &mut Connection, r: &Record) -> Result<()> {
     let tx = db.transaction()?;
-    // 元に戻しても、履歴には新しい内容が残るので、版は下げない
+    // 元に戻しても、履歴には新しい内容が残るので、形式のバージョンは下げない
     let need = r.changes.iter().filter_map(|c| c.after.as_ref()).map(version).max().unwrap_or(BASE);
     if need > BASE && need > tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
         tx.pragma_update(None, "user_version", need)?;
@@ -324,7 +398,7 @@ fn write(db: &mut Connection, r: &Record) -> Result<()> {
         }
         if let Some(label) = &r.label {
             tx.execute("DELETE FROM history WHERE seq >= ?", [r.cursor])?;
-            tx.execute("INSERT INTO history VALUES (?, ?, ?)", params![r.cursor, label, json(r.changes.as_ref())?])?;
+            tx.execute("INSERT INTO history VALUES (?, ?, ?)", params![r.cursor, label, pack(&r.changes)?])?;
         }
         let writes = meta(&tx, "writes")?.unwrap_or(0) + 1;
         tx.execute("INSERT OR REPLACE INTO meta VALUES ('cursor', ?), ('next', ?), ('writes', ?)", params![r.cursor, r.next, writes])?;
@@ -344,6 +418,25 @@ mod tests {
     fn names(d: &Doc) -> Vec<String> {
         d.data.levels.values().map(|l| l.name.clone()).collect()
     }
+    /// 隠したレイヤーは開き直しても残り、履歴には入らない
+    #[test]
+    fn hidden_layers_are_kept_with_the_building() {
+        let p = std::env::temp_dir().join(format!("light-bim-hidden-{}.lbim", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let mut d = Doc::open(&p).unwrap();
+        assert_eq!(d.veil, (0, vec![]));
+        add(&mut d, "1階");
+        d.keep_hidden(5, vec![7, 12]);
+        drop(d);
+        let mut d = Doc::open(&p).unwrap();
+        assert_eq!(d.veil, (5, vec![7, 12]));
+        d.keep_hidden(0, vec![]);
+        d.travel(false).unwrap();
+        assert!(names(&d).is_empty());
+        drop(d);
+        assert_eq!(Doc::open(&p).unwrap().veil, (0, vec![]));
+    }
+
     #[test]
     fn a_built_file_can_drop_its_history() {
         let p = std::env::temp_dir().join(format!("light-bim-forget-{}.lbim", std::process::id()));
@@ -363,6 +456,43 @@ mod tests {
         drop(d);
         let _ = std::fs::remove_file(&p);
     }
+    /// 大きな変更は圧縮して書き、開き直しても、元に戻す操作とやり直しで同じ内容になる。圧縮していない前の履歴も読める。
+    #[test]
+    fn large_changes_are_packed_and_can_be_undone() {
+        let p = crate::doc::tests::temp("save-packed");
+        let mut d = Doc::open(&p).unwrap();
+        crate::build::create(&mut d, crate::build::Template::HighRise);
+        let start = format!("{:?}", d.data.elements.iter().collect::<std::collections::BTreeMap<_, _>>());
+        let shifted: Vec<_> = d.data.elements.iter().map(|(i, e)| {
+            let mut e = e.clone();
+            e.map_xy(|p| p + glam::DVec2::new(123.456, 0.1));
+            (*i, Some(Item::Element(e)))
+        }).collect();
+        let count = d.commit("全体を動かす", shifted).len();
+        let end = format!("{:?}", d.data.elements.iter().collect::<std::collections::BTreeMap<_, _>>());
+        add(&mut d, "小さな変更");
+        drop(d);
+        let db = Connection::open(&p).unwrap();
+        let row = |back: i64| db.query_row("SELECT changes FROM history ORDER BY seq DESC LIMIT 1 OFFSET ?", [back], |r| r.get::<_, Value>(0)).unwrap();
+        assert!(matches!(row(0), Value::Text(_)));
+        let Value::Blob(packed) = row(1) else { panic!("圧縮していない") };
+        let changes = unpack(Value::Blob(packed.clone())).unwrap();
+        let plain = serde_json::to_string(&changes).unwrap();
+        assert!(changes.len() == count && packed.len() * 5 < plain.len(), "{} → {}", plain.len(), packed.len());
+        let mut d = Doc::open(&p).unwrap();
+        for (forward, want) in [(false, &end), (false, &start), (true, &end)] {
+            d.travel(forward).unwrap();
+            assert_eq!(&format!("{:?}", d.data.elements.iter().collect::<std::collections::BTreeMap<_, _>>()), want);
+        }
+        drop(d);
+        // 前のバージョンが書いた、圧縮していない大きな履歴
+        db.execute("UPDATE history SET changes = ?1 WHERE label = '全体を動かす'", [plain]).unwrap();
+        drop(db);
+        let mut d = Doc::open(&p).unwrap();
+        d.travel(false).unwrap();
+        assert_eq!(format!("{:?}", d.data.elements.iter().collect::<std::collections::BTreeMap<_, _>>()), start);
+    }
+
     fn add(d: &mut Doc, name: &str) {
         let id = d.new_id();
         d.commit(name, vec![(id, level(name))]);
@@ -392,7 +522,7 @@ mod tests {
         add(&mut d, "B");
         add(&mut d, "C");
         wait(&d, true);
-        // 待たせずに断り、画面の内容は変えない
+        // 待たせずに失敗を返し、画面の内容は変えない
         assert!(d.travel(false).is_err());
         assert_eq!(names(&d), ["A", "B", "C"]);
         add(&mut d, "D");
@@ -467,7 +597,7 @@ mod tests {
         assert_eq!(names(&Doc::open(&p).unwrap()), ["A"]);
     }
 
-    /// 前の版で読めない内容を書いたときだけ、形式を上げる
+    /// 前のバージョンで読めない内容を書いたときだけ、形式を上げる
     #[test]
     fn the_format_rises_only_with_new_contents() {
         use crate::doc::Site;
@@ -493,7 +623,7 @@ mod tests {
         drop(Doc::open(&p).unwrap());
         Connection::open(&p).unwrap().pragma_update(None, "user_version", FORMAT + 1).unwrap();
         let e = Doc::open(&p).err().unwrap().to_string();
-        assert!(e.contains("新しい版"), "{e}");
+        assert!(e.contains("新しいバージョン"), "{e}");
         let p = crate::doc::tests::temp("save-other");
         Connection::open(&p).unwrap().execute_batch("CREATE TABLE photos (id INTEGER)").unwrap();
         assert!(Doc::open(&p).is_err());
@@ -509,7 +639,7 @@ mod tests {
             add(&mut d, n);
         }
         drop(d);
-        // 以前の版で保存に失敗したファイルでは、履歴の途中が抜けている
+        // 以前のバージョンで保存に失敗したファイルでは、履歴の途中が抜けている
         Connection::open(&p).unwrap().execute("DELETE FROM history WHERE seq = 2", []).unwrap();
         let mut d = Doc::open(&p).unwrap();
         assert_eq!(d.undo_label(), Some("D"));

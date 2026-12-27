@@ -71,7 +71,7 @@ pub enum Prim {
     Text { at: DVec2, size: f64, text: String, anchor: f64, angle: f64 },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Page {
     pub size: DVec2,
     pub title: String,
@@ -163,7 +163,7 @@ impl Canvas {
         let size = (room / (label.len() as f64 * 0.62)).clamp(1.5, 2.6);
         let outside = room < label.len() as f64 * 0.62 * 1.5;
         let at = (p + q) / 2.0 + up * if outside { 3.4 } else { 1.7 };
-        // 通り芯などと重なっても読めるよう、文字の下を白く抜く
+        // 通り芯などと重なっても読めるように、文字の下を白く抜く
         let (w, h) = (DVec2::from_angle(angle.to_radians()) * label.len() as f64 * 0.3 * size, up * size * 0.5);
         self.prims.push(Prim::Fill { rings: vec![vec![at - w - h, at + w - h, at + w + h, at - w + h]], gray: 1.0, width: 0.0 });
         self.text(at, size, label, 0.5, angle);

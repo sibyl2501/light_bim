@@ -1,8 +1,10 @@
 //! 建物を見るための画面。IFC を開いたときに使う。
 //!
-//! 右の欄に、視点の候補、日時、材料と仕上げの対応、周辺、敷地、選んだ部材の情報を出す。
+//! 設定の欄（Swift の画面では左、egui の画面では右）に、視点の候補、日時、材料と仕上げの対応、周辺、敷地、選んだ部材の情報を出す。
 //! 3Dの視点を止めると、その場でレンダリングを始めて、表示を高画質に替える（`fine`）。
 
+use super::later::{Got, Later};
+use super::render::{Held, WorldKey};
 use super::theme::{INK, LINE, MUTED, act, heading, item, main_act, muted, row};
 use super::{Action, App, Layout, Tool};
 use crate::asset::{Content, Fact};
@@ -10,11 +12,12 @@ use crate::camera::{Camera, FOV_Y};
 use crate::doc::*;
 use crate::engine::NO_CLIP;
 use crate::paint::{self, Choice, Paint, Rules};
-use crate::render::{Render, Settings, Worker, World};
+use crate::render::{Render, Settings, Stock, Worker, World, town};
 use crate::samples::around::{self, Around};
-use crate::sights;
+use crate::sights::{self, Sight};
+use anyhow::Result;
 use egui::{Color32, ComboBox, Rect, RichText, Sense, Slider, Stroke, Ui, pos2, vec2};
-use glam::{DVec2, Vec2, Vec3};
+use glam::{DVec2, Vec3};
 use std::time::{Duration, Instant};
 
 /// 視点が止まってから、計算を始めるまでの時間
@@ -49,17 +52,26 @@ impl Default for Viewer {
 
 /// 見る画面で使う、標準の日時と天気
 fn base(site: Option<&Site>) -> Settings {
-    let mut s = Settings { samples: 128, month: 5, day: 12, hour: 10.0, clouds: 0.4, haze: super::render::HAZE, vivid: super::render::VIVID, ..Default::default() };
+    let mut s = Settings { samples: 128, month: 5, day: 12, hour: 10.0, clouds: 0.4, haze: super::render::HAZE, vivid: super::render::VIVID, dusk: Some(true), ..Default::default() };
     sights::locate(&mut s, site);
     s
 }
 
-/// 計算の元になった値：視点、大きさ、日時など、立体の版と範囲
-type Key = (Camera, [u32; 2], Settings, (u32, u32, Vec2));
+/// 計算の元になった値：視点、大きさ、日時など、モデルのバージョンと範囲
+type Key = (Camera, [u32; 2], Settings, WorldKey);
+
+/// 別のスレッドで選んでいる視点の候補
+pub struct Choosing {
+    found: Later<Result<(Vec<Sight>, Option<World>)>>,
+    /// 候補を選ぶために作った形状の条件。高画質の表示が、これを使い回す。
+    key: WorldKey,
+    /// 選び終えたときに、まだ視点を動かしていなければ、最初の候補の視点に移る
+    jump: bool,
+}
 
 /// 3Dの画面に重ねる、進行中のレンダリング
 struct Live {
-    world: Option<((u32, u32, Vec2), World)>,
+    pub(super) world: Held,
     worker: Option<Worker>,
     made: Option<Key>,
     image: Option<egui::TextureId>,
@@ -70,19 +82,26 @@ struct Live {
     shown: Option<Instant>,
 }
 
+impl Viewer {
+    /// 高画質の表示を使っていないか
+    pub(super) fn idle(&self) -> bool {
+        self.live.is_none()
+    }
+}
+
 impl App {
     /// 建物を開いたときに、見る画面にするかを決める
     pub(super) fn enter_viewer(&mut self) {
         let site = self.doc.data.sites.values().next();
         let on = site.is_some();
-        self.viewer = Viewer { on, fine: on, light: base(site), ..Default::default() };
+        self.viewer = Viewer { on, fine: on, light: Settings { town: town::suggest(&self.engine.scene.instances), ..base(site) }, ..Default::default() };
     }
 
     // ---- 高画質の表示 ----
 
     /// 3Dの視点が止まっていれば計算を進め、できた画像を表示に重ねる
     pub(super) fn live(&mut self, ui: &Ui, renderer: &mut egui_wgpu::Renderer, rect: Rect) {
-        // 部材を選んでいる間は、選んだ部材の色が見えるよう、ふだんの表示にする
+        // 部材を選んでいる間は、選んだ部材の色が見えるように、ふだんの表示にする
         let idle = self.viewer.fine && self.selected.is_empty() && self.tool == Tool::Select && self.panes[1].drag.is_none() && self.rendering().is_none();
         if !idle || rect.width() < 40.0 || rect.height() < 40.0 {
             if let Some(l) = &mut self.viewer.live {
@@ -90,16 +109,22 @@ impl App {
             }
             return;
         }
+        let mut l = self.viewer.live.take().unwrap_or_else(|| Live { world: None, worker: None, made: None, image: None, last: None, changed: Instant::now(), shown: None });
+        self.sharpen(ui, renderer, rect, &mut l);
+        self.viewer.live = Some(l);
+    }
+
+    /// 今の視点と日時の画像を計算し、できた分を表示に重ねる
+    fn sharpen(&mut self, ui: &Ui, renderer: &mut egui_wgpu::Renderer, rect: Rect, l: &mut Live) {
         let ctx = ui.ctx();
         let look = self.look(1);
         let size = rect.size() * ctx.pixels_per_point();
         let k = (PIXELS / (size.x * size.y)).sqrt().min(1.0);
         let size = [(size.x * k).round() as u32, (size.y * k).round() as u32];
-        let shape = (self.engine.scene.version, look.hidden, look.clip);
+        let shape = (self.engine.scene.version, look.hidden, look.clip, self.viewer.light.town);
         let lens = 12.0 / (FOV_Y / 2.0).tan();
         let light = Settings { width: size[0], height: size[1], samples: SAMPLES, lens, upright: false, blur: 0.0, ..self.viewer.light.clone() };
         let now: Key = (look.cam, size, light, shape);
-        let l = self.viewer.live.get_or_insert_with(|| Live { world: None, worker: None, made: None, image: None, last: None, changed: Instant::now(), shown: None });
         if l.last.as_ref() != Some(&now) {
             (l.last, l.changed) = (Some(now.clone()), Instant::now());
         }
@@ -110,17 +135,8 @@ impl App {
             if moving < REST || self.panes[1].pending {
                 return ctx.request_repaint_after(REST - moving.min(REST) + Duration::from_millis(5));
             }
-            if l.world.as_ref().is_none_or(|w| w.0 != shape) {
-                l.world = None;
-                let ground = self.floor();
-                let Some(l) = &mut self.viewer.live else { return };
-                l.world = World::new(&self.engine.scene, &self.model, look.hidden, look.clip, ground).ok().map(|mut w| {
-                    w.load(&self.engine.gpu);
-                    (shape, w)
-                });
-            }
-            let Some(l) = &mut self.viewer.live else { return };
-            let Some((_, world)) = &l.world else { return };
+            // 形状ができるまでは、ふだんの表示のままにする
+            let Some(Ok(world)) = self.stage(shape, &mut l.world) else { return };
             let Ok(w) = Worker::new(&self.engine.gpu, Render::new(&self.engine.gpu, world, &look.cam, &now.2)) else { return };
             w.away(self.away);
             let (device, filter) = (&self.engine.gpu.device, wgpu::FilterMode::Linear);
@@ -130,14 +146,13 @@ impl App {
             }
             (l.worker, l.made) = (Some(w), Some(now));
         }
-        let Some(l) = &mut self.viewer.live else { return };
         let (Some(w), Some(id)) = (&l.worker, l.image) else { return };
         w.away(self.away);
         let waiting = w.order(self.viewer.light.tone(), false, true);
         // 粗い画像は見せず、少し整ってから、なめらかに替える
         if w.done() >= 6 {
             if l.shown.is_none() {
-                // 準備で使った作業用のメモリは、GPUへ送り終えた後に空く
+                // 準備で使った作業用のメモリは、GPUへ送り終えた後に解放される
                 crate::render::give_back();
             }
             let t = (l.shown.get_or_insert_with(Instant::now).elapsed().as_secs_f32() / 0.35).min(1.0);
@@ -154,10 +169,15 @@ impl App {
         }
     }
 
-    /// 高画質の表示を手放す。3Dを表示していない間は、メモリを使わないようにする。
+    /// 高画質の表示を破棄する。3Dを表示していない間は、メモリを使わないようにする。
     pub(super) fn drop_live(&mut self, renderer: &mut egui_wgpu::Renderer) {
-        if let Some(id) = self.viewer.live.take().and_then(|l| l.image) {
+        let Some(l) = self.viewer.live.take() else { return };
+        if let Some(id) = l.image {
             renderer.free_texture(&id);
+        }
+        // レンダリングのタブへ移ったときは、形状を引き継ぐ
+        if let Some(s) = self.windows.studio.as_mut().filter(|s| self.layout == Layout::Render && s.world.is_none()) {
+            s.world = l.world;
         }
     }
 
@@ -198,16 +218,55 @@ impl App {
         (lo.x <= hi.x).then_some((lo, hi))
     }
 
-    /// 外観と室内の視点を選び、保存した視点に加える。同じ名前の視点は置き換える。
+    /// 外観と室内の視点を別のスレッドで選び、保存した視点に加える。同じ名前の視点は置き換える。
     pub fn suggest_views(&mut self) {
+        self.choose_views(false);
+    }
+
+    /// 視点の候補を選び始める。jump なら、選び終えたときに最初の候補の視点に移る。その前に視点を動かしていたら移らない。
+    pub(super) fn choose_views(&mut self, jump: bool) {
+        if self.work.views.is_some() {
+            return;
+        }
         let Some((lo, hi)) = self.building() else { return };
         let ground = self.floor();
-        let Ok(world) = World::new(&self.engine.scene, &self.model, 0, NO_CLIP, ground) else { return };
-        let base = base(self.doc.data.sites.values().next());
-        let mut list = sights::outside(&world, lo.with_z(lo.z.max(ground)), hi, ground, &base);
-        list.extend(sights::inside(&world, &self.doc.data, lo, hi, &base));
-        drop(world);
-        crate::render::give_back();
+        let key = (self.engine.scene.version, 0, NO_CLIP, town::NONE);
+        let stock = Stock::new(&self.engine.scene, &self.model, key.1, key.2, ground, key.3);
+        let (data, gpu, base) = (self.doc.data.clone(), self.engine.gpu.clone(), base(self.doc.data.sites.values().next()));
+        // 高画質の表示がまだ形状を持っていなければ、候補を選んだ後の形状を引き継ぐ
+        let keep = self.viewer.fine && self.viewer.live.as_ref().is_none_or(|l| l.world.is_none());
+        let found = Later::start(&self.work.ctx, move || {
+            let mut world = stock.make()?;
+            let mut list = sights::outside(&world, lo.with_z(lo.z.max(ground)), hi, ground, &base);
+            list.extend(sights::inside(&world, &data, lo, hi, &base));
+            if keep {
+                world.load(&gpu);
+                return Ok((list, Some(world)));
+            }
+            drop(world);
+            crate::render::give_back();
+            Ok((list, None))
+        });
+        self.work.views = Some(Choosing { found, key, jump });
+    }
+
+    /// 視点の候補を選び終えていたら、保存した視点に加える
+    pub(super) fn finish_views(&mut self) {
+        let Some(c) = &self.work.views else { return };
+        let found = match c.found.get(Duration::ZERO) {
+            Got::Yet => return,
+            Got::Done(r) => r,
+            Got::Lost => Err(anyhow::anyhow!("視点の候補を選ぶ途中で問題が起きました")),
+        };
+        let (key, jump) = (c.key, c.jump);
+        self.work.views = None;
+        let (list, world) = match found {
+            Ok(f) => f,
+            Err(e) => return self.say(format!("{e:#}")),
+        };
+        if let (Some(l), Some(w)) = (self.viewer.live.as_mut().filter(|l| l.world.is_none()), world) {
+            l.world = Some((key, Ok(w.into())));
+        }
         let level = self.level;
         let mut items: crate::build::Items = vec![];
         for (name, cam, shot) in list {
@@ -219,9 +278,15 @@ impl App {
         if !items.is_empty() {
             self.commit("視点の候補を作成", items);
         }
+        let p = &self.panes[1];
+        if jump && self.layout == Layout::Space && (!p.fitted || p.home == Some(p.cam)) {
+            if let Some(id) = self.doc.data.scenes.keys().next().copied() {
+                self.look_from(id);
+            }
+        }
     }
 
-    // ---- 右の欄 ----
+    // ---- egui の画面の右の欄 ----
 
     /// 何も選んでいないときの欄
     pub(super) fn viewer_panel(&mut self, ui: &mut Ui) {
@@ -244,7 +309,7 @@ impl App {
             }
         });
         ui.add_space(4.0);
-        ui.checkbox(&mut self.viewer.fine, "視点を止めたら高画質にする").on_hover_text("3Dの表示で、動かす手を止めると、光の反射や影まで計算した表示に替わります");
+        ui.checkbox(&mut self.viewer.fine, "視点を止めたら高画質にする").on_hover_text("3Dの視点を止めると、光の反射や影まで計算した表示に替わります");
         heading(ui, "視点");
         let mut light = self.viewer.light.clone();
         self.view_list(ui, Some(&mut light));
@@ -252,12 +317,12 @@ impl App {
             self.suggest_views();
         }
         heading(ui, "日時と天気");
-        // 値の欄の幅を決めておかないと、1行がはみ出して、右の欄が広がる
+        // 値の欄の幅を決めておかないと、1行がはみ出して右の欄が広がる
         let slide = |ui: &mut Ui, s: Slider| {
             (ui.spacing_mut().slider_width, ui.spacing_mut().interact_size.x) = (110.0, 48.0);
             ui.add(s)
         };
-        row(ui, "時刻", |ui| slide(ui, Slider::new(&mut light.hour, 4.0..=20.0).step_by(0.25).custom_formatter(|v, _| format!("{}:{:02}", v as i32, (v.fract() * 60.0).round() as i32))));
+        row(ui, "時刻", |ui| slide(ui, Slider::new(&mut light.hour, super::render::HOURS).step_by(0.25).custom_formatter(|v, _| format!("{}:{:02}", v as i32, (v.fract() * 60.0).round() as i32))));
         row(ui, "月", |ui| slide(ui, Slider::new(&mut light.month, 1..=12).suffix(" 月")));
         row(ui, "雲", |ui| slide(ui, Slider::new(&mut light.clouds, 0.0..=1.0).step_by(0.05).show_value(false)));
         row(ui, "かすみ", |ui| slide(ui, Slider::new(&mut light.haze, 0.0..=6.0).step_by(0.1).show_value(false)));
@@ -348,6 +413,7 @@ impl App {
         }
     }
 
+    /// 材料1つの、仕上げと色を選び直す欄
     fn paint_editor(&mut self, ui: &mut Ui, id: Id, p: &Paint) {
         let mut next = p.clone();
         ui.add_space(4.0);
@@ -411,7 +477,7 @@ impl App {
         self.viewer.paint = id;
     }
 
-    /// 仕上げの対応を変えて保存する。別の画面で加えた対応を消さないよう、読み直してから変える。
+    /// 仕上げの対応を変えて保存する。別の画面で加えた対応を消さないように、読み直してから変える。
     pub fn edit_rules(&mut self, change: impl FnOnce(&mut Rules)) {
         let Some(file) = self.rules_file() else { return };
         let mut rules = Rules::load(Some(&file));
@@ -462,7 +528,7 @@ impl App {
         }
         let project = self.project().unwrap_or("").to_owned();
         self.edit_rules(|r| {
-            // ほかの建物にも使うと決めてあれば、そちらも新しい仕上げに替える
+            // ほかの建物にも使う設定なら、その対応も新しい仕上げに替える
             if let Some(color) = r.shares(&old) {
                 r.share(&next, Some(color));
             }
@@ -554,7 +620,7 @@ fn swatch(ui: &mut Ui, on: bool, p: &Paint) -> egui::Response {
 }
 
 impl App {
-    /// 見る画面と、編集の画面を切り替える
+    /// 見る画面と編集の画面を切り替える
     pub(super) fn toggle_viewer(&mut self) {
         self.viewer.on = !self.viewer.on;
         self.tool = Tool::Select;
@@ -592,7 +658,7 @@ impl App {
             }
         }
         p.check("視点を止めたら高画質にする", &mut self.viewer.fine);
-        p.help("3Dの表示で、動かす手を止めると、光の反射や影まで計算した表示に替わります");
+        p.help("3Dの視点を止めると、光の反射や影まで計算した表示に替わります");
         let mut light = self.viewer.light.clone();
         p.fold("保存した視点", true, |p| {
             self.view_rows(p, Some(&mut light));
@@ -607,7 +673,9 @@ impl App {
             p.slide("雲", &mut light.clouds, 0.0..=1.0, 0.05, "", true);
             super::render::haze_row(p, &mut light.haze);
             p.slide("明るさ", &mut light.exposure, -3.0..=3.0, 0.1, "", true);
+            super::render::dusk_row(p, &mut light);
             super::render::vivid_row(p, &mut light.vivid);
+            super::render::town_row(p, &mut light.town);
         });
         self.viewer.light = light;
         p.fold("周辺", false, |p| {

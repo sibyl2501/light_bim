@@ -1,10 +1,10 @@
 //! 隙間、欠けた面、裏返った面、重なりのあるメッシュを、閉じた立体に直す。
 //!
 //! 1. 同じ三角形が重なっていれば、1枚にするか、向きが逆なら両方を捨てる
-//! 2. 相手のない辺の頂点だけを、近い頂点や辺に寄せて隙間をふさぐ
+//! 2. 隣り合う面のない辺の頂点だけを、近い頂点や辺に寄せて隙間をふさぐ
 //! 3. それでも残る平らな穴を、面でふさぐ
 //! 4. 隣り合う面の向きをそろえる
-//! 5. 表面が交わるか触れているところを、巻き数で解く（wind.rs）
+//! 5. 表面が交わるか触れているところを巻き数で解く（wind.rs）
 //!
 //! どれも、直す必要のある場所だけを動かす。直せなければエラーを返す。
 
@@ -39,7 +39,7 @@ pub struct Healed {
 /// 隙間とみなす幅。狭い方から順に試す（0.05mm、0.2mm、1mm）。
 const GAPS: [f64; 3] = [5.0, 20.0, 100.0];
 
-/// 相手のない辺がこれより多ければ、直さない
+/// 隣り合う面のない辺がこれより多ければ、直さない
 const MANY: usize = 4000;
 
 type Tri = [u32; 3];
@@ -47,7 +47,7 @@ type Tri = [u32; 3];
 struct Soup {
     points: Vec<Point>,
     tris: Vec<Tri>,
-    /// 三角形の、渡されたときの番号
+    /// 渡されたときの三角形の番号
     from: Vec<u32>,
     fixes: Fixes,
 }
@@ -71,7 +71,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 impl Body {
     /// 三角形の集まりを取り込む。mesh で取り込めなければ、形を直してから取り込む。
     ///
-    /// 重なった部分は1つの立体にまとめる。ほかの部分に面で接することなく、完全に含まれる部分は、空洞とみなす。
+    /// 重なった部分は1つの立体にまとめる。ほかの部分に面で接することなく、完全に含まれる部分は空洞とみなす。
     pub fn heal(part: u32, points: &[Point], tris: &[[u32; 3]]) -> Result<Healed> {
         let first = match Body::mesh(part, points, tris) {
             Ok(body) => return Ok(Healed { body, fixes: Fixes::default() }),
@@ -186,7 +186,7 @@ impl Soup {
         self.points[v as usize].map(|v| v as f64)
     }
 
-    /// つぶれた三角形を除く
+    /// 面積のない三角形を除く
     fn tidy(&mut self) {
         let keep: Vec<bool> = self.tris.iter().map(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]).collect();
         let mut k = keep.iter();
@@ -224,7 +224,8 @@ impl Soup {
         self.fixes.doubled += before - self.tris.len();
     }
 
-    /// 閉じるまで直す
+    /// 手を加える量の少ない直し方から順に試し、閉じた立体になったところで終える。
+    /// 順番は、近い頂点をつなぐ、重複した面を除く、欠けた面を埋める、裏返った面を戻す。どれでも閉じなければ None。
     fn close(&mut self, part: u32) -> Option<Body> {
         if let Some(b) = self.done(part) {
             return Some(b);
@@ -262,7 +263,7 @@ impl Soup {
         Some(b)
     }
 
-    /// 相手のない辺（共有する面が奇数枚の辺）。面の向きにはよらない。
+    /// 隣り合う面のない辺（共有する面が奇数枚の辺）。面の向きにはよらない。
     fn odd(&self) -> Vec<(u32, u32)> {
         let mut n: HashMap<(u32, u32), (usize, (u32, u32))> = HashMap::new();
         for t in &self.tris {
@@ -275,7 +276,7 @@ impl Soup {
         out
     }
 
-    /// 相手のない辺の頂点を、gap 以内の別の頂点か、相手のない別の辺に寄せる。変えたら真。
+    /// 隣り合う面のない辺の頂点を、gap 以内の別の頂点か、同じように隣り合う面のない別の辺に寄せる。変えたら真。
     fn weld(&mut self, gap: f64) -> bool {
         let mut changed = false;
         for _ in 0..8 {
@@ -358,7 +359,7 @@ impl Soup {
         changed
     }
 
-    /// 相手のない辺の輪が平らなら、面でふさぐ
+    /// 隣り合う面のない辺の輪が平らなら、面でふさぐ
     fn fill(&mut self) {
         let odd = self.odd();
         if odd.is_empty() || odd.len() > MANY {
@@ -468,7 +469,7 @@ impl Soup {
                 by.entry((a.min(b), a.max(b))).or_default().push((i, a < b));
             }
         }
-        // 隣の面と、向きが合っているか
+        // 隣の面と向きが合っているか
         let mut near: Vec<Vec<(usize, bool)>> = vec![vec![]; self.tris.len()];
         for v in by.values() {
             if let [(a, s), (b, t)] = v[..] {

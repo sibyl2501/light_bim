@@ -68,6 +68,7 @@ fn bridge(ring: &[u32], holes: &[Vec<u32>], (i, s): (usize, usize), at: &impl Fn
     })
 }
 
+/// 耳切り法：隣り合う3点の三角形のうち、ほかの点を含まないもの（耳）を1つずつ切り取る。切り取れなくなれば None。
 fn clip_ears(ring: &[u32], orient: impl Fn(u32, u32, u32) -> i32) -> Option<Vec<[u32; 3]>> {
     let n = ring.len();
     if n < 3 {

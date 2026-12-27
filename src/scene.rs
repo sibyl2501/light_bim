@@ -83,6 +83,7 @@ pub struct Chunk {
     capacity: u32,
 }
 
+/// 描画と選択に使う全部材の索引と、素材の表
 pub struct Scene {
     pub instances: Vec<Instance>,
     /// instances と同じ並びの部材ID。検証用モデルでは空。
@@ -112,7 +113,7 @@ impl Default for Scene {
     }
 }
 
-/// 覚えておく範囲の数
+/// vacated に残しておく範囲の数の上限
 const VACATED: usize = 512;
 
 impl Scene {

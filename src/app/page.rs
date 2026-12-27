@@ -1,7 +1,7 @@
 //! Swift の画面に出す項目の組み立て。
 //!
-//! 画面ごとの関数が、項目を上から順に並べる。Swift で値を変えると、同じ関数を、変わった項目の名前と値を
-//! 渡してもう一度呼ぶ。その項目の行だけが「変わった」と答えるので、値の表示と変更の処理を1か所に書ける。
+//! 画面ごとの関数が、項目を上から順に並べる。Swift で値を変えると、変わった項目の名前と値を渡して、
+//! 同じ関数をもう一度呼ぶ。その項目の行だけが「変わった」と答えるので、値の表示と変更の処理を1か所に書ける。
 
 use super::{App, Tool};
 use anyhow::Result;
@@ -215,7 +215,7 @@ impl Page {
         self.fold_as(label, label, open, f)
     }
 
-    /// 見出しに値を含むまとまり。値を変えても閉じないよう、変わらない名前 key で区別する。
+    /// 見出しに値を含むまとまり。値を変えても閉じないように、変わらない名前 key で区別する。
     pub fn fold_as<R>(&mut self, key: &str, label: &str, open: bool, f: impl FnOnce(&mut Page) -> R) -> R {
         self.row("fold", key, json!({ "value": open }));
         if let Some(r) = self.rows.last_mut() {
@@ -280,6 +280,7 @@ impl App {
         Ok(p.json())
     }
 
+    /// 名前 name の画面の項目を、p に並べる。event を持つ p なら、変わった項目の処理もここで行われる。
     fn fill(&mut self, name: &str, tool: Option<Tool>, p: &mut Page) -> Result<()> {
         match name {
             "tool" => self.tool_page(p, tool.unwrap_or(self.tool)),

@@ -1,7 +1,7 @@
 //! 形状の用意。
 //!
 //! - Streamer：形状を別スレッドで作る。描画側は毎フレーム、必要な形状を優先度順に渡すだけで、
-//!   完成を待たない。視点が変わって不要になった要求は、次のフレームで自然に消える。
+//!   完成を待たない。視点が変わって不要になった要求は、次のフレームで自然になくなる。
 //! - Pool：作った形状を置くGPUメモリを管理する。GPUバッファをクラスタ単位の固定長の区画に分け、
 //!   足りなくなったら、長く使っていない形状から破棄する。
 
@@ -74,7 +74,7 @@ impl Pool {
     pub fn allocate(&mut self, shape: u32, n: usize, frame: u32) -> Option<&[u32]> {
         assert!(self.slots(shape).is_empty(), "形状 {shape} は割り当て済み");
         if self.free.len() < n {
-            // 毎回並べ替えずに済むよう、全体の1/16をまとめて空ける
+            // 毎回並べ替えずに済むように、全体の1/16をまとめて空ける
             self.evict(n.max(self.capacity as usize / 16), frame);
         }
         if n == 0 || self.free.len() < n {
@@ -127,7 +127,7 @@ impl Streamer {
     /// sources の数だけスレッドを作る
     pub fn new(sources: Vec<Source>) -> Self {
         let shared = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
-        // 完成品が溜まりすぎてメモリを使わないよう、受け渡しの個数にも上限を設ける
+        // 作り終えた形状が溜まってメモリを使いすぎないように、受け渡しの個数にも上限を設ける
         let (tx, rx) = bounded(256);
         let mut threads = vec![];
         for mut source in sources {

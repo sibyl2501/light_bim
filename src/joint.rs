@@ -2,7 +2,7 @@
 //!
 //! - RC・鉄骨：柱が優先。梁は柱の面で止まる
 //! - 木：梁が優先。管柱は梁の下端で止まり、通し柱（梁より上へ続く柱）では梁が止まる
-//! - 小梁は大梁の側面で止まり、梁どうしの角は一方がもう一方を勝たせて隙間なく納める
+//! - 小梁は大梁の側面で止まり、梁どうしの角は一方を優先して隙間なく納める
 //! - 壁どうしの角は留め、柱に当たる壁は柱の面で、梁の下の壁は梁の下端で止まる
 //!
 //! 結果は保存しない。部材を変更したら、近くの部材だけを求め直す。
@@ -43,7 +43,7 @@ pub struct Net {
 }
 
 /// 部材を平面上の位置から探すための索引
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Plan {
     pub cells: CellMap<Vec<Id>>,
     /// 吸着先になる点のうち、cells では見つからないもの（床の角、階段の端、円弧の中心など）
@@ -366,7 +366,7 @@ impl<'a> Joiner<'a> {
         let mut spans = vec![(f32::MIN, f32::MAX); top];
         let list: Vec<(&Id, &Element)> = data.elements.iter().collect();
         for part in list.chunks(1 << 14) {
-            // f32 に丸めても範囲が狭くならないよう、EPS だけ広げる
+            // f32 に丸めても範囲が狭くならないように、EPS だけ広げる
             let found: Vec<(f32, f32)> = part.par_iter().map(|(_, e)| span(e, section_size(e, data).1, data)).map(|(lo, hi)| ((lo - EPS) as f32, (hi + EPS) as f32)).collect();
             for ((id, _), s) in part.iter().zip(found) {
                 spans[**id as usize] = s;
@@ -401,7 +401,7 @@ impl<'a> Joiner<'a> {
         let (rows, ids) = match &self.ready {
             Some(r) => (r.cells.get(&cell(p)).map_or(&[][..], |c| {
                 let rows = &r.rows[c.first as usize..c.end as usize];
-                // いちばん高い部材でも届かない低さのものと、hi より上から始まるものを除く
+                // いちばん高い部材の高さを足しても lo に達しない低い部材と、hi より上から始まる部材を除く
                 &rows[rows.partition_point(|r| r.lo < lo - c.tall)..rows.partition_point(|r| r.lo <= hi)]
             }), &[][..]),
             None => (&[][..], self.plan.near(p)),
@@ -476,7 +476,7 @@ impl<'a> Joiner<'a> {
         let mine = straight(dir, m.id);
         let paired: Vec<_> = crossing.iter().filter(|(d, o)| straight(*d, o.id)).collect();
         let reach = |(d, o): &(DVec2, &Bar)| o.w / 2.0 / d.perp_dot(dir).abs();
-        // せいの大きい方、同じなら先に置いた方が勝つ
+        // せいの大きい方、同じなら先に置いた方を優先する
         let wins = |o: &Bar| (m.h, std::cmp::Reverse(m.id)) > (o.h, std::cmp::Reverse(o.id));
         if mine {
             // 一直線に続く相手がいる。交わる組がなければ、そのまま突き付ける
@@ -567,7 +567,7 @@ impl<'a> Joiner<'a> {
                 let (along, across) = (e.dot(ahead), e.dot(left));
                 end(0.0, if across.abs() < 1e-6 { 0.0 } else { (along / across).clamp(-3.0, 3.0) })
             }
-            // 傾きが違うと水平に測った厚さも違うので、内側の面どうし、外側の面どうしが出会う向きに切る
+            // 傾きが違うと水平に測った厚さも違うので、内側の面どうし、外側の面どうしが交わる向きに切る
             [(o, d, m, base, wide)] => {
                 let same = (left.dot(o) * d.perp().dot(dir)).signum();
                 lean(0.0, d, m, base, same * wide / thick.max(1.0))

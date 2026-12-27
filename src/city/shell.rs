@@ -1,4 +1,4 @@
-//! 建物の外形に、窓割りを付ける。長さは m。
+//! 建物の外形に窓割りを付ける。長さは m。
 //! 元のデータの壁は1枚の平らな面なので、面全体を窓とし、その手前に柱型と腰壁の箱を並べて凹凸を作る。
 
 use super::gml::{Face, Side};
@@ -7,6 +7,7 @@ use crate::geometry::{BASE, LOWE, TINT, WINDOW};
 use crate::roof;
 use glam::{DVec2, DVec3};
 
+/// 外壁の窓割りの決め方。長さは m。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
     /// 階の高さと、1階の高さの目安

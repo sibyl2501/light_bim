@@ -1,4 +1,4 @@
-//! 見た目の決まりと、画面の部品。
+//! 作図面の色と、egui の画面の部品。
 //!
 //! 囲みと角丸を使わず、罫線と文字の位置揃えで区切る。色の役割は3つに絞る。
 //! 墨：文字と、選んでいる道具。赤：選んだ部材と、描いている途中の線。青：吸着の案内。
@@ -160,7 +160,7 @@ pub fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     r.inner
 }
 
-/// 数値を右に寄せて置く。欄のどこでも押せるよう、左の余白も欄に含める。幅は spacing.interact_size.x で決まる。
+/// 数値を右に寄せて置く。欄のどこでも押せるように、左の余白も欄に含める。幅は spacing.interact_size.x で決まる。
 pub fn right(ui: &mut Ui, value: egui::DragValue<'_>) -> Response {
     let w = ui.spacing().interact_size.x;
     ui.allocate_ui_with_layout(vec2(w, 22.0), egui::Layout::right_to_left(Align::Center), |ui| ui.add(value.prefix(egui::Atom::grow()))).inner
@@ -478,7 +478,7 @@ fn number_field(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, value:
     let done = r.drag_stopped() || r.lost_focus();
     if done || !(r.dragged() || r.has_focus() || r.changed()) {
         ui.data_mut(|d| d.remove::<f64>(id));
-        // 変更と終了が同じフレームで届くこともあるので、値の違いだけを見る
+        // 変更と終了が同じフレームで伝わることもあるので、値の違いだけを見る
         return ((v - value).abs() > 1e-6).then_some(v);
     }
     None

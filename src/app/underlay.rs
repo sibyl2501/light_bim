@@ -1,22 +1,23 @@
-//! 下図の表示、縮尺と位置の合わせ方、読み込みの画面。IFC の読み込みもここで受け取る。
+//! 下図の表示、縮尺と位置の合わせ方、読み込みの画面。IFC の読み込みの結果もこのファイルで受け取る。
 
 use super::tools::Screen;
 use super::{App, Tool};
 use crate::asset::{Asset, Content, Lines};
 use crate::doc::*;
 use crate::gltf::{Model, Ready};
-use crate::ifc_read::{How, Imported};
+use crate::ifc_read::{How, Imported, Watch};
 use crate::asset::{self, Loaded, ink};
 use anyhow::Result;
 use egui::{Color32, ComboBox, Pos2, Rect, RichText, Stroke, Ui, pos2, vec2};
 use glam::DVec2;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use super::theme::MUTED;
 
-/// 裏で読み込んだ結果
+/// 別のスレッドで読み込んだ結果
 enum Arrived {
     Underlay(Result<Loaded>),
     Ifc(PathBuf, How, Result<Imported>),
@@ -33,6 +34,20 @@ pub struct Ask {
     paper: f64,
 }
 
+/// 別のスレッドで進めている読み込み
+struct Job {
+    text: String,
+    result: Receiver<Arrived>,
+    /// IFC の読み込みの進み具合
+    watch: Option<Arc<Watch>>,
+}
+
+impl Job {
+    fn new(text: &str, result: Receiver<Arrived>) -> Option<Job> {
+        Some(Job { text: text.into(), result, watch: None })
+    }
+}
+
 #[derive(Default)]
 pub struct Underlays {
     /// 設定を編集している下図
@@ -40,7 +55,7 @@ pub struct Underlays {
     /// 2点のクリックで位置を合わせる。false なら縮尺を合わせる。
     pub moving: bool,
     pub ask: Option<Ask>,
-    job: Option<(String, Receiver<Arrived>)>,
+    job: Option<Job>,
     textures: HashMap<Id, egui::TextureHandle>,
     /// 素材ごとの、折れ線の範囲。見える線を選び出すために使う。
     boxes: HashMap<Id, Vec<[f32; 4]>>,
@@ -48,7 +63,12 @@ pub struct Underlays {
 
 impl Underlays {
     pub fn busy(&self) -> Option<&str> {
-        self.job.as_ref().map(|j| j.0.as_str())
+        self.job.as_ref().map(|j| j.text.as_str())
+    }
+
+    /// 別のスレッドで進めている読み込みの説明と、終わった割合（分かるときだけ）
+    pub fn progress(&self) -> Option<(&str, Option<f32>)> {
+        self.job.as_ref().map(|j| (j.text.as_str(), j.watch.as_ref().map(|w| w.part())))
     }
 }
 
@@ -57,7 +77,7 @@ fn boxes(l: &Lines) -> Vec<[f32; 4]> {
 }
 
 impl App {
-    /// 作図面の背景を、暗い色か明るい色に替える
+    /// 作図面の背景を暗い色か明るい色に替える
     pub fn darken(&mut self, on: bool) {
         super::theme::set_dark(on);
         // 下図の画像は背景に合わせて色を入れ替えているので、作り直す
@@ -83,7 +103,7 @@ impl App {
 
     pub fn load_underlay(&mut self, path: PathBuf, page: usize, paper: f64) {
         let (tx, rx) = channel();
-        self.under.job = Some(("下図を読み込んでいます…".into(), rx));
+        self.under.job = Job::new("下図を読み込んでいます…", rx);
         std::thread::spawn(move || tx.send(Arrived::Underlay(asset::load(&path, page, paper))));
     }
 
@@ -95,43 +115,53 @@ impl App {
 
     pub fn load_ifc(&mut self, path: PathBuf, how: How) {
         let (tx, rx) = channel();
-        self.under.job = Some(("IFCを読み込んでいます…".into(), rx));
+        let watch = Arc::new(Watch::default());
+        self.under.job = Some(Job { text: "IFCを読み込んでいます…".into(), result: rx, watch: Some(watch.clone()) });
         let rules = crate::paint::Rules::load(self.rules_file().as_deref());
         std::thread::spawn(move || {
-            let r = crate::ifc_read::load(&path, how, &rules);
+            let r = crate::ifc_read::load_watched(&path, how, &rules, &watch);
             tx.send(Arrived::Ifc(path, how, r))
         });
     }
 
     pub fn load_model(&mut self, path: PathBuf) {
         let (tx, rx) = channel();
-        self.under.job = Some(("3Dモデルを読み込んでいます…".into(), rx));
+        self.under.job = Job::new("3Dモデルを読み込んでいます…", rx);
         std::thread::spawn(move || tx.send(Arrived::Model(crate::gltf::open(&path))));
     }
 
-    /// 画像を調べ、画面用の粗い形を作る。時間がかかるので、裏で行う。
+    /// 画像を調べ、画面用の粗い形を作る。時間がかかるので、別のスレッドで行う。
     pub(super) fn make_model(&mut self, a: super::models::Ask) {
         let (tx, rx) = channel();
-        self.under.job = Some(("3Dモデルを準備しています…".into(), rx));
+        self.under.job = Job::new("3Dモデルを準備しています…", rx);
         std::thread::spawn(move || {
             let (name, r, replace) = a.make();
             tx.send(Arrived::Ready(name, r, replace))
         });
     }
 
-    /// 裏の処理が異常終了した状態を作る（操作の自動確認用）
+    /// 別のスレッドの処理が異常終了した状態を作る（操作の自動確認用）
     pub fn lose_job(&mut self) {
-        self.under.job = Some(("試験".into(), channel().1));
+        self.under.job = Job::new("試験", channel().1);
     }
 
-    /// 裏の読み込みが終わっていれば、建物に加える
+    /// 進めている読み込みをやめる。建物は変わらない。
+    pub fn cancel_job(&mut self) {
+        let Some(job) = self.under.job.take() else { return };
+        if let Some(w) = job.watch {
+            w.cancel();
+        }
+        self.say("読み込みを中止しました");
+    }
+
+    /// 別のスレッドの読み込みが終わっていれば、建物に加える
     pub fn receive(&mut self, ctx: &egui::Context) {
-        let Some((_, rx)) = &self.under.job else { return };
-        let arrived = match rx.try_recv() {
+        let Some(job) = &self.under.job else { return };
+        let arrived = match job.result.try_recv() {
             Ok(a) => a,
             Err(TryRecvError::Empty) => return ctx.request_repaint_after(std::time::Duration::from_millis(100)),
             Err(TryRecvError::Disconnected) => {
-                // 裏の処理が、結果を返さずに終わった
+                // 別のスレッドの処理が、結果を返さずに終わった
                 self.under.job = None;
                 return self.say("読み込みの途中で問題が起きました。ファイルが壊れているか、対応していない書き方が含まれています");
             }
@@ -176,6 +206,7 @@ impl App {
         self.open_ifc(&to, i, how)
     }
 
+    /// 読み込んだ IFC から新しい建物のファイル to を作り、開く。見るためなら、3Dの画面にして視点の候補も作る。
     pub fn open_ifc(&mut self, to: &Path, i: Imported, how: How) -> Result<()> {
         let report = i.report.clone();
         self.open(to, Some(crate::build::Template::Blank))?;
@@ -186,10 +217,8 @@ impl App {
         self.windows.report = Some(report);
         if how == How::View {
             self.run(super::Action::Layout(super::Layout::Space));
-            self.suggest_views();
-            if let Some(id) = self.doc.data.scenes.keys().next().copied() {
-                self.look_from(id);
-            }
+            // 全体を表示しておき、候補を選び終えたら最初の候補の視点に移る
+            self.choose_views(true);
         }
         Ok(())
     }
@@ -204,7 +233,7 @@ impl App {
         self.input.points.clear();
     }
 
-    /// クリックした2点の間が len（mm）になるよう、1点目を動かさずに拡大する
+    /// クリックした2点の間が len（mm）になるように、1点目を動かさずに拡大する
     pub fn scale_underlay(&mut self, len: f64) {
         let ([a, b], Some(id)) = (&self.input.points[..], self.under.current) else { return };
         let (a, now) = (a.truncate(), a.truncate().distance(b.truncate()));
@@ -402,7 +431,7 @@ impl App {
         }
     }
 
-    /// PDF のページと縮尺を尋ねる画面、読み込みの結果
+    /// PDF のページと縮尺を決めてもらう画面、読み込みの結果
     pub(super) fn underlay_dialogs(&mut self, ctx: &egui::Context) {
         let center = |title: &'static str| egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]);
         if let Some(mut a) = self.under.ask.take() {

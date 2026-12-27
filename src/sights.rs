@@ -113,7 +113,7 @@ fn view(world: &World, eye: Vec3) -> Option<(f32, f32)> {
         return None;
     }
     (0..RAYS).map(|i| {
-        // 画面に入る範囲の平均。外まで抜ける向きばかりを選ばないよう、上限を付ける。
+        // 画面に入る範囲の平均。外まで抜ける向きばかりを選ばないように、上限を付ける。
         let sum: f32 = (0..9).map(|k| far[(i + RAYS + k - 4) % RAYS].min(9.0)).sum();
         (i as f32 / RAYS as f32 * std::f32::consts::TAU, sum / 9.0 + far[i].min(9.0) * 0.4)
     }).max_by(|a, b| a.1.total_cmp(&b.1))

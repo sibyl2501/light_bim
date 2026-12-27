@@ -39,7 +39,7 @@ impl Place {
     }
 }
 
-/// 点を n 階分動かす。行き先の階がなければ、いちばん近い階からの高さで表す。
+/// 点を n 階分動かす。移動先の階がなければ、いちばん近い階からの高さで表す。
 pub fn shift(data: &Data, p: &mut Point, n: i32, rise: f64) {
     if n != 0 && !crate::derive::shift_level(data, p, n) {
         *p = data.point_at(DVec3::new(p.x, p.y, data.z(p) + rise));
@@ -178,7 +178,7 @@ pub fn join(data: &Data, id: Id, n: usize, list: &[(Id, Element)], mut new: impl
     items
 }
 
-/// 小屋組を作り直したとき、ほかの写しの小屋組も、作り直すための情報をそろえる
+/// 小屋組を作り直したとき、ほかの写しの小屋組についても、作り直すための情報をそろえる
 fn roofs(data: &Data, g: &Group, changes: &[Change]) -> Items {
     let mut items = vec![];
     for a in changes.iter().filter_map(|c| if let Some(Item::Roof(a)) = &c.after { Some(a) } else { None }) {

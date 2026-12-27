@@ -79,6 +79,7 @@ fn chain(mut lines: Vec<Vec<DVec2>>) -> Vec<Vec<DVec2>> {
     out
 }
 
+/// 地図のデータを、樹木、線（道路など）、建物の輪郭に分けて読む
 pub fn parse(text: &str, frame: &Frame) -> Result<Map> {
     let v: Value = serde_json::from_str(text)?;
     let point = |p: &Value| Some(frame.plane(p["lat"].as_f64()?, p["lon"].as_f64()?));

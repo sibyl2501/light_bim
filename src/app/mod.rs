@@ -1,4 +1,8 @@
-//! 編集画面。状態と操作をここにまとめ、画面の部品は panels.rs と viewport.rs に置く。
+//! 編集の状態と操作。標準の画面は native/ の Swift で、native.rs がつなぐ。
+//!
+//! - Swift の画面に出す項目：page.rs、pages.rs、asks.rs と、render.rs・drawings.rs・viewer.rs などの末尾
+//! - 作図面の中（両方の画面で使う）：viewport.rs、tools.rs、gestures.rs、lines.rs
+//! - egui の画面（操作の自動確認と、コマンドで直接開いたときに使う）：shell.rs、panels.rs、editor.rs、options.rs
 
 mod asks;
 mod drawings;
@@ -7,6 +11,7 @@ mod page;
 mod pages;
 mod gestures;
 mod groups;
+mod later;
 mod lines;
 mod models;
 mod native;
@@ -34,12 +39,15 @@ use crate::ids::Selection;
 use crate::ifc_read::How;
 use crate::path::Path as Curve;
 use crate::region::Region;
+use crate::render::World;
 use crate::scene::Scene;
 use anyhow::Result;
 use glam::{DVec2, DVec3, Vec2, Vec3};
+use later::{Got, Later};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Weak;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 pub use gestures::{Hand, Speed};
 pub use models::{guess, standing};
 pub use pace::Pace;
@@ -47,6 +55,7 @@ use tools::{FLOORS, Snap};
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
+/// 道具。名前、キー、手順の案内は Tool::ALL にある。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Tool {
     Select,
@@ -163,7 +172,7 @@ impl Tool {
     }
 }
 
-/// 作図の設定
+/// 道具ごとの作図の設定。次に描く部材に使い、描いた後の部材には影響しない。
 #[derive(Clone, Debug)]
 pub struct Options {
     /// スナップの刻み（mm）
@@ -296,6 +305,7 @@ pub enum Range {
     Only,
 }
 
+/// メニュー、キー、検索から選べる操作。名前とキーは Action::ALL、処理は App::run にある。
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
     Tool(Tool),
@@ -447,12 +457,15 @@ pub struct Summary {
     roof: Option<Id>,
 }
 
+/// 作図面の1つ。panes の 0 が平面、1 が3D。
 pub struct Pane {
     view: View,
     pub cam: Camera,
     target: Option<(wgpu::TextureView, egui::TextureId, [u32; 2])>,
     /// 最後に描いた条件。同じなら描き直さない。
     drawn: Option<(Look, u32, u64)>,
+    /// 最後に視点が動いた時刻
+    moved: Option<Instant>,
     pending: bool,
     /// 建物の全体が入る視点に合わせてあるか。表示する大きさが分かる、次の描画で合わせる。
     fitted: bool,
@@ -468,7 +481,15 @@ pub struct Pane {
     rect: egui::Rect,
 }
 
-/// 3Dを何としてどこから見るか：視点、隠す分類、表示する高さの範囲
+impl Pane {
+    /// まだ描き直すか。形状の読み込みの途中と、視点が止まるのを待っている間。
+    pub fn busy(&self) -> bool {
+        // 表示していない間は描かれず、moving が残るので、時刻でも確かめる
+        self.pending || self.view.moving() && self.moved.is_some_and(|t| t.elapsed() < 2 * viewport::SETTLE)
+    }
+}
+
+/// 3Dで何をどこから見るか：視点、隠す分類、表示する高さの範囲
 #[derive(Clone, Copy)]
 pub struct Sight {
     cam: Camera,
@@ -521,7 +542,7 @@ pub struct Cache {
     /// 符号ごとの使用数と、それを数えたときの編集の回数
     pub uses: Option<(u64, HashMap<Id, usize>)>,
     /// 表示中の表と、それを求めたときの編集の回数
-    pub table: Option<(u64, Option<crate::tables::Kind>, crate::tables::Table)>,
+    pub table: Option<(tables::Key, tables::Made)>,
     /// 選択した部材の集計と、それを求めたときの編集の回数・選択の番号
     pub summary: Option<((u64, u64), Summary)>,
 }
@@ -540,7 +561,7 @@ pub struct Control {
     pub slow: bool,
     /// 最後のスクロールが、トラックパッドの指によるものか
     pub fingers: bool,
-    /// 2本指のダブルタップが届いた。次のフレームで処理する。
+    /// 2本指でダブルタップされた。次のコマで処理する。
     pub smart: bool,
     /// 最後にキーや指の操作があった時刻
     pub touched: Instant,
@@ -556,6 +577,32 @@ pub struct Notice {
     pub message: Option<(String, Instant)>,
 }
 
+/// 別のスレッドで進めている計算（later.rs）のうち、画面をまたいで続けるもの
+#[derive(Default)]
+pub struct Work {
+    /// 終わったときに描き直しを求める画面
+    pub ctx: egui::Context,
+    /// 一覧表と、その条件
+    table: Option<(tables::Key, Later<tables::Made>)>,
+    /// IFC の書き出しと、書き出す先
+    ifc: Option<(PathBuf, Later<Result<()>>)>,
+    /// 高画質の表示とレンダリングで使う形状と、最後に作ったもの
+    stage: Option<(render::WorldKey, Later<Result<World>>)>,
+    world: Option<(render::WorldKey, Weak<World>)>,
+    /// 視点の候補
+    views: Option<viewer::Choosing>,
+}
+
+impl Drop for Work {
+    /// 書き出しの途中でアプリを終えても、ファイルを最後まで書く
+    fn drop(&mut self) {
+        if let Some((_, l)) = self.ifc.take() {
+            l.finish();
+        }
+    }
+}
+
+/// 編集中の建物と、画面の状態のすべて
 pub struct App {
     pub doc: Doc,
     pub model: Model,
@@ -587,7 +634,7 @@ pub struct App {
     marks: u64,
     /// 直近の編集にかかった時間（ms）
     pub edit_ms: f32,
-    /// レンダリングのタブを開いている間だけ控えておく、3Dのタブの見え方。
+    /// レンダリングのタブを開いている間だけ保存しておく、3Dのタブの視点と表示の条件。
     /// 2つのタブの視点を分け、3Dを動かしても計算をやり直さないようにする。
     parked: Option<Sight>,
     /// ほかのアプリを使っているか
@@ -597,13 +644,14 @@ pub struct App {
     pub control: Control,
     notice: Notice,
     pub viewer: viewer::Viewer,
+    pub work: Work,
     /// Swift の画面から使っているか。メニューや道具は Swift が表示し、ここでは作図面だけを描く。
     native: bool,
     /// 道具を選んだときに外れた選択と、その時刻。道具のダブルクリックで設定を開くときに戻す。
     dropped: Option<(Selection, Instant)>,
 }
 
-/// 形状を作るスレッドの数だけの、パラメータの引き方
+/// 形状を作るスレッドが、番号からパラメータを調べるための関数。スレッドの数だけ用意する。
 fn sources(model: &Model) -> Vec<crate::pool::Source> {
     (0..2).map(|_| model.source()).collect()
 }
@@ -627,6 +675,7 @@ impl App {
             cam,
             target: None,
             drawn: None,
+            moved: None,
             pending: false,
             fitted: false,
             home: None,
@@ -647,6 +696,7 @@ impl App {
             control: Control { hand: Hand::default(), speed: Speed::default(), settings: None, pace: Pace::default(), slow: false, fingers: false, smart: false, touched: Instant::now() },
             notice: Notice { trouble: None, checked: 0, message: None },
             viewer: Default::default(),
+            work: Default::default(),
             native: false,
             dropped: None,
         };
@@ -672,6 +722,7 @@ impl App {
         self.notice.message = None;
         (self.windows.drawings, self.windows.checks, self.windows.studio, self.windows.model) = (None, None, None, None);
         self.parked = None;
+        (self.work.table, self.work.stage, self.work.views) = (None, None, None);
         // 素材の番号はファイルごとに違うので、前の建物の画像は捨てる
         self.under = Default::default();
         self.input.picked = None;
@@ -680,6 +731,7 @@ impl App {
             self.go(self.model_layout);
         }
         self.fit();
+        self.restore_layers();
     }
 
     pub fn create(&mut self, t: Template) {
@@ -712,6 +764,8 @@ impl App {
             add_presets(&mut doc);
         }
         self.doc = doc;
+        // 前の建物で隠していた符号の番号が、新しい建物の部材に当てはまらないようにする
+        self.model.veiled.clear();
         self.reload();
         self.enter();
         Ok(())
@@ -734,7 +788,7 @@ impl App {
         self.model.veiled.contains(&ty) || self.doc.data.types.get(&ty).is_some_and(|t| self.hidden >> t.role as u32 & 1 == 1)
     }
 
-    /// 隠す分類と符号を替える。見えなくなった部材は、気付かずに消したり動かしたりしないよう、選択から外す。
+    /// 隠す分類と符号を替える。見えなくなった部材は、気づかずに消したり動かしたりしないように、選択から外す。
     pub(crate) fn set_layers(&mut self, hidden: u32, types: HashSet<Id>) {
         self.hidden = hidden;
         self.model.veil(&self.doc.data, &mut self.engine.scene, types);
@@ -742,6 +796,20 @@ impl App {
         for i in gone {
             self.selected.remove(&i);
         }
+        self.doc.keep_hidden(self.hidden, self.model.veiled.iter().copied().collect());
+    }
+
+    /// 前に開いていたときのレイヤーの表示に戻す
+    fn restore_layers(&mut self) {
+        let (roles, types) = std::mem::take(&mut self.doc.veil);
+        let types: HashSet<Id> = types.into_iter().filter(|t| self.doc.data.types.contains_key(t)).collect();
+        if roles == 0 && types.is_empty() {
+            return;
+        }
+        let n = roles.count_ones() as usize + types.len();
+        self.hidden = roles;
+        self.model.veil(&self.doc.data, &mut self.engine.scene, types);
+        self.say(format!("前に開いていたときと同じく、{n}つのレイヤーを隠しています。右のレイヤーの「すべて表示」で戻せます"));
     }
 
     /// 隠している部材と同じ種類を新しく描いたら、描いたものが見えるように表示する
@@ -870,7 +938,7 @@ impl App {
         }
     }
 
-    /// 選択した部材を控える
+    /// 選択した部材をコピーする
     pub fn copy(&mut self) {
         let list: Vec<(Id, Element)> = self.selected.iter().filter_map(|i| Some((*i, self.doc.data.elements.get(i)?.clone()))).collect();
         if list.is_empty() {
@@ -880,7 +948,7 @@ impl App {
         self.clipboard = Some(Clipboard { doc: self.doc.uid, level: self.level, list });
     }
 
-    /// 控えた部材を作業中の階に貼り付ける。同じ階なら、複写先を選ぶ状態にする。
+    /// コピーした部材を作業中の階に貼り付ける。同じ階なら、複写先を選ぶ状態にする。
     pub fn paste(&mut self) {
         let Some(Clipboard { doc, level: from, list }) = self.clipboard.clone() else { return self.say("コピーした部材がありません") };
         if from == self.level {
@@ -1017,7 +1085,7 @@ impl App {
         let p = &mut self.panes[1];
         (p.cam, p.fitted, p.home, p.pivot, p.before) = (v.cam, v.fitted, v.home, None, None);
         (self.hidden, self.range) = (v.hidden, v.range);
-        // 控えている間に、階が消されていることがある
+        // コピーした後に、階が消されていることがある
         if self.doc.data.levels.contains_key(&v.level) {
             self.level = v.level;
         }
@@ -1031,7 +1099,7 @@ impl App {
         }
         match to {
             Layout::Sheets if self.windows.drawings.is_none() => self.windows.drawings = Some(drawings::Drawings::new()),
-            Layout::Render if self.windows.studio.is_none() => self.windows.studio = Some(render::Studio::new(self.doc.data.sites.values().next())),
+            Layout::Render if self.windows.studio.is_none() => self.windows.studio = Some(render::Studio::new(self.doc.data.sites.values().next(), crate::render::town::suggest(&self.engine.scene.instances))),
             _ => {}
         }
         if from != Layout::Render && to == Layout::Render {
@@ -1058,7 +1126,7 @@ impl App {
         }
     }
 
-    /// メニュー、キー、検索から選ばれた操作を実行する。画面の操作は、すべてここを通る。
+    /// メニュー、キー、検索から選ばれた操作を実行する。画面の操作は、すべてこの関数で処理する。
     pub fn run(&mut self, a: Action) {
         // 図面や表を見ているときに作図の操作を選んだら、作図の画面に戻る
         if !self.layout.modeling() && matches!(a, Action::Tool(_) | Action::Fit | Action::Range(_) | Action::Grids | Action::Check | Action::CopyUp) {
@@ -1206,10 +1274,7 @@ impl App {
             Action::Ifc => {
                 let name = crate::export::name(&self.doc.path);
                 if let Some(p) = rfd::FileDialog::new().add_filter("IFC", &["ifc"]).set_file_name(format!("{name}.ifc")).save_file() {
-                    self.say(match crate::export::write_ifc(&p, &self.doc.data, &self.model, &name, self.doc.uid) {
-                        Ok(()) => format!("書き出しました：{}", p.display()),
-                        Err(e) => format!("{e:#}"),
-                    });
+                    self.export_ifc(p);
                 }
             }
             Action::Check => self.windows.checks = Some(self.model.check(&self.doc.data)),
@@ -1223,7 +1288,7 @@ impl App {
             }
             Action::SaveCopy => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("light-bim", &["lbim"]).set_file_name("写し.lbim").save_file() {
-                    // 開いているファイル自身を上書きすると、保存処理と衝突する
+                    // 開いているファイル自身を上書きすると、保存の処理と競合する
                     let same = p.canonicalize().ok().is_some_and(|a| self.doc.path.canonicalize().ok() == Some(a));
                     let result = if same { Err(anyhow::anyhow!("開いているファイルとは別の名前にしてください")) } else { self.doc.copy_to(&p) };
                     self.say(match result {
@@ -1237,6 +1302,46 @@ impl App {
             Action::Pace(p) => self.set_pace(p),
             Action::Speed(s) => self.set_speed(s),
         }
+    }
+
+    /// IFC を別のスレッドで書き出す。その間も編集を続けられ、始めたときの内容が書かれる。
+    pub fn export_ifc(&mut self, path: PathBuf) {
+        if self.work.ifc.is_some() {
+            return self.say("前の IFC を書き出しています。終わってから、もう一度選んでください");
+        }
+        let (to, data, model, name, uid) = (path.clone(), self.doc.data.clone(), self.model.share(), crate::export::name(&self.doc.path), self.doc.uid);
+        let l = Later::start(&self.work.ctx, move || crate::export::write_ifc(&to, &data, &model, &name, uid));
+        self.work.ifc = Some((path, l));
+    }
+
+    /// IFC の書き出しが終わっていたら知らせる
+    fn finish_ifc(&mut self) {
+        let Some((path, l)) = &self.work.ifc else { return };
+        let text = match l.get(Duration::ZERO) {
+            Got::Yet => return,
+            Got::Done(Ok(())) => format!("書き出しました：{}", path.display()),
+            Got::Done(Err(e)) => format!("{e:#}"),
+            Got::Lost => "IFC の書き出しの途中で問題が起きました".into(),
+        };
+        self.work.ifc = None;
+        self.say(text);
+    }
+
+    /// 別のスレッドで進めている読み込みか書き出しの説明
+    fn doing(&self) -> Option<&str> {
+        self.under.busy().or(self.work.ifc.as_ref().map(|_| "IFC を書き出しています…"))
+    }
+
+    /// 画面に出す表や図面、視点の候補を、別のスレッドで計算しているか（操作の自動確認用）
+    pub fn working(&self) -> bool {
+        // 表と図面の結果は、そのタブを見ている間だけ受け取る
+        self.work.views.is_some()
+            || self.layout == Layout::Tables && self.work.table.is_some()
+            || self.layout == Layout::Sheets && self.windows.drawings.as_ref().is_some_and(drawings::Drawings::working)
+    }
+
+    pub fn exporting_ifc(&self) -> bool {
+        self.work.ifc.is_some()
     }
 
     fn doc_bodies(&self, tool: Tool) -> Vec<Body> {
@@ -1256,7 +1361,7 @@ impl App {
     }
 }
 
-/// 以前の版で作った建物に、新しい符号を加える
+/// 以前のバージョンで作った建物に、新しい符号を加える
 fn add_presets(doc: &mut Doc) {
     let items = build::missing_presets(&doc.data).into_iter().map(|t| (doc.new_id(), Some(Item::Type(t)))).collect();
     doc.commit("新しい符号を追加", items);

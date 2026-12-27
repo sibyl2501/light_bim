@@ -96,6 +96,7 @@ pub fn materials(file: &File, g: &Reader) -> HashMap<Ref, Stuff> {
     out
 }
 
+/// 材料の指定 id をたどり、材料の名前、見た目、層の厚さを out に集める。層や断面を通して間接に指定されることが多い。
 fn gather(file: &File, g: &Reader, skins: &HashMap<Ref, u32>, id: Ref, thick: f64, depth: usize, out: &mut Stuff) {
     let Some(r) = file.row(id).filter(|_| depth < 6) else { return };
     let next = |id: Option<Ref>, thick: f64, out: &mut Stuff| {
@@ -222,6 +223,7 @@ pub struct Told {
 }
 
 impl Told {
+    /// 性能や寸法の組をすべて読み、部材と型のどれに付いているかを調べる
     pub fn new(file: &File, unit: f64) -> Told {
         let ids: Vec<Ref> = ["IFCPROPERTYSET", "IFCELEMENTQUANTITY"].iter().flat_map(|k| file.of(k)).copied().collect();
         let read: Vec<(Ref, Fact)> = ids.par_iter().filter_map(|i| Some((*i, set(file, unit, &file.row(*i)?)?))).collect();

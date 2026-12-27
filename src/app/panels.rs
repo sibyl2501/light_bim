@@ -1,4 +1,4 @@
-//! 上下と左の欄、メニュー、キー、補助の画面。右の欄は editor.rs にある。
+//! egui の画面の、上下と左の欄、メニュー、キー、補助の画面。右の欄は editor.rs にある。Swift の画面では native/ が受け持つ。
 
 use super::{Action, App, GROUPS, Layout, Range, Tool};
 use super::editor::halve;
@@ -11,12 +11,11 @@ use crate::build::{self, Template, parse_spans};
 use crate::doc::*;
 use crate::text::number;
 use egui::{Button, DragValue, Frame, Key, Margin, Modifiers, Panel, Rect, RichText, ScrollArea, Stroke, Ui, vec2};
-use std::collections::BTreeMap;
 
 impl App {
     /// 画面全体を組み立てる。1コマごとに1回呼ばれる。
     pub fn ui(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer) {
-        // 修飾キーだけの知らせは、操作とみなさない
+        // 修飾キーだけの入力は、操作とみなさない
         if ui.input(|i| i.pointer.any_down() || i.events.iter().any(|e| !matches!(e, egui::Event::ModifiersChanged(_)))) {
             self.control.touched = std::time::Instant::now();
         }
@@ -57,7 +56,17 @@ impl App {
         }
         // 作図の画面の外でのダブルタップは無視する
         self.control.smart = false;
+        // 使う画面がなくなったら、作っている途中の形状を捨てる
+        let rendering = self.windows.studio.as_ref().is_some_and(|s| s.wants(self.layout == Layout::Render));
+        if self.viewer.idle() && !rendering {
+            self.work.stage = None;
+        }
         self.finish_export();
+        self.finish_ifc();
+        self.finish_views();
+        if self.layout == Layout::Tables {
+            self.table(std::time::Duration::ZERO);
+        }
         self.rest(ui.ctx(), renderer);
         let ctx = ui.ctx().clone();
         if !self.native {
@@ -78,14 +87,14 @@ impl App {
             self.say("保存できました");
         }
         self.notice.trouble = trouble;
-        // 保存は別のスレッドで進むので、操作の直後は、失敗していないかをもう一度見に来る
+        // 保存は別のスレッドで進むので、操作の直後は、失敗していないかをもう一度確かめる
         if self.notice.trouble.is_some() || self.notice.checked != self.cache.edits {
             self.notice.checked = self.cache.edits;
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(900));
         }
     }
 
-    /// キーボードの操作。文字の入力中は、道具の切り替えなど1文字のキーを働かせない。
+    /// キーボードの操作。文字の入力中は、道具の切り替えなど1文字のキーを無効にする。
     fn keys(&mut self, ui: &mut Ui) {
         let cmd = Modifiers::COMMAND;
         let shift = Modifiers::COMMAND | Modifiers::SHIFT;
@@ -118,7 +127,7 @@ impl App {
         });
         if !typing && modeling && copy {
             self.copy();
-            // 空のクリップボードでは貼り付けの操作が届かないので、文字も入れておく
+            // 空のクリップボードでは貼り付けの操作が伝わらないので、文字も入れておく
             ui.ctx().copy_text("LightBIM の部材".into());
         }
         if !typing && modeling && paste {
@@ -164,7 +173,7 @@ impl App {
                 if taking || shifting {
                     for e in &i.events {
                         if let egui::Event::Text(t) = e {
-                            // 日本語入力のままでも打てるよう、全角の数字と記号も受け付ける
+                            // 日本語入力のままでも打てるように、全角の数字と記号も受け付ける
                             text.extend(t.chars().map(half_width).filter(|c| "0123456789.,+-*/()".contains(*c)));
                         }
                     }
@@ -199,7 +208,7 @@ impl App {
             }
         }
         for a in run {
-            // 見る画面では、道具の切り替えと削除のキーを働かせない
+            // 見る画面では、道具の切り替えと削除のキーを無効にする
             if self.viewer.on && matches!(a, Action::Tool(_) | Action::Delete) {
                 continue;
             }
@@ -245,10 +254,10 @@ impl App {
                     entry(ui, &mut run, a, label(a));
                 }
             });
-            // 表示する分類を続けて切り替えられるよう、外を押すまで閉じない
+            // 表示する分類を続けて切り替えられるように、外を押すまで閉じない
             let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
             egui::containers::menu::MenuButton::new("表示").config(config).ui(ui, |ui| {
-                // 低いウィンドウでも、下の項目まで選べるようにする
+                // 低いウィンドウでも下の項目まで選べるようにする
                 let height = ui.ctx().content_rect().bottom() - ui.cursor().top() - 12.0;
                 ScrollArea::vertical().max_height(height).show(ui, |ui| self.show_menu(ui, &mut run));
             });
@@ -315,7 +324,7 @@ impl App {
                 let bit = 1 << *r as u32;
                 let mut on = self.hidden & bit == 0;
                 if ui.checkbox(&mut on, r.label()).changed() {
-                    self.hidden ^= bit;
+                    self.set_layers(self.hidden ^ bit, self.model.veiled.clone());
                 }
                 if n % 2 == 1 {
                     ui.end_row();
@@ -394,7 +403,7 @@ impl App {
     pub(super) fn levels(&mut self, ctx: &egui::Context, view: Rect) {
         let list: Vec<(Id, Level)> = self.doc.data.sorted_levels().into_iter().map(|(i, l)| (i, l.clone())).collect();
         let mut edit: Option<(&str, build::Items)> = None;
-        // 作業階が変わったら、一覧の見える位置まで送る
+        // 作業階が変わったら、一覧の見える位置までスクロールする
         let id = egui::Id::unique("shown level");
         let moved = ctx.data(|d| d.get_temp::<Id>(id)) != Some(self.level);
         ctx.data_mut(|d| d.insert_temp(id, self.level));
@@ -481,7 +490,7 @@ impl App {
                     ui.label(RichText::new(m).color(BLUE));
                     ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
                 }
-                None if self.under.busy().is_some() => drop(ui.label(self.under.busy().unwrap_or(""))),
+                None if self.doing().is_some() => drop(ui.label(self.doing().unwrap_or(""))),
                 None if !self.layout.modeling() => drop(ui.label(RichText::new("Esc で作図の画面に戻ります").color(MUTED))),
                 None if self.arc_ends().is_some() => drop(ui.label(ARC_HINT)),
                 None => {
@@ -654,41 +663,6 @@ impl App {
         cam.eye = c - cam.axes().0 * r;
         let plan = &mut self.panes[0].cam;
         plan.eye = c.truncate().extend(plan.eye.z);
-    }
-
-    /// 符号ごとの数量。画面に出す表と、CSV の内容を返す。
-    pub(super) fn quantities(&self) -> (crate::tables::Table, String) {
-        let mut rows: BTreeMap<(Material, Role, String), (usize, f64, crate::joint::Net, String)> = BTreeMap::new();
-        let over = crate::carve::overlaps(&self.doc.data, &self.model, None);
-        for (id, e) in &self.doc.data.elements {
-            let (Some(t), Some(net)) = (self.doc.data.types.get(&e.ty), self.model.net.get(id)) else { continue };
-            let r = rows.entry((t.material, t.role, t.name.clone())).or_insert((0, 0.0, Default::default(), t.section.label()));
-            r.0 += 1;
-            r.1 += net.length;
-            r.2.volume += net.volume - over.volume.get(id).copied().unwrap_or(0.0);
-            r.2.area += net.area;
-        }
-        let mut csv = String::from("\u{feff}材料,役割,符号,断面,個数,長さm,面積m2,体積m3,重量t\n");
-        let mut out = vec![];
-        for ((m, r, n), (c, l, net, s)) in &rows {
-            let (v, a) = (net.volume, net.area);
-            let steel = *m == Material::Steel;
-            let w = if steel { format!("{:.3}", v * 7.85) } else { String::new() };
-            csv += &format!("{},{},{},{s},{c},{l:.3},{a:.3},{v:.4},{w}\n", m.label(), r.label(), n.replace(',', " "));
-            let some = |v: f64, d: usize| if v > 0.0 { format!("{v:.d$}") } else { "-".into() };
-            out.push(vec![m.label().into(), r.label().into(), n.clone(), s.clone(), number(*c as f64), some(*l, 1), some(a, 1), format!("{v:.2}"), if steel { format!("{:.1}", v * 7.85) } else { "-".into() }]);
-        }
-        let table = crate::tables::Table {
-            head: vec!["材料", "役割", "符号", "断面", "個数", "長さ m", "面積 m²", "体積 m³", "鉄骨 t"],
-            widths: vec![1.3, 1.1, 1.9, 2.3, 0.8, 1.0, 1.0, 1.0, 0.8],
-            rows: out,
-            note: if over.failed == 0 {
-                "仕口で切り詰めた後の値です。RCの柱・梁・基礎と床が重なる部分は、床の体積から差し引いています。面積には含みます。"
-            } else {
-                "仕口で切り詰めた後の値です。RCの柱・梁・基礎と床が重なる部分は、床の体積から差し引いていますが、計算できずに残した床があります。"
-            },
-        };
-        (table, csv)
     }
 
     /// ⌘K の機能検索

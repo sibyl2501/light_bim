@@ -1,5 +1,5 @@
-//! Swift の画面とのつなぎ。関数の一覧と入力の形は native/light_bim.h にある。
-//! 毎コマの入力と描画は構造体で、操作と状態は JSON で受け渡す。
+//! Swift の画面とのつなぎ。関数の一覧と入力の構造は native/light_bim.h にある。
+//! 1コマごとの入力と描画は構造体で、操作と状態は JSON で受け渡す。
 
 use super::pace::{Clock, Power};
 use super::shell::Shell;
@@ -38,7 +38,7 @@ pub struct Frame {
     wait: f64,
     cursor: u32,
     snapped: u32,
-    /// 作図面の中の、文字の欄を編集しているか
+    /// 作図面の中の文字の欄を編集しているか
     editing: u32,
 }
 
@@ -82,6 +82,7 @@ const LETTERS: [(u32, char); 50] = [
     (43, ','), (44, '/'), (45, 'n'), (46, 'm'), (47, '.'), (65, '.'), (67, '*'), (69, '+'), (75, '/'), (78, '-'), (82, '0'), (83, '1'), (84, '2'), (85, '3'), (86, '4'),
 ];
 
+/// 文字を入力しないキー（Enter、矢印など）。code は macOS のキーの番号。
 fn special(code: u32) -> Option<Key> {
     Some(match code {
         36 | 76 => Key::Enter,
@@ -111,7 +112,8 @@ fn typed(i: &Input) -> Option<char> {
 }
 
 impl Native {
-    /// layer は CAMetalLayer。閉じるまで生きている必要がある。
+    /// 建物を開き、作図面の描画を始める。layer は CAMetalLayer で、閉じるまで解放してはいけない。
+    /// wake は、別のスレッドの処理が終わり、描き直しが必要になったときに呼ぶ関数。
     unsafe fn open(path: &Path, layer: *mut c_void, size: egui::Vec2, scale: f32, wake: extern "C" fn()) -> Result<Self> {
         let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
         d.backends = wgpu::Backends::METAL;
@@ -130,7 +132,7 @@ impl Native {
         shell.app.native = true;
         shell.app.remember(super::gestures::settings_file());
         let main = std::thread::current().id();
-        // 別のスレッドからの求めだけを伝える。画面の側の求めは、描いた後にまとめて返す。
+        // 別のスレッドからの描き直しの要求だけを伝える。画面の処理からの要求は、描いた後にまとめて返す。
         shell.ctx.set_request_repaint_callback(move |_| {
             if std::thread::current().id() != main {
                 wake();
@@ -143,6 +145,7 @@ impl Native {
         })
     }
 
+    /// 操作があったことを伝え、設定と電力の状態に応じて画面を描き直す頻度を決める
     fn touch(&mut self) {
         let now = Instant::now();
         let slow = match self.shell.app.control.pace {
@@ -153,6 +156,7 @@ impl Native {
         self.clock.touch(now, slow);
     }
 
+    /// Swift から渡された指、カーソル、キーの入力を、egui の入力に直してためる。kind の番号は light_bim.h にある。
     fn input(&mut self, i: &Input) {
         let mods = modifiers(i.mods);
         if mods != self.mods {
@@ -200,6 +204,7 @@ impl Native {
         self.touch();
     }
 
+    /// 作図面を1コマ描く。戻り値の wait は、次に描くまでの秒数（0 はすぐ、負なら入力があるまで描かない）。
     fn draw(&mut self) -> Frame {
         let now = Instant::now();
         // 抑えている間は、次のコマの時刻まで待つ
@@ -238,7 +243,7 @@ impl Native {
         }
         use egui::CursorIcon as C;
         Frame {
-            // 1日より先の予約は、描き直しの求めがないことを表す
+            // 1日より先の予約は、描き直しの要求がないことを表す
             wait: if delay.as_secs() > 86_400 { -1.0 } else { delay.as_secs_f64() },
             cursor: match out.cursor_icon {
                 C::Grab => 1,
@@ -306,7 +311,10 @@ impl Native {
             "chosen": self.chosen.1,
             "selected": a.selected.len(),
             "meter": self.meter.1,
+            // 別のスレッドで進めている読み込み：説明と、終わった割合（1%刻み）
+            "job": a.under.progress().map(|(t, k)| json!({ "text": t, "part": k.map(|k| (k * 100.0).floor() / 100.0) })),
             "rendering": a.rendering().map(|(d, t)| format!("レンダリング {}%", d * 100 / t.max(1))),
+            "left": a.rendering().map(|_| a.windows.studio.as_ref().map_or(String::new(), |s| s.left_text())),
             "undo": a.doc.undo_label(),
             "redo": a.doc.redo_label(),
             "hidden": a.hidden,
@@ -328,6 +336,7 @@ impl Native {
         Some(s)
     }
 
+    /// Swift からの操作を1つ実行し、結果を返す。text は、操作の名前を do に入れた JSON。
     fn command(&mut self, text: &str) -> Result<Value> {
         let v: Value = serde_json::from_str(text)?;
         let word = |k: &str| v[k].as_str().unwrap_or("");
@@ -367,7 +376,7 @@ impl Native {
                 }
             }
             "scene" => {
-                // 先に3Dのタブへ移る。レンダリングのタブから移ると、控えていた3Dの視点に戻るため。
+                // 先に3Dのタブへ移る。レンダリングのタブから移ると、保存しておいた3Dの視点に戻るため。
                 a.go(Layout::Space);
                 a.go_view(id("id"), None);
             }
@@ -409,7 +418,13 @@ impl Native {
             "finish" => a.set_finish(id("id"), &v),
             "rows" => return Ok(a.table_rows()),
             "csv" => a.save_table(a.kind),
-            "picture" => a.save_picture(),
+            // 画像の保存。path があれば、場所を聞かずにそこへ書く（コピーで使う）。
+            "picture" => return Ok(json!(a.save_picture(v["path"].as_str().map(PathBuf::from)))),
+            "unsaved" => {
+                let (any, busy) = a.unsaved();
+                return Ok(json!({ "any": any, "busy": busy }));
+            }
+            "cancel" => a.cancel_job(),
             "start" => a.start_render(),
             "stop" => a.stop_render(),
             "open" => a.open(&PathBuf::from(word("path")), None)?,
@@ -467,12 +482,14 @@ fn catalog() -> Value {
 }
 
 impl App {
-    /// 設定の画面を作り直す目印。視点は、視点の一覧を出す画面でだけ見る。
+    /// 設定の画面を作り直すかどうかを決める文字列。視点は、視点の一覧を出す画面でだけ含める。
     fn page_stamp(&self) -> String {
         let cam = self.panes[1].cam;
         let eye = if self.viewer.on || self.layout == Layout::Render { format!("{:?}", (cam.eye, cam.yaw, cam.pitch, self.windows.studio.as_ref().is_some_and(|s| s.busy()))) } else { String::new() };
         let job = self.windows.drawings.as_ref().filter(|_| self.exporting()).map(|_| (self.cache.edits, Instant::now().duration_since(self.control.touched).as_millis() / 300));
-        format!("{} {} {} {job:?} {eye}", self.cache.edits, self.selected.stamp(), self.level)
+        // 別のスレッドで計算した表と、図面の一覧の枚数
+        let made = (self.cache.table.as_ref().map(|t| t.0), self.windows.drawings.as_ref().map(|d| d.count()));
+        format!("{} {} {} {job:?} {made:?} {eye}", self.cache.edits, self.selected.stamp(), self.level)
     }
 
     /// レイヤーの一覧：部材のある分類と、その中の符号
@@ -514,7 +531,7 @@ impl App {
             }
             (None, false) => hidden = if on { hidden & !bit } else { hidden | bit },
             (Some(t), false) if on => {
-                // 分類ごと隠しているときは、この符号だけが出るようにする
+                // 分類ごと隠しているときは、この符号だけが表示されるようにする
                 if hidden & bit != 0 {
                     veiled.extend(rest(t));
                     hidden &= !bit;
@@ -526,15 +543,12 @@ impl App {
         self.set_layers(hidden, veiled);
     }
 
-    /// 「一覧表」の中身
+    /// 「一覧表」の中身。計算の途中なら空の表と説明を渡す。計算が終わると page_stamp が変わるので、Swift がもう一度この関数を呼ぶ。
     fn table_rows(&mut self) -> Value {
-        let t = match self.kind {
-            Some(k) => k.table(&self.doc.data, &self.model),
-            None => self.quantities().0,
-        };
-        let out = json!({ "head": t.head, "widths": t.widths, "rows": t.rows, "note": t.note });
-        self.cache.table = Some((self.cache.edits, self.kind, t));
-        out
+        match self.table(Duration::ZERO) {
+            Some((t, _)) => json!({ "head": t.head, "widths": t.widths, "rows": t.rows, "note": t.note }),
+            None => json!({ "wait": super::tables::COUNTING }),
+        }
     }
 
     /// 階、断面図、立面図の一覧
@@ -576,7 +590,7 @@ impl App {
     /// 次の操作の案内と、直前の操作の結果の知らせ
     fn hint(&self) -> (String, Option<String>) {
         let recent = self.notice.message.as_ref().filter(|m| m.1.elapsed().as_secs_f32() < 6.0).map(|m| m.0.clone());
-        let text = if let Some(b) = self.under.busy() {
+        let text = if let Some(b) = self.doing() {
             b.to_owned()
         } else if !self.layout.modeling() {
             "Esc で作図の画面に戻ります".into()
@@ -602,7 +616,7 @@ unsafe fn read<'a>(p: *const c_char) -> &'a str {
 }
 
 /// # Safety
-/// path は終端のある文字列、layer は lb_close まで生きている CAMetalLayer。
+/// path は終端のある文字列、layer は CAMetalLayer で、lb_close を呼ぶまで解放してはいけない。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lb_open(path: *const c_char, layer: *mut c_void, w: f32, h: f32, scale: f32, wake: extern "C" fn()) -> *mut Native {
     match unsafe { Native::open(Path::new(read(path)), layer, vec2(w, h), scale, wake) } {

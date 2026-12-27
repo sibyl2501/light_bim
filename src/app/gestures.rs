@@ -1,5 +1,5 @@
 //! トラックパッドの指の操作：2本指の視点操作、選んだ部材をつかんで動かす処理、距離の打ち直し。
-//! macOS の「3本指のドラッグ」は、アプリには左ドラッグとして届く。
+//! macOS の「3本指のドラッグ」は、アプリには左ドラッグとして伝わる。
 
 use super::{App, Layout, Pace, Tool};
 use super::tools::{Screen, parse_input};
@@ -26,7 +26,7 @@ pub enum Hand {
 /// 拡大と移動の速さ。視点の回転は、角度で決まるので変えない。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Speed {
-    /// つかんだ所が、ちょうど指に付いてくる
+    /// 指を置いた所が、指の動きとちょうど同じだけ動く
     #[default]
     Even,
     Fast,
@@ -113,7 +113,7 @@ pub(super) fn orbit(cam: &mut Camera, pivot: Vec3, delta: egui::Vec2) {
     cam.eye = pivot + d * local.x + r * local.y + u * local.z;
 }
 
-/// 立ち位置を変えずに見回す。つかんだ所がカーソルに付いてくる向きに回す。
+/// 立ち位置を変えずに見回す。つかんだ所がカーソルと一緒に動く向きに回す。
 pub(super) fn look_around(cam: &mut Camera, delta: egui::Vec2, height: f32) {
     let k = FOV_Y / height;
     cam.yaw += delta.x * k;
@@ -126,7 +126,7 @@ pub(super) fn settings_file() -> Option<PathBuf> {
 }
 
 impl App {
-    /// 保存してある割り当てを読み、以後の変更も保存する
+    /// 保存してある割り当てを読み込み、以後の変更も保存する
     pub fn remember(&mut self, file: Option<PathBuf>) {
         let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         self.control.hand = if text.lines().any(|l| l.trim() == "hand=mouse") { Hand::Mouse } else { Hand::Trackpad };
@@ -158,8 +158,8 @@ impl App {
         self.control.pace = pace;
         self.say(match pace {
             Pace::Auto => "レンダリングの計算中と、省電力や発熱のときだけ、画面の動きを1秒30コマに抑えます",
-            Pace::Full => "画面の動きを、いつも滑らかにします",
-            Pace::Half => "画面の動きを、いつも1秒30コマに抑えます",
+            Pace::Full => "画面の動きを常に滑らかにします",
+            Pace::Half => "画面の動きを常に1秒30コマに抑えます",
         });
         self.keep("pace", Pace::ALL.iter().find(|p| p.0 == pace).map_or("auto", |p| p.1));
     }
@@ -298,7 +298,7 @@ impl App {
             let end = if t < close { Some(0.0) } else if path.len() - t < close { Some(path.len()) } else { None };
             return take(path.point(end.unwrap_or(t)).extend(z), if end.is_none() { Some(path.tangent(t)) } else { None });
         }
-        // 床は透かして見せるので、部材のない所で内側を押したときにつかむ
+        // 床は透かして見せるので、部材のない所で内側を押したときだけ、床をつかむ
         if hit.is_some() || self.selected.len() > 200 {
             return None;
         }
@@ -323,7 +323,7 @@ impl App {
             if let Some(s) = &self.input.snap {
                 c.by = (s.p - c.base).truncate();
             }
-            // 軸線の途中をつかんで横へ動かすときは、交点などに引かれて軸方向へずれないようにする
+            // 軸線の途中をつかんで横へ動かすときは、交点などに吸着して軸方向へずれないようにする
             if let Some(u) = c.along.filter(|_| !mods.command) {
                 let slide = c.by.dot(u);
                 let near = self.reach(screen, at, 14.0);
@@ -352,7 +352,7 @@ impl App {
         self.shift_selected(c.base, by, copy);
     }
 
-    /// 選んだ部材を by だけ動かす（copy なら複写する）。続けて距離を数字で打ち直せるよう、動かした内容を残す。
+    /// 選んだ部材を by だけ動かす（copy なら複写する）。続けて距離を数字で打ち直せるように、動かした内容を残す。
     fn shift_selected(&mut self, base: DVec3, by: DVec2, copy: bool) {
         if by.length() < 0.5 {
             return;

@@ -1,9 +1,10 @@
 //! 画面上の点や範囲から部材を選ぶ。
 
+use crate::asset::{self, BLOCK};
 use crate::derive::Model;
 use crate::doc::Id;
 use crate::engine::Look;
-use crate::geometry;
+use crate::geometry::{self, Kind};
 use crate::scene::{Instance, Scene};
 use glam::{Vec2, Vec3};
 
@@ -28,26 +29,50 @@ fn hit(i: &Instance, model: &Model, o: Vec3, d: Vec3, range: (f32, f32)) -> Opti
         return Some(near.max(range.0));
     }
     let s = model.shape(i.shape);
-    let mesh = geometry::build(s.kind, &s.params);
-    let mut ts: Vec<f32> = mesh
-        .idx
-        .chunks_exact(3)
-        .filter_map(|t| {
-            let [a, b, c] = [t[0], t[1], t[2]].map(|k| Vec3::from(mesh.pos[k as usize]));
-            let (e1, e2) = (b - a, c - a);
-            let p = ld.cross(e2);
-            let det = e1.dot(p);
-            if det.abs() < 1e-12 {
-                return None;
-            }
-            let s = lo - a;
-            let u = s.dot(p) / det;
-            let q = s.cross(e1);
-            let v = ld.dot(q) / det;
-            (u >= 0.0 && v >= 0.0 && u + v <= 1.0).then(|| e2.dot(q) / det)
-        })
-        .collect();
+    let mut ts = if s.kind == Kind::Mesh && s.params.len() <= 8 {
+        // 取り込んだ立体は、複製せずに調べる。左右を反転して置いたものは、立体の代わりに光線を反転する。
+        let whole = asset::find(&s.params[3..7])?;
+        let flip = if s.params[7] == 1.0 { Vec3::new(-1.0, 1.0, 1.0) } else { Vec3::ONE };
+        imported(whole.coarse.as_deref().unwrap_or(&whole), lo * flip, ld * flip)
+    } else {
+        let mesh = geometry::build(s.kind, &s.params);
+        crossings(&mesh.pos, &mesh.idx, lo, ld).collect()
+    };
     first(&mut ts, range)
+}
+
+/// 光線を前後に延ばした直線が、三角形と交わる位置
+fn crossings<'a>(pos: &'a [[f32; 3]], idx: &'a [u32], o: Vec3, d: Vec3) -> impl Iterator<Item = f32> + 'a {
+    idx.chunks_exact(3).filter_map(move |t| {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|k| Vec3::from(pos[k as usize]));
+        let (e1, e2) = (b - a, c - a);
+        let p = d.cross(e2);
+        let det = e1.dot(p);
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        let s = o - a;
+        let u = s.dot(p) / det;
+        let q = s.cross(e1);
+        let v = d.dot(q) / det;
+        (u >= 0.0 && v >= 0.0 && u + v <= 1.0).then(|| e2.dot(q) / det)
+    })
+}
+
+/// 取り込んだ立体と直線が交わる位置。直線が通らない箱の三角形は、まとめて除く。
+fn imported(m: &asset::Shape3, o: Vec3, d: Vec3) -> Vec<f32> {
+    // 軸に平行な直線で 0 での割り算にならないように、ごく小さい値に替える
+    let inv = Vec3::from_array(d.to_array().map(|v| if v.abs() < 1e-12 { 1e12 } else { v.recip() }));
+    // 箱の面の上にある三角形を計算の誤差で除かないように、箱を少し広げる
+    let pad = Vec3::splat(1e-4 + (o.abs().max_element() + 1.0) * 1e-6);
+    let parts = m.blocks().iter().zip(m.idx.chunks(BLOCK * 3));
+    parts
+        .filter(|((min, max), _)| {
+            let (a, b) = ((*min - pad - o) * inv, (*max + pad - o) * inv);
+            a.min(b).max_element() <= a.max(b).min_element()
+        })
+        .flat_map(|(_, idx)| crossings(&m.pos, idx, o, d))
+        .collect()
 }
 
 /// 光線を前後に延ばした直線が面と交わる位置 ts から、表示範囲の中で最初に当たる位置を選ぶ
@@ -181,6 +206,55 @@ mod tests {
         assert_eq!(first(&mut vec![5.0, 40.0], (10.0, f32::MAX)), Some(10.0));
         assert_eq!(first(&mut vec![20.0, 40.0], (10.0, f32::MAX)), Some(20.0));
         assert_eq!(first(&mut vec![2.0, 5.0], (10.0, f32::MAX)), None);
+    }
+
+    /// 取り込んだ立体で箱を使って除いても、全三角形を調べたときと同じ位置で交わる。左右を反転して置いたときも同じ。
+    #[test]
+    fn blocks_do_not_change_where_lines_cross() {
+        // 起伏のある閉じた立体（約8万三角形）。面の一部は軸に平行にする。
+        let (n, m) = (200u32, 200u32);
+        let mut shape = asset::Shape3::default();
+        for i in 0..=n {
+            for j in 0..m {
+                let (a, b) = (i as f32 / n as f32 * std::f32::consts::PI, j as f32 / m as f32 * std::f32::consts::TAU);
+                let r = 3.0 + (a * 9.0).sin() * (b * 7.0).cos() * 0.4;
+                shape.pos.push([r * a.sin() * b.cos(), r * a.sin() * b.sin(), (r * a.cos()).clamp(-2.5, 2.5)]);
+            }
+        }
+        for i in 0..n {
+            for j in 0..m {
+                let v = |i: u32, j: u32| i * m + j % m;
+                shape.idx.extend([v(i, j), v(i + 1, j), v(i + 1, j + 1), v(i, j), v(i + 1, j + 1), v(i, j + 1)]);
+            }
+        }
+        let mut x = 7u32;
+        let mut r = || {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 8) as f32 / 8_388_608.0 - 1.0
+        };
+        // 立体を反転したもの（geometry.rs の imported と同じ作り方）
+        let mirror = Vec3::new(-1.0, 1.0, 1.0);
+        let turned: Vec<[f32; 3]> = shape.pos.iter().map(|p| (Vec3::from(*p) * mirror).into()).collect();
+        let mut back = shape.idx.clone();
+        back.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+        let mut crossed = 0;
+        for k in 0..600 {
+            let far = [5.0, 60.0, 900.0][k % 3];
+            let o = Vec3::new(r(), r(), r()) * far;
+            let d = match k % 5 {
+                0 => Vec3::NEG_Z,
+                1 => Vec3::X,
+                _ => (Vec3::new(r(), r(), r()) * 3.0 - o).normalize(),
+            };
+            let o = if k % 5 < 2 { Vec3::new(r(), r(), r()) * 2.4 } else { o };
+            let all: Vec<f32> = crossings(&shape.pos, &shape.idx, o, d).collect();
+            assert_eq!(imported(&shape, o, d), all, "{o} {d}");
+            let hit = |mut ts: Vec<f32>| first(&mut ts, (0.0, f32::MAX));
+            let (a, b) = (hit(imported(&shape, o * mirror, d * mirror)), hit(crossings(&turned, &back, o, d).collect()));
+            assert!(a.is_some() == b.is_some() && a.zip(b).is_none_or(|(a, b)| (a - b).abs() < 1e-3), "{o} {d} {a:?} {b:?}");
+            crossed += all.len();
+        }
+        assert!(crossed > 600, "{crossed}");
     }
 
     #[test]

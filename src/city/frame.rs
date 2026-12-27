@@ -136,7 +136,7 @@ impl Core {
     pub fn count(&self) -> usize {
         self.lifts.max(1)
     }
-    /// 床にあける穴：階段と昇降路
+    /// 階段と昇降路のために床にあける穴
     fn holes(&self) -> Vec<Ring> {
         let t = WALL / 2.0;
         self.sides().iter().flat_map(|&(y, s, x, d)| {
@@ -158,7 +158,7 @@ pub struct Count {
     pub stairs: usize,
 }
 
-/// 階ごとの床の範囲。積み重なった部分の境目が、床の高さと少しずれていても、床が抜けないようにする。
+/// 階ごとの床の範囲。積み重なった部分の境目が、床の高さと少しずれていても、床に穴ができないようにする。
 pub fn plates(b: &Body) -> Vec<Vec<Region>> {
     // 屋根の面どうしの細いすき間は、1つの床の中の継ぎ目なので、ふさぐ
     let whole = |z: f64| region::grow(&region::grow(&region::union(&b.prisms.iter().filter(|p| p.z.0 <= z + HEAD && p.z.1 - z > HEAD).map(|p| p.ring.clone()).collect::<Vec<_>>()), SEAM), -SEAM);

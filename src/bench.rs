@@ -272,7 +272,7 @@ fn measure_work(file: &Path, save: bool) -> Result<()> {
     model.rebuild(&doc.data, &mut scene);
 
     let mut found: Vec<(&str, f64)> = vec![];
-    // 最初の回はメモリの確保などが加わるので、何回か試した中の最小を採る
+    // 最初の回はメモリの確保などが加わるので、何回か試した中の最小の値を使う
     let mut measure = |name: &'static str, times: usize, f: &mut dyn FnMut(usize)| {
         let least = (0..times).map(|i| {
             let start = usage().ri_instructions;

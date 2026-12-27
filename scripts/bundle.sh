@@ -1,6 +1,6 @@
 #!/bin/sh
 # 起動用の LightBIM.app と、本体を入れた「LightBIM_内部」フォルダを作る（出力: target/dist）。
-# 引数に desktop を付けると、デスクトップに置く。すでにあれば「LightBIM_内部」を差し替え、LightBIM.app はアイコンなどが変わったときだけ替える。
+# 引数に desktop を付けるとデスクトップに置く。すでにあれば「LightBIM_内部」を差し替え、LightBIM.app はアイコンなどが変わったときだけ替える。
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --release
@@ -29,6 +29,25 @@ cat > "$app/Info.plist" <<'P'
   <key>CFBundleLocalizations</key><array><string>ja</string></array>
   <key>LSMinimumSystemVersion</key><string>27.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>UTExportedTypeDeclarations</key><array><dict>
+    <key>UTTypeIdentifier</key><string>local.light-bim.building</string>
+    <key>UTTypeDescription</key><string>LightBIM の建物</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>lbim</string></array></dict>
+  </dict></array>
+  <key>CFBundleDocumentTypes</key><array><dict>
+    <key>CFBundleTypeName</key><string>LightBIM の建物</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>CFBundleTypeIconFile</key><string>LightBIM</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>local.light-bim.building</string></array>
+  </dict><dict>
+    <key>CFBundleTypeName</key><string>IFC</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <!-- .ifc の種類の名前はアプリごとに違うことがあるので、拡張子で受け付ける -->
+    <key>CFBundleTypeExtensions</key><array><string>ifc</string></array>
+  </dict></array>
   <key>NSDocumentsFolderUsageDescription</key><string>建物のファイルを、書類フォルダの LightBIM に保存します。</string>
 </dict></plist>
 P
@@ -36,7 +55,9 @@ xattr -cr "$made/LightBIM.app"
 codesign --force --sign - "$made/LightBIM.app"
 
 # 画面は Swift、処理は Rust で作る
-sh scripts/swift.sh "$made/$inner" "${CARGO_TARGET_DIR:-target}/release/liblight_bim.dylib"
+# 本体は、調査用の情報（関数の名前と行番号）を除いて小さくする。異常終了を調べるときは、target/release にある、除く前の本体を使う。
+strip -S -x -o "$made/core.dylib" "${CARGO_TARGET_DIR:-target}/release/liblight_bim.dylib"
+sh scripts/swift.sh "$made/$inner" "$made/core.dylib"
 commit=$(git rev-parse --short HEAD 2>/dev/null || echo 不明)
 [ -z "$(git status --porcelain -- src native Cargo.toml Cargo.lock 2>/dev/null)" ] || commit="$commit に未コミットの変更を加えたもの"
 cat > "$made/$inner/このフォルダについて.txt" <<T
@@ -61,7 +82,7 @@ if pgrep -x LightBIM >/dev/null; then
   echo "LightBIM が起動しています。終了してから、もう一度実行してください。" >&2
   exit 1
 fi
-# 起動用のアプリは、アイコンや設定が変わったときだけ入れ替える。毎回替えると、書類フォルダの使用の許可を聞き直される。
+# 起動用のアプリは、アイコンや設定が変わったときだけ入れ替える。毎回入れ替えると、書類フォルダの使用の許可をもう一度求められる。
 same() { cmp -s "$app/$1" "$to/LightBIM.app/Contents/$1"; }
 if ! { same Info.plist && same Resources/LightBIM.icns; }; then
   rm -rf "$to/LightBIM.app"
@@ -69,7 +90,7 @@ if ! { same Info.plist && same Resources/LightBIM.icns; }; then
   touch "$to/LightBIM.app"
   echo "デスクトップの LightBIM.app を新しくしました"
 fi
-# 途中で失敗しても古い本体が残るよう、写し終えてから入れ替える。前の版は1つだけ残す。
+# 途中で失敗しても古い本体が残るように、写し終えてから入れ替える。前のバージョンは1つだけ残す。
 new=$to/.$inner.new
 rm -rf "$new"
 ditto "$made/$inner" "$new"

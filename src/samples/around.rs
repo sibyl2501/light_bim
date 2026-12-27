@@ -81,6 +81,7 @@ fn scatter(lo: DVec2, hi: DVec2, away: f64, spread: f64, n: usize) -> Vec<(DVec2
         .collect()
 }
 
+/// 庭のある住宅地：芝生、前の道路、生垣、庭木、人
 fn garden(k: &mut Kit, lo: DVec2, hi: DVec2, z: f64, terrain: bool) {
     let mid = (lo.x + hi.x) / 2.0;
     // 南側に庭と道路を取る
@@ -116,6 +117,7 @@ fn garden(k: &mut Kit, lo: DVec2, hi: DVec2, z: f64, terrain: bool) {
     }
 }
 
+/// 街なか：道路と車、歩道、街路樹、街路灯、周りの建物
 fn street(k: &mut Kit, lo: DVec2, hi: DVec2, z: f64, terrain: bool) {
     const WAY: f64 = 9000.0;
     let mid = (lo.x + hi.x) / 2.0;

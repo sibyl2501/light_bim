@@ -43,7 +43,7 @@ impl Camera {
         (dir, right, right.cross(dir))
     }
 
-    /// 視点を原点とする座標から画面への変換。遠くでも深度の精度が落ちないよう、
+    /// 視点を原点とする座標から画面への変換。遠くでも深度の精度が落ちないように、
     /// 手前を1、遠方を0とする逆向きの深度を使う。
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         let (d, r, u) = self.axes();

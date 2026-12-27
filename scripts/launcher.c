@@ -28,7 +28,7 @@ int main(void) {
         if (cut) *cut = 0;
     }
     snprintf(path[0], sizeof path[0], "%s/" BODY, self);
-    // アプリだけを別の場所へ移したときは、デスクトップのフォルダを使う
+    // アプリだけを別の場所へ移したときはデスクトップのフォルダを使う
     const char *home = getenv("HOME");
     snprintf(path[1], sizeof path[1], "%s/Desktop/" BODY, home ? home : "");
     for (int i = 0; i < 2; i++) {

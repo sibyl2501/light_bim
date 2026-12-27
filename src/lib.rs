@@ -53,7 +53,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const USAGE: &str = "使い方: light-bim [コマンド] [設定]
-  （なし）   編集画面を開く          --file <ファイル>（既定は最後に使った建物）
+  （なし）   egui の画面を開く。ふだん使う Swift の画面は、scripts/bundle.sh で作る LightBIM.app で開く  --file <ファイル>（既定は最後に使った建物）
   generate   検証用モデルを作る      --elements 1000000  --unique 5（固有形状の割合 %）
   bench      メモリと描画時間を測る  --geometry-mb 256  --samples 4  --occlusion 1  --target-clusters 40000  --out target/bench
   ui-test    画面に出さずに操作を試す  --out target/ui
@@ -64,10 +64,14 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   umeda         公開データから梅田の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/umeda.lbim
   urban-demo    道路と水辺の部品を並べた架空の街区を作る  --out target/urban.lbim
   navigate   3Dの視点を動かしたときの、1コマの時間を測る  --file <ファイル>
+  waits      高画質の表示や図面などで、画面が止まる時間と、結果が出るまでの時間を測る  --file <ファイル>
   import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>  --edit（窓とドアを、編集できる建具に直す）
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
-  render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角  --samples 128
+  render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角（m と度）か --scene <視点の名前>  --samples 128  --hour 18  --dusk 1（夜を暗く写す）  --town 2（街の外側。0 なし、1 低い街並み、2 高い街並み）
   ui-bench   高層ビルで編集の速さを測る
+  sample     見本の建物を作る  --name 2階建ての住宅  --out target/sample.lbim
+  catalog    部品をすべて並べた建物を作る  --out target/catalog.lbim
+  finishes   仕上げをすべて並べた建物を作る  --out target/finishes.lbim
   work       決まった作業の命令の数を測り、記録より重くなっていないか確かめる  --file docs/work.tsv  --save（今の値を記録する）
   naive      単純な方式と比べる      --sample 50000
 共通: --db <ファイル>（既定 ~/Library/Caches/light-bim/model.db）";
@@ -84,7 +88,7 @@ impl Args {
     }
 }
 
-/// コマンドの入り口。引数がなければ編集画面を開く。
+/// コマンドの入り口。引数がなければ egui の画面を開く。
 pub fn main() -> Result<()> {
     let args = Args(std::env::args().skip(1).collect());
     let db = match args.text("--db") {
@@ -96,6 +100,7 @@ pub fn main() -> Result<()> {
         samples: args.number("--samples", 4)? as u32,
         occlusion: args.number("--occlusion", 1)? != 0,
         target_clusters: args.number("--target-clusters", 40_000)?,
+        ..Default::default()
     };
     match args.0.first().map(String::as_str) {
         Some("generate") => {
@@ -151,6 +156,7 @@ pub fn main() -> Result<()> {
         Some("window-test") => app::run(args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?, true),
         Some("ui-bench") => scenario::bench(&PathBuf::from(args.text("--out").unwrap_or("target/ui")), args.number("--skip", 0)?, args.number("--limit", 3)?),
         Some("navigate") => scenario::navigate(&args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?),
+        Some("waits") => scenario::waits(&args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?),
         Some("work") => bench::work(&PathBuf::from(args.text("--file").unwrap_or("docs/work.tsv")), args.0.iter().any(|a| a == "--save")),
         Some("naive") => bench::naive(&db, args.number("--sample", 50_000)?),
         None | Some("--file") => {
@@ -171,7 +177,8 @@ fn latest() -> PathBuf {
         .unwrap_or_else(|| dir.join("建物.lbim"))
 }
 
-/// 起動用のアプリ（scripts/launcher.c）から呼ばれる。起動用アプリを作り直さずに済むよう、名前と形は変えない。
+/// Swift の画面を使わずに、この本体だけを起動用のアプリ（scripts/launcher.c）から開くときに使う。
+/// 標準の構成では、同じ名前の関数を native/Main.swift が持ち、起動用のアプリはそちらを呼ぶ。
 #[unsafe(no_mangle)]
 pub extern "C" fn light_bim_start() -> i32 {
     match main() {

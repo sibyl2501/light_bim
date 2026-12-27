@@ -85,7 +85,7 @@ fn pieces(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Vec<Pi
                 return None;
             }
             let s = joiner.solid(*id, e)?;
-            // 画面と同じく、床は2mm上げて、同じ高さにある梁の線が床に透けないようにする
+            // 画面と同じく、床は2mm上げて、同じ高さにある梁の線が床を通して見えないようにする
             let lift = if t.role == Role::Floor { 0.002 } else { 0.0 };
             let center = s.center + DVec3::Z * lift;
             let (_, d) = eye.see(center);
@@ -197,7 +197,7 @@ impl Depth {
     fn put(&self, x: usize, y: usize, d: f32) {
         // 正の値だけなので、ビット列の大小が値の大小と一致する
         let (cell, d) = (&self.data[y * self.w + x], d.max(0.0).to_bits());
-        // 読むだけなら軽いので、手前になるときだけ書き換える
+        // 読むだけなら処理が軽いので、手前になるときだけ書き換える
         if d < cell.load(Ordering::Relaxed) {
             cell.fetch_min(d, Ordering::Relaxed);
         }

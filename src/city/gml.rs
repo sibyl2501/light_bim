@@ -75,7 +75,7 @@ fn scan(mut r: impl BufRead, mut f: impl FnMut(Tag)) -> Result<()> {
             if r.read_until(b'>', &mut tag)? == 0 || tag.last() != Some(&b'>') {
                 bail!("XML が途中で終わっている");
             }
-            // 注釈と、引用符の中の > では終わらない
+            // 注釈の中と、引用符の中の > では終わらない
             let done = if tag.starts_with(b"!--") { tag.len() >= 6 && tag.ends_with(b"-->") } else { tag.iter().filter(|c| **c == b'"').count() % 2 == 0 };
             if done {
                 break;
@@ -119,6 +119,7 @@ struct State {
 }
 
 impl State {
+    /// 始まりのタグを読んだときの処理
     fn open(&mut self, name: &str) {
         self.depth += 1;
         match name {
@@ -139,6 +140,7 @@ impl State {
         }
     }
 
+    /// 終わりのタグを読んだときの処理。集めた座標や属性を、面や建物に加える。
     fn close(&mut self, name: &str, text: &str, frame: &Frame) {
         let d = self.depth;
         match name {
@@ -232,7 +234,7 @@ pub fn parse(r: impl BufRead, frame: &Frame) -> Result<Model> {
     Ok(out)
 }
 
-/// gzip で縮めたファイルも、そのまま読める
+/// gzip で圧縮したファイルも、そのまま読める
 pub fn load(path: &Path, frame: &Frame) -> Result<Model> {
     let mut f = File::open(path)?;
     let mut head = [0; 2];

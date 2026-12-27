@@ -9,6 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
+use glam::Vec3;
 use hayro::{RenderSettings, render_pdf};
 use hayro::hayro_interpret::font::FontQuery;
 use hayro::hayro_interpret::InterpreterSettings;
@@ -35,9 +36,10 @@ pub struct Shape3 {
     /// 画面と図面で使う、粗い形
     pub coarse: Option<Arc<Shape3>>,
     pub(crate) stamp: Stamp,
+    pub(crate) blocks: Blocks,
 }
 
-/// 求め終えた番号の控え。複製した立体は中身を変えることがあるので、引き継がない。
+/// 求めた番号を保存しておく欄。複製した立体は中身を変えることがあるので、引き継がない。
 #[derive(Debug, Default)]
 pub(crate) struct Stamp(std::sync::OnceLock<u64>);
 
@@ -53,6 +55,26 @@ impl PartialEq for Stamp {
     }
 }
 
+/// 続いて並ぶ三角形を BLOCK 枚ずつ囲む箱（最小、最大）。初めて指されたときに求める。
+/// 取り込んだ立体では隣り合う三角形が近い番号になることが多いので、並べ替えなくても、離れた三角形をまとめて除ける。
+#[derive(Debug, Default)]
+pub(crate) struct Blocks(std::sync::OnceLock<Vec<(Vec3, Vec3)>>);
+
+/// 1つの箱に入れる三角形の数
+pub(crate) const BLOCK: usize = 64;
+
+impl Clone for Blocks {
+    fn clone(&self) -> Self {
+        Blocks::default()
+    }
+}
+
+impl PartialEq for Blocks {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// 立体に貼る画像。JPEG や PNG に圧縮したまま持ち、レンダリングのときだけ画素に戻す。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Texture {
@@ -62,6 +84,7 @@ pub struct Texture {
 }
 
 impl Texture {
+    /// 画像ファイルの中身から作る。長い辺が most 画素を超える画像は、縮めてから持つ。
     pub fn new(bytes: &[u8], most: u32) -> Result<Texture> {
         let size = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?.into_dimensions().context("画像として読めない")?;
         anyhow::ensure!(size.0 > 0 && size.1 > 0 && size.0.max(size.1) <= 16_384, "画像が大きすぎる");
@@ -191,6 +214,7 @@ impl Picture {
 }
 
 impl Shape3 {
+    /// 保存するときのバイトの並び。頂点・番号・素材の数、それぞれの中身の順。読むのは parse。
     pub(crate) fn bytes(&self) -> Vec<u8> {
         let mut v = vec![];
         for n in [self.pos.len(), self.idx.len(), self.mat.len()] {
@@ -199,7 +223,7 @@ impl Shape3 {
         v.extend_from_slice(bytemuck::cast_slice(&self.pos));
         v.extend_from_slice(bytemuck::cast_slice(&self.idx));
         v.extend_from_slice(&self.mat);
-        // 画像を使う立体だけ、続きを書く。ない立体は、前の版と同じ並びになる。
+        // 画像を使う立体だけ、続きを書く。画像のない立体は、前のバージョンと同じ並びになる。
         if !(self.uv.is_empty() && self.tone.is_empty() && self.normal.is_empty() && self.coarse.is_none()) {
             let coarse = self.coarse.as_ref().map_or(vec![], |c| c.bytes());
             for n in [self.uv.len(), self.tone.len(), self.normal.len(), coarse.len()] {
@@ -245,6 +269,16 @@ impl Shape3 {
         (at == v.len()).then_some(s)
     }
 
+    /// 三角形を BLOCK 枚ずつ囲む箱。中の三角形を調べる前に、光線が届かないものを除くのに使う。
+    pub(crate) fn blocks(&self) -> &[(Vec3, Vec3)] {
+        self.blocks.0.get_or_init(|| {
+            self.idx
+                .chunks(BLOCK * 3)
+                .map(|t| t.iter().map(|k| Vec3::from(self.pos[*k as usize])).fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p))))
+                .collect()
+        })
+    }
+
     /// 内容から決まる番号。同じ形なら同じ値になる。
     pub fn key(&self) -> u64 {
         *self.stamp.0.get_or_init(|| {
@@ -254,11 +288,12 @@ impl Shape3 {
             h.finish()
         })
     }
-    pub fn half(&self) -> glam::Vec3 {
-        self.pos.iter().fold(glam::Vec3::splat(1e-4), |a, p| a.max(glam::Vec3::from(*p).abs()))
+    pub fn half(&self) -> Vec3 {
+        self.pos.iter().fold(Vec3::splat(1e-4), |a, p| a.max(Vec3::from(*p).abs()))
     }
 }
 
+/// 建物のファイルには「種類,大きさ:中身を base64 にした文字」という書式で書く
 impl Serialize for Content {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let text = |tag: &str, v: &[u8]| format!("{tag}:{}", STANDARD.encode(v));
@@ -300,7 +335,7 @@ impl<'de> Deserialize<'de> for Content {
 }
 
 /// 立体を番号から引く表。形状は別のスレッドで番号だけから作るので、ここに登録しておく。
-/// 建物を閉じたら消えるよう、持ち主にはならない。同じ形を持つ建物を2つ開くことがあるので、番号ごとにすべての持ち主を控える。
+/// 建物を閉じたら消えるように、弱い参照（Weak）だけを持つ。同じ形を持つ建物を2つ開くことがあるので、番号ごとにすべての参照を記録する。
 static SHAPES: LazyLock<RwLock<HashMap<u64, Vec<Weak<Shape3>>>>> = LazyLock::new(Default::default);
 
 impl Asset {
@@ -387,7 +422,7 @@ pub fn load(path: &Path, page: usize, paper: f64) -> Result<Loaded> {
             let k = LIMIT / w.max(h).max(1.0);
             let font: Option<Arc<&'static [u8]>> = crate::text::japanese_font().map(Arc::new);
             let settings = InterpreterSettings {
-                // 埋め込まれていない日本語の文字は、端末のフォントで描く
+                // 埋め込まれていない日本語の文字は、この Mac のフォントで描く
                 font_resolver: Arc::new(move |q| match q {
                     FontQuery::Fallback(f) if f.character_collection.is_some() && font.is_some() => font.clone().map(|f| (f as _, 0)),
                     FontQuery::Fallback(f) => Some(f.pick_standard_font().get_font_data()),
