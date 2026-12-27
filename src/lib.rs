@@ -62,6 +62,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   model      glTF のモデルを1つ置いた建物を作る  --file <glb>  --out <ファイル>  --height <mm>  --motion <番号>,<秒>  --into <建物>（いる人を置き換える）
   kasumigaseki  公開データから霞が関の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/kasumigaseki.lbim
   umeda         公開データから梅田の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/umeda.lbim
+  nakanoshima   公開データから淀屋橋と中之島の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/nakanoshima.lbim
   urban-demo    道路と水辺の部品を並べた架空の街区を作る  --out target/urban.lbim
   navigate   3Dの視点を動かしたときの、1コマの時間を測る  --file <ファイル>
   waits      高画質の表示や図面などで、画面が止まる時間と、結果が出るまでの時間を測る  --file <ファイル>
@@ -137,10 +138,14 @@ pub fn main() -> Result<()> {
             scenario::model(&file, &out, args.text("--height").and_then(|h| h.parse().ok()), motion, args.text("--into").map(Path::new))
         }
         Some("urban-demo") => city::urban_demo(Path::new(args.text("--out").unwrap_or("target/urban.lbim"))),
-        Some(town @ ("kasumigaseki" | "umeda")) => {
+        Some(town @ ("kasumigaseki" | "umeda" | "nakanoshima")) => {
             let dir = args.text("--dir").map(PathBuf::from).context("--dir で、元のデータを入れたフォルダを指定する")?;
             let out = args.text("--out").map_or_else(|| PathBuf::from(format!("target/{town}.lbim")), PathBuf::from);
-            if town == "umeda" { city::umeda(&dir, &out, args.text("--towers"), args.0.iter().any(|a| a == "--dxf")) } else { city::kasumigaseki(&dir, &out) }
+            match town {
+                "umeda" => city::umeda(&dir, &out, args.text("--towers"), args.0.iter().any(|a| a == "--dxf")),
+                "nakanoshima" => city::nakanoshima(&dir, &out),
+                _ => city::kasumigaseki(&dir, &out),
+            }
         }
         Some("catalog") => scenario::catalog(&PathBuf::from(args.text("--out").unwrap_or("target/catalog.lbim")), args.text("--only")),
         Some("sample") => scenario::sample(args.text("--name").unwrap_or("2階建ての住宅"), &PathBuf::from(args.text("--out").unwrap_or("target/sample.lbim"))),

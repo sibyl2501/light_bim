@@ -98,6 +98,36 @@ impl Dem {
         }
     }
 
+    /// 川の中と欠測を、近い岸の高さで埋める。以後、z は水面の上でも岸の高さを返す。
+    /// 画素（約4m）より細かい岸の形は、水面の輪郭を別に持って表す（river.rs）。
+    pub fn drain(&mut self, wet: impl Fn(DVec2) -> bool + Sync) {
+        let gone: Vec<bool> = (0..self.z.len()).into_par_iter().map(|i| self.water[i] || wet(self.place(i))).collect();
+        self.water.fill(false);
+        let mut front: Vec<usize> = (0..gone.len()).filter(|i| gone[*i]).collect();
+        front.iter().for_each(|i| self.z[*i] = f32::NAN);
+        while !front.is_empty() {
+            let next: Vec<(usize, f32)> = front.iter().filter_map(|i| {
+                let v: Vec<f32> = self.near(*i).map(|j| self.z[j]).filter(|z| !z.is_nan()).collect();
+                (!v.is_empty()).then(|| (*i, v.iter().sum::<f32>() / v.len() as f32))
+            }).collect();
+            if next.is_empty() {
+                front.iter().for_each(|i| self.z[*i] = 0.0);
+                break;
+            }
+            next.into_iter().for_each(|(i, z)| self.z[i] = z);
+            front.retain(|i| self.z[*i].is_nan());
+        }
+    }
+
+    /// i 番目の画素の中心の、平面の位置
+    fn place(&self, i: usize) -> DVec2 {
+        let n = (1u32 << ZOOM) as f64 * TILE as f64;
+        let x = (i % self.size.0) as f64 + 0.5 + self.corner.0 as f64 * TILE as f64;
+        let y = (i / self.size.0) as f64 + 0.5 + self.corner.1 as f64 * TILE as f64;
+        let lat = (std::f64::consts::PI * (1.0 - 2.0 * y / n)).sinh().atan().to_degrees();
+        self.frame.plane(lat, x / n * 360.0 - 180.0)
+    }
+
     /// 平面の位置の、画素での位置
     fn at(&self, p: DVec2) -> DVec2 {
         let (lat, lon) = self.frame.globe(p);
@@ -201,6 +231,28 @@ pub struct Roads {
     cells: Cells,
 }
 
+/// 橋の路面。a から b へ向かって、両端の高さ z をつなぎ、中央を rise だけ高くする。
+#[derive(Clone, Debug)]
+pub struct Span {
+    /// 橋の輪郭
+    pub ring: Vec<DVec2>,
+    pub a: DVec2,
+    pub b: DVec2,
+    pub z: (f64, f64),
+    pub rise: f64,
+}
+
+impl Span {
+    /// a から b までの、どこに当たるか（0〜1）
+    pub fn along(&self, p: DVec2) -> f64 {
+        let d = self.b - self.a;
+        ((p - self.a).dot(d) / d.length_squared()).clamp(0.0, 1.0)
+    }
+    pub fn top(&self, t: f64) -> f64 {
+        self.z.0 + (self.z.1 - self.z.0) * t + self.rise * 4.0 * t * (1.0 - t)
+    }
+}
+
 pub struct Land {
     pub dem: Dem,
     pub lo: DVec2,
@@ -209,6 +261,7 @@ pub struct Land {
     /// 高さの入った道路の点と、その検索の表
     marks: Vec<DVec3>,
     find: Cells,
+    pub spans: Vec<Span>,
 }
 
 /// 標高データと道路の高さをなじませる幅（m）。道路の点は 3m おきなので、EDGE より近ければ道路の高さにそろえる。
@@ -236,11 +289,16 @@ fn square(lo: DVec2, s: f64) -> Vec<DVec2> {
 impl Land {
     /// lo〜hi の範囲の地面と道路
     pub fn new(dem: Dem, paved: Vec<Paved>, lo: DVec2, hi: DVec2) -> Land {
+        Land::bridged(dem, paved, vec![], lo, hi)
+    }
+
+    /// 橋のある範囲の地面と道路。橋の上では、道路の高さを橋の路面に合わせる。
+    pub fn bridged(dem: Dem, paved: Vec<Paved>, spans: Vec<Span>, lo: DVec2, hi: DVec2) -> Land {
         let inside = |p: &Paved| {
             let c = p.rings[0].iter().map(|q| q.truncate()).sum::<DVec2>() / p.rings[0].len() as f64;
             c.cmpge(lo).all() && c.cmple(hi).all()
         };
-        let mut land = Land { dem, lo, hi, roads: Roads { list: vec![], cells: Cells::new(CELL) }, marks: vec![], find: Cells::new(BLEND) };
+        let mut land = Land { dem, lo, hi, roads: Roads { list: vec![], cells: Cells::new(CELL) }, marks: vec![], find: Cells::new(BLEND), spans };
         let (high, low): (Vec<Paved>, Vec<Paved>) = paved.into_iter().filter(inside).partition(|p| p.lod >= 3);
         for r in high.iter().flat_map(|p| &p.rings) {
             for i in 0..r.len() {
@@ -285,6 +343,9 @@ impl Land {
 
     /// 地面の高さ。道路の近くでは、道路の面に合わせる。
     pub fn z(&self, p: DVec2) -> f64 {
+        if let Some(s) = self.spans.iter().find(|s| inside(p, &s.ring)) {
+            return s.top(s.along(p));
+        }
         let h = self.dem.z(p);
         let r = DVec2::splat(BLEND);
         let near = self.find.near(p - r, p + r).into_iter().map(|i| (self.marks[i].truncate().distance_squared(p), i)).min_by(|a, b| a.0.total_cmp(&b.0));
@@ -420,6 +481,11 @@ impl Roads {
         self.list.push((of, rings));
     }
 
+    /// lo〜hi の升にかかる道路の面の、外周と穴
+    pub fn near(&self, lo: DVec2, hi: DVec2) -> Vec<Vec<Vec<DVec2>>> {
+        self.cells.near(lo, hi).into_iter().map(|i| self.list[i].1.iter().map(|r| flat(r)).collect()).collect()
+    }
+
     /// その点の道路の面
     pub fn at(&self, p: DVec2) -> Option<usize> {
         self.cells.near(p, p).into_iter().find(|i| {
@@ -507,6 +573,23 @@ mod tests {
     fn strip(of: Use, lod: u8, y: (f64, f64), z: f64) -> Paved {
         let p = |x: f64, y: f64| DVec3::new(x, y, z);
         Paved { of, lod, rings: vec![vec![p(-40.0, y.0), p(40.0, y.0), p(40.0, y.1), p(-40.0, y.1)]] }
+    }
+
+    #[test]
+    fn drained_rivers_keep_the_height_of_the_bank() {
+        // 西の岸は 3m、東の岸は 5m。間の川は欠測。
+        let mut d = dem(|x, _| if x < 100 { 3.0 } else if x < 140 { f64::NAN } else { 5.0 });
+        let at = |d: &Dem, x: usize| d.place(TILE * 100 + x);
+        let (west, east, mid) = (at(&d, 101), at(&d, 138), at(&d, 120));
+        assert!(d.is_water(mid));
+        d.drain(|_| false);
+        assert!(!d.is_water(mid) && (d.z(west) - 3.0).abs() < 0.05 && (d.z(east) - 5.0).abs() < 0.05, "{} {}", d.z(west), d.z(east));
+        assert!((3.0..=5.0).contains(&d.z(mid)));
+        // 橋の範囲では、路面の高さになる
+        let ring = crate::build::corners(mid - 10.0, mid + 10.0);
+        let span = Span { ring, a: mid - DVec2::X * 10.0, b: mid + DVec2::X * 10.0, z: (6.0, 6.0), rise: 1.0 };
+        let land = Land::bridged(d, vec![], vec![span], mid - 50.0, mid + 50.0);
+        assert!((land.z(mid) - 7.0).abs() < 1e-6 && land.z(mid + DVec2::X * 20.0) < 5.1);
     }
 
     #[test]
