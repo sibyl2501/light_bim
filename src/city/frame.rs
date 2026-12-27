@@ -25,6 +25,8 @@ pub struct Void {
     pub floors: (usize, usize),
     /// 上がガラスの屋根になっている（中は plaza.rs で作る）
     pub sky: bool,
+    /// 建物を通り抜ける広い開口。柱は、開口の下と上に分けて立てる。
+    pub gate: bool,
 }
 
 /// 建物1棟の入力
@@ -361,7 +363,7 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
     let moving = escalator(b, &inner, &avoid);
     if let Some((at, dir, long, last)) = moving {
         let size = if dir.dot(a).abs() > 0.7 { dvec2(long, MOVING) } else { dvec2(MOVING, long) };
-        holes.push(Void { at, size, floors: (0, last), sky: false });
+        holes.push(Void { at, size, floors: (0, last), sky: false, gate: false });
     }
     let voids: Vec<Ring> = holes.iter().map(|v| box_(v, 0.0)).collect();
     let base = b.floors[0];
@@ -428,7 +430,7 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
 
     // 柱
     let mut blocked = shut.clone();
-    blocked.extend(holes.iter().map(|v| box_(v, -300.0)));
+    blocked.extend(holes.iter().filter(|v| !v.gate).map(|v| box_(v, -300.0)));
     let (posts, links, grid) = columns(b, &inner, pitch, &blocked);
     let turn = snap(b.angle.to_degrees(), 0.01);
     let roof = |p: DVec2, k: usize| {
@@ -441,9 +443,17 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
         }
     };
     for (p, k) in &posts {
-        let (lo, hi) = (s.b.point(p.extend(base - 600.0)), s.b.point(p.extend(roof(*p, *k))));
-        s.b.add(col, crate::doc::Body::Member { a: lo, b: hi, roll: turn, align: Align::Center, bulge: 0.0, arch: 0.0 });
-        n.columns += 1;
+        let mut runs = vec![(base - 600.0, roof(*p, *k))];
+        for (v, _) in holes.iter().zip(&voids).filter(|(v, r)| v.gate && region::inside(*p, r)) {
+            // 開口の中には立てず、その下の床までと、上の床の梁の下からにする
+            let (low, high) = (b.floors[v.floors.0] - SLAB, b.floors.get(v.floors.1 + 1).map_or(f64::MAX, |z| z - SLAB - 900.0));
+            runs = runs.iter().flat_map(|(a, z)| [(*a, z.min(low)), (a.max(high), *z)]).filter(|(a, z)| z - a > 500.0).collect();
+        }
+        for (z0, z1) in runs {
+            let (lo, hi) = (s.b.point(p.extend(z0)), s.b.point(p.extend(z1)));
+            s.b.add(col, crate::doc::Body::Member { a: lo, b: hi, roll: turn, align: Align::Center, bulge: 0.0, arch: 0.0 });
+            n.columns += 1;
+        }
     }
 
     // 大梁：格子の隣の柱どうしと、外周の柱どうし。コアに当たる所は、コアの壁で止める。
@@ -476,6 +486,18 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
         for (t0, t1) in runs.into_iter().filter(|r| r.1 - r.0 > 1200.0) {
             let (from, to) = (p.0 + d * t0, p.0 + d * t1);
             for k in 1..p.1.min(q.1) {
+                // 通り抜ける開口に入る分は、開口の縁で止める
+                let (mut from, mut to) = (from, to);
+                for (_, r) in holes.iter().zip(&voids).filter(|(v, _)| v.gate && k > v.floors.0 && k <= v.floors.1) {
+                    let out: Vec<f64> = (0..=60).map(|m| m as f64 / 60.0).filter(|t| !region::inside(from.lerp(to, *t), r)).collect();
+                    (from, to) = match (out.first(), out.last()) {
+                        (Some(a), Some(b)) => (from.lerp(to, *a), from.lerp(to, *b)),
+                        _ => (from, from),
+                    };
+                }
+                if from.distance(to) < 1200.0 {
+                    continue;
+                }
                 let clear = (0..=6).all(|m| within(from.lerp(to, 0.03 + 0.94 * m as f64 / 6.0), &inner[k]))
                     && !holes.iter().zip(&voids).any(|(v, r)| k > v.floors.0 && k <= v.floors.1 && region::inside((from + to) / 2.0, r));
                 if clear {
@@ -562,7 +584,7 @@ mod tests {
         let prisms = vec![Prism { ring: rect(0.0, 0.0, 60_000.0, 40_000.0), z: (0.0, 20_000.0), over: false }, Prism { ring: rect(10_000.0, 5000.0, 50_000.0, 35_000.0), z: (0.0, 60_000.0), over: false }];
         let mut floors = vec![100.0];
         floors.extend((0..13).map(|k| 5000.0 + 4200.0 * k as f64));
-        Body { prisms, angle: 0.0, floors, voids: vec![Void { at: dvec2(6000.0, 20_000.0), size: dvec2(9000.0, 12_000.0), floors: (0, 2), sky: false }], seed: 1, uses: vec![Use::Office; 14], zones: vec![] }
+        Body { prisms, angle: 0.0, floors, voids: vec![Void { at: dvec2(6000.0, 20_000.0), size: dvec2(9000.0, 12_000.0), floors: (0, 2), sky: false, gate: false }], seed: 1, uses: vec![Use::Office; 14], zones: vec![] }
     }
 
     #[test]

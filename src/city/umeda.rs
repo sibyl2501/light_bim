@@ -13,13 +13,14 @@ use super::roads::{Net, steps, widen};
 use super::shell::{self, FINS, GLAZED, GRID, RIBBON, Style};
 use super::site::{Body3, Plan, SLAB, Skin, TILE, Yard, center, fit, mm, part, plain, skin, snap};
 use super::soup::Soup;
+use super::station::{self, Hall, bar};
 use super::street::{self, Mood, Spot, Spread, Thing, heading, pick};
 use super::interior::Fitter;
 use super::program::{self, Program};
 use super::{Frame, osm, tower};
 use crate::build::Template;
 use crate::doc::*;
-use crate::geometry::{BASE, GLASS, LAMP, PAPER, SCREEN, WHITE, WINDOW};
+use crate::geometry::{BASE, GLASS, PAPER, SCREEN, WHITE, WINDOW};
 use crate::parts::Part;
 use crate::region::{self, Region, Ring};
 use anyhow::{Context, Result, ensure};
@@ -82,7 +83,7 @@ const LOW: &[(&str, f64, Skin)] = &[
     // 窓の少ない、灰白色のパネル
     ("サウスゲート", 74.0, skin(1, [198, 197, 192], METAL, Style { floor: 4.6, ground: 8.0, bay: 7.2, pier: 5.0, band: 2.7, deep: 0.25, lift: 0.18, ..GRID })),
     ("ツインタワーズ・ノース", 64.0, skin(31, [214, 202, 188], SLAB, Style { floor: 5.0, ground: 7.0, bay: 4.6, pier: 2.4, band: 2.7, deep: 0.3, lift: 0.4, ..GRID })),
-    ("ノースゲート", 66.0, skin(31, [194, 172, 146], SLAB, Style { floor: 5.0, ground: 7.0, band: 3.1, lift: 0.3, ..RIBBON })),
+    ("ノースゲート", 66.0, skin(31, [202, 192, 176], SLAB, Style { floor: 5.0, ground: 7.0, band: 3.1, lift: 0.3, ..RIBBON })),
     // 縦のルーバー
     ("南館", 58.0, skin(1, [186, 178, 166], METAL, Style { floor: 5.0, ground: 6.5, bay: 1.3, pier: 0.4, band: 1.6, deep: 0.55, lift: 0.12, ..GRID })),
     ("北館", 58.0, skin(1, [186, 178, 166], METAL, Style { floor: 5.0, ground: 6.5, bay: 1.3, pier: 0.4, band: 1.6, deep: 0.55, lift: 0.12, ..GRID })),
@@ -345,100 +346,6 @@ const VOIDS: &[(&str, [f64; 2], [f64; 2], (usize, usize), bool)] = &[
 fn footprint(b: &gml::Building) -> Vec<DVec2> {
     let r = if b.outline.len() >= 3 { &b.outline } else { &b.faces[0].rings[0] };
     r.iter().map(|p| p.truncate()).collect()
-}
-
-/// 太さのある線材。a から b へ、幅 w、高さ h。
-fn bar(out: &mut Soup, a: DVec3, b: DVec3, w: f64, h: f64) {
-    let d = b - a;
-    let side = if d.truncate().length() > 1e-6 { DVec3::Z.cross(d).normalize() } else { DVec3::X };
-    let up = d.cross(side).normalize_or_zero();
-    // 押し出す向きを下にして、作られない裏の面を上に回す
-    out.slab(a - side * w / 2.0 + up * h / 2.0, d, side * w, -up * h, BASE);
-}
-
-/// 大阪駅の大屋根。南西の角を原点とし、線路に沿う向きを u、北へ向かう向きを v とする（m）。
-struct Hall {
-    o: DVec2,
-    u: DVec2,
-    v: DVec2,
-    size: DVec2,
-}
-
-const HALL: ([f64; 2], [f64; 2], [f64; 2]) = ([-105.9, -156.6], [50.0, -60.8], [-158.5, -71.7]);
-/// 屋根の高さ。南が低く、北が高い。
-const HALL_Z: (f64, f64) = (33.0, 48.5);
-
-impl Hall {
-    fn new() -> Hall {
-        let (o, a, b) = (DVec2::from(HALL.0), DVec2::from(HALL.1), DVec2::from(HALL.2));
-        Hall { o, u: (a - o).normalize(), v: (b - o).normalize(), size: dvec2(a.distance(o), b.distance(o)) }
-    }
-    fn at(&self, u: f64, v: f64) -> DVec2 {
-        self.o + self.u * u + self.v * v
-    }
-    fn top(&self, v: f64) -> f64 {
-        HALL_Z.0 + (HALL_Z.1 - HALL_Z.0) * v / self.size.y
-    }
-    fn ring(&self) -> Vec<DVec2> {
-        vec![self.at(0.0, 0.0), self.at(self.size.x, 0.0), self.at(self.size.x, self.size.y), self.at(0.0, self.size.y)]
-    }
-
-    /// 屋根の金属の面、ガラスの面、鉄骨
-    fn roof(&self) -> (Soup, Soup, Soup) {
-        let (mut metal, mut glass, mut steel) = (Soup::default(), Soup::default(), Soup::default());
-        const BAYS: usize = 16;
-        let step = self.size.x / BAYS as f64;
-        let p = |u: f64, v: f64, dz: f64| self.at(u, v).extend(self.top(v) + dz);
-        let sheet = |out: &mut Soup, u0: f64, u1: f64, mat: u8| {
-            let (v0, v1) = (-3.0, self.size.y);
-            let (a, b, c, d) = (p(u0, v0, 0.0), p(u1, v0, 0.0), p(u1, v1, 0.0), p(u0, v1, 0.0));
-            let low = DVec3::Z * 0.35;
-            out.face(&[vec![a, b, c, d]], mat);
-            out.face(&[vec![d - low, c - low, b - low, a - low]], mat);
-            out.face(&[vec![a - low, b - low, b, a]], mat);
-        };
-        for i in 0..BAYS {
-            let u = i as f64 * step;
-            sheet(&mut metal, u, u + step * 0.36, BASE);
-            sheet(&mut glass, u + step * 0.36, u + step * 0.64, GLASS);
-            sheet(&mut metal, u + step * 0.64, u + step, BASE);
-        }
-        // 線路をまたぐトラス。中ほどほど、せいが高い。
-        for i in 0..=BAYS {
-            let u = (i as f64 * step).clamp(0.3, self.size.x - 0.3);
-            const N: usize = 14;
-            let v = |k: usize| self.size.y * k as f64 / N as f64;
-            let low = |k: usize| p(u, v(k), -1.6 - 4.2 * (k as f64 / N as f64 * std::f64::consts::PI).sin());
-            for k in 0..N {
-                let (a, b) = (p(u, v(k), -0.6), p(u, v(k + 1), -0.6));
-                bar(&mut steel, a, b, 0.5, 0.5);
-                bar(&mut steel, low(k), low(k + 1), 0.45, 0.45);
-                if k % 2 == 0 { bar(&mut steel, low(k), b, 0.22, 0.22) } else { bar(&mut steel, a, low(k + 1), 0.22, 0.22) }
-                bar(&mut steel, low(k), a, 0.2, 0.2);
-            }
-            // 南側の柱は1つおきに立ち、上で2本に分かれる
-            if i % 2 == 0 {
-                let q = p(u, 1.0, -9.0);
-                steel.column(self.at(u, 1.0).extend(0.5), 0.6, q.z - 0.5, BASE);
-                for s in [-1.0, 1.0] {
-                    bar(&mut steel, q, p((u + s * step * 0.9).clamp(0.3, self.size.x - 0.3), 2.0, -1.0), 0.45, 0.45);
-                }
-            }
-        }
-        // つなぎの梁
-        for k in 0..=7 {
-            let v = (self.size.y * k as f64 / 7.0).clamp(0.3, self.size.y - 0.3);
-            bar(&mut steel, p(0.0, v, -0.7), p(self.size.x, v, -0.7), 0.35, 0.5);
-        }
-        (metal, glass, steel)
-    }
-
-    /// 線路をまたぐ2つの床：3階の連絡橋と、5階の広場。範囲と高さ。
-    fn floors(&self) -> [(Vec<Region>, f64); 2] {
-        let plate = |u0: f64, u1: f64, v0: f64| vec![Region { outline: mm(&[self.at(u0, v0), self.at(u1, v0), self.at(u1, self.size.y + 1.0), self.at(u0, self.size.y + 1.0)]), holes: vec![] }];
-        let mid = self.size.x * 0.52;
-        [(plate(mid - 13.0, mid + 13.0, -16.0), 14.6), (plate(mid - 19.0, mid + 19.0, 6.0), 23.0)]
-    }
 }
 
 /// HEP FIVE の観覧車。中心、輪の向き、半径は、PLATEAU の屋根の点から求めた。
@@ -823,11 +730,18 @@ impl Town<'_> {
     fn body(&self, of: &[&Plan], main: &Plan, foot: f64, levels: &[f64], uses: Vec<super::plan::Use>, known: Option<&Program>, seed: usize) -> frame::Body {
         let mut floors = vec![self.land.z(center(&main.outline)).max(foot) + 0.12];
         floors.extend(levels);
+        let mut voids: Vec<Void> = VOIDS.iter().filter(|v| of.iter().any(|p| inside(DVec2::from(v.1), &p.outline))).map(|v| Void { at: DVec2::from(v.1) * 1000.0, size: DVec2::from(v.2) * 1000.0, floors: v.3, sky: v.4, gate: false }).collect();
+        // 時空の広場から、ノースゲートビルディングを北へ抜ける開口
+        for (at, size, floors) in Hall::new().gates() {
+            if of.iter().any(|p| inside(at, &p.outline)) && levels.len() > 7 {
+                voids.push(Void { at: at * 1000.0, size: size * 1000.0, floors, sky: false, gate: true });
+            }
+        }
         frame::Body {
             prisms: of.iter().flat_map(|p| prisms(p)).collect(),
             angle: shell::axis(&main.outline),
             floors: floors.iter().map(|z| (z * 1000.0).round()).collect(),
-            voids: VOIDS.iter().filter(|v| of.iter().any(|p| inside(DVec2::from(v.1), &p.outline))).map(|v| Void { at: DVec2::from(v.1) * 1000.0, size: DVec2::from(v.2) * 1000.0, floors: v.3, sky: v.4 }).collect(),
+            voids,
             seed,
             uses,
             zones: known.map_or(vec![], |p| p.zones()),
@@ -930,6 +844,9 @@ impl Town<'_> {
         let shell = match &p.body {
             Body3::Faces(f) => {
                 let mut list: Vec<gml::Face> = f.iter().filter(|f| !WHEEL.covers(f)).cloned().collect();
+                if p.name.contains("ノースゲート") {
+                    list = Hall::new().open(list);
+                }
                 if let Some(l) = low {
                     let (under, over): (Vec<_>, Vec<_>) = list.into_iter().partition(|f| {
                         let r = &f.rings[0];
@@ -1085,70 +1002,7 @@ impl Town<'_> {
         put(plain("ホームの点字ブロック", Role::Site, PN, 1, [226, 186, 48], [0.0; 2]), &yellow);
         put(plain("道路 白線", Role::Site, PN, 1, [222, 222, 218], [0.0; 2]), &edge);
         put(plain("ホームの床", Role::Floor, RC, 34, [168, 164, 156], [300.0, 300.0]), &floor);
-        let out = region::minus(&stand, &[Region { outline: mm(&ring), holes: vec![] }]);
-        let (mut cover, mut post) = (Soup::default(), Soup::default());
-        deck::slab(&mut cover, &out, PLATFORM + 3.9, 0.3);
-        for p in deck::posts(&out, axis, 10.0, |_| true) {
-            post.column(p.extend(PLATFORM), 0.16, 3.6, BASE);
-        }
-        // ホームの上屋の下と、大屋根の下のホームに、線状の照明を並べる
-        night.rows(Glow::White, &out, hall.u, PLATFORM + 3.55, dvec2(5.0, 5.0), 0.25);
-        let below = region::meet(&stand, &[Region { outline: mm(&ring), holes: vec![] }]);
-        night.rows(Glow::White, &below, hall.u, PLATFORM + 3.9, dvec2(5.0, 5.0), 0.25);
-        put(plain("ホームの上屋", Role::Roof, ST, 25, [196, 198, 198], [0.0; 2]), &cover);
-        // 大屋根
-        let (metal, glass, steel) = hall.roof();
-        // 大屋根のトラスに沿った光。広場と線路を照らす。
-        for i in 0..=16 {
-            for k in 0..9 {
-                let (u, v) = ((i as f64 / 16.0 * hall.size.x).clamp(0.8, hall.size.x - 0.8), hall.size.y * (k as f64 + 0.25) / 9.0);
-                let z = hall.top(v) - 6.4;
-                night.strip(Glow::Warm, hall.at(u, v).extend(z), hall.at(u, v + 5.5).extend(z + 0.8), 0.45);
-            }
-        }
-        put(plain("大屋根 金属の面", Role::Roof, ST, 24, [198, 202, 204], [0.0; 2]), &metal);
-        put(plain("大屋根 明かりを通す面", Role::Roof, PN, 1, [214, 224, 226], [0.0; 2]), &glass);
-        post.append(steel);
-        put(plain("大屋根の鉄骨", Role::Beam, ST, 1, [216, 218, 216], [0.0; 2]), &post);
-        let (mut slab, mut rail) = (Soup::default(), Soup::default());
-        for (r, z) in hall.floors() {
-            deck::slab(&mut slab, &r, z, 1.4);
-            night.edge(Glow::Warm, &r, z, &blocked);
-            night.rows(Glow::White, &r, hall.v, z - 1.45, dvec2(6.0, 6.0), 0.3);
-            deck::guard(&mut rail, &r, z, 1.2, 0.05, &blocked);
-        }
-        rail.mat.fill(GLASS);
-        put(plain("駅の連絡橋と広場", Role::Floor, RC, 31, [186, 180, 168], SLAB), &slab);
-        // 連絡橋の両側のガラスの壁と、広場の両側に並ぶ円筒形の灯柱
-        let [(_, low), (_, high)] = hall.floors();
-        let (mid, mut wall, mut frame) = (hall.size.x * 0.52, Soup::default(), Soup::default());
-        for side in [-1.0, 1.0] {
-            let at = |v: f64| hall.at(mid + side * 12.9, v);
-            wall.block(at(-15.0).extend(low), hall.v, DVec3::new(0.0, -0.03, 0.0), DVec3::new(hall.size.y + 14.0, 0.03, 6.6), GLASS);
-            for k in 0..=((hall.size.y + 14.0) / 3.0) as usize {
-                frame.block(at(-15.0 + k as f64 * 3.0).extend(low), hall.v, DVec3::new(-0.06, -0.12, 0.0), DVec3::new(0.06, 0.12, 6.7), BASE);
-            }
-            for k in 0..11 {
-                let p = hall.at(mid + side * 17.6, 10.0 + k as f64 * 8.2);
-                frame.column(p.extend(high), 0.09, 3.3, BASE);
-                frame.column(p.extend(high + 4.15), 0.34, 0.08, BASE);
-                night.of(Glow::Warm).column(p.extend(high + 3.3), 0.24, 0.85, BASE);
-            }
-        }
-        put(plain("連絡橋のガラスの壁", Role::Curtain, PN, 1, [196, 210, 212], [0.0; 2]), &wall);
-        put(plain("連絡橋の枠と灯柱", Role::Object, ST, 1, [150, 152, 154], [0.0; 2]), &frame);
-        // 広場の中央の、金色の時計
-        let c = hall.at(hall.size.x * 0.52, hall.size.y * 0.5);
-        let mut clock = Soup::default();
-        clock.column(c.extend(23.0), 0.9, 0.5, BASE);
-        clock.column(c.extend(23.5), 0.25, 4.6, BASE);
-        clock.block(c.extend(28.1), hall.u, DVec3::new(-0.8, -0.8, 0.0), DVec3::new(0.8, 0.8, 1.6), BASE);
-        for d in [DVec2::X, DVec2::Y, -DVec2::X, -DVec2::Y] {
-            let n = hall.u.rotate(d);
-            clock.block((c + n * 0.81).extend(28.3), n, DVec3::new(-0.01, -0.6, 0.0), DVec3::new(0.01, 0.6, 1.2), LAMP);
-        }
-        put(plain("金の時計", Role::Object, ST, 6, [206, 166, 72], [0.0; 2]), &clock);
-        put(plain("ガラスの手すり", Role::Railing, PN, 1, [196, 210, 212], [0.0; 2]), &rail);
+        station::build(s, night, &stand, PLATFORM, &blocked);
         self.trains(s);
     }
 
@@ -1446,6 +1300,9 @@ impl Town<'_> {
         s.shot("上空から 南西", [-420.0, -520.0, 330.0], 52.0, -27.0, |s| (s.hour, s.lens, s.haze) = (13.5, 24.0, 0.15));
         s.shot("大阪駅の南口", [30.0, -240.0, 14.0], 118.0, 12.0, |s| (s.hour, s.lens, s.haze) = (13.0, 19.0, 0.4));
         s.shot("大屋根の下", [70.0, -45.0, 17.0], 200.0, 4.0, |s| (s.hour, s.lens, s.haze) = (12.0, 18.0, 0.2));
+        s.shot("時空の広場", [-53.6, -77.5, 26.4], 114.0, 17.0, |s| (s.hour, s.lens, s.haze) = (12.5, 20.0, 0.1));
+        s.shot("ホームと連絡橋", [-122.5, -56.5, 25.5], -27.0, -4.0, |s| (s.hour, s.lens, s.haze) = (13.0, 22.0, 0.1));
+        s.shot("ノースゲートビルディングの開口", [-133.0, 63.0, 17.0], -60.0, 10.0, |s| (s.hour, s.lens, s.haze) = (14.0, 22.0, 0.1));
         s.shot("うめきたの芝生から", [-352.0, 128.0, 1.9], 14.0, 15.0, |s| (s.hour, s.lens, s.haze) = (14.5, 20.0, 0.4));
         s.shot("HEP FIVE の観覧車", [232.0, 205.0, 92.0], -44.0, -12.0, |s| (s.hour, s.lens, s.haze) = (14.0, 18.0, 0.3));
         // 外壁と屋根を隠して、躯体だけを見る視点
@@ -1464,6 +1321,7 @@ impl Town<'_> {
         s.shot("室内 映画館", [175.0, -246.0, 43.8], -60.0, -6.0, |s| (s.hour, s.lens, s.haze) = (13.0, 15.0, 0.0));
         s.shot("夜景 上空から", [-420.0, -520.0, 330.0], 52.0, -27.0, |s| (s.hour, s.lens, s.haze, s.clouds, s.exposure, s.glow) = (18.6, 24.0, 0.2, 0.1, -1.3, 0.1));
         s.shot("夜景 大屋根の下", [70.0, -45.0, 17.0], 200.0, 4.0, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (19.0, 18.0, 0.1, -1.3, 0.1));
+        s.shot("夜景 時空の広場", [-53.6, -77.5, 26.4], 114.0, 17.0, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (19.3, 20.0, 0.1, -1.5, 0.1));
         s.shot("夜景 南口の交差点", [30.0, -240.0, 14.0], 118.0, 12.0, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (18.3, 19.0, 0.2, -1.3, 0.1));
         s.shot("夜景 HEP FIVE の観覧車", [232.0, 205.0, 92.0], -44.0, -12.0, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (18.6, 18.0, 0.2, -1.3, 0.1));
         s.shot("夜景 うめきたの芝生", [-352.0, 128.0, 1.9], 14.0, 15.0, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (18.2, 20.0, 0.2, -1.3, 0.1));
@@ -1480,17 +1338,6 @@ mod tests {
         assert!(look("グラングリーン大阪 北館", 0) != look("北館", 0));
         assert!(look("南館 ゲートタワー", 0) != look("南館", 0));
         assert!(KNOWN.iter().map(|k| k.1).chain(COMMON).all(|k| (1..=FINISHES.len()).contains(&(k.finish as usize))));
-    }
-
-    #[test]
-    fn the_station_roof_rises_to_the_north() {
-        let h = Hall::new();
-        assert!((h.u.dot(h.v)).abs() < 0.02 && (h.size - dvec2(183.0, 99.9)).abs().max_element() < 1.0, "{}", h.size);
-        let (metal, glass, steel) = h.roof();
-        let cover = metal.seen_from_above() + glass.seen_from_above();
-        // 南へ 3m 張り出した分を含む
-        assert!((cover - h.size.x * (h.size.y + 3.0)).abs() < 5.0, "{cover}");
-        assert!(steel.pos.iter().all(|p| p.z < HALL_Z.1 && p.z > 0.0));
     }
 
     #[test]

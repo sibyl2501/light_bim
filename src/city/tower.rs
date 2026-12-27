@@ -28,6 +28,35 @@ pub struct Lot {
     pub source: String,
 }
 
+fn mm1(r: &[DVec2]) -> region::Ring {
+    r.iter().map(|p| p.round().into()).collect()
+}
+
+/// 階 k の外壁の線 p〜q のうち、建物を通り抜ける開口に当たらない部分
+fn outside(b: &Body, k: usize, p: DVec2, q: DVec2) -> Vec<(DVec2, DVec2)> {
+    let (d, len) = ((q - p).normalize_or_zero(), p.distance(q));
+    let mut runs: Vec<(f64, f64)> = vec![(0.0, len)];
+    for v in b.voids.iter().filter(|v| v.gate && (v.floors.0..=v.floors.1).contains(&k)) {
+        // 線が開口の四角に入る範囲（軸ごとに求めて、重なりをとる）
+        let (mut t0, mut t1) = (f64::MIN, f64::MAX);
+        for i in 0..2 {
+            let (lo, hi) = (v.at[i] - v.size[i] / 2.0 - p[i], v.at[i] + v.size[i] / 2.0 - p[i]);
+            if d[i].abs() < 1e-9 {
+                if lo > 0.0 || hi < 0.0 {
+                    t0 = f64::MAX;
+                }
+            } else {
+                t0 = t0.max((lo / d[i]).min(hi / d[i]));
+                t1 = t1.min((lo / d[i]).max(hi / d[i]));
+            }
+        }
+        if t0 < t1 {
+            runs = runs.iter().flat_map(|(a, z)| [(*a, z.min(t0)), (a.max(t1), *z)]).filter(|(a, z)| z - a > 1.0).collect();
+        }
+    }
+    runs.into_iter().map(|(a, z)| (p + d * a, p + d * z)).collect()
+}
+
 /// 外壁の厚さ
 const COAT: f64 = 200.0;
 
@@ -74,6 +103,7 @@ impl Lot {
         let people = super::plaza::build(&mut s, &body, &bones);
         s.things(&people);
         self.skin(&mut s, &body, &bones.outer);
+        self.gates(&mut s, &body, &bones.outer);
         self.ground(&mut s, &bones.outer[0]);
         self.shots(&mut s, &body, &bones.outer);
         let items = std::mem::take(&mut s.b.items);
@@ -108,7 +138,7 @@ impl Lot {
             for r in region::grow(&outer[k], -COAT / 2.0) {
                 for ring in std::iter::once(&r.outline).chain(&r.holes) {
                     let ring = tidy(ring);
-                    edges.extend((0..ring.len()).map(|i| (ring[i], ring[(i + 1) % ring.len()])));
+                    edges.extend((0..ring.len()).flat_map(|i| outside(b, k, ring[i], ring[(i + 1) % ring.len()])));
                 }
             }
             // 1階の長い辺から順に、出入口を2つ付ける
@@ -146,6 +176,35 @@ impl Lot {
                     let fill = if b.uses[k] == Use::Plant { Fill::Louver } else { Fill::Window };
                     let holes = (0..n as usize).filter(|_| tall > 500.0).map(|i| Opening { at: (from + i as f64 * bay).round(), sill: sill.round(), w: wide.round(), h: tall.round(), fill, flip: 0 }).collect();
                     s.b.wall(coat, at(0.0), *q, high, holes);
+                }
+            }
+        }
+    }
+
+    /// 建物を通り抜ける開口の縁：部屋に面した所はガラスの壁、床の端には手すり
+    fn gates(&self, s: &mut Yard, b: &Body, outer: &[Vec<Region>]) {
+        let glass = s.ty(Type { role: Role::Curtain, section: Section::Plate { t: 120.0 }, ..plain("開口 ガラスの壁", Role::Curtain, Material::Panel, 6, [120, 112, 100], [0.0; 2]) });
+        let rail = s.ty(Type { role: Role::Railing, material: Material::Steel, section: Section::Rect { b: 50.0, h: 1200.0 }, finish: 6, name: "内装 ガラスの手すり 高さ1200".into(), ..Default::default() });
+        let gates: Vec<&frame::Void> = b.voids.iter().filter(|v| v.gate).collect();
+        let open = |v: &frame::Void, k: usize, p: DVec2| (v.floors.0..=v.floors.1).contains(&k) && (p - v.at).abs().cmplt(v.size / 2.0).all();
+        for (n, v) in gates.iter().enumerate() {
+            for k in v.floors.0..=v.floors.1 {
+                let ring = crate::build::corners(v.at - v.size / 2.0, v.at + v.size / 2.0);
+                for r in region::meet(&[Region { outline: mm1(&ring), holes: vec![] }], &region::grow(&outer[k], -COAT)) {
+                    let ring = tidy(&r.outline);
+                    for i in 0..ring.len() {
+                        let (p, q) = (ring[i], ring[(i + 1) % ring.len()]);
+                        let d = (q - p).normalize_or_zero();
+                        let mid = (p + q) / 2.0;
+                        let (inside, beyond) = (mid + d.perp() * 400.0, mid - d.perp() * 400.0);
+                        let (a, z) = (s.b.point(p.extend(b.floors[k]).round()), s.b.point(q.extend(b.floors[k]).round()));
+                        let next = gates.iter().find(|w| open(w, k, beyond));
+                        if !within(beyond, &outer[k]) && k == v.floors.0 || next.is_some_and(|w| w.floors.0 == k && v.floors.0 < k) {
+                            s.b.add(rail, crate::doc::Body::Railing { a, b: z, bulge: 0.0, style: 1 });
+                        } else if within(beyond, &outer[k]) && next.is_none() && !gates[..n].iter().any(|w| open(w, k, inside)) {
+                            self.pane(s, glass, p.extend(b.floors[k]), q.extend(b.floors[k]), b.floors[k + 1], 1.8);
+                        }
+                    }
                 }
             }
         }
@@ -299,6 +358,16 @@ mod tests {
             angle: 0.5, uses: (0..12).map(|k| if k < 4 { Use::Shop } else { Use::Hotel }).collect(), floors, voids: vec![], seed: 3, zones: vec![],
         };
         Lot { title: "試験の建物", skins: vec![skin(31, [200, 196, 188], SLAB, GRID); 12], body, here: Frame { lat: 34.7, lon: 135.5 }, source: "試験".into() }
+    }
+
+    #[test]
+    fn gates_open_the_outer_wall() {
+        let b = Body { prisms: vec![], angle: 0.0, floors: vec![0.0; 6], voids: vec![frame::Void { at: DVec2::ZERO, size: DVec2::new(8000.0, 20_000.0), floors: (2, 3), sky: false, gate: true }], seed: 0, uses: vec![], zones: vec![] };
+        let (p, q) = (DVec2::new(-15_000.0, -9000.0), DVec2::new(15_000.0, -9000.0));
+        assert_eq!(outside(&b, 1, p, q), [(p, q)]);
+        assert_eq!(outside(&b, 2, p, q), [(p, DVec2::new(-4000.0, -9000.0)), (DVec2::new(4000.0, -9000.0), q)]);
+        // 開口から離れた壁は、そのまま
+        assert_eq!(outside(&b, 2, p + DVec2::Y * 30_000.0, q + DVec2::Y * 30_000.0).len(), 1);
     }
 
     #[test]

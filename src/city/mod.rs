@@ -15,9 +15,10 @@
 //! - shell.rs：建物の外形と窓割り
 //! - site.rs：仕上げの指定、部材の配置、視点の共通の道具
 //! - soup.rs：面から三角形の立体を作る
+//! - station.rs：大阪駅の大屋根、時空の広場、ホームの上屋、大屋根に面した壁
 //! - street.rs：街路樹、街灯、白線、人、車
 //! - kasumigaseki.rs：霞が関の範囲、建物ごとの外観、視点
-//! - umeda.rs：梅田の範囲、建物ごとの外観、大阪駅の大屋根、観覧車、視点
+//! - umeda.rs：梅田の範囲、建物ごとの外観、観覧車、視点
 //!
 //! 元のデータはリポジトリに入れない。入手元と使い方は docs/verification-22.md にある。
 
@@ -36,6 +37,7 @@ mod roads;
 mod shell;
 mod site;
 mod soup;
+mod station;
 mod street;
 mod tower;
 mod umeda;

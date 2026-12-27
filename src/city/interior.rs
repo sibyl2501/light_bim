@@ -663,8 +663,8 @@ impl Fitter {
         // 吹き抜けの縁の手すり
         let rail = s.ty(Type { role: Role::Railing, material: Material::Steel, section: Section::Rect { b: 50.0, h: 1200.0 }, finish: 6, name: "内装 ガラスの手すり 高さ1200".into(), ..Default::default() });
         for (i, (r, (lo, hi))) in f.voids.iter().enumerate() {
-            // ガラス屋根の吹き抜けの手すりは plaza.rs で付ける
-            if b.voids.get(i).is_some_and(|v| v.sky) {
+            // ガラス屋根の吹き抜けは plaza.rs で、建物を通り抜ける開口は station.rs で、手すりを付ける
+            if b.voids.get(i).is_some_and(|v| v.sky || v.gate) {
                 continue;
             }
             let moving = f.escalator.is_some() && i + 1 == f.voids.len();
