@@ -5,6 +5,7 @@
 //! - egui の画面（操作の自動確認と、コマンドで直接開いたときに使う）：shell.rs、panels.rs、editor.rs、options.rs
 
 mod asks;
+mod choices;
 mod drawings;
 mod editor;
 mod page;

@@ -47,7 +47,7 @@ fn read(v: &Value) -> Option<f64> {
     if let Some(n) = v.as_f64() {
         return Some(n);
     }
-    let half: String = v.as_str()?.chars().map(super::panels::half_width).filter(|c| !c.is_whitespace() && *c != ',').collect();
+    let half: String = v.as_str()?.chars().map(super::choices::half_width).filter(|c| !c.is_whitespace() && *c != ',').collect();
     super::tools::expression(&half).filter(|n| n.is_finite())
 }
 

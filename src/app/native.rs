@@ -595,7 +595,7 @@ impl App {
         } else if !self.layout.modeling() {
             "Esc で作図の画面に戻ります".into()
         } else if self.arc_ends().is_some() {
-            super::options::ARC_HINT.into()
+            super::choices::ARC_HINT.into()
         } else {
             let hints = self.hints();
             format!("{}：{}", self.tool.info().1, hints[(self.input.points.len() + self.input.picked.is_some() as usize).min(hints.len() - 1)])

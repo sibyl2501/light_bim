@@ -1,7 +1,8 @@
 //! egui の画面の右の欄のうち、選んだ部材と符号の編集。道具の設定は options.rs にある。Swift の画面の項目は pages.rs が並べる。
 
 use super::{Action, App, Summary, Tool};
-use super::options::{ROOFS, title};
+use super::choices::{RAILS, ROOFS, core, grades, shapes, sizes};
+use super::options::title;
 use super::theme::{MUTED, RED, act, choice, field, heading, item, muted, option, row, text_field};
 use crate::asset::Content;
 use crate::build::{self, RoofKind};
@@ -9,8 +10,6 @@ use crate::doc::*;
 use crate::text::number;
 use egui::{ComboBox, RichText, Ui, vec2};
 use glam::DVec2;
-
-pub(super) const RAILS: [(u8, &str); 3] = [(0, "縦格子"), (1, "ガラス"), (2, "横桟")];
 
 impl App {
     pub(super) fn right(&mut self, ui: &mut Ui) {
@@ -55,20 +54,7 @@ impl App {
         } else if t.role == Role::Railing {
             ui.label(RichText::new("幅は笠木の幅、せいは手すりの高さです").small().color(MUTED));
         } else if !plate && t.part.is_none() {
-            let kinds: [(&str, Section); 9] = {
-                let (b, h) = t.section.size();
-                [
-                    ("矩形", Section::Rect { b, h }),
-                    ("H形", Section::H { h, b, tw: (b * 0.04).round().max(3.0), tf: (h * 0.035).round().max(4.0) }),
-                    ("角形鋼管", Section::Tube { b, h, t: (b * 0.045).round().max(2.0) }),
-                    ("円形", Section::Round { d: b, t: 0.0 }),
-                    ("山形鋼", Section::Angle { h, b, t: (b * 0.08).round().max(3.0) }),
-                    ("溝形鋼", Section::Channel { h, b, tw: (b * 0.09).round().max(4.0), tf: (h * 0.05).round().max(5.0) }),
-                    ("リップ溝形鋼", Section::Lip { h, b, c: (h * 0.2).round().max(8.0), t: 2.3 }),
-                    ("T形鋼", Section::Tee { h, b, tw: (b * 0.04).round().max(5.0), tf: (h * 0.1).round().max(6.0) }),
-                    ("半円の樋", Section::Gutter { d: b, t: 2.0 }),
-                ]
-            };
+            let kinds = shapes(&t.section);
             row(ui, "断面形", |ui| {
                 let now = kinds.iter().find(|k| std::mem::discriminant(&k.1) == std::mem::discriminant(&t.section)).map_or("", |k| k.0);
                 ComboBox::from_id_salt(("shape", id)).selected_text(now).show_ui(ui, |ui| {
@@ -85,57 +71,11 @@ impl App {
                 *v = x;
             }
         };
-        match &mut next.section {
-            Section::Rect { b, h } => {
-                num(ui, "幅", b);
-                num(ui, "せい", h);
-            }
-            Section::H { h, b, tw, tf } => {
-                num(ui, "せい", h);
-                num(ui, "幅", b);
-                num(ui, "ウェブ厚", tw);
-                num(ui, "フランジ厚", tf);
-            }
-            Section::Tube { b, h, t } => {
-                num(ui, "幅", b);
-                num(ui, "せい", h);
-                num(ui, "板厚", t);
-            }
-            Section::Round { d, t } => {
-                num(ui, "直径", d);
-                num(ui, "肉厚", t);
-                ui.label(RichText::new("肉厚を0にすると中実になります").small().color(MUTED));
-            }
-            Section::Plate { t: thick } if t.layers.is_empty() => num(ui, "厚さ", thick),
-            Section::Plate { t: thick } => drop(row(ui, "厚さ", |ui| ui.label(format!("{thick} mm（層の合計）")))),
-            Section::Angle { h, b, t } => {
-                num(ui, "縦の辺", h);
-                num(ui, "横の辺", b);
-                num(ui, "板厚", t);
-            }
-            Section::Channel { h, b, tw, tf } | Section::Tee { h, b, tw, tf } => {
-                num(ui, "せい", h);
-                num(ui, "幅", b);
-                num(ui, "ウェブ厚", tw);
-                num(ui, "フランジ厚", tf);
-            }
-            Section::Lip { h, b, c, t } => {
-                num(ui, "せい", h);
-                num(ui, "幅", b);
-                num(ui, "リップ", c);
-                num(ui, "板厚", t);
-            }
-            Section::Gutter { d, t } => {
-                num(ui, "直径", d);
-                num(ui, "板厚", t);
-            }
+        if plate && !t.layers.is_empty() {
+            row(ui, "厚さ", |ui| ui.label(format!("{} mm（層の合計）", crate::layers::thickness(&t.layers))));
+        } else if t.model.is_none() {
             // モデルの大きさは、加えるときに決める
-            Section::Block { .. } if t.model.is_some() => {}
-            Section::Block { w, d, h } => {
-                num(ui, "幅", w);
-                num(ui, "奥行き", d);
-                num(ui, "高さ", h);
-            }
+            sizes(&mut next.section).into_iter().for_each(|(l, v)| num(ui, l, v));
         }
         self.grade_editor(ui, id, &t, &mut next);
         if plate && matches!(t.role, Role::Wall | Role::Floor | Role::Roof | Role::Ceiling) {
@@ -156,20 +96,8 @@ impl App {
         ui.horizontal(|ui| {
             let text = if selection { "選択した部材だけ別の符号にする" } else { "この符号を複製" };
             if ui.add(act(text)).clicked() {
-                let name = (2..).map(|n| format!("{}-{n}", t.name)).find(|n| self.doc.data.types.values().all(|t| t.name != *n)).unwrap_or_default();
-                let new = self.doc.new_id();
-                let mut items: build::Items = vec![(new, Some(Item::Type(Type { name, ..t.clone() })))];
-                if selection {
-                    for i in self.selected.iter() {
-                        if let Some(e) = self.doc.data.elements.get(i).filter(|e| e.ty == id) {
-                            items.push((*i, Some(Item::Element(Element { ty: new, body: e.body.clone() }))));
-                        }
-                    }
-                }
-                self.commit("符号を複製", items);
-                if !selection {
-                    self.set_type(self.tool, new);
-                }
+                let ids: Vec<Id> = if selection { self.selected.iter().copied().collect() } else { vec![] };
+                self.split_type(id, &ids, self.tool);
             }
             if used == 0 && ui.add(act("削除")).clicked() {
                 self.commit("符号を削除", vec![(id, None)]);
@@ -230,19 +158,13 @@ impl App {
         if t.part.is_some() || matches!(t.role, Role::Curtain | Role::Railing | Role::Site) {
             return;
         }
-        let list: &[&str] = match t.material {
-            Material::Timber | Material::Panel => &["すぎ 無等級", "ひのき 無等級", "べいまつ 無等級", "すぎ E70", "べいまつ E110", "集成材 E95-F270", "集成材 E105-F300", "LVL 80E", "CLT Mx60-3-3", "CLT Mx60-5-5", "CLT Mx60-5-7", "構造用合板 特類"],
-            Material::Concrete => &["Fc18", "Fc21", "Fc24", "Fc27", "Fc30", "Fc36", "Fc42", "Fc60"],
-            Material::Steel => &["SS400", "SN400B", "SN490B", "SM490A", "STKR400", "STKN490B", "BCR295", "BCP325", "SSC400", "SUS304"],
-            Material::Glass => &["フロート", "強化", "合わせ", "Low-E 複層"],
-        };
         row(ui, "材種", |ui| {
             if let Some(v) = text_field(ui, ("grade", id), &t.grade) {
                 next.grade = v;
             }
             ui.menu_button("▼", |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                for g in list {
+                for g in grades(t.material) {
                     if ui.button(*g).clicked() {
                         next.grade = (*g).into();
                         ui.close();
@@ -261,9 +183,8 @@ impl App {
             }
             if line && matches!(t.role, Role::Column | Role::Girder | Role::Beam) {
                 let mut on = t.core.is_some();
-                let (b, h) = t.section.size();
                 if ui.checkbox(&mut on, "鉄骨を入れる（SRC）").changed() {
-                    next.core = on.then(|| Section::H { h: (h * 0.6).round(), b: (b * 0.4).round(), tw: 9.0, tf: 16.0 });
+                    next.core = on.then(|| core(&t.section));
                 }
                 if let Some(Section::H { h, b, tw, tf }) = &mut next.core {
                     for (l, a, c) in [("鉄骨 せい・幅", h, b), ("ウェブ・フランジ", tw, tf)] {

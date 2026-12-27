@@ -3,7 +3,7 @@
 use super::{Action, App, GROUPS, Layout, Range, Tool};
 use super::editor::halve;
 use super::gestures::Hand;
-use super::options::ARC_HINT;
+use super::choices::{ARC_HINT, half_width};
 use super::pace::Pace;
 use super::theme::{self, BLUE, INK, MUTED, RED, act, field, heading, item, line_edit, main_act, muted, option, row, strong, text_field};
 use crate::bench::{footprint, mb};
@@ -452,10 +452,7 @@ impl App {
                     }
                     ui.horizontal(|ui| {
                         if ui.add(act("階を追加")).on_hover_text("最上階の上に、同じ階高で追加します").clicked() {
-                            let top = list.last().map_or(0.0, |l| l.1.z);
-                            let h = if list.len() > 1 { top - list[list.len() - 2].1.z } else { 3500.0 };
-                            let name = format!("{}F", (list.len()..).find(|n| list.iter().all(|l| l.1.name != format!("{n}F"))).unwrap_or(1));
-                            edit = Some(("階を追加", vec![(self.doc.new_id(), Some(Item::Level(Level { name, z: top + h })))]));
+                            edit = Some(("階を追加", self.level_above()));
                         }
                         if ui.add(act("削除")).on_hover_text("作業中の階を削除します（部材が使っている階は削除できません）").clicked() {
                             let used = self.doc.data.elements.values().any(|e| e.points().iter().any(|p| p.level == self.level));
@@ -608,11 +605,7 @@ impl App {
                     ui.label(RichText::new("グループの部材は、ねじれや絞りを付けて複写できません。先にグループを解除してください。").small().color(RED));
                 }
                 if ui.add_enabled(!tied, main_act("複写する")).clicked() {
-                    let ids: Vec<Id> = self.selected.iter().copied().collect();
-                    let items = build::copy_levels(&mut self.doc, &ids, from, to, self.level, twist);
-                    let n = items.iter().filter(|i| matches!(i.1, Some(Item::Element(_)))).count();
-                    self.commit("上の階へ複写", items);
-                    self.say(if n == 0 { "複写先の階がありません。先に階を追加してください".into() } else { format!("{n}個を複写しました") });
+                    self.copy_up(from, to, twist);
                     done = true;
                 }
             });
@@ -713,17 +706,6 @@ impl App {
 
 pub(super) fn label(a: Action) -> &'static str {
     Action::ALL.iter().find(|x| x.0 == a).map_or("", |x| x.1)
-}
-
-pub(super) fn half_width(c: char) -> char {
-    match c {
-        '！'..='～' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
-        '、' => ',',
-        '。' => '.',
-        'ー' | '−' => '-',
-        '×' => '*',
-        _ => c,
-    }
 }
 
 /// 「新しい建物」の1行：名前と説明

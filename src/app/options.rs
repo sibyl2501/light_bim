@@ -1,8 +1,8 @@
 //! egui の画面の右の欄のうち、道具の設定。Swift の画面の項目は pages.rs が並べる。
 
-use super::{Action, App, Layout, Options, Shape, Tool};
-use super::editor::{RAILS, fitting_rows};
-use super::gestures::Hand;
+use super::{Action, App, Options, Shape, Tool};
+use super::choices::{ARC_HINT, FITTINGS, RAILS, ROOFS};
+use super::editor::fitting_rows;
 use super::theme::{self, INK, MUTED, RED, act, choice, heading, item, line_edit, muted, option, row, strong, text_field};
 use crate::build::{RoofKind, StairShape};
 use crate::doc::*;
@@ -10,43 +10,7 @@ use crate::parts::GROUPS as PARTS;
 use crate::text::number;
 use egui::{DragValue, RichText, Ui};
 
-pub(super) const ARC_HINT: &str = "円弧の通過点をクリック、または矢高を入力して Enter";
-pub(super) const ROOFS: [(RoofKind, &str); 4] = [(RoofKind::Gable, "切妻"), (RoofKind::Shed, "片流れ"), (RoofKind::Hip, "寄棟"), (RoofKind::Vault, "ヴォールト")];
-/// よく使う建具：名前、種類、（幅、高さ、下端の高さ）
-pub(super) const FITTINGS: [(&str, Fill, (f64, f64, f64)); 15] = [
-    ("腰窓", Fill::Sliding, (1650.0, 1100.0, 900.0)),
-    ("掃き出し窓", Fill::Sliding, (1650.0, 2100.0, 0.0)),
-    ("開き窓", Fill::Casement, (600.0, 900.0, 1100.0)),
-    ("FIX窓", Fill::Window, (1600.0, 1200.0, 900.0)),
-    ("片開きドア", Fill::Door, (800.0, 2000.0, 0.0)),
-    ("玄関ドア", Fill::Door, (950.0, 2300.0, 0.0)),
-    ("両開きドア", Fill::DoubleDoor, (1600.0, 2100.0, 0.0)),
-    ("引き戸", Fill::SlideDoor, (800.0, 2000.0, 0.0)),
-    ("ガラスドア", Fill::GlassDoor, (900.0, 2100.0, 0.0)),
-    ("シャッター", Fill::Shutter, (2700.0, 2400.0, 0.0)),
-    ("すべり出し窓", Fill::Awning, (800.0, 700.0, 1300.0)),
-    ("上げ下げ窓", Fill::Hung, (700.0, 1300.0, 800.0)),
-    ("折れ戸", Fill::Folding, (3000.0, 2200.0, 0.0)),
-    ("ガラリ", Fill::Louver, (600.0, 600.0, 1700.0)),
-    ("開口だけ", Fill::Open, (900.0, 2100.0, 0.0)),
-];
-
 impl App {
-    /// 今の設定での、点ごとの案内
-    pub(super) fn hints(&self) -> &'static [&'static str] {
-        match self.tool {
-            Tool::Room if self.opt.room_auto => &["部屋にする範囲の内側をクリック（壁の芯で測ります）"],
-            Tool::Trim if self.opt.corner => &["1本目の、残す側をクリック", "2本目の、残す側をクリック"],
-            Tool::Turn if self.opt.turn_points => &["回転の中心をクリック", "回す前の向きの点をクリック", "回した後の向きの点をクリック"],
-            Tool::Underlay if self.under.moving => &["下図の上の点をクリック", "その点を動かす先をクリック"],
-            Tool::Select if self.control.hand == Hand::Trackpad => match self.layout {
-                Layout::Space => &["クリックで選択。2本指で回転、3本指で平行移動、ピンチで拡大（Shift＋3本指で範囲選択）"],
-                _ => &["クリックで選択。選んだ部材は3本指で移動（Option で複写）、それ以外の所からは範囲選択。2本指で画面移動"],
-            },
-            t => t.info().4,
-        }
-    }
-
     /// ツールの設定と、置く部材の符号
     pub(super) fn tool_panel(&mut self, ui: &mut Ui) {
         let info = self.tool.info();
@@ -183,12 +147,10 @@ impl App {
         let w = ui.available_width() - 4.0;
         line_edit(ui, &mut self.filter, "名前で絞り込む", w);
         let words = self.filter.trim().to_owned();
-        if crate::build::later_parts().any(|p| list.iter().all(|(_, t)| t.part != Some(p.part))) {
+        if self.lacks_parts() {
             ui.label(muted("次の部品を加えると、前のバージョンの LightBIM では開けない建物になります。"));
             if ui.add(act("道路、橋、店舗などの部品を追加")).clicked() {
-                let items = crate::build::missing_parts(&self.doc.data).into_iter()
-                    .map(|t| (self.doc.new_id(), Some(Item::Type(t)))).collect();
-                self.commit("道路、橋、店舗などの部品を追加", items);
+                self.add_parts();
             }
         }
         let models: Vec<_> = list.iter().filter(|(_, t)| t.model.is_some() && (words.is_empty() || t.name.contains(&words))).collect();

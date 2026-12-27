@@ -55,10 +55,7 @@ impl App {
         }
         p.heading("追加");
         if p.button("最上階の上に階を追加") {
-            let top = list.last().map_or(0.0, |l| l.1.z);
-            let h = if list.len() > 1 { top - list[list.len() - 2].1.z } else { 3500.0 };
-            let name = format!("{}F", (list.len()..).find(|n| list.iter().all(|l| l.1.name != format!("{n}F"))).unwrap_or(1));
-            edit = Some(("階を追加", vec![(self.doc.new_id(), Some(Item::Level(Level { name, z: top + h })))]));
+            edit = Some(("階を追加", self.level_above()));
         }
         p.note("部材が使っている階は削除できません。");
         if let Some((label, items)) = edit {
@@ -120,11 +117,7 @@ impl App {
         }
         let mut done = false;
         if p.main("複写する") && !tied {
-            let ids: Vec<Id> = self.selected.iter().copied().collect();
-            let items = build::copy_levels(&mut self.doc, &ids, from, to, self.level, twist);
-            let n = items.iter().filter(|i| matches!(i.1, Some(Item::Element(_)))).count();
-            self.commit("上の階へ複写", items);
-            self.say(if n == 0 { "複写先の階がありません。先に階を追加してください".into() } else { format!("{n}個を複写しました") });
+            self.copy_up(from, to, twist);
             done = true;
         }
         p.enabled(!tied);

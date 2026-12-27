@@ -1,8 +1,7 @@
 //! Swift の画面のうち、道具の設定と、選んだ部材・符号の設定。
 
-use super::editor::RAILS;
+use super::choices::{FITTINGS, RAILS, ROOFS, core, grades, shapes, sizes};
 use super::lines::DASHES;
-use super::options::{FITTINGS, ROOFS};
 use super::page::{Line, Page, Pick};
 use super::{Action, App, Options, Shape, Tool};
 use crate::build::{self, Items, RoofKind, StairShape};
@@ -362,30 +361,6 @@ fn turn_options(p: &mut Page, o: &mut Options) -> bool {
     !o.turn_points && p.button("選択の中央を中心にして回す")
 }
 
-/// 断面の寸法の名前と値
-fn sizes(s: &mut Section) -> Vec<(&'static str, &mut f64)> {
-    match s {
-        Section::Rect { b, h } => vec![("幅", b), ("せい", h)],
-        Section::H { h, b, tw, tf } | Section::Channel { h, b, tw, tf } | Section::Tee { h, b, tw, tf } => vec![("せい", h), ("幅", b), ("ウェブ厚", tw), ("フランジ厚", tf)],
-        Section::Tube { b, h, t } => vec![("幅", b), ("せい", h), ("板厚", t)],
-        Section::Round { d, t } => vec![("直径", d), ("肉厚（0は中実）", t)],
-        Section::Plate { t } => vec![("厚さ", t)],
-        Section::Block { w, d, h } => vec![("幅", w), ("奥行き", d), ("高さ", h)],
-        Section::Angle { h, b, t } => vec![("縦の辺", h), ("横の辺", b), ("板厚", t)],
-        Section::Lip { h, b, c, t } => vec![("せい", h), ("幅", b), ("リップ", c), ("板厚", t)],
-        Section::Gutter { d, t } => vec![("直径", d), ("板厚", t)],
-    }
-}
-
-fn grades(m: Material) -> &'static [&'static str] {
-    match m {
-        Material::Timber | Material::Panel => &["すぎ 無等級", "ひのき 無等級", "べいまつ 無等級", "すぎ E70", "べいまつ E110", "集成材 E95-F270", "集成材 E105-F300", "LVL 80E", "CLT Mx60-3-3", "CLT Mx60-5-5", "CLT Mx60-5-7", "構造用合板 特類"],
-        Material::Concrete => &["Fc18", "Fc21", "Fc24", "Fc27", "Fc30", "Fc36", "Fc42", "Fc60"],
-        Material::Steel => &["SS400", "SN400B", "SN490B", "SM490A", "STKR400", "STKN490B", "BCR295", "BCP325", "SSC400", "SUS304"],
-        Material::Glass => &["フロート", "強化", "合わせ", "Low-E 複層"],
-    }
-}
-
 /// 材種、配筋、SRC・CFT
 fn grade_rows(p: &mut Page, t: &Type, next: &mut Type) {
     if t.part.is_some() || matches!(t.role, Role::Curtain | Role::Railing | Role::Site) {
@@ -404,9 +379,8 @@ fn grade_rows(p: &mut Page, t: &Type, next: &mut Type) {
         }
         if matches!(t.section, Section::Rect { .. } | Section::Round { .. }) && matches!(t.role, Role::Column | Role::Girder | Role::Beam) {
             let mut on = t.core.is_some();
-            let (b, h) = t.section.size();
             if p.check("鉄骨を入れる（SRC）", &mut on) {
-                next.core = on.then(|| Section::H { h: (h * 0.6).round(), b: (b * 0.4).round(), tw: 9.0, tf: 16.0 });
+                next.core = on.then(|| core(&t.section));
             }
             if let Some(Section::H { h, b, tw, tf }) = &mut next.core {
                 p.numbers("鉄骨", [h, b], ["せい", "幅"], 1.0..=3000.0);
@@ -652,10 +626,9 @@ impl App {
         if p.button("glTF を読み込む…") {
             self.run(Action::LoadModel);
         }
-        if build::later_parts().any(|u| self.doc.data.types.values().all(|t| t.part != Some(u.part))) {
+        if self.lacks_parts() {
             if p.button("道路、橋、店舗などの部品を追加") {
-                let items = build::missing_parts(&self.doc.data).into_iter().map(|t| (self.doc.new_id(), Some(Item::Type(t)))).collect();
-                self.commit("道路、橋、店舗などの部品を追加", items);
+                self.add_parts();
             }
             p.help("加えると、前のバージョンの LightBIM では開けない建物になります");
         }
@@ -829,18 +802,7 @@ impl App {
         let plate = matches!(t.section, Section::Plate { .. });
         let whole = !matches!(t.role, Role::Curtain | Role::Railing) && !plate && t.part.is_none() && t.model.is_none();
         if whole {
-            let (b, h) = t.section.size();
-            let kinds: [(&str, Section); 9] = [
-                ("矩形", Section::Rect { b, h }),
-                ("H形", Section::H { h, b, tw: (b * 0.04).round().max(3.0), tf: (h * 0.035).round().max(4.0) }),
-                ("角形鋼管", Section::Tube { b, h, t: (b * 0.045).round().max(2.0) }),
-                ("円形", Section::Round { d: b, t: 0.0 }),
-                ("山形鋼", Section::Angle { h, b, t: (b * 0.08).round().max(3.0) }),
-                ("溝形鋼", Section::Channel { h, b, tw: (b * 0.09).round().max(4.0), tf: (h * 0.05).round().max(5.0) }),
-                ("リップ溝形鋼", Section::Lip { h, b, c: (h * 0.2).round().max(8.0), t: 2.3 }),
-                ("T形鋼", Section::Tee { h, b, tw: (b * 0.04).round().max(5.0), tf: (h * 0.1).round().max(6.0) }),
-                ("半円の樋", Section::Gutter { d: b, t: 2.0 }),
-            ];
+            let kinds = shapes(&t.section);
             let same = |s: &Section| std::mem::discriminant(s) == std::mem::discriminant(&t.section);
             let mut now = kinds.iter().position(|k| same(&k.1)).unwrap_or(usize::MAX);
             let names: Vec<(usize, &str)> = kinds.iter().map(|k| k.0).enumerate().collect();
@@ -884,22 +846,6 @@ impl App {
             Some(0) => self.split_type(id, ids, tool),
             Some(_) => self.commit("符号を削除", vec![(id, None)]),
             None => {}
-        }
-    }
-
-    /// 符号を複製する。部材を選んでいれば、その部材だけを新しい符号に付け替える。
-    fn split_type(&mut self, id: Id, ids: &[Id], tool: Tool) {
-        let Some(t) = self.doc.data.types.get(&id).cloned() else { return };
-        let name = (2..).map(|n| format!("{}-{n}", t.name)).find(|n| self.doc.data.types.values().all(|t| t.name != *n)).unwrap_or_default();
-        let new = self.doc.new_id();
-        let mut items: Items = vec![(new, Some(Item::Type(Type { name, ..t })))];
-        items.extend(ids.iter().filter_map(|i| {
-            let e = self.doc.data.elements.get(i).filter(|e| e.ty == id)?;
-            Some((*i, Some(Item::Element(Element { ty: new, body: e.body.clone() }))))
-        }));
-        self.commit("符号を複製", items);
-        if ids.is_empty() {
-            self.set_type(tool, new);
         }
     }
 
