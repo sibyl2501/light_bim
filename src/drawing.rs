@@ -2,6 +2,7 @@
 //!
 //! 隠れた線は、奥行きの画像（各画素で最も手前の面までの距離）と比べて取り除く。
 //! 結果は線分なので、拡大しても粗くならない。
+//! 街並みでは部材が数十万個になるので、形は同じものを1つだけ持ち、図面の座標へは使うたびに移す。
 
 use crate::derive::Model;
 use crate::doc::{Data, Id, Material, Role};
@@ -9,10 +10,11 @@ use crate::geometry::{self, Kind, Mesh};
 use crate::ids::Build;
 use crate::joint::Solid;
 use crate::layers::Stuff;
-use glam::{DVec2, DVec3, Vec2, Vec3};
+use glam::{DQuat, DVec2, DVec3, Vec2, Vec3};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// 平行投影の見方。長さは m。
 #[derive(Clone, Copy, Debug)]
@@ -60,16 +62,75 @@ pub struct Drawing {
     pub max: DVec2,
 }
 
-/// 図面の座標へ移した部材。x, y が図面上の位置、z が奥行き。
-struct Piece {
+/// 部材の形。同じ形の部材で共有する。
+struct Form {
     mesh: Mesh,
-    material: Material,
-    layers: Vec<(Stuff, Mesh)>,
-    /// 外構や植栽。図の大きさを決めるときは数えない。
-    site: bool,
+    /// 2個以上の部材が使う形では、辺のつながりを一度だけ求めて残す
+    shared: bool,
+    edges: OnceLock<Vec<Edge>>,
 }
 
-/// 図に入る部材の形を、図面の座標（右、上、奥行き）で求める
+/// 2つの面の境目の辺
+#[derive(Clone, Copy)]
+struct Edge {
+    /// 両端の頂点。番号の小さい方が先。
+    ends: [u32; 2],
+    /// 両側の三角形の番号。片側にしか面がなければ、2つ目は NONE。
+    sides: [u32; 2],
+    /// 植栽の葉か人の一部か
+    soft: bool,
+}
+
+const NONE: u32 = u32::MAX;
+
+impl Form {
+    /// 辺の一覧。頂点の番号の順に並べる。
+    fn edges(&self) -> Vec<Edge> {
+        let mut faces: HashMap<(u32, u32), [u32; 2], Build> = HashMap::with_capacity_and_hasher(self.mesh.idx.len() / 2, Build::default());
+        for (n, t) in self.mesh.idx.chunks_exact(3).enumerate() {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                let e = faces.entry((a.min(b), a.max(b))).or_insert([NONE; 2]);
+                e[(e[0] != NONE) as usize] = n as u32;
+            }
+        }
+        let leaf = geometry::is_soft(&self.mesh);
+        let mut out: Vec<Edge> = faces.into_iter().map(|((a, b), sides)| Edge { ends: [a, b], sides, soft: leaf(a) }).collect();
+        out.sort_unstable_by_key(|e| e.ends);
+        out
+    }
+}
+
+/// 形を置く位置と向き
+struct Placed {
+    form: Arc<Form>,
+    center: DVec3,
+    rot: DQuat,
+}
+
+impl Placed {
+    /// 頂点を図面の座標へ移す。x, y が図面上の位置、z が奥行き。
+    fn seen(&self, eye: &Eye) -> Vec<Vec3> {
+        let place = |p: &[f32; 3]| {
+            let (q, d) = eye.see(self.center + self.rot * Vec3::from(*p).as_dvec3());
+            Vec3::new(q.x as f32, q.y as f32, d as f32)
+        };
+        self.form.mesh.pos.iter().map(place).collect()
+    }
+}
+
+/// 図に入る部材
+struct Piece {
+    body: Placed,
+    material: Material,
+    layers: Vec<(Stuff, Placed)>,
+    /// 外構や植栽。図の大きさを決めるときは数えない。
+    site: bool,
+    /// 図面の座標での範囲
+    lo: Vec3,
+    hi: Vec3,
+}
+
+/// 図に入る部材と、その範囲を求める
 fn pieces(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Vec<Piece> {
     let ids: Vec<Id> = {
         let mut v: Vec<Id> = data.elements.keys().copied().collect();
@@ -77,7 +138,14 @@ fn pieces(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Vec<Pi
         v
     };
     let joiner = model.joiner(data);
-    ids.par_iter()
+    struct Found {
+        solid: Solid,
+        lift: f64,
+        layers: Vec<(Stuff, Solid)>,
+        material: Material,
+        site: bool,
+    }
+    let found: Vec<Found> = ids.par_iter()
         .filter_map(|id| {
             let e = &data.elements[id];
             let t = data.types.get(&e.ty)?;
@@ -87,47 +155,64 @@ fn pieces(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Vec<Pi
             let s = joiner.solid(*id, e)?;
             // 画面と同じく、床は2mm上げて、同じ高さにある梁の線が床を通して見えないようにする
             let lift = if t.role == Role::Floor { 0.002 } else { 0.0 };
-            let center = s.center + DVec3::Z * lift;
-            let (_, d) = eye.see(center);
+            let (_, d) = eye.see(s.center + DVec3::Z * lift);
             let reach = s.half.length() as f64;
             if d + reach < 0.0 || d - reach > eye.depth {
                 return None;
             }
-            let place = |s: &Solid| {
-                let center = s.center + DVec3::Z * lift;
-                let mut mesh = match &s.params {
-                    Some((k, p)) => geometry::build(*k, p),
-                    None => geometry::build(Kind::Column, &(s.half * 2.0).to_array()),
-                };
-                for p in &mut mesh.pos {
-                    let (q, d) = eye.see(center + s.rot * Vec3::from(*p).as_dvec3());
-                    *p = [q.x as f32, q.y as f32, d as f32];
-                }
-                mesh
-            };
             // 層は、切断面に掛かる部材でだけ求める
-            let layers = if d.abs() < reach { model.layers(data, *id).iter().map(|(l, s)| (l.stuff, place(s))).collect() } else { vec![] };
-            Some(Piece { mesh: place(&s), material: t.material, layers, site: t.role == Role::Site })
+            let layers = if d.abs() < reach { model.layers(data, *id).iter().map(|(l, s)| (l.stuff, s.clone())).collect() } else { vec![] };
+            Some(Found { solid: s, lift, layers, material: t.material, site: t.role == Role::Site })
         })
-        .collect()
+        .collect();
+
+    // 同じ形をまとめ、1つずつ三角形にする
+    let key = |s: &Solid| match &s.params {
+        Some((k, p)) => (*k, p.iter().map(|v| v.to_bits()).collect::<Vec<u32>>()),
+        None => (Kind::Column, (s.half * 2.0).to_array().map(f32::to_bits).to_vec()),
+    };
+    let mut numbers: HashMap<(Kind, Vec<u32>), usize> = HashMap::new();
+    let mut uses: Vec<u32> = vec![];
+    let mut number = |s: &Solid| {
+        let n = *numbers.entry(key(s)).or_insert_with(|| {
+            uses.push(0);
+            uses.len() - 1
+        });
+        uses[n] += 1;
+        n
+    };
+    let which: Vec<(usize, Vec<usize>)> = found.iter().map(|f| (number(&f.solid), f.layers.iter().map(|l| number(&l.1)).collect())).collect();
+    let mut list: Vec<((Kind, Vec<u32>), usize)> = numbers.into_iter().collect();
+    list.sort_unstable_by_key(|l| l.1);
+    let forms: Vec<Arc<Form>> = list.into_par_iter().map(|((kind, bits), n)| {
+        let p: Vec<f32> = bits.into_iter().map(f32::from_bits).collect();
+        Arc::new(Form { mesh: geometry::build(kind, &p), shared: uses[n] > 1, edges: OnceLock::new() })
+    }).collect();
+    let place = |s: &Solid, lift: f64, n: usize| Placed { form: forms[n].clone(), center: s.center + DVec3::Z * lift, rot: s.rot };
+    found.into_par_iter().zip(which).map(|(f, (n, inner))| {
+        let body = place(&f.solid, f.lift, n);
+        let (lo, hi) = body.seen(eye).into_iter().fold((Vec3::MAX, Vec3::MIN), |(l, h), p| (l.min(p), h.max(p)));
+        let layers = f.layers.iter().zip(inner).map(|((stuff, s), n)| (*stuff, place(s, f.lift, n))).collect();
+        Piece { body, material: f.material, layers, site: f.site, lo, hi }
+    }).collect()
 }
 
 /// 切断面を面の境目からわずかにずらし、面と切断面がちょうど重なるのを避ける
 const NUDGE: f32 = 2e-5;
 
-/// 立体を z = 0 で切った輪郭
-fn section(mesh: &Mesh) -> Vec<Vec<DVec2>> {
+/// 立体を z = 0 で切った輪郭。pos は図面の座標へ移した頂点、idx は三角形。
+fn section(pos: &[Vec3], idx: &[u32]) -> Vec<Vec<DVec2>> {
     // 切り口の点は、切った辺ごとに1つ。辺の番号でつなぐので、誤差で途切れない。
     type Key = (u32, u32);
-    let front = |i: u32| mesh.pos[i as usize][2] < NUDGE;
+    let front = |i: u32| pos[i as usize].z < NUDGE;
     // 大半の部材は切断面に掛からない
-    let ahead = mesh.pos.iter().filter(|p| p[2] < NUDGE).count();
-    if ahead == 0 || ahead == mesh.pos.len() {
+    let ahead = pos.iter().filter(|p| p.z < NUDGE).count();
+    if ahead == 0 || ahead == pos.len() {
         return vec![];
     }
     let mut next: HashMap<Key, Vec<Key>, Build> = HashMap::default();
     let mut at: HashMap<Key, DVec2, Build> = HashMap::default();
-    for t in mesh.idx.chunks_exact(3) {
+    for t in idx.chunks_exact(3) {
         let (mut enter, mut leave) = (None, None);
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             if front(a) == front(b) {
@@ -135,7 +220,7 @@ fn section(mesh: &Mesh) -> Vec<Vec<DVec2>> {
             }
             let key = (a.min(b), a.max(b));
             at.entry(key).or_insert_with(|| {
-                let (p, q) = (Vec3::from(mesh.pos[key.0 as usize]), Vec3::from(mesh.pos[key.1 as usize]));
+                let (p, q) = (pos[key.0 as usize], pos[key.1 as usize]);
                 p.lerp(q, (NUDGE - p.z) / (q.z - p.z)).truncate().as_dvec2()
             });
             if front(a) { leave = Some(key) } else { enter = Some(key) }
@@ -286,52 +371,59 @@ impl Depth {
             row.iter().any(|v| d <= f32::from_bits(v.load(Ordering::Relaxed)) + 0.001)
         })
     }
+    /// lo から hi までの範囲に収まる部材が、手前の面にすべて隠れるか。true なら、中のどの点でも sees は false になる。
+    fn hides(&self, lo: Vec3, hi: Vec3) -> bool {
+        // sees が見る周囲の1画素に、計算の誤差の分をもう1画素加える
+        let (a, b) = (self.cell(lo.truncate()).round() - 2.0, self.cell(hi.truncate()).round() + 2.0);
+        if a.x < 0.0 || a.y < 0.0 || b.x >= self.w as f32 || b.y >= self.h as f32 {
+            return false;
+        }
+        (a.y as usize..=b.y as usize).all(|y| {
+            let row = &self.data[y * self.w..][a.x as usize..=b.x as usize];
+            row.iter().all(|v| lo.z > f32::from_bits(v.load(Ordering::Relaxed)) + 0.001)
+        })
+    }
 }
 
-/// 図に描く辺：角になっている辺と、曲面の輪郭
-fn outlines(mesh: &Mesh) -> Vec<[Vec3; 2]> {
-    let p = |i: u32| Vec3::from(mesh.pos[i as usize]);
-    let mut faces: HashMap<(u32, u32), [Option<Vec3>; 2], Build> = HashMap::with_capacity_and_hasher(mesh.idx.len() / 2, Build::default());
-    for t in mesh.idx.chunks_exact(3) {
-        let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).normalize_or_zero();
-        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-            let e = faces.entry((a.min(b), a.max(b))).or_default();
-            if e[0].is_none() { e[0] = Some(n) } else { e[1] = Some(n) }
+/// 図に描く辺：角になっている辺と、曲面の輪郭。pos は図面の座標へ移した頂点。
+fn outlines(form: &Form, pos: &[Vec3], mut each: impl FnMut(Vec3, Vec3)) {
+    let idx = &form.mesh.idx;
+    let normal = |t: u32| {
+        let [a, b, c] = [0, 1, 2].map(|k| pos[idx[t as usize * 3 + k] as usize]);
+        (b - a).cross(c - a).normalize_or_zero()
+    };
+    let own;
+    let edges = if form.shared { form.edges.get_or_init(|| form.edges()) } else { own = form.edges(); &own };
+    for e in edges {
+        let drawn = e.sides[1] == NONE || {
+            let (a, b) = (normal(e.sides[0]), normal(e.sides[1]));
+            // 植栽の葉と人は、外側の輪郭だけを描く
+            a.dot(b) < 0.866 && !e.soft || (a.z > 1e-4) != (b.z > 1e-4) && a.dot(b) < 0.9999
+        };
+        if drawn {
+            each(pos[e.ends[0] as usize], pos[e.ends[1] as usize]);
         }
     }
-    // 植栽の葉と人は、外側の輪郭だけを描く
-    let leaf = geometry::is_soft(mesh);
-    let mut out: Vec<_> = faces
-        .into_iter()
-        .filter(|(k, n)| match n {
-            [Some(a), Some(b)] => a.dot(*b) < 0.866 && !leaf(k.0) || (a.z > 1e-4) != (b.z > 1e-4) && a.dot(*b) < 0.9999,
-            _ => true,
-        })
-        .map(|(k, _)| k)
-        .collect();
-    out.sort_unstable();
-    out.into_iter().map(|(a, b)| [p(a), p(b)]).collect()
 }
 
 /// crop なら、建物の周囲 crop（m）までで切り抜く。None なら外構も含めて全体を描く。
 pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>, crop: Option<f64>) -> Drawing {
     let mut list = pieces(data, model, eye, skip);
-    let bounds = |site: bool| {
-        let all = list.iter().filter(|p| site || !p.site).map(|p| p.mesh.bounds());
-        all.fold((Vec3::MAX, Vec3::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)))
+    let bounds = |list: &[Piece], site: bool| {
+        let all = list.iter().filter(|p| site || !p.site);
+        all.fold((Vec3::MAX, Vec3::MIN), |a, p| (a.0.min(p.lo), a.1.max(p.hi)))
     };
-    let window = crop.map(|c| (bounds(false), c)).filter(|((lo, hi), _)| lo.x <= hi.x).map(|((lo, hi), c)| (lo.truncate().as_dvec2() - c, hi.truncate().as_dvec2() + c));
+    let window = crop.map(|c| (bounds(&list, false), c)).filter(|((lo, hi), _)| lo.x <= hi.x).map(|((lo, hi), c)| (lo.truncate().as_dvec2() - c, hi.truncate().as_dvec2() + c));
     if let Some((lo, hi)) = window {
         list.retain(|p| {
-            let (a, b) = p.mesh.bounds();
-            let (a, b) = (a.truncate().as_dvec2(), b.truncate().as_dvec2());
+            let (a, b) = (p.lo.truncate().as_dvec2(), p.hi.truncate().as_dvec2());
             // 植栽や車は、途中で切れるなら描かない
             let whole = a.cmpge(lo).all() && b.cmple(hi).all();
-            a.cmple(hi).all() && b.cmpge(lo).all() && (whole || !p.site || p.mesh.triangles() <= 12)
+            a.cmple(hi).all() && b.cmpge(lo).all() && (whole || !p.site || p.body.form.mesh.triangles() <= 12)
         });
     }
     let depth_limit = eye.depth as f32;
-    let (mut lo, mut hi) = list.par_iter().map(|p| p.mesh.bounds()).reduce(|| (Vec3::MAX, Vec3::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+    let (mut lo, mut hi) = bounds(&list, true);
     if let Some((l, h)) = window {
         lo = lo.max(l.as_vec2().extend(f32::MIN));
         hi = hi.min(h.as_vec2().extend(f32::MAX));
@@ -343,15 +435,20 @@ pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>, crop: O
     let cuts: Vec<Cut> = list
         .par_iter()
         .filter_map(|p| {
-            for t in p.mesh.idx.chunks_exact(3) {
-                let v = [t[0], t[1], t[2]].map(|i| Vec3::from(p.mesh.pos[i as usize]));
+            // 切断面に掛からず、すでに描いた面に隠れている部材は、描いても画像が変わらない
+            if p.lo.z >= NUDGE && buffer.hides(p.lo, p.hi) {
+                return None;
+            }
+            let (pos, idx) = (p.body.seen(eye), &p.body.form.mesh.idx);
+            for t in idx.chunks_exact(3) {
+                let v = [t[0], t[1], t[2]].map(|i| pos[i as usize]);
                 if v.iter().any(|v| v.z > 0.0) {
                     buffer.triangle(v);
                 }
             }
-            let rings = section(&p.mesh);
+            let rings = section(&pos, idx);
             buffer.fill(&rings);
-            let layers = p.layers.iter().map(|(l, m)| (*l, section(m))).filter(|l| !l.1.is_empty()).collect();
+            let layers = p.layers.iter().map(|(l, m)| (*l, section(&m.seen(eye), &m.form.mesh.idx))).filter(|l| !l.1.is_empty()).collect();
             (!rings.is_empty()).then_some(Cut { rings, material: p.material, layers })
         })
         .collect();
@@ -359,8 +456,8 @@ pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>, crop: O
         .par_iter()
         .flat_map_iter(|p| {
             let mut out = vec![];
-            for [a, b] in outlines(&p.mesh) {
-                visible(&buffer, a, b, depth_limit, &mut out);
+            if !buffer.hides(p.lo.max(Vec3::new(f32::MIN, f32::MIN, NUDGE)), p.hi) {
+                outlines(&p.body.form, &p.body.seen(eye), |a, b| visible(&buffer, a, b, depth_limit, &mut out));
             }
             out
         })

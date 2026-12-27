@@ -656,6 +656,81 @@ const STEP: f32 = 4.0;
 /// 照明を探すときの、大きな区画の幅（m）
 const BLOCK: f32 = 48.0;
 
+/// 照明 l が、a から b までの区画を照らす明るさの目安
+fn shine(l: &Light, a: Vec3, b: Vec3) -> f32 {
+    let p = Vec3::from(l.at);
+    let far = p.distance_squared(p.clamp(a, b)).max(4.0);
+    // 下を向いた照明は、それより上を照らさず、真横に近い向きには弱い
+    let used = if l.normal[2] < -0.5 { ((p.z - a.z) / far.sqrt()).clamp(0.0, 1.0) } else { 1.0 };
+    used * l.glow * l.r * l.r / far
+}
+
+/// 照明を近いものどうしでまとめた階層。暗いまとまりは、中の照明を1つずつ調べずに除ける。
+struct Lamps<'a> {
+    lights: &'a [Light],
+    nodes: Vec<Node>,
+    order: Vec<u32>,
+    /// 節ごとの、最も強い照明の強さと、下を向いた照明だけかどうか
+    most: Vec<(f32, bool)>,
+}
+
+impl Lamps<'_> {
+    fn new(lights: &[Light]) -> Lamps<'_> {
+        let points: Vec<(Vec3, Vec3)> = lights.iter().map(|l| (l.at.into(), l.at.into())).collect();
+        let (nodes, order) = bvh::build(&points, 8);
+        let mut most = vec![(0.0, true); nodes.len()];
+        // 子の番号は親より大きいので、後ろから求める
+        for (n, k) in nodes.iter().enumerate().rev() {
+            let first = k.first as usize;
+            let join = |a: (f32, bool), b: (f32, bool)| (a.0.max(b.0), a.1 && b.1);
+            most[n] = if k.count == 0 {
+                join(most[first], most[first + 1])
+            } else {
+                order[first..first + k.count as usize].iter().map(|i| &lights[*i as usize]).map(|l| (l.glow * l.r * l.r, l.normal[2] < -0.5)).fold((0.0, true), join)
+            };
+        }
+        Lamps { lights, nodes, order, most }
+    }
+
+    /// 節 n の照明が、a から b までの区画を照らす明るさの上限（shine がこれを超えることはない）
+    fn limit(&self, n: usize, a: Vec3, b: Vec3) -> f32 {
+        let (lo, hi) = (Vec3::from(self.nodes[n].min), Vec3::from(self.nodes[n].max));
+        let far = (lo - b).max(a - hi).max(Vec3::ZERO).length_squared().max(4.0);
+        let (most, down) = self.most[n];
+        let used = if down { ((hi.z - a.z) / far.sqrt()).clamp(0.0, 1.0) } else { 1.0 };
+        used * most / far
+    }
+
+    /// a から b までの区画を明るく照らす照明を、全体から明るい順に NEAR 個選ぶ
+    fn brightest(&self, a: Vec3, b: Vec3) -> Vec<u32> {
+        let mut best: Vec<(f32, u32)> = Vec::with_capacity(NEAR + 1);
+        let mut stack = vec![(f32::MAX, 0)];
+        while let Some((limit, n)) = stack.pop() {
+            if best.len() == NEAR && limit <= best[NEAR - 1].0 {
+                continue;
+            }
+            let k = self.nodes[n];
+            let first = k.first as usize;
+            if k.count == 0 {
+                // 明るい方を先に調べると、もう一方を除きやすい
+                let mut kids = [first, first + 1].map(|n| (self.limit(n, a, b), n));
+                kids.sort_by(|a, b| a.0.total_cmp(&b.0));
+                stack.extend(kids);
+                continue;
+            }
+            for i in &self.order[first..first + k.count as usize] {
+                let s = shine(&self.lights[*i as usize], a, b);
+                let at = best.partition_point(|l| l.0 >= s);
+                if at < NEAR {
+                    best.insert(at, (s, *i));
+                    best.truncate(NEAR);
+                }
+            }
+        }
+        best.into_iter().map(|l| l.1).collect()
+    }
+}
+
 /// 空間を格子に分け、区画ごとに、そこを明るく照らす照明を NEAR 個まで選んだ表。
 /// 街や高層ビルのように照明が多いとき、遠い照明や別の階の照明ばかりが選ばれて、画像が粗くなるのを防ぐ。
 /// 並びは、横、縦、高さの区画の数、原点の x、y、z、区画の幅、区画の高さ（ここまで8つ）の後に、区画ごとの個数と照明の番号。
@@ -678,26 +753,21 @@ fn nearby(lights: &[Light]) -> Vec<u32> {
     for (i, l) in lights.iter().enumerate() {
         blocks.entry(block(l.at.into())).or_default().push(i as u32);
     }
+    let lamps = Lamps::new(lights);
     let cells: Vec<Vec<u32>> = (0..n.x * n.y * n.z).into_par_iter().map(|k| {
         let a = lo + Vec3::new((k % n.x) as f32, (k / n.x % n.y) as f32, (k / (n.x * n.y)) as f32) * Vec3::new(size, size, tall);
         let b = a + Vec3::new(size, size, tall);
         let mid = block((a + b) / 2.0);
-        let mut pool: Vec<u32> = (-1..=1).flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| glam::IVec3::new(x, y, z)))).filter_map(|d| blocks.get(&(mid + d))).flatten().copied().collect();
-        if pool.len() < NEAR {
-            pool = (0..lights.len() as u32).collect();
-        }
-        let mut list: Vec<(f32, u32)> = pool.into_iter().map(|i| {
-            let l = &lights[i as usize];
-            let p = Vec3::from(l.at);
-            let far = p.distance_squared(p.clamp(a, b)).max(4.0);
-            // 下を向いた照明は、それより上を照らさず、真横に近い向きには弱い
-            let used = if l.normal[2] < -0.5 { ((p.z - a.z) / far.sqrt()).clamp(0.0, 1.0) } else { 1.0 };
-            (used * l.glow * l.r * l.r / far, i)
-        }).collect();
-        list.select_nth_unstable_by(NEAR - 1, |a, b| b.0.total_cmp(&a.0));
-        list.truncate(NEAR);
+        let pool: Vec<u32> = (-1..=1).flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| glam::IVec3::new(x, y, z)))).filter_map(|d| blocks.get(&(mid + d))).flatten().copied().collect();
         let mut cell = vec![NEAR as u32];
-        cell.extend(list.iter().map(|l| l.1));
+        if pool.len() < NEAR {
+            // 近くだけでは足りないので、全体から選ぶ
+            cell.extend(lamps.brightest(a, b));
+        } else {
+            let mut list: Vec<(f32, u32)> = pool.into_iter().map(|i| (shine(&lights[i as usize], a, b), i)).collect();
+            list.select_nth_unstable_by(NEAR - 1, |a, b| b.0.total_cmp(&a.0));
+            cell.extend(list[..NEAR].iter().map(|l| l.1));
+        }
         cell
     }).collect();
     out.extend(cells.into_iter().flatten());
@@ -1360,6 +1430,28 @@ mod tests {
         let whole = mean(stack.clone()) - dark;
         let parts: f64 = stack.iter().map(|l| mean(vec![*l]) - dark).sum();
         assert!((whole / parts - 1.0).abs() < 0.02, "階の重なる照明：{whole} と {parts}");
+    }
+
+    #[test]
+    fn lamps_chosen_through_the_groups_match_checking_every_lamp() {
+        let mut x = 7u32;
+        let mut r = |k: f32| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 8) as f32 / 16_777_216.0 * k
+        };
+        // 下を向いた照明と、全方向を照らす照明を混ぜ、強さも変える
+        let lights: Vec<Light> = (0..3000).map(|i| Light { at: [r(900.0), r(700.0), r(120.0)], r: 0.05 + r(0.3), normal: [0.0, 0.0, if i % 5 == 0 { 0.0 } else { -1.0 }], glow: 0.1 + r(12.0), rgb: [1.0; 3], pad: 0.0 }).collect();
+        let lamps = Lamps::new(&lights);
+        for _ in 0..400 {
+            let a = Vec3::new(r(1200.0) - 150.0, r(1000.0) - 150.0, r(200.0) - 20.0);
+            let b = a + Vec3::new(40.0, 40.0, 4.0);
+            let score = |i: &u32| shine(&lights[*i as usize], a, b);
+            let mut all: Vec<f32> = (0..3000).map(|i| score(&i)).collect();
+            all.sort_by(|a, b| b.total_cmp(a));
+            let chosen = lamps.brightest(a, b);
+            assert_eq!(chosen.iter().collect::<std::collections::HashSet<_>>().len(), NEAR, "同じ照明を2回選んでいる");
+            assert_eq!(chosen.iter().map(score).collect::<Vec<_>>(), all[..NEAR], "{a}");
+        }
     }
 
     #[test]
