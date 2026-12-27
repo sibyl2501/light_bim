@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use glam::DVec2;
 use rayon::prelude::*;
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::Write;
 
 /// 座標は小数点以下3桁で書く
 fn num(v: f64) -> Fixed<3> {
@@ -51,8 +51,8 @@ impl ttf_parser::OutlineBuilder for Glyph<'_> {
     }
 }
 
-/// 1ページの内容を、PDFの描画の命令にする
-fn content(page: &Page, face: &ttf_parser::Face) -> String {
+/// 1ページの内容を、PDFの描画の命令にする。長くなるので、少しずつ out へ書く。
+fn content(page: &Page, face: &ttf_parser::Face, out: &mut impl Write) -> std::io::Result<()> {
     let mut s = String::from("1 J 1 j\n");
     let mut state = (f64::NAN, Dash::Solid);
     let stroke = |s: &mut String, width: f64, dash: Dash, state: &mut (f64, Dash)| {
@@ -66,6 +66,10 @@ fn content(page: &Page, face: &ttf_parser::Face) -> String {
     };
     let em = face.units_per_em() as f64;
     for p in &page.prims {
+        if s.len() >= 1 << 16 {
+            out.write_all(s.as_bytes())?;
+            s.clear();
+        }
         match p {
             Prim::Line { a, b, width, dash } => {
                 stroke(&mut s, *width, *dash, &mut state);
@@ -119,47 +123,80 @@ fn content(page: &Page, face: &ttf_parser::Face) -> String {
             }
         }
     }
-    s
+    out.write_all(s.as_bytes())
 }
 
-/// PDF全体。各ページの内容の後に、項目の位置の一覧（xref）を付ける。
-pub fn write(pages: &[Page], font: &[u8]) -> Result<Vec<u8>> {
+/// 圧縮を済ませたページ
+pub struct Packed {
+    size: DVec2,
+    data: Vec<u8>,
+}
+
+/// 1ページの内容を圧縮する。書き出しの中で最も時間がかかるので、数ページを同時に進めるとよい。
+pub fn pack(page: &Page, font: &[u8]) -> Result<Packed> {
     let face = ttf_parser::Face::parse(font, 0).context("日本語フォントを読めない")?;
-    let mut out: Vec<u8> = b"%PDF-1.5\n%\xE2\xE3\xCF\xD3\n".to_vec();
-    let mut offsets = vec![];
-    let mut object = |out: &mut Vec<u8>, body: &[u8]| {
-        offsets.push(out.len());
-        let _ = write!(out, "{} 0 obj\n", offsets.len());
-        out.extend_from_slice(body);
-        out.extend_from_slice(b"\nendobj\n");
-    };
-    // 1: 目録、2: ページの一覧、以降はページごとに (ページ, 内容)
-    let kids: String = (0..pages.len()).map(|i| format!("{} 0 R ", 3 + i * 2)).collect();
-    object(&mut out, b"<< /Type /Catalog /Pages 2 0 R >>");
-    object(&mut out, format!("<< /Type /Pages /Count {} /Kids [{kids}] >>", pages.len()).as_bytes());
-    // 文字にする処理と圧縮に時間がかかるので、ページごとに並列に進める
-    let streams = pages.par_iter().map(|p| {
-        let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::default());
-        z.write_all(content(p, &face).as_bytes())?;
-        z.finish()
-    });
-    let streams: Vec<Vec<u8>> = streams.collect::<std::io::Result<_>>()?;
-    for (i, (p, data)) in pages.iter().zip(streams).enumerate() {
-        let (w, h) = (p.size.x * PT, p.size.y * PT);
-        object(
-            &mut out,
-            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.3} {h:.3}] /Resources << >> /Contents {} 0 R >>", 4 + i * 2).as_bytes(),
-        );
-        let mut body = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", data.len()).into_bytes();
-        body.extend(data);
-        body.extend(b"\nendstream");
-        object(&mut out, &body);
+    let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::default());
+    content(page, &face, &mut z)?;
+    Ok(Packed { size: page.size, data: z.finish()? })
+}
+
+/// PDF を先頭から順に書く。各ページの内容の後に、項目の位置の一覧（xref）を付ける。
+pub struct Writer<W: Write> {
+    out: W,
+    /// 書き終えたバイト数と、項目ごとの始まりの位置
+    len: usize,
+    offsets: Vec<usize>,
+}
+
+impl<W: Write> Writer<W> {
+    /// count はページの数。先頭に書くページの一覧で使う。
+    pub fn new(out: W, count: usize) -> std::io::Result<Self> {
+        let mut w = Writer { out, len: 0, offsets: vec![] };
+        w.put(b"%PDF-1.5\n%\xE2\xE3\xCF\xD3\n")?;
+        // 1: 目録、2: ページの一覧、以降はページごとに (ページ, 内容)
+        let kids: String = (0..count).map(|i| format!("{} 0 R ", 3 + i * 2)).collect();
+        w.object(&[b"<< /Type /Catalog /Pages 2 0 R >>"])?;
+        w.object(&[format!("<< /Type /Pages /Count {count} /Kids [{kids}] >>").as_bytes()])?;
+        Ok(w)
     }
-    let start = out.len();
-    write!(out, "xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1)?;
-    for o in &offsets {
-        write!(out, "{o:010} 00000 n \n")?;
+
+    fn put(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.len += bytes.len();
+        self.out.write_all(bytes)
     }
-    write!(out, "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n", offsets.len() + 1)?;
-    Ok(out)
+
+    fn object(&mut self, parts: &[&[u8]]) -> std::io::Result<()> {
+        self.offsets.push(self.len);
+        self.put(format!("{} 0 obj\n", self.offsets.len()).as_bytes())?;
+        parts.iter().try_for_each(|p| self.put(p))?;
+        self.put(b"\nendobj\n")
+    }
+
+    /// 次のページを書く
+    pub fn page(&mut self, page: &Packed) -> std::io::Result<()> {
+        let (w, h) = (page.size.x * PT, page.size.y * PT);
+        let content = self.offsets.len() + 2;
+        self.object(&[format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.3} {h:.3}] /Resources << >> /Contents {content} 0 R >>").as_bytes()])?;
+        self.object(&[format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", page.data.len()).as_bytes(), &page.data, b"\nendstream"])
+    }
+
+    /// 項目の位置の一覧を書いて終える
+    pub fn finish(mut self) -> std::io::Result<()> {
+        let (start, size) = (self.len, self.offsets.len() + 1);
+        let mut s = format!("xref\n0 {size}\n0000000000 65535 f \n");
+        for o in &self.offsets {
+            let _ = writeln!(s, "{o:010} 00000 n ");
+        }
+        let _ = write!(s, "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n");
+        self.put(s.as_bytes())?;
+        self.out.flush()
+    }
+}
+
+/// すべてのページを書く。圧縮はページごとに並列に進める。
+pub fn write(pages: &[Page], font: &[u8], out: impl Write) -> Result<()> {
+    let packed: Vec<Packed> = pages.par_iter().map(|p| pack(p, font)).collect::<Result<_>>()?;
+    let mut w = Writer::new(out, pages.len())?;
+    packed.iter().try_for_each(|p| w.page(p))?;
+    Ok(w.finish()?)
 }

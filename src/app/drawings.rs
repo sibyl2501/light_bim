@@ -5,7 +5,7 @@ use super::later::{Got, Later, SOON};
 use super::theme::{CANVAS, act, choice, heading, item, main_act, row};
 use crate::derive::Model;
 use crate::doc::Data;
-use crate::export;
+use crate::export::{self, Target};
 use crate::sheet::{Dash, PAPERS, Page, Paper, Prim, Settings, Sheet, compose};
 use egui::{Color32, ComboBox, DragValue, FontId, Frame, Margin, Pos2, Rect, ScrollArea, Sense, Shape, Stroke, Ui, pos2, vec2};
 use glam::DVec2;
@@ -125,20 +125,15 @@ fn start(data: Data, model: Arc<Model>, sheets: Vec<Sheet>, set: Settings, path:
     let (tx, result) = channel();
     let job = Job { done: done.clone(), stop: stop.clone(), total: sheets.len(), result };
     std::thread::spawn(move || {
-        let pages = export::pages(&data, &model, &sheets, &set, |n| {
+        // PDF でなければ、フォルダに図面ごとの DXF を書く
+        let pdf = path.extension().is_some_and(|e| e == "pdf");
+        let to = Target { pdf: pdf.then_some(&path), dxf: (!pdf).then_some(&path) };
+        let r = export::drawings(&data, &model, &sheets, &set, &to, |n| {
             done.store(n, Ordering::Relaxed);
             ctx.request_repaint();
             !stop.load(Ordering::Relaxed)
         });
-        let r = if stop.load(Ordering::Relaxed) {
-            Err(anyhow::anyhow!("図面の書き出しを中止しました"))
-        } else if path.extension().is_some_and(|e| e == "pdf") {
-            export::write_pdf(&path, &pages).map(|()| path)
-        } else {
-            // PDF でなければ、フォルダに図面ごとの DXF を書く
-            export::write_dxf(&path, &set.building, &pages).map(|()| path)
-        };
-        let _ = tx.send(r);
+        let _ = tx.send(r.map(|_| path));
         ctx.request_repaint();
     });
     job

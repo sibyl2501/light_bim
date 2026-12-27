@@ -8,6 +8,7 @@ use encoding_rs::{Encoding, SHIFT_JIS, UTF_8};
 use glam::{DAffine2, DMat2, DVec2};
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::io::Write;
 
 /// 要素1つ：種類と、番号の付いた値
 #[derive(Clone, Default)]
@@ -398,83 +399,119 @@ pub fn read(bytes: &[u8]) -> Result<(Lines, Vec<u16>)> {
 
 // ---- 書き出し ----
 
+/// DXF の値
+enum Value<'a> {
+    Text(&'a str),
+    Number(f64),
+    Count(i32),
+}
+
+fn s(v: &str) -> Value<'_> {
+    Value::Text(v)
+}
+
+/// 書き出す前の、番号と値の行
+struct Rows(String);
+
+impl Rows {
+    fn put(&mut self, rows: &[(i32, Value)]) {
+        for (code, v) in rows {
+            let _ = write!(self.0, "{code:>3}\r\n");
+            let _ = match v {
+                Value::Text(t) => self.0.write_str(t),
+                Value::Number(n) => write!(self.0, "{}", crate::text::Fixed::<4>(*n)),
+                Value::Count(n) => write!(self.0, "{n}"),
+            };
+            self.0.push_str("\r\n");
+        }
+    }
+    /// full バイト以上たまっていれば、文字コードを直して書き出す
+    fn flush(&mut self, full: usize, out: &mut impl Write) -> std::io::Result<()> {
+        if self.0.len() >= full {
+            out.write_all(&SHIFT_JIS.encode(&self.0).0)?;
+            self.0.clear();
+        }
+        Ok(())
+    }
+}
+
 /// 図面1枚を DXF（R12形式、Shift_JIS）にする。長さは実寸の mm で、平面図の座標は建物の座標と一致する。
 /// 古い形式なので、AutoCAD だけでなく Jw_cad など多くのソフトで開ける。
-pub fn write(page: &Page) -> Vec<u8> {
+/// 街並みの図面は数百MBになるので、少しずつ文字にして out へ書く。
+pub fn write(page: &Page, out: &mut impl Write) -> std::io::Result<()> {
     let k = page.scale;
     let at = |p: DVec2| (p - page.shift) * k;
     let mut names: Vec<&str> = page.layers.iter().map(|l| l.1).collect();
     names.sort_unstable();
     names.dedup();
-    let mut o = String::new();
-    let mut put = |rows: &[(i32, String)]| rows.iter().for_each(|(c, v)| { let _ = write!(o, "{c:>3}\r\n{v}\r\n"); });
-    let s = |v: &str| v.to_owned();
-    let n = |v: f64| crate::text::Fixed::<4>(if v.abs() < 5e-5 { 0.0 } else { v }).to_string();
-    put(&[(0, s("SECTION")), (2, s("HEADER")), (9, s("$ACADVER")), (1, s("AC1009")), (9, s("$DWGCODEPAGE")), (3, s("ansi_932")), (9, s("$INSUNITS")), (70, s("4")), (0, s("ENDSEC"))]);
-    put(&[(0, s("SECTION")), (2, s("TABLES")), (0, s("TABLE")), (2, s("LTYPE")), (70, s("3"))]);
-    put(&[(0, s("LTYPE")), (2, s("CONTINUOUS")), (70, s("0")), (3, s("Solid line")), (72, s("65")), (73, s("0")), (40, s("0.0"))]);
+    let mut o = Rows(String::new());
+    let n = |v: f64| Value::Number(if v.abs() < 5e-5 { 0.0 } else { v });
+    o.put(&[(0, s("SECTION")), (2, s("HEADER")), (9, s("$ACADVER")), (1, s("AC1009")), (9, s("$DWGCODEPAGE")), (3, s("ansi_932")), (9, s("$INSUNITS")), (70, s("4")), (0, s("ENDSEC"))]);
+    o.put(&[(0, s("SECTION")), (2, s("TABLES")), (0, s("TABLE")), (2, s("LTYPE")), (70, s("3"))]);
+    o.put(&[(0, s("LTYPE")), (2, s("CONTINUOUS")), (70, s("0")), (3, s("Solid line")), (72, s("65")), (73, s("0")), (40, s("0.0"))]);
     let dash = [10.0, -1.5, 1.0, -1.5].map(|d| d * k);
-    put(&[(0, s("LTYPE")), (2, s("CENTER")), (70, s("0")), (3, s("Center ____ _ ____")), (72, s("65")), (73, s("4")), (40, n(dash.iter().map(|d: &f64| d.abs()).sum()))]);
-    dash.iter().for_each(|d| put(&[(49, n(*d))]));
+    o.put(&[(0, s("LTYPE")), (2, s("CENTER")), (70, s("0")), (3, s("Center ____ _ ____")), (72, s("65")), (73, s("4")), (40, n(dash.iter().map(|d: &f64| d.abs()).sum()))]);
+    dash.iter().for_each(|d| o.put(&[(49, n(*d))]));
     let dash = [2.5, -1.4].map(|d| d * k);
-    put(&[(0, s("LTYPE")), (2, s("DASHED")), (70, s("0")), (3, s("Dashed __ __ __")), (72, s("65")), (73, s("2")), (40, n(dash.iter().map(|d: &f64| d.abs()).sum()))]);
-    dash.iter().for_each(|d| put(&[(49, n(*d))]));
-    put(&[(0, s("ENDTAB")), (0, s("TABLE")), (2, s("LAYER")), (70, names.len().to_string())]);
+    o.put(&[(0, s("LTYPE")), (2, s("DASHED")), (70, s("0")), (3, s("Dashed __ __ __")), (72, s("65")), (73, s("2")), (40, n(dash.iter().map(|d: &f64| d.abs()).sum()))]);
+    dash.iter().for_each(|d| o.put(&[(49, n(*d))]));
+    o.put(&[(0, s("ENDTAB")), (0, s("TABLE")), (2, s("LAYER")), (70, Value::Count(names.len() as i32))]);
     for name in &names {
         let color = match *name { "通り芯" => 1, "寸法" => 3, "見える線" => 8, _ => 7 };
-        put(&[(0, s("LAYER")), (2, s(name)), (70, s("0")), (62, color.to_string()), (6, s("CONTINUOUS"))]);
+        o.put(&[(0, s("LAYER")), (2, s(name)), (70, s("0")), (62, Value::Count(color)), (6, s("CONTINUOUS"))]);
     }
-    put(&[(0, s("ENDTAB")), (0, s("TABLE")), (2, s("STYLE")), (70, s("1")), (0, s("STYLE")), (2, s("STANDARD")), (70, s("0")), (40, s("0.0")), (41, s("1.0")), (50, s("0.0")), (71, s("0")), (42, s("2.5")), (3, s("txt")), (4, s("extfont2"))]);
-    put(&[(0, s("ENDTAB")), (0, s("ENDSEC")), (0, s("SECTION")), (2, s("ENTITIES"))]);
+    o.put(&[(0, s("ENDTAB")), (0, s("TABLE")), (2, s("STYLE")), (70, s("1")), (0, s("STYLE")), (2, s("STANDARD")), (70, s("0")), (40, s("0.0")), (41, s("1.0")), (50, s("0.0")), (71, s("0")), (42, s("2.5")), (3, s("txt")), (4, s("extfont2"))]);
+    o.put(&[(0, s("ENDTAB")), (0, s("ENDSEC")), (0, s("SECTION")), (2, s("ENTITIES"))]);
     let xy = |c: i32, p: DVec2| [(c, n(p.x)), (c + 10, n(p.y)), (c + 20, s("0.0"))];
     let mut layer = "0";
     let mut marks = page.layers.iter().peekable();
     for (i, prim) in page.prims.iter().enumerate() {
+        o.flush(1 << 16, out)?;
         while let Some((_, name)) = marks.next_if(|m| m.0 <= i) {
             layer = *name;
         }
         match prim {
             Prim::Line { a, b, dash, .. } => {
-                put(&[(0, s("LINE")), (8, s(layer))]);
+                o.put(&[(0, s("LINE")), (8, s(layer))]);
                 match dash {
-                    Dash::Chain => put(&[(6, s("CENTER"))]),
-                    Dash::Dashed => put(&[(6, s("DASHED"))]),
+                    Dash::Chain => o.put(&[(6, s("CENTER"))]),
+                    Dash::Dashed => o.put(&[(6, s("DASHED"))]),
                     Dash::Solid => {}
                 }
-                put(&xy(10, at(*a)));
-                put(&xy(11, at(*b)));
+                o.put(&xy(10, at(*a)));
+                o.put(&xy(11, at(*b)));
             }
             // 文字の下を白く抜くための塗りは、線の図面では要らない
             Prim::Fill { gray, width, .. } if *gray >= 1.0 && *width == 0.0 => {}
             Prim::Fill { rings, .. } => {
                 for r in rings {
-                    put(&[(0, s("POLYLINE")), (8, s(layer)), (66, s("1")), (10, s("0.0")), (20, s("0.0")), (30, s("0.0")), (70, s("1"))]);
+                    o.put(&[(0, s("POLYLINE")), (8, s(layer)), (66, s("1")), (10, s("0.0")), (20, s("0.0")), (30, s("0.0")), (70, s("1"))]);
                     for p in r {
-                        put(&[(0, s("VERTEX")), (8, s(layer))]);
-                        put(&xy(10, at(*p)));
+                        o.put(&[(0, s("VERTEX")), (8, s(layer))]);
+                        o.put(&xy(10, at(*p)));
                     }
-                    put(&[(0, s("SEQEND")), (8, s(layer))]);
+                    o.put(&[(0, s("SEQEND")), (8, s(layer))]);
                 }
             }
             Prim::Circle { c, r, .. } => {
-                put(&[(0, s("CIRCLE")), (8, s(layer))]);
-                put(&xy(10, at(*c)));
-                put(&[(40, n(r * k))]);
+                o.put(&[(0, s("CIRCLE")), (8, s(layer))]);
+                o.put(&xy(10, at(*c)));
+                o.put(&[(40, n(r * k))]);
             }
             Prim::Text { at: p, size, text, anchor, angle } => {
                 let p = at(*p);
                 // Shift_JIS にない文字は置き換える
                 let text = text.replace("m²", "㎡").replace("m³", "㎥").replace('\u{2212}', "-");
-                put(&[(0, s("TEXT")), (8, s(layer))]);
-                put(&xy(10, p));
-                put(&[(40, n(size * k * 0.9)), (1, text), (50, n(*angle)), (7, s("STANDARD")), (72, ((anchor * 2.0).round() as i32).to_string())]);
-                put(&xy(11, p));
-                put(&[(73, s("2"))]);
+                o.put(&[(0, s("TEXT")), (8, s(layer))]);
+                o.put(&xy(10, p));
+                o.put(&[(40, n(size * k * 0.9)), (1, s(&text)), (50, n(*angle)), (7, s("STANDARD")), (72, Value::Count((anchor * 2.0).round() as i32))]);
+                o.put(&xy(11, p));
+                o.put(&[(73, s("2"))]);
             }
         }
     }
-    put(&[(0, s("ENDSEC")), (0, s("EOF"))]);
-    SHIFT_JIS.encode(&o).0.into_owned()
+    o.put(&[(0, s("ENDSEC")), (0, s("EOF"))]);
+    o.flush(0, out)
 }
 
 #[cfg(test)]
@@ -536,7 +573,8 @@ mod tests {
             Prim::Fill { rings: vec![vec![shift, shift + DVec2::X * 5.0, shift + 5.0]], gray: 0.7, width: 0.4 },
         ];
         let page = Page { size: DVec2::new(420.0, 297.0), title: "平面図".into(), scale: 100.0, prims, shift, layers: vec![(0, "通り芯"), (1, "文字"), (2, "切り口")] };
-        let bytes = write(&page);
+        let mut bytes = vec![];
+        write(&page, &mut bytes).unwrap();
         assert!(std::str::from_utf8(&bytes).is_err(), "日本語は Shift_JIS で書く");
         let (l, _) = read(&bytes).unwrap();
         assert_eq!(world(&l, 0), [[0.0, 0.0], [9100.0, 0.0]]);

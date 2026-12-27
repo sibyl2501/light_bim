@@ -530,7 +530,7 @@ mod tests {
         let line = Prim::Line { a: DVec2::new(100.0, 50.0), b: DVec2::new(200.0, 50.0), width: 2.0, dash: Dash::Solid };
         let page = Page { size: DVec2::new(420.0, 297.0), title: "試験".into(), scale: 100.0, prims: vec![line], shift: DVec2::ZERO, layers: vec![] };
         let path = std::env::temp_dir().join(format!("light-bim-underlay-{}.pdf", std::process::id()));
-        std::fs::write(&path, crate::pdf::write(&[page], &font).unwrap()).unwrap();
+        crate::pdf::write(&[page], &font, std::fs::File::create(&path).unwrap()).unwrap();
         assert_eq!(pages(&path).unwrap(), 1);
         let l = load(&path, 0, 100.0).unwrap();
         let Content::Picture(p) = &l.asset.content else { panic!() };
