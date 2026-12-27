@@ -137,13 +137,21 @@ impl Pool {
     }
 
     /// 画面での半径が px 画素の部材 i に使う段。元の形とのずれを、画面で ease 画素ほどまで許す。
-    pub fn level(&self, i: &Instance, px: f32, ease: f32) -> u32 {
-        let known = self.first.get(i.shape as usize).filter(|k| **k != NONE).and_then(|k| self.leafy[*k as usize]);
-        // まだ分からなければ、外構の物は木や草とみなす。粗い形から先にそろうので、早く表示できる。
-        let leafy = known.unwrap_or(i.category() == Role::Site as u32);
+    /// chain は、使う段の初めの番号（0 か PLAIN）。
+    pub fn level(&self, i: &Instance, px: f32, ease: f32, chain: u32) -> u32 {
+        let site = i.category() == Role::Site as u32;
+        // 地面や舗装は数cm の差で重なっているので、三角形を減らすと上下が入れ替わる
+        if site && i.is_flat() {
+            return chain;
+        }
         let own = level(px, ease);
+        if chain > 0 {
+            return chain + own;
+        }
+        // まだ分からなければ、外構の物は木や草とみなす。粗い形から先にそろうので、早く表示できる。
+        let known = self.first.get(i.shape as usize).filter(|k| **k != NONE).and_then(|k| self.leafy[*k as usize]);
         // いちばん粗い段では葉が大きくなりすぎるので、葉の多い形でも、ずれが見えない大きさになってから使う
-        if leafy { level(px, ease * LEAFY).min(PLAIN - 2).max(own) } else { own }
+        if known.unwrap_or(site) { level(px, ease * LEAFY).min(PLAIN - 2).max(own) } else { own }
     }
 
     /// 段の代わりをたどった番号
@@ -204,6 +212,10 @@ impl Pool {
             *s |= k;
         }
         e.bounds = bounds.into();
+        // 葉を塊で表した段からは、葉の多い形かどうかは分からない
+        if key % LEVELS as u32 >= PLAIN {
+            return;
+        }
         let open = e.slots.iter().filter(|s| *s & OPEN_SLOT != 0).count();
         let leafy = open * 2 > e.slots.len();
         let first = self.first[key as usize / LEVELS];

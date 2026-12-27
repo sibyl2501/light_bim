@@ -322,6 +322,7 @@ impl Native {
             "edits": a.cache.edits,
             "veiled": a.model.veiled.iter().collect::<std::collections::BTreeSet<_>>(),
             "xray": a.xray,
+            "shade": a.viewer.shade,
             "fine": a.viewer.fine,
             "hand": format!("{:?}", a.control.hand),
             "speed": format!("{:?}", a.control.speed),
@@ -397,7 +398,8 @@ impl Native {
                 a.select(ids, false);
             }
             "xray" => a.xray = !a.xray,
-            "fine" => a.viewer.fine = !a.viewer.fine,
+            "shade" => a.toggle_shade(),
+            "fine" => a.toggle_fine(),
             // 設定を開く。道具を選んだときに外れた選択があれば戻す。
             "settings" => {
                 if let Some(t) = tool() {

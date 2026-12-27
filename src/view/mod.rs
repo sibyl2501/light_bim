@@ -8,3 +8,4 @@ pub mod occlusion;
 pub mod pick;
 pub mod pool;
 pub mod scene;
+pub mod shadow;

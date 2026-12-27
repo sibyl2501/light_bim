@@ -282,6 +282,11 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
             if own { i.target = self }
             return i
         }
+        func flagged(_ title: String, _ id: String) -> NSMenuItem {
+            let i = app(title, #selector(flag(_:)), own: true)
+            i.representedObject = id
+            return i
+        }
         func act(_ title: String, _ id: String, _ key: String = "", _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
             let i = app(title, #selector(run(_:)), key, mods, own: true)
             i.representedObject = id
@@ -336,7 +341,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
             act("1つ上の階", "LevelUp", String(UnicodeScalar(UInt32(NSUpArrowFunctionKey))!)), act("1つ下の階", "LevelDown", String(UnicodeScalar(UInt32(NSDownArrowFunctionKey))!)), line(),
             sub("3Dの範囲", [act("全体", "Range(All)"), act("この階で切断", "Range(Cut)", "y"), act("この階だけ", "Range(Only)")]),
             sub("分類ごとの表示", model.roles.map { r in let i = app(r.name, #selector(role(_:)), own: true); i.tag = r.bit; return i } + [line(), act("すべて表示", "ShowAll")]),
-            app("平面で床を透かす", #selector(flag(_:)), own: true), app("3Dで視点を止めたら高画質にする", #selector(flag(_:)), own: true), act("見る画面", "Viewer"), line(),
+            flagged("平面で床を透かす", "xray"), flagged("3Dに影を付ける", "shade"), flagged("3Dをリアルに表示する", "fine"), act("見る画面", "Viewer"), line(),
             sub("外観", [("macOSに合わせる", "auto"), ("ライト", "light"), ("ダーク", "dark")].map { n, k in let i = app(n, #selector(look(item:)), own: true); i.representedObject = k; return i }),
             act("全体表示", "Fit", "0"), app("ナビゲータ", #selector(navigator), "0", [.command, .option], own: true), app("道具や機能を探す…", #selector(search), "k", own: true), line(),
             app("フルスクリーン", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
@@ -364,7 +369,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
     @objc func run(_ i: NSMenuItem) { Engine.shared.run(i.representedObject as? String ?? "") }
     @objc func role(_ i: NSMenuItem) { Engine.shared.ask(["do": "role", "n": i.tag]) }
     @objc func table(_ i: NSMenuItem) { Engine.shared.ask(["do": "table", "n": i.tag]) }
-    @objc func flag(_ i: NSMenuItem) { Engine.shared.ask(["do": i.title.hasPrefix("平面") ? "xray" : "fine"]) }
+    @objc func flag(_ i: NSMenuItem) { Engine.shared.ask(["do": i.representedObject as? String ?? ""]) }
     @objc func levels() { Engine.shared.ask(["do": "levels"]) }
     @objc func navigator() { model.navigator.toggle() }
     @objc func haptic(_ i: NSMenuItem) { Settings.haptic.toggle() }
@@ -381,7 +386,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         let m = model
         switch i.action {
         case #selector(role(_:)): i.state = m.hidden >> i.tag & 1 == 0 ? .on : .off
-        case #selector(flag(_:)): i.state = (i.title.hasPrefix("平面") ? m.xray : m.fine) ? .on : .off
+        case #selector(flag(_:)): i.state = ["xray": m.xray, "shade": m.shade, "fine": m.fine][id] == true ? .on : .off
         case #selector(look(item:)): i.state = id == Settings.look ? .on : .off
         case #selector(haptic(_:)): i.state = Settings.haptic ? .on : .off
         case #selector(navigator): i.state = m.navigator ? .on : .off

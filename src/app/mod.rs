@@ -1015,10 +1015,11 @@ impl App {
                 Range::Cut => Vec2::new(f32::MIN, m + 1.5),
                 Range::Only => Vec2::new(m - 1.3, top + 0.05),
             };
-            // 高画質にしている間は、動かしているときも、レンダリングに近い見た目で描く。作図の道具を使う間は、輪郭線のある表示に戻す。
-            if self.viewer.fine && self.tool == Tool::Select && l.cam.ortho == 0.0 {
-                l.light = Some(crate::daylight::Daylight::new(&self.viewer.light, self.floor()));
-                l.edges = false;
+            l.shadow = self.viewer.shade.then(|| self.viewer.sun());
+            // 見る画面では、模型のように面の色だけで見せる。作図の道具を使う間は、輪郭線のある表示に戻す。
+            if self.tool == Tool::Select && l.cam.ortho == 0.0 {
+                l.edges = !(self.viewer.on || self.viewer.fine);
+                l.light = self.viewer.fine.then(|| crate::daylight::Daylight::new(&self.viewer.light, self.floor()));
             }
         }
         l

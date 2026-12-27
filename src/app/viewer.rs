@@ -1,7 +1,7 @@
 //! 建物を見るための画面。IFC を開いたときに使う。
 //!
 //! 設定の欄（Swift の画面では左、egui の画面では右）に、視点の候補、日時、材料と仕上げの対応、周辺、敷地、選んだ部材の情報を出す。
-//! 3Dの視点を止めると、その場でレンダリングを始めて、表示を高画質に替える（`fine`）。
+//! リアルな表示（`fine`、初めはオフ）にすると、3Dを空や影まで計算して描き、視点を止めたら、その場でレンダリングした画像に替える。
 
 use super::later::{Got, Later};
 use super::render::{Held, WorldKey};
@@ -25,14 +25,17 @@ const REST: Duration = Duration::from_millis(300);
 /// 高画質の表示で計算する標本の数と、画素の数の上限
 const SAMPLES: u32 = 160;
 const PIXELS: f32 = 1.3e6;
+const FINE_HELP: &str = "空、影、反射まで計算して描き、視点を止めるとレンダリングした画像に替えます。GPU の負荷が大きく、動かしている間は解像度が下がることがあります";
 
 /// 見る画面の状態
 pub struct Viewer {
     /// 編集の道具を隠して、見る画面にしているか
     pub on: bool,
-    /// 3Dの視点を止めたら、高画質にするか
+    /// 3Dを、レンダリングに近いリアルな表示にするか。GPU の負荷が大きいので、初めはオフにする。
     pub fine: bool,
-    /// 高画質の表示での日時、天気、敷地の位置
+    /// 3Dに影を付けるか
+    pub shade: bool,
+    /// リアルな表示と影に使う、日時、天気、敷地の位置
     pub light: Settings,
     live: Option<Live>,
     /// 一覧で開いている材料
@@ -46,7 +49,7 @@ pub struct Viewer {
 
 impl Default for Viewer {
     fn default() -> Self {
-        Viewer { on: false, fine: false, light: base(None), live: None, paint: None, facts: None, rules: None, around: Around::Garden }
+        Viewer { on: false, fine: false, shade: false, light: base(None), live: None, paint: None, facts: None, rules: None, around: Around::Garden }
     }
 }
 
@@ -83,6 +86,13 @@ struct Live {
 }
 
 impl Viewer {
+    /// 影を付けるときの、光の来る向き。日が低いか沈んでいれば、昼の決まった向きにする。
+    pub(super) fn sun(&self) -> Vec3 {
+        let (high, side) = self.light.sun();
+        let sun = crate::render::sun::direction(high, side, self.light.north);
+        if sun.z > 0.05 { sun } else { Vec3::new(-0.4, -0.7, 0.8).normalize() }
+    }
+
     /// 高画質の表示を使っていないか
     pub(super) fn idle(&self) -> bool {
         self.live.is_none()
@@ -94,10 +104,10 @@ impl App {
     pub(super) fn enter_viewer(&mut self) {
         let site = self.doc.data.sites.values().next();
         let on = site.is_some();
-        self.viewer = Viewer { on, fine: on, light: Settings { town: town::suggest(&self.engine.scene.instances), ..base(site) }, ..Default::default() };
+        self.viewer = Viewer { on, fine: self.viewer.fine, shade: self.viewer.shade, light: Settings { town: town::suggest(&self.engine.scene.instances), ..base(site) }, ..Default::default() };
     }
 
-    // ---- 高画質の表示 ----
+    // ---- リアルな表示 ----
 
     /// 3Dの視点が止まっていれば計算を進め、できた画像を表示に重ねる
     pub(super) fn live(&mut self, ui: &Ui, renderer: &mut egui_wgpu::Renderer, rect: Rect) {
@@ -314,7 +324,8 @@ impl App {
             }
         });
         ui.add_space(4.0);
-        ui.checkbox(&mut self.viewer.fine, "視点を止めたら高画質にする").on_hover_text("3Dの視点を止めると、光の反射や影まで計算した表示に替わります");
+        ui.checkbox(&mut self.viewer.shade, "3Dに影を付ける").on_hover_text("日時の設定に合わせた影を付けます");
+        ui.checkbox(&mut self.viewer.fine, "3Dをリアルに表示する").on_hover_text(FINE_HELP);
         heading(ui, "視点");
         let mut light = self.viewer.light.clone();
         self.view_list(ui, Some(&mut light));
@@ -662,8 +673,10 @@ impl App {
                 p.info("ファイル", &s.file);
             }
         }
-        p.check("視点を止めたら高画質にする", &mut self.viewer.fine);
-        p.help("3Dの視点を止めると、光の反射や影まで計算した表示に替わります");
+        p.check("3Dに影を付ける", &mut self.viewer.shade);
+        p.help("日時の設定に合わせた影を付けます");
+        p.check("3Dをリアルに表示する", &mut self.viewer.fine);
+        p.help(FINE_HELP);
         let mut light = self.viewer.light.clone();
         p.fold("保存した視点", true, |p| {
             self.view_rows(p, Some(&mut light));

@@ -59,6 +59,7 @@ final class Model {
     var edits = 0
     var xray = true
     var fine = false
+    var shade = false
     var hand = ""
     var speed = ""
     var pace = ""
@@ -107,7 +108,7 @@ final class Model {
         set(\.job, (j["job"] as? JSON).map { Job(text: $0["text"] as? String ?? "", part: $0["part"] as? Double) })
         set(\.undo, text("undo")); set(\.redo, text("redo"))
         set(\.hidden, j["hidden"] as? Int ?? 0); set(\.veiled, j["veiled"] as? [Int] ?? []); set(\.edits, j["edits"] as? Int ?? 0)
-        set(\.xray, j["xray"] as? Bool ?? false); set(\.fine, j["fine"] as? Bool ?? false)
+        set(\.xray, j["xray"] as? Bool ?? false); set(\.fine, j["fine"] as? Bool ?? false); set(\.shade, j["shade"] as? Bool ?? false)
         set(\.hand, text("hand")); set(\.speed, text("speed")); set(\.pace, text("pace"))
         set(\.form, text("form"))
         set(\.asks, j["asks"] as? [String] ?? [])

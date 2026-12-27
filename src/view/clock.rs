@@ -51,6 +51,11 @@ impl Clock {
         wgpu::RenderPassTimestampWrites { query_set: self.set(), beginning_of_pass_write_index: None, end_of_pass_write_index: Some(1) }
     }
 
+    /// 1回の描画で終わるときに、始まりと終わりを記録する
+    pub fn both(&self) -> wgpu::RenderPassTimestampWrites<'_> {
+        wgpu::RenderPassTimestampWrites { query_set: self.set(), beginning_of_pass_write_index: Some(0), end_of_pass_write_index: Some(1) }
+    }
+
     /// 1コマの命令を積み終えたら呼ぶ。2コマ前の時刻を読み戻す命令を加える。戻り値は、送信した後に map へ渡す。
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) -> Option<usize> {
         let n = self.frames.fetch_add(1, Ordering::Relaxed) + 1;

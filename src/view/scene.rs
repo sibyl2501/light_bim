@@ -38,6 +38,10 @@ impl Instance {
     pub fn category(&self) -> u32 {
         self.style >> CATEGORY_SHIFT & 31
     }
+    /// 地面や舗装のように、広さに比べて薄いか
+    pub fn is_flat(&self) -> bool {
+        self.half[2] * 20.0 < self.half[0].max(self.half[1])
+    }
     pub fn quat(&self) -> Quat {
         Quat::from_array(self.rot)
     }

@@ -135,7 +135,21 @@ impl App {
         // まだ選んでいなければ、広い敷地でも動きやすい「速い」にする
         let speed = text.lines().find_map(|l| l.trim().strip_prefix("speed="));
         self.control.speed = Speed::ALL.iter().find(|s| Some(s.1) == speed).map_or(Speed::Fast, |s| s.0);
+        let on = |key: &str| text.lines().any(|l| l.trim() == format!("{key}=on"));
+        (self.viewer.shade, self.viewer.fine) = (on("shade"), on("fine"));
         self.control.settings = file;
+    }
+
+    /// 3Dの影の表示を切り替える
+    pub fn toggle_shade(&mut self) {
+        self.viewer.shade ^= true;
+        self.keep("shade", if self.viewer.shade { "on" } else { "off" });
+    }
+
+    /// 3Dのリアルな表示を切り替える
+    pub fn toggle_fine(&mut self) {
+        self.viewer.fine ^= true;
+        self.keep("fine", if self.viewer.fine { "on" } else { "off" });
     }
 
     pub fn set_speed(&mut self, speed: Speed) {

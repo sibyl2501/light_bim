@@ -168,17 +168,22 @@ pub fn shot(file: &Path, out: &Path, press: &str) -> Result<()> {
     Ok(())
 }
 
-/// 動かしている間の3Dと同じ描き方で、画像を1枚作る。形状と影がそろうまで描いてから、1コマの時間を測る。
-fn moving(gpu: crate::engine::Gpu, (scene, model): (crate::scene::Scene, crate::derive::Model), cam: crate::camera::Camera, set: &crate::render::Settings, ground: f32, out: &Path) -> Result<()> {
+/// 3Dと同じ描き方で、画像を1枚作る。形状と影がそろうまで描いてから、1コマの時間を測る。
+/// shadow なら影を付け、real ならリアルな表示にする。
+#[allow(clippy::too_many_arguments)]
+fn space(gpu: crate::engine::Gpu, (scene, model): (crate::scene::Scene, crate::derive::Model), cam: crate::camera::Camera, set: &crate::render::Settings, ground: f32, (shadow, real): (bool, bool), out: &Path) -> Result<()> {
     use crate::daylight::Daylight;
     // シェーダーは表示する色をそのまま書くので、変換を挟まない形式にする
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let sources = (0..2).map(|_| model.source()).collect();
-    let mut e = crate::engine::Engine::new(gpu, format, scene, model.shape_count() as u32, sources, Default::default());
+    // 置き場の大きさは、アプリと同じにする
+    let cfg = crate::engine::Config { geometry_mb: 64, geometry_most: 192, ..Default::default() };
+    let mut e = crate::engine::Engine::new(gpu, format, scene, model.shape_count() as u32, sources, cfg);
     let mut v = e.view();
     let target = e.gpu.target(set.width, set.height, format);
     let to = target.create_view(&Default::default());
-    let look = crate::engine::Look { light: Some(Daylight::new(set, ground)), ..crate::engine::Look::new(cam) };
+    let (high, side) = set.sun();
+    let look = crate::engine::Look { shadow: shadow.then(|| crate::render::sun::direction(high, side, set.north)), light: real.then(|| Daylight::new(set, ground)), ..crate::engine::Look::new(cam) };
     let start = std::time::Instant::now();
     loop {
         e.surround(&look, &model);
@@ -189,7 +194,7 @@ fn moving(gpu: crate::engine::Gpu, (scene, model): (crate::scene::Scene, crate::
     }
     println!("地面と街並みの用意 {:.0}ms", start.elapsed().as_secs_f32() * 1e3);
     let mut calm = 0;
-    while calm < 3 && start.elapsed().as_secs() < 20 {
+    while calm < 3 && start.elapsed().as_secs() < 50 {
         let s = e.render(&mut v, &look, &to, set.width, set.height);
         e.gpu.wait()?;
         calm = if s.missing == 0 && !s.stale { calm + 1 } else { 0 };
@@ -239,7 +244,7 @@ fn moving(gpu: crate::engine::Gpu, (scene, model): (crate::scene::Scene, crate::
     crate::bench::save(&e.gpu, &target, out)
 }
 
-/// 画面を開かずにレンダリングする。--moving を付けると、動かしている間の3Dと同じ描き方にする。--view は視点の位置（m）と、向き（+x を0とする反時計回りの度、仰角の度）。
+/// 画面を開かずにレンダリングする。--space を付けると、3Dのタブと同じ描き方にする（--shadow で影を付け、--real でリアルな表示にする）。--view は視点の位置（m）と、向き（+x を0とする反時計回りの度、仰角の度）。
 pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     use crate::render::{Render, Settings, Stock};
     let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(String::as_str);
@@ -264,8 +269,9 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     }
     let ground = doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
     let gpu = crate::engine::Gpu::headless()?;
-    if args.iter().any(|a| a == "--moving") {
-        return moving(gpu, (scene, model), cam, &set, ground, out);
+    let on = |k: &str| args.iter().any(|a| a == k);
+    if on("--space") {
+        return space(gpu, (scene, model), cam, &set, ground, (on("--shadow"), on("--real")), out);
     }
     let t = std::time::Instant::now();
     let hidden = num("--hidden", saved.map_or(0, |s| s.hidden) as f64) as u32;

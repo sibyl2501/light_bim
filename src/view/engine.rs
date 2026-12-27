@@ -3,28 +3,33 @@
 
 use crate::camera::{Camera, FOV_Y};
 use crate::daylight::{self, Daylight, Light};
+use crate::doc::Role;
 use crate::geometry::{Bounds, CLUSTER_BYTES};
 use crate::occlusion::{DepthMap, Readback};
 use crate::clock::Clock;
 use crate::pool::{GLASS_SLOT, LEVEL_SHIFT, OPEN_SLOT, PLAIN, Pool, SLOT, SMALL_SLOT, Source, Streamer};
 use crate::scene::{Instance, Scene};
+use crate::shadow::Shade;
 use anyhow::{Context, Result};
 use glam::{Mat4, Vec2, Vec3};
 use rayon::prelude::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-/// 光の条件があるときに、直方体に替える大きさの下限（半径、描く画像の画素）。これより小さいと、形の違いは写らない。
-const BOX_PX: f32 = 1.5;
+/// 3Dで、直方体に替える大きさ（半径、画素）。これより小さいと、形の違いはほとんど写らない。
+const BOX_PX: f32 = 2.0;
 /// これより小さく見える部材（半径、画素）は描かない
 const MIN_PX: f32 = 0.75;
-/// これより大きく見える部材（半径、画素）は、外接直方体ではなく、形状を描く。
-/// 形状は、小さく見えるほど三角形を減らしたものを使う（pool::level）。
+/// 平面でこれより大きく見える部材（半径、画素）は、外接直方体ではなく、形状を描く。
+/// 3Dでは、描く量に合わせて形状の細かさを決めるときの基準にする（pool::level）。
 const DETAIL_PX: f32 = 4.0;
 pub(super) const MAX_CLUSTERS: usize = 160_000;
-/// 1フレームにGPUへ送るクラスタ数の上限（4MB）
-/// 光の条件のある3Dで、1フレームに描くクラスタ数の目安。超えたら、三角形を減らした段を増やす。
+/// 3Dの1フレームに描くクラスタ数の目安。超えたら、三角形を減らした段を増やす。
 /// GPU は1回に描く三角形の量に応じて作業用のメモリを確保するので、多すぎると数百MBになる。
-const LIT_CLUSTERS: usize = 64_000;
+const SOLID_CLUSTERS: usize = 64_000;
+/// 段の境目を動かす刻みの比
+const FINER: f32 = 1.25;
+/// 1フレームにGPUへ送るクラスタ数の上限（4MB）
 const UPLOAD_CLUSTERS: usize = 4096;
 const MAX_REQUESTS: usize = 4096;
 pub const NO_CLIP: Vec2 = Vec2::new(f32::MIN, f32::MAX);
@@ -32,11 +37,11 @@ pub const NO_CLIP: Vec2 = Vec2::new(f32::MIN, f32::MAX);
 pub struct Config {
     /// 形状の置き場の、初めの大きさ
     pub geometry_mb: u32,
-    /// 光の条件のある3Dで足りなくなったときに、置き場を広げる上限
+    /// 3Dで足りなくなったときに、置き場を広げる上限
     pub geometry_most: u32,
     pub samples: u32,
     pub occlusion: bool,
-    /// 1フレームに描くクラスタ数の目標。超えたら、詳細に描く範囲を一時的に狭める。
+    /// 平面の1フレームに描くクラスタ数の目標。超えたら、詳細に描く範囲を一時的に狭める。
     pub target_clusters: usize,
     /// 視点を動かしている間の目標。止まったら target_clusters に戻し、細かく描き直す。
     pub moving_clusters: usize,
@@ -65,13 +70,25 @@ pub struct Look {
     pub background: [f32; 3],
     /// 暗い背景に合わせ、切り口と平面の輪郭線を明るくする
     pub dark: bool,
-    /// レンダリングに近い見た目で描くときの、光の条件。None なら、作図用の簡単な陰影で描く。
+    /// 影を付けるときの、光の来る向き
+    pub shadow: Option<Vec3>,
+    /// レンダリングに近い見た目で描くときの、光の条件。None なら、簡単な陰影で描く。
     pub light: Option<Daylight>,
 }
 
 impl Look {
     pub fn new(cam: Camera) -> Self {
-        Look { cam, clip: NO_CLIP, hidden: 0, edges: false, background: [0.78, 0.84, 0.90], dark: false, light: None }
+        Look { cam, clip: NO_CLIP, hidden: 0, edges: false, background: [0.78, 0.84, 0.90], dark: false, shadow: None, light: None }
+    }
+
+    /// 3Dか。3Dでは、小さく見える部材も直方体に替えずに、三角形を減らした形で描く。
+    fn solid(&self) -> bool {
+        self.cam.ortho == 0.0
+    }
+
+    /// 使う形状の段の、初めの番号。リアルな表示のほかは、木を葉の塊で表すなどの、簡単な形を使う。
+    pub(super) fn chain(&self) -> u32 {
+        if self.light.is_some() { 0 } else { PLAIN }
     }
 }
 
@@ -233,6 +250,22 @@ struct Visible {
     detail: Vec<(f32, u32)>,
 }
 
+/// 1つの範囲の部材のうち、形状で描くもの
+#[derive(Default)]
+struct Sorted {
+    /// 描く手順ごとの、部材とクラスタの組
+    lists: [Vec<[u32; 2]>; 7],
+    /// まだない段と、その部材の画面上の半径
+    missing: Vec<(f32, u32)>,
+    /// 形がまだないので、直方体で描く部材
+    late: Vec<u32>,
+    /// 描くのに使った段
+    used: Vec<u32>,
+    count: usize,
+    /// 三角形を減らさないときのクラスタの数
+    whole: usize,
+}
+
 struct Attachments {
     size: (u32, u32),
     color: Option<wgpu::TextureView>,
@@ -256,6 +289,8 @@ pub struct View {
     moving: bool,
     /// 前に動かしていたときの detail_px。次に動かし始めるとき、最初のコマから軽く描くために使う。
     moving_px: f32,
+    /// 前のコマで、描く数に合わせて決めた段の境目
+    eased: f32,
     /// 動かしている間に描く画像の大きさ。画面の大きさを 1 とした割合。
     scale: f32,
     gpu_ms: f32,
@@ -322,10 +357,9 @@ impl View {
         }
     }
 
-    /// 1コマの時間 ms に合わせて、動かしている間の描き方を変える。形を保つために、まず解像度を下げる。
+    /// リアルな表示で、1コマの時間 ms に合わせて、動かしている間の描き方を変える。形を保つために、まず解像度を下げる。
     /// 解像度を限度まで下げても間に合わないときだけ、三角形を減らす。
     fn pace(&mut self, ms: f32) {
-        self.gpu_ms = ms;
         if !self.moving {
             // 次に動かし始めたときに、最初のコマから間に合う解像度にしておく
             self.scale = (BUDGET / ms).sqrt().clamp(COARSEST, 1.0);
@@ -352,6 +386,52 @@ impl View {
     }
 }
 
+/// 簡単な陰影で描く手順。通常用と、高さで切断するとき用。それぞれ直方体、クラスタ、ガラス。
+/// names は、面を塗る関数の名前：通常、切断、ガラス、切断するガラス。
+pub(super) fn pipelines(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat, samples: u32, names: [&str; 4]) -> [[wgpu::RenderPipeline; 3]; 2] {
+    let pipeline = |entry, topology, clip: bool, glass: bool| {
+        let fragment = names[(glass && samples == 4) as usize * 2 + clip as usize];
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology,
+                cull_mode: (!clip).then_some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(fragment),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    [false, true].map(|clip| {
+        [
+            pipeline("vs_box", wgpu::PrimitiveTopology::TriangleStrip, clip, false),
+            pipeline("vs_cluster", wgpu::PrimitiveTopology::TriangleList, clip, false),
+            pipeline("vs_cluster", wgpu::PrimitiveTopology::TriangleList, clip, true),
+        ]
+    })
+}
+
 /// 3Dと平面の描画。部材の索引、GPU の形状キャッシュ、描画の手順を持つ。
 pub struct Engine {
     pub gpu: Gpu,
@@ -365,10 +445,14 @@ pub struct Engine {
     /// instances を作り直すたびに増える番号
     generation: u32,
     pub(super) geometry: wgpu::Buffer,
+    /// 影を付けるときに使うもの
+    pub(super) shade: Option<Shade>,
     /// レンダリングに近い見た目で描くときに使うもの
     pub(super) real: Light,
+    /// 3Dを描いているか。形状の置き場を広げてよいかの判断に使う。
+    solid: bool,
     /// 素材の表と、送った内容の番号
-    looks: (wgpu::Buffer, u32),
+    pub(super) looks: (wgpu::Buffer, u32),
     /// 画面ごとの、足りない形状（優先度の低い順）
     wanted: Vec<Vec<u32>>,
     /// 画面の外にあって、先に用意しておく形状。優先度の低い順。
@@ -413,52 +497,7 @@ impl Engine {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry, topology, clip: bool, glass: bool| {
-            let fragment = match (glass && cfg.samples == 4, clip) {
-                (true, false) => "fs_glass",
-                (true, true) => "fs_glass_clip",
-                (false, false) => "fs",
-                (false, true) => "fs_clip",
-            };
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology,
-                    cull_mode: (!clip).then_some(wgpu::Face::Back),
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: cfg.samples, ..Default::default() },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(fragment),
-                    compilation_options: Default::default(),
-                    targets: &[Some(format.into())],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let pipelines = [false, true].map(|clip| {
-            [
-                pipeline("vs_box", wgpu::PrimitiveTopology::TriangleStrip, clip, false),
-                pipeline("vs_cluster", wgpu::PrimitiveTopology::TriangleList, clip, false),
-                pipeline("vs_cluster", wgpu::PrimitiveTopology::TriangleList, clip, true),
-            ]
-        });
+        let pipelines = pipelines(device, &module, &pipeline_layout, format, cfg.samples, ["fs", "fs_clip", "fs_glass", "fs_glass_clip"]);
         let mut engine = Engine {
             pool: Pool::new(shapes, capacity),
             streamer: Streamer::new(sources),
@@ -467,7 +506,9 @@ impl Engine {
             instances,
             generation: 0,
             geometry,
+            shade: None,
             real: Light::Off,
+            solid: false,
             looks,
             wanted: vec![],
             ahead: vec![],
@@ -506,6 +547,7 @@ impl Engine {
             detail_px: DETAIL_PX,
             moving: false,
             moving_px: DETAIL_PX,
+            eased: DETAIL_PX,
             scale: 1.0,
             gpu_ms: 0.0,
             clock: Clock::new(&self.gpu.device, &self.gpu.queue),
@@ -550,8 +592,9 @@ impl Engine {
     fn cull(&self, view: &View, look: &Look, aspect: f32, height: f32) -> Vec<Visible> {
         let cam = &look.cam;
         let planes = cam.frustum(aspect);
-        // 光の条件があるときは、解像度を下げていても、直方体に替えるのは画面の大きさで数画素の部材だけにする
-        let detail_px = if look.light.is_some() { (DETAIL_PX * if view.moving { view.scale } else { 1.0 }).max(BOX_PX) } else { view.detail_px };
+        // 3Dでは、描く量が多くても、直方体に替えるのは数画素の部材だけにする
+        let solid = look.solid();
+        let detail_px = if solid { BOX_PX } else { view.detail_px };
         // 画面上の半径 = 半径 × scale ÷ 距離。平行投影では距離によらない。
         let ortho = cam.ortho > 0.0;
         let scale = if ortho { height / 2.0 / cam.ortho } else { height / 2.0 / (FOV_Y / 2.0).tan() };
@@ -597,7 +640,9 @@ impl Engine {
                             continue;
                         }
                         let id = g.first + k as u32;
-                        if px > detail_px && !i.is_box() {
+                        // 木や人や車は、小さくなっても直方体に替えない
+                        let shaped = px > detail_px || solid && i.category() == Role::Site as u32;
+                        if shaped && !i.is_box() {
                             v.detail.push((px, id));
                         } else {
                             v.boxes.push(id);
@@ -638,8 +683,12 @@ impl Engine {
             }
         }
 
+        self.solid = look.solid();
         if let Some(ms) = view.clock.as_ref().and_then(Clock::take) {
-            view.pace(ms);
+            view.gpu_ms = ms;
+            if look.light.is_some() {
+                view.pace(ms);
+            }
         }
         // 動かしている間は、小さく描いてから画面の大きさに広げることがある
         let scale = if look.light.is_some() && view.moving { view.scale } else { 1.0 };
@@ -654,54 +703,68 @@ impl Engine {
             stale: occlusion && (view.patched || view.depth_map.as_ref().is_none_or(|m| m.key != key)),
             ..Default::default()
         };
-        let mut lists: [Vec<[u32; 2]>; 7] = Default::default();
         let planes = look.cam.frustum(aspect);
-        let mut missing: Vec<(f32, u32)> = vec![];
-        let mut late = vec![];
-        let (mut count, mut whole) = (0, 0);
-        let chain = if look.light.is_some() { 0 } else { PLAIN };
-        // 光の条件があるときは、段の境目も、直方体に替える境目と同じ割合で動かす。輪郭線のある表示では、線がずれて見えないように、細かい段を使う。
+        let (solid, chain) = (look.solid(), look.chain());
         let pick = |pool: &Pool, px: f32, id: u32, detail_px: f32| {
             let i = &self.scene.instances[id as usize];
-            pool.choose(i.shape, chain + pool.level(i, px, if look.light.is_some() { detail_px / DETAIL_PX } else { 1.0 }))
+            pool.choose(i.shape, pool.level(i, px, if solid { detail_px / DETAIL_PX } else { 1.0 }, chain))
         };
         // 一度に描ける数を超えそうなら、はみ出した部材を直方体にする代わりに、全体で粗い段を選び直す
         // 段が切り替わる回数を減らすため、境目は決まった刻みで動かす
-        let mut detail_px = if look.light.is_some() { DETAIL_PX * (((view.detail_px / DETAIL_PX).log2() * 2.0).round() / 2.0).exp2() } else { view.detail_px };
-        while look.light.is_some() && detail_px < DETAIL_PX * 16.0 {
+        let mut detail_px = if solid { DETAIL_PX * (((view.detail_px / DETAIL_PX).log2() * 2.0).round() / 2.0).exp2() } else { view.detail_px };
+        if solid && view.moving {
+            // 動かしている間は、前のコマの1つ細かい刻みから探し始めて、数え直す回数を減らす
+            detail_px = detail_px.max(view.eased / FINER);
+        }
+        while solid && detail_px < DETAIL_PX * 16.0 {
             let total: usize = visible.par_iter().flat_map_iter(|v| &v.detail).map(|(px, id)| pick(&self.pool, *px, *id, detail_px).0.map_or(0, |k| self.pool.slots(k).len())).sum();
-            if total <= LIT_CLUSTERS {
+            if total <= SOLID_CLUSTERS {
                 break;
             }
-            detail_px *= 1.25;
+            detail_px *= FINER;
         }
-        for (px, id) in visible.iter().flat_map(|v| &v.detail) {
-            let (ready, want) = pick(&self.pool, *px, *id, detail_px);
-            missing.extend(want.map(|k| (*px, k)));
-            let slots = ready.map_or(&[][..], |k| self.pool.slots(k));
-            if slots.is_empty() || count + slots.len() > MAX_CLUSTERS {
-                late.push(*id);
-                continue;
-            }
-            count += slots.len();
-            whole += ready.map_or(0, |k| self.pool.whole(k));
-            let i = &self.scene.instances[*id as usize];
-            let cut = (slots.len() > 1).then(|| Cut::new(&planes, i, look));
-            let bounds = ready.map_or(&[][..], |k| self.pool.bounds(k));
-            // 動かしている間の木や草と、小さく見える木や草は、三角形ごとに1回だけ光を計算する
-            let far = look.light.is_some() && (view.moving || *px < FAR_PX);
-            let mark = ready.filter(|_| look.light.is_some()).map_or(0, |k| k % crate::pool::LEVELS as u32) << LEVEL_SHIFT;
-            for (s, b) in slots.iter().zip(bounds) {
-                if cut.as_ref().is_some_and(|c| c.hides(b)) {
+        view.eased = detail_px;
+        let count = AtomicUsize::new(0);
+        // 描くものを、範囲ごとに分けて同時に選ぶ
+        let sorted: Vec<Sorted> = visible.par_iter().with_min_len(8).map(|v| {
+            let mut out = Sorted::default();
+            for (px, id) in &v.detail {
+                let (ready, want) = pick(&self.pool, *px, *id, detail_px);
+                out.missing.extend(want.map(|k| (*px, k)));
+                let i = &self.scene.instances[*id as usize];
+                let slots = ready.map_or(&[][..], |k| self.pool.slots(k));
+                if slots.is_empty() || count.fetch_add(slots.len(), Ordering::Relaxed) + slots.len() > MAX_CLUSTERS {
+                    // 木や人や車は、直方体にすると何か分からなくなるので、形ができるまで描かない
+                    if !solid || i.category() != Role::Site as u32 || i.is_flat() {
+                        out.late.push(*id);
+                    }
                     continue;
                 }
-                let k = if far && s & (OPEN_SLOT | GLASS_SLOT) == OPEN_SLOT { 5 + (s & SMALL_SLOT != 0) as usize } else if s & GLASS_SLOT != 0 { 4 } else { (s & OPEN_SLOT != 0) as usize * 2 + (s & SMALL_SLOT != 0) as usize };
-                lists[k].push([*id, s & SLOT | mark]);
+                out.count += slots.len();
+                out.whole += ready.map_or(0, |k| self.pool.whole(k));
+                let cut = (slots.len() > 1).then(|| Cut::new(&planes, i, look));
+                let bounds = ready.map_or(&[][..], |k| self.pool.bounds(k));
+                // 動かしている間の木や草と、小さく見える木や草は、三角形ごとに1回だけ光を計算する
+                let far = look.light.is_some() && (view.moving || *px < FAR_PX);
+                let mark = ready.map_or(0, |k| k % PLAIN) << LEVEL_SHIFT;
+                for (s, b) in slots.iter().zip(bounds) {
+                    if cut.as_ref().is_some_and(|c| c.hides(b)) {
+                        continue;
+                    }
+                    let k = if far && s & (OPEN_SLOT | GLASS_SLOT) == OPEN_SLOT { 5 + (s & SMALL_SLOT != 0) as usize } else if s & GLASS_SLOT != 0 { 4 } else { (s & OPEN_SLOT != 0) as usize * 2 + (s & SMALL_SLOT != 0) as usize };
+                    out.lists[k].push([*id, s & SLOT | mark]);
+                }
+                out.used.extend(ready);
             }
-            if let Some(k) = ready {
-                self.pool.touch(k, self.frame);
-            }
+            out
+        }).collect();
+        for k in sorted.iter().flat_map(|s| &s.used) {
+            self.pool.touch(*k, self.frame);
         }
+        let (count, whole) = sorted.iter().fold((0, 0), |n, s| (n.0 + s.count, n.1 + s.whole));
+        let lists: [Vec<[u32; 2]>; 7] = std::array::from_fn(|k| sorted.iter().flat_map(|s| &s.lists[k]).copied().collect());
+        let late: Vec<u32> = sorted.iter().flat_map(|s| &s.late).copied().collect();
+        let mut missing: Vec<(f32, u32)> = sorted.iter().flat_map(|s| &s.missing).copied().collect();
         stats.kinds = std::array::from_fn(|k| lists[k].len() as u32);
         // 描画量の目標と比べる量。三角形を減らさないときの数との平均にして、段が切り替わっても境目が大きく動かないようにする。
         let load = (count + whole) / 2;
@@ -712,15 +775,15 @@ impl Engine {
         stats.missing = missing.len();
         missing.truncate(MAX_REQUESTS);
         self.wanted[view.id] = missing.iter().rev().map(|m| m.1).collect();
-        if look.light.is_some() && missing.len() < 100 && (!view.moving || self.frame.is_multiple_of(16)) {
+        if solid && missing.len() < 100 && (!view.moving || self.frame.is_multiple_of(16)) {
             // 止まっている間は、次に動かし始めたときに使う段を用意する
             let (height, px) = if view.moving { (seen.1 as f32, detail_px) } else { (h as f32 * view.scale, view.moving_px) };
             self.ahead = self.ahead(look, height, px / DETAIL_PX);
         }
-        stats.ahead = self.still_ahead() + self.real.real().filter(|_| look.light.is_some()).map_or(0, |r| r.wanted().len());
         // 影のための形状は後に回すので、優先度の低い側（先頭）に置く
-        let shadows = self.real.real().filter(|_| look.light.is_some()).map_or(&[][..], |r| r.wanted());
-        self.streamer.request([&self.ahead, shadows, &self.wanted.concat()].concat());
+        let shadows = if solid { self.shadows() } else { vec![] };
+        stats.ahead = self.still_ahead() + shadows.len();
+        self.streamer.request([&self.ahead[..], &shadows, &self.wanted.concat()].concat());
 
         // 階ごとに分けて送ると転送の呼び出しだけで数msかかるので、1回にまとめる
         let mut boxes: Vec<u32> = visible.iter().map(|v| &v.boxes).chain([&late]).flatten().copied().collect();
@@ -752,8 +815,11 @@ impl Engine {
 
         // 描画量が目標を超えたら詳細に描く範囲を狭め、余裕ができたら戻す
         let goal = if view.moving { self.cfg.moving_clusters.min(self.cfg.target_clusters) } else { self.cfg.target_clusters };
-        if look.light.is_some() {
-            // 1コマの時間（pace）と、選んだ数の上限で決めている
+        if solid {
+            // 選んだ数の上限と、リアルな表示では1コマの時間（pace）で決めている。置き場が足りずに広げた境目は、少しずつ戻す。
+            if look.light.is_none() {
+                view.detail_px = (view.detail_px * 0.98).max(DETAIL_PX);
+            }
         } else if load > goal {
             view.detail_px *= (load as f32 / goal as f32).sqrt().clamp(1.02, 1.5);
         } else if load < goal * 7 / 10 {
@@ -782,7 +848,7 @@ impl Engine {
                 if px <= BOX_PX || i.is_box() || look.hidden >> i.category() & 1 == 1 {
                     return None;
                 }
-                let key = self.pool.follow(crate::pool::key(i.shape, self.pool.level(i, px, ease)));
+                let key = self.pool.follow(crate::pool::key(i.shape, self.pool.level(i, px, ease, look.chain())));
                 // 大きく見えるものを先にする。形が1つもないものは、箱で描くことになるので、同じ大きさなら先にする。
                 (!self.pool.ready(key)).then(|| (if self.pool.has(i.shape) { px } else { px * 2.0 }, key))
             })
@@ -797,10 +863,19 @@ impl Engine {
     /// 描き直さずに、先に用意しておく形状だけを受け取る。戻り値は、残りの数。
     pub fn fetch(&mut self, view: &mut View) -> usize {
         self.receive(view);
-        let shadows: Vec<u32> = self.real.real().map_or(&[][..], |r| r.wanted()).iter().map(|k| self.pool.follow(*k)).filter(|k| !self.pool.ready(*k)).collect();
+        let shadows: Vec<u32> = self.shadows().iter().map(|k| self.pool.follow(*k)).filter(|k| !self.pool.ready(*k)).collect();
         let left = self.still_ahead() + shadows.len();
         self.streamer.request([&self.ahead[..], &shadows].concat());
         left
+    }
+
+    /// 影の画像のために足りない形状
+    fn shadows(&self) -> Vec<u32> {
+        match (self.real.real(), &self.shade) {
+            (Some(r), _) => r.wanted().to_vec(),
+            (None, Some(s)) => s.caster.wanted.clone(),
+            _ => vec![],
+        }
     }
 
     /// 先に用意しておく形状から、できたものを除く。戻り値は、残りの数。
@@ -846,7 +921,7 @@ impl Engine {
                 self.pool.empty(key);
                 continue;
             }
-            if self.pool.room() < data.len() && matches!(self.real, Light::On(_)) {
+            if self.pool.room() < data.len() && self.solid {
                 self.send(&mut places, &mut bytes);
                 self.widen();
             }
@@ -925,22 +1000,33 @@ impl Engine {
                 self.real = Light::On(real);
             }
         } else {
-            self.draw_plain(&mut encoder, view, look, target, stats);
+            let shade = look.shadow.filter(|_| look.solid()).map(|sun| self.shade(look, sun, view.moving));
+            self.draw_plain(&mut encoder, view, look, target, stats, shade.as_ref().map(|s| (&s.0, &s.1)));
+            if let Some((shade, _, l)) = shade {
+                (self.shade, late) = (Some(shade), l);
+            } else if look.solid() {
+                self.shade = None;
+            }
         }
         let Some(Attachments { readback, .. }) = &mut view.attachments else { return late };
         let slot = key.and_then(|k| readback.encode(&mut encoder, k, seen));
+        let timed = view.clock.as_ref().filter(|_| look.solid() && look.light.is_none()).and_then(|c| c.encode(&mut encoder));
         self.gpu.queue.submit([encoder.finish()]);
         if let Some(i) = slot {
             readback.map(i);
         }
+        if let (Some(c), Some(k)) = (&view.clock, timed) {
+            c.map(k);
+        }
         late
     }
 
-    /// 作図用の、簡単な陰影と輪郭線で描く
-    fn draw_plain(&self, encoder: &mut wgpu::CommandEncoder, view: &View, look: &Look, target: &wgpu::TextureView, stats: &Stats) {
+    /// 簡単な陰影で描く。shade があれば、影を付ける。
+    fn draw_plain(&self, encoder: &mut wgpu::CommandEncoder, view: &View, look: &Look, target: &wgpu::TextureView, stats: &Stats, shade: Option<(&Shade, &wgpu::BindGroup)>) {
         let (Some(Attachments { color, depth, .. }), Some((_, bind))) = (&view.attachments, &view.bind) else { return };
         let [r, g, b] = look.background.map(f64::from);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            timestamp_writes: view.clock.as_ref().filter(|_| look.solid()).map(Clock::both),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: color.as_ref().unwrap_or(target),
                 depth_slice: None,
@@ -960,8 +1046,11 @@ impl Engine {
             }),
             ..Default::default()
         });
-        let [boxes, clusters, glass] = &self.pipelines[(look.clip != NO_CLIP) as usize];
+        let [boxes, clusters, glass] = &shade.map_or(&self.pipelines, |s| &s.0.pipelines)[(look.clip != NO_CLIP) as usize];
         pass.set_bind_group(0, bind, &[]);
+        if let Some((_, shade)) = shade {
+            pass.set_bind_group(1, shade, &[]);
+        }
         let [solid, small, leaf, few, panes, ..] = stats.spans();
         pass.set_pipeline(clusters);
         for (vertices, span) in [(ALL, solid), (FEW, small), (ALL, leaf), (FEW, few)] {

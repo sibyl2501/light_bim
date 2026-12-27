@@ -62,29 +62,6 @@ fn grid_line(v: f32, size: f32, width: f32) -> f32 {
 
 // ---- 光 ----
 
-// 点 rel（視点からの差）に、日光が届く割合。細かい影の画像から順に、その点が写っているものを使う。soft なら、縁をぼかす。
-fn sunlit(rel: vec3f, n: vec3f, soft: bool) -> f32 {
-    let texel = 1.0 / f32(textureDimensions(sun_maps).x);
-    for (var k = 0u; k < 4u; k++) {
-        let m = setup.maps[k];
-        if m.w <= 0.0 { continue; }
-        // 面が自分の影に入らないように、面から少し浮かせる
-        let q = rel + n * m.w * texel * 3.0 - m.xyz;
-        let at = vec2f(dot(q, setup.across.xyz), dot(q, setup.along.xyz)) / m.w;
-        if max(abs(at.x), abs(at.y)) > 0.985 { continue; }
-        let uv = vec2f(at.x, -at.y) * 0.5 + 0.5;
-        let z = -dot(q, setup.sun) / (m.w * 6.0) + 0.5;
-        if !soft { return textureSampleCompareLevel(sun_maps, nearer, uv, k, z); }
-        // 4点の比較を、それぞれ隣の画素と混ぜて、縁をぼかす
-        let r = texel * 0.75;
-        return 0.25 * (textureSampleCompareLevel(sun_maps, nearer, uv + vec2f(-r, -r * 0.4), k, z)
-            + textureSampleCompareLevel(sun_maps, nearer, uv + vec2f(r * 0.4, -r), k, z)
-            + textureSampleCompareLevel(sun_maps, nearer, uv + vec2f(r, r * 0.4), k, z)
-            + textureSampleCompareLevel(sun_maps, nearer, uv + vec2f(-r * 0.4, r), k, z));
-    }
-    return 1.0;
-}
-
 // 向き r に見える、空か地面の明るさ
 fn around(r: vec3f) -> vec3f {
     let up = clouds(r, sky(vec3f(r.xy, max(r.z, 0.0))));
@@ -368,25 +345,3 @@ fn fs_town(in: Varying) -> @location(0) vec4f {
 }
 
 // ---- 影の画像 ----
-
-struct Cast { @builtin(position) clip: vec4f, @location(0) z: f32 }
-
-fn cast_from(v: Varying, keep: bool) -> Cast {
-    // 写す範囲より太陽に近い物は、いちばん手前に寄せて、影だけを残す
-    let at = vec4f(v.clip.xy, max(v.clip.z, 0.0), 1.0);
-    return Cast(select(vec4f(2.0, 2.0, 2.0, 1.0), at, keep), v.rel.z + camera.eye.z);
-}
-
-@vertex
-fn cast_box(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> Cast {
-    let pattern = looks[instances[boxes[n]].style & 0xffu].pattern;
-    return cast_from(box_corner(v, boxes[n]), pattern != PAT_GLASS && pattern != PAT_FROST);
-}
-
-@vertex
-fn cast_cluster(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> Cast { return cast_from(cluster_vertex(v, n), true); }
-
-@fragment
-fn cast_clip(in: Cast) {
-    if in.z < camera.clip.x || in.z > camera.clip.y { discard; }
-}

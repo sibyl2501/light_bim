@@ -153,6 +153,10 @@ fn joints(l: Look, uv: vec2f, px: f32) -> f32 {
     }
 }
 
+// 光の来る向きと、日光が届く割合。影を付けるときは、面ごとに shade.wgsl が書き換える。
+var<private> sun_from = vec3f(-0.352, -0.616, 0.704);
+var<private> sun_share = 1.0;
+
 // 面の色を決める：仕上げ、目地、選択の色、簡単な日当たり、輪郭線。front が false なら、切断面から見えた裏側。
 fn shade(in: Varying, front: bool) -> vec4f {
     var n = normalize(cross(dpdx(in.rel), dpdy(in.rel)));
@@ -183,7 +187,7 @@ fn shade(in: Varying, front: bool) -> vec4f {
         if camera.dark > 0.0 { return vec4f(mix(base * 0.6, vec3f(0.86, 0.88, 0.92), 0.6), 1.0); }
         return vec4f(mix(base * 0.35, vec3f(0.12, 0.14, 0.18), 0.5), 1.0);
     }
-    let sun = max(dot(n, normalize(vec3f(-0.4, -0.7, 0.8))), 0.0);
+    let sun = max(dot(n, sun_from), 0.0) * sun_share;
     let sky = 0.5 + 0.5 * n.z;
     let color = base * (0.30 + 0.25 * sky + 0.55 * sun);
     let edge = select(color * 0.25, color * 0.35 + 0.42, camera.dark > 0.0 && camera.ortho > 0.0);
@@ -191,9 +195,7 @@ fn shade(in: Varying, front: bool) -> vec4f {
 }
 
 @fragment
-fn fs(in: Varying) -> @location(0) vec4f {
-    return shade(in, true);
-}
+fn fs(in: Varying) -> @location(0) vec4f { return shade(in, true); }
 
 struct Cut {
     @location(0) color: vec4f,
@@ -204,7 +206,9 @@ struct Cut {
 // 壁の底と床の上面のように同じ高さの面があると、描く順番によって切り口が消えるので、
 // 裏面を高さにして5mmだけ手前に寄せる。最も薄い面材（9mm）より小さくし、表の面とは逆転させない。
 @fragment
-fn fs_clip(in: Varying, @builtin(front_facing) front: bool) -> Cut {
+fn fs_clip(in: Varying, @builtin(front_facing) front: bool) -> Cut { return cut_at(in, front); }
+
+fn cut_at(in: Varying, front: bool) -> Cut {
     let color = shade(in, front);
     let z = in.rel.z + camera.eye.z;
     if z < camera.clip.x || z > camera.clip.y { discard; }
@@ -235,7 +239,9 @@ fn fs_glass(in: Varying) -> Glass {
 }
 
 @fragment
-fn fs_glass_clip(in: Varying) -> Glass {
+fn fs_glass_clip(in: Varying) -> Glass { return glass_at(in); }
+
+fn glass_at(in: Varying) -> Glass {
     let color = shade(in, true);
     let z = in.rel.z + camera.eye.z;
     if z < camera.clip.x || z > camera.clip.y { discard; }

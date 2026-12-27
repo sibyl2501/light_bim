@@ -53,6 +53,7 @@ struct RootView: View {
             Picker("3Dの範囲", selection: Binding(get: { model.range }, set: { Engine.shared.run("Range(\($0))") })) {
                 Text("全体").tag("All"); Text("この階で切断").tag("Cut"); Text("この階だけ").tag("Only")
             }.pickerStyle(.menu).disabled(model.layout == "Plan").help("3Dで表示する高さの範囲")
+            Toggle("影", systemImage: "shadow", isOn: Binding(get: { model.shade }, set: { _ in Engine.shared.ask(["do": "shade"]) })).disabled(model.layout == "Plan").help("3Dに、日時の設定に合わせた影を付ける")
             Button("全体表示", systemImage: "arrow.up.left.and.arrow.down.right") { Engine.shared.run("Fit") }.help("全体が入るように表示　⌘0")
             Button("平面と3Dを並べる", systemImage: "rectangle.split.2x1") { Engine.shared.run(model.layout == "Split" ? "Layout(Plan)" : "Layout(Split)") }.help("平面と3Dを並べる　F1")
         }

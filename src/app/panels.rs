@@ -312,7 +312,8 @@ impl App {
         });
         heading(ui, "3Dの範囲");
         self.ranges(ui, run);
-        ui.checkbox(&mut self.viewer.fine, "視点を止めたら高画質にする");
+        ui.checkbox(&mut self.viewer.shade, "3Dに影を付ける");
+        ui.checkbox(&mut self.viewer.fine, "3Dをリアルに表示する");
         ui.checkbox(&mut self.viewer.on, "編集の道具を隠して、見る画面にする");
         heading(ui, "保存した視点");
         self.view_list(ui, None);

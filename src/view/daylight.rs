@@ -1,8 +1,7 @@
 //! 動かしている間の3Dを、レンダリングに近い見た目で描く。
 //!
 //! 光線を追わずに、次の近似で1コマずつ描き切る。
-//! - 太陽の影：太陽から見た深度の画像（影の画像）を、視点の周りは細かく、遠くは粗く、最大4枚作る。
-//!   太陽と建物が変わらず、視点も大きく動かなければ、作り直さずに使い回す。
+//! - 太陽の影：太陽から見た深度の画像を使う（shadow.rs）。
 //! - 空と地面からの光：全方向の平均を少数の係数にまとめる（probe.wgsl）。屋根や壁にさえぎられる分は、空の12方向から見た粗い深度の画像で求め、
 //!   隅は画面の深度から求めた分だけさらに暗くする（develop.wgsl）。
 //! - 露出と階調：レンダリングと同じ式を使う（look/tone.wgsl）。
@@ -10,33 +9,19 @@
 use crate::camera::FOV_Y;
 use crate::clock::Clock;
 use crate::derive::Model;
-use crate::engine::{ALL, CameraUniform, Engine, FEW, Gpu, Look, MAX_CLUSTERS, NO_CLIP, Stats, View};
-use crate::pool::{GLASS_SLOT, SLOT, SMALL_SLOT};
+use crate::engine::{ALL, Engine, FEW, Gpu, Look, NO_CLIP, Stats, View};
 use crate::render::{self, Settings, Tone, sun, town};
 use crate::scene::Instance;
-use glam::{Mat4, Vec2, Vec3, Vec4};
-use rayon::prelude::*;
+use crate::shadow::{self, Cast, Caster, MAPS, NO_CAST, Sun, sides};
+use glam::{Vec3, Vec4};
 
 /// 光の強さを持つ画像の形式
 const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// 隅の暗がり、奥行き、空の見える割合を持つ画像の形式
 const CORNER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-const SHADOW: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
-/// 影の画像の1辺の画素数と枚数
-const MAP: u32 = 2048;
-const MAPS: usize = 4;
 /// 空がどれだけ見えるかを調べる向きの数と、その深度の画像の1辺の画素数
 const WAYS: usize = 12;
 const WAY_MAP: u32 = 512;
-/// 1枚ごとに、写す範囲の幅を何倍にするか
-const STEP: f32 = 3.2;
-/// いちばん細かい影の画像が写す範囲の、幅の半分（m）の下限
-const NEAREST: f32 = 24.0;
-/// 影の画像でこれより大きく写る部材（半径、画素）は、正確な形状で描く
-const CAST_PX: f32 = 3.0;
-/// 影の画像1枚に描くクラスタ数の上限
-const CAST_CLUSTERS: usize = 60_000;
-
 /// 日時と天気、敷地の周りの条件
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Daylight {
@@ -92,41 +77,6 @@ struct Setup {
     open: [Vec4; WAYS],
 }
 
-/// 影の画像を作った条件：光の向き、モデルのバージョン、隠した分類、表示する高さの範囲
-type CastKey = (Vec3, u32, u32, Vec2);
-
-/// 影の画像1枚
-#[derive(Clone, Copy)]
-struct Cast {
-    center: Vec3,
-    /// 写した範囲の、幅の半分（m）。0 なら、まだない。
-    half: f32,
-    key: CastKey,
-    /// 正確な形状がまだ用意できず、直方体で代用したか省いた部材の数
-    missing: usize,
-    /// 形状がそろうのを待って描き直した回数
-    tries: u32,
-    /// 描いたときまでに作った形状の数と、描いたコマ
-    made: usize,
-    frame: u32,
-}
-
-const NO_CAST: Cast = Cast { center: Vec3::ZERO, half: 0.0, key: (Vec3::ZERO, 0, 0, NO_CLIP), missing: 0, tries: 0, made: 0, frame: 0 };
-
-impl Cast {
-    /// 視点からの、写した範囲の中心と、幅の半分
-    fn from(&self, eye: Vec3) -> Vec4 {
-        (self.center - eye).extend(self.half)
-    }
-
-    /// 描いた後にできた形状を加えて、描き直すか。形状がそろう（done）までは、何度も描き直すほど間を空ける。
-    fn stale(&self, made: usize, frame: u32, done: bool) -> bool {
-        self.missing > 0 && self.made != made && self.tries < 40 && (done || frame.wrapping_sub(self.frame) >= 1 << self.tries.min(5))
-    }
-}
-
-
-
 /// 敷地の周り：地面と、想像の街並み。モデルか表示する分類が変わったときに作り直す。
 struct Stage {
     key: (u32, u32, u32, f32),
@@ -163,8 +113,6 @@ pub struct Real {
     parts: [[wgpu::RenderPipeline; 6]; 2],
     /// 想像の街並み、地面、空
     outer: [wgpu::RenderPipeline; 3],
-    /// 影の画像用。通常用と、高さで切断するとき用。それぞれ直方体、クラスタ。
-    cast: [[wgpu::RenderPipeline; 2]; 2],
     probe: wgpu::ComputePipeline,
     /// 明るさを数える、露出を決める
     measure: [wgpu::ComputePipeline; 2],
@@ -176,27 +124,19 @@ pub struct Real {
     meter: wgpu::Buffer,
     tags: wgpu::Buffer,
     looks: (wgpu::Buffer, u32),
-    sampler: wgpu::Sampler,
     /// 小さく描いた画像を広げるときに使う
     smooth: wgpu::Sampler,
-    maps: wgpu::Texture,
-    casts: [Cast; MAPS],
+    caster: Caster,
+    sun: Sun,
     /// 空の向きごとの深度の画像
     way_maps: wgpu::Texture,
     opens: [Cast; WAYS],
-    cast_camera: wgpu::Buffer,
-    cast_boxes: wgpu::Buffer,
-    cast_entries: wgpu::Buffer,
-    /// 影の画像のために足りない形状
-    wanted: Vec<u32>,
     screen: Option<Screen>,
     /// 空の表を作った条件と、そのときの太陽の明るさ
     sky: Option<((f64, f64), [f32; 3])>,
     /// 空からの光の係数を作った条件
     probed: Option<((f64, f64), f32, u32, u32)>,
     stage: Option<Stage>,
-    /// いちばん細かい影の画像の、写す範囲の段
-    scale: Option<i32>,
     /// 露出を測ったことがあるか
     metered: bool,
 }
@@ -281,7 +221,7 @@ fn sources(many: bool) -> [String; 3] {
     let kind = if many { "texture_depth_multisampled_2d" } else { "texture_depth_2d" };
     let develop = include_str!("develop.wgsl").replace("texture_depth_multisampled_2d", kind);
     [
-        shared() + SURFACE + SKY + gathered + &crate::pool::shared() + include_str!("shader.wgsl") + source,
+        shared() + SURFACE + SKY + gathered + &crate::pool::shared() + include_str!("shader.wgsl") + include_str!("sunlit.wgsl") + source,
         shared() + SKY + setup + include_str!("probe.wgsl"),
         [TONE, setup, gathered, &develop].concat(),
     ]
@@ -346,12 +286,6 @@ impl Real {
             let write = compare == C::Greater;
             pipeline(device, &real, &main, Plan { vertex, fragment: Some(fragment), strip, cull, target: Some((LIGHT, None)), depth: Some((depth, write, compare)), bias: (0, 0.0), samples })
         });
-        let alone = pipeline_layout(&[Some(instances)]);
-        let cast = [None, Some("cast_clip")].map(|fragment| {
-            [("cast_box", true), ("cast_cluster", false)].map(|(vertex, strip)| {
-                pipeline(device, &real, &alone, Plan { vertex, fragment, strip, cull: false, target: None, depth: Some((SHADOW, true, C::Less)), bias: (1, 1.5), samples: 1 })
-            })
-        });
         let compute = |module: &wgpu::ShaderModule, entry, layout: Option<&wgpu::BindGroupLayout>| {
             let layout = layout.map(|l| pipeline_layout(&[Some(l)]));
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: layout.as_ref(), module, entry_point: Some(entry), compilation_options: Default::default(), cache: None })
@@ -366,25 +300,14 @@ impl Real {
         let screens = [("corner", CORNER), ("smoothed", CORNER), ("develop", format)].map(|(fragment, format)| {
             pipeline(device, &develop, &last, Plan { vertex: "vs", fragment: Some(fragment), strip: false, cull: false, target: Some((format, None)), depth: None, bias: (0, 0.0), samples: 1 })
         });
-        let shadows = |label, side, count: usize| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: count as u32 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: SHADOW,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-        };
         Real {
             probe: compute(&probe, "main", None),
             measure: ["gauge", "measure"].map(|entry| compute(&develop, entry, Some(&finish[0]))),
-            scene, finish, weld, parts, outer, cast, screens,
+            scene, finish, weld, parts, outer, screens,
             welded: gpu.buffer("welded", 32, U::STORAGE | U::INDEX),
-            maps: shadows("sun maps", MAP, MAPS),
-            way_maps: shadows("way maps", WAY_MAP, WAYS),
+            caster: Caster::new(gpu, instances),
+            sun: Sun::new(gpu),
+            way_maps: shadow::maps(gpu, "way maps", WAY_MAP, WAYS),
             setup: gpu.buffer("setup", size_of::<Setup>() as u64, U::UNIFORM),
             table: gpu.buffer("sky", (sun::SKY_W * sun::SKY_H * 16) as u64, U::STORAGE),
             gathered: gpu.buffer("probe", 18 * 16, U::STORAGE),
@@ -392,49 +315,18 @@ impl Real {
             tags: gpu.buffer("tags", 4, U::STORAGE),
             looks: (gpu.buffer("looks", (size_of::<crate::palette::Row>() * crate::palette::SLOTS) as u64, U::STORAGE), 0),
             smooth: device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }),
-            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                compare: Some(C::LessEqual),
-                ..Default::default()
-            }),
-            casts: [NO_CAST; MAPS],
             opens: [NO_CAST; WAYS],
-            cast_camera: gpu.buffer("cast camera", size_of::<CameraUniform>() as u64, U::UNIFORM),
-            cast_boxes: gpu.buffer("cast boxes", 4, U::STORAGE),
-            cast_entries: gpu.buffer("cast entries", MAX_CLUSTERS as u64 * 8, U::STORAGE),
-            wanted: vec![],
             screen: None,
             sky: None,
             probed: None,
             stage: None,
-            scale: None,
             metered: false,
         }
     }
 
     /// 影の画像のために足りない形状。画面に見えている形状より後に作る。
     pub fn wanted(&self) -> &[u32] {
-        &self.wanted
-    }
-}
-
-/// 影の画像を写す範囲。sun は光の来る向きで、空の向きのこともある。
-struct Frame {
-    center: Vec3,
-    half: f32,
-    across: Vec3,
-    along: Vec3,
-    sun: Vec3,
-    /// 画像の1辺の画素数
-    side: u32,
-}
-
-impl Frame {
-    /// 範囲の中心からの差を、影の画像の位置と深度へ直す変換。深度は、太陽の側が 0、反対側が 1。
-    fn matrix(&self) -> Mat4 {
-        let (r, u, d) = (self.across / self.half, self.along / self.half, -self.sun / (self.half * 6.0));
-        Mat4::from_cols(Vec4::new(r.x, u.x, d.x, 0.0), Vec4::new(r.y, u.y, d.y, 0.0), Vec4::new(r.z, u.z, d.z, 0.0), Vec4::new(0.0, 0.0, 0.5, 1.0))
+        &self.caster.wanted
     }
 }
 
@@ -443,12 +335,6 @@ fn way(k: usize) -> Vec3 {
     let z = 0.1 + 0.9 * (k as f32 + 0.5) / WAYS as f32;
     let a = k as f32 * 2.399_963;
     Vec3::new(a.cos() * (1.0 - z * z).sqrt(), a.sin() * (1.0 - z * z).sqrt(), z)
-}
-
-/// 太陽の向きに垂直な、影の画像の横と縦の向き
-fn sides(sun: Vec3) -> (Vec3, Vec3) {
-    let across = Vec3::Z.cross(sun).try_normalize().unwrap_or(Vec3::X);
-    (across, sun.cross(across))
 }
 
 impl Engine {
@@ -511,169 +397,25 @@ impl Engine {
         matches!(self.real, Light::Making(_))
     }
 
-    /// 影の画像に写る部材：直方体で描くものと、(影の画像での半径, 正確な形状で描くもの)
-    fn casters(&self, f: &Frame, look: &Look) -> (Vec<u32>, Vec<(f32, u32)>) {
-        let texel = f.half * 2.0 / f.side as f32;
-        // 太陽の向きには範囲を区切らない。遠くの高い建物も、影を落とすことがある。
-        let outside = |center: Vec3, reach: &dyn Fn(Vec3) -> f32| [f.across, f.along].iter().any(|a| (center - f.center).dot(*a).abs() > f.half + reach(*a));
-        let parts: Vec<_> = self
-            .scene
-            .chunks
-            .par_iter()
-            .filter_map(|c| {
-                let gone = |min: Vec3, max: Vec3| {
-                    let half = (max - min) / 2.0;
-                    max.z < look.clip.x || min.z > look.clip.y || outside((min + max) / 2.0, &|a| a.abs().dot(half))
-                };
-                if c.groups.is_empty() || gone(c.min, c.max) {
-                    return None;
-                }
-                let (mut boxes, mut detail) = (vec![], vec![]);
-                for g in c.groups.iter().filter(|g| g.radius >= texel && !gone(g.min, g.max)) {
-                    for k in g.first..g.first + g.count {
-                        let i = &self.scene.instances[k as usize];
-                        let r = Vec3::from(i.half).length();
-                        if r < texel || look.hidden >> i.category() & 1 == 1 || outside(Vec3::from(i.center), &|_| r) {
-                            continue;
-                        }
-                        if r > CAST_PX * texel && !i.is_box() { detail.push((r / texel, k)) } else { boxes.push(k) }
-                    }
-                }
-                Some((boxes, detail))
-            })
-            .collect();
-        let boxes = parts.iter().flat_map(|p| &p.0).copied().collect();
-        (boxes, parts.into_iter().flat_map(|p| p.1).collect())
-    }
-
-    /// 影の画像を1枚、maps の k 番目に描く。old は、そこにある前の画像の条件。
-    fn cast(&mut self, real: &mut Real, maps: &wgpu::Texture, k: usize, f: &Frame, look: &Look, key: CastKey, old: Cast) -> Cast {
-        let (mut boxes, mut detail) = self.casters(f, look);
-        detail.par_sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        let (mut entries, mut few): (Vec<[u32; 2]>, Vec<[u32; 2]>) = (vec![], vec![]);
-        let mut missing = 0;
-        for (px, id) in detail {
-            let i = &self.scene.instances[id as usize];
-            // 影の縁はぼかすので、ずれは2画素まで許す
-            let (ready, want) = self.pool.choose(i.shape, self.pool.level(i, px, 2.0));
-            if let Some(k) = want {
-                missing += 1;
-                real.wanted.push(k);
-            }
-            // 形状ができるまでは写さない。大きな部材を直方体で代用すると、中にある物がすべて陰になる。
-            let Some(key) = ready else { continue };
-            let slots = self.pool.slots(key);
-            if entries.len() + few.len() / 4 + slots.len() > CAST_CLUSTERS {
-                boxes.push(id);
-                continue;
-            }
-            for s in slots.iter().filter(|s| *s & GLASS_SLOT == 0) {
-                if s & SMALL_SLOT != 0 { few.push([id, s & SLOT]) } else { entries.push([id, s & SLOT]) }
-            }
-            self.pool.touch(key, self.frame);
-        }
-        let full = entries.len() as u32;
-        entries.append(&mut few);
-        entries.truncate(MAX_CLUSTERS);
-        let tries = if old.key == key && old.center == f.center && old.half == f.half { old.tries + 1 } else { 0 };
-        let gpu = &self.gpu;
-        if real.cast_boxes.size() < boxes.len() as u64 * 4 {
-            real.cast_boxes = gpu.buffer("cast boxes", boxes.len() as u64 * 8, wgpu::BufferUsages::STORAGE);
-        }
-        let uniform = CameraUniform { view_proj: f.matrix(), eye: f.center, ortho: f.half, dir: -f.sun, edges: 0.0, clip: look.clip, pad: Vec2::ZERO };
-        gpu.queue.write_buffer(&real.cast_camera, 0, bytemuck::bytes_of(&uniform));
-        gpu.queue.write_buffer(&real.cast_boxes, 0, bytemuck::cast_slice(&boxes));
-        gpu.queue.write_buffer(&real.cast_entries, 0, bytemuck::cast_slice(&entries));
-        let bind = self.gather([&real.cast_camera, &self.instances, &real.cast_boxes, &real.cast_entries, &self.geometry, &real.looks.0]);
-        let view = maps.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: k as u32, array_layer_count: Some(1), ..Default::default() });
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cast"),
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            let [solid, clusters] = &real.cast[(look.clip != NO_CLIP) as usize];
-            pass.set_bind_group(0, &bind, &[]);
-            pass.set_pipeline(clusters);
-            pass.draw(ALL, 0..full);
-            pass.draw(FEW, full..entries.len() as u32);
-            pass.set_pipeline(solid);
-            pass.draw(0..14, 0..boxes.len() as u32);
-        }
-        gpu.queue.submit([encoder.finish()]);
-        Cast { center: f.center, half: f.half, key, missing, tries, made: self.pool.made, frame: self.frame }
-    }
-
     /// shader.wgsl が読む組を作る
     pub fn gather(&self, buffers: [&wgpu::Buffer; 6]) -> wgpu::BindGroup {
         let entries: Vec<_> = buffers.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
         self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.layout, entries: &entries })
     }
 
-    /// 影の画像のうち、作り直しが要るものを描く。視点を動かしている間は1コマに1枚だけにして、1コマの時間を延ばさない。
-    /// 戻り値は、まだ仕上がっていないものがあるか。
+    /// 太陽の影の画像と、空の向きごとの深度の画像を、必要な分だけ描き直す。戻り値は、まだ仕上がっていないものがあるか。
     fn cast_all(&mut self, real: &mut Real, look: &Look, sun: Vec3, moving: bool) -> bool {
-        real.wanted.iter_mut().for_each(|k| *k = self.pool.follow(*k));
-        real.wanted.retain(|k| !self.pool.ready(*k));
         let Some(stage) = real.stage.as_ref().filter(|s| s.min.x <= s.max.x) else { return false };
-        let whole = ((stage.min + stage.max) / 2.0, (stage.max - stage.min).length() / 2.0);
-        // 見ている所までの距離。水平に近い向きでは、目の前とみなす。
-        let cam = &look.cam;
-        let dir = cam.axes().0;
-        let high = (cam.eye.z - stage.ground).max(1.5);
-        let away = (high / (-dir.z).max(0.15)).min(high * 6.0).max(8.0);
-        // 範囲は1.5倍ずつの段にする。境目で行き来しないように、少し超えただけでは変えない。
-        let want = (away * 1.25 / NEAREST).max(1.0).log(1.5);
-        let scale = real.scale.filter(|s| (*s as f32 - want).abs() < 0.8).unwrap_or(want.round() as i32);
-        real.scale = Some(scale);
-        let nearest = NEAREST * 1.5f32.powi(scale);
-        let focus = cam.eye + dir * away;
-        let (sun_maps, way_maps) = (real.maps.clone(), real.way_maps.clone());
-        // 1コマに描く枚数
-        let mut left = if moving { 1 } else { 4 };
-        let mut late = false;
-        // half が 0 なら要らない画像。建物全体が入る大きさになったら、全体を1枚に写し、それより粗いものは作らない。
-        let mut update = |engine: &mut Engine, real: &mut Real, maps: &wgpu::Texture, k: usize, old: Cast, light: Vec3, half: f32| -> Cast {
-            let key = (light, engine.scene.version, look.hidden, look.clip);
-            let (across, along) = sides(light);
-            let side = maps.width();
-            let (center, half) = if half >= whole.1 { whole } else { (focus, half) };
-            // 中心は、写す範囲の3割ずれるまで動かさない。画素の境目にそろえて、影の縁が揺れるのを防ぐ。
-            let current = old.key == key && old.half == half && [across, along].iter().all(|a| (center - old.center).dot(*a).abs() < half * 0.3);
-            // 形状がそろっていないときは、できた分を加えて描き直す
-            let done = real.wanted.is_empty() && engine.ahead.is_empty();
-            if current && !old.stale(engine.pool.made, engine.frame, done) {
-                return old;
-            }
-            if left == 0 || current && !moving && engine.frame % 4 != k as u32 % 4 {
-                late = true;
-                return old;
-            }
-            left -= 1;
-            let center = if current { old.center } else {
-                let step = half * 2.0 / side as f32 * 8.0;
-                let snap = |a: Vec3| (center.dot(a) / step).round() * step;
-                across * snap(across) + along * snap(along) + light * center.dot(light)
-            };
-            engine.cast(real, maps, k, &Frame { center, half, across, along, sun: light, side }, look, key, old)
-        };
-        for k in 0..MAPS {
-            let half = nearest * STEP.powi(k as i32);
-            real.casts[k] = if sun.z <= 0.0 || k > 0 && half / STEP >= whole.1 { NO_CAST } else { update(self, real, &sun_maps, k, real.casts[k], sun, half) };
-        }
+        let mut r = self.round(&mut real.caster, look, (stage.min, stage.max), stage.ground, moving);
+        self.cast_sun(&mut real.caster, &mut r, &mut real.sun, sun, look);
         // 空の向きは、コマごとに違うものから始めて、順に描き直す
         for j in 0..WAYS {
             let k = (self.frame as usize + j) % WAYS;
-            real.opens[k] = update(self, real, &way_maps, k, real.opens[k], way(k), nearest * 1.5);
+            let half = r.nearest * 1.5;
+            real.opens[k] = self.recast(&mut real.caster, &mut r, &real.way_maps, k, real.opens[k], way(k), half, look);
         }
-        let mut once = std::collections::HashSet::new();
-        real.wanted.retain(|k| once.insert(*k));
-        late
+        real.caster.tidy();
+        r.late
     }
 
     /// レンダリングに近い見た目で描く。full は画面の大きさ、size は描く大きさで、小さければ最後に広げる。
@@ -723,7 +465,7 @@ impl Engine {
             up: (up * t).extend(0.0),
             across: across.extend(0.0),
             along: along.extend(0.0),
-            maps: real.casts.map(|c| c.from(look.cam.eye)),
+            maps: real.sun.casts.map(|c| c.from(look.cam.eye)),
             full: [full.0, full.1, 0, 0],
             ways: std::array::from_fn(|k| way(k).extend(0.0)),
             open: real.opens.map(|c| c.from(look.cam.eye)),
@@ -764,11 +506,11 @@ impl Engine {
             real.probed = Some(probed);
         }
 
-        let [maps, ways] = [&real.maps, &real.way_maps].map(|t| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }));
+        let [maps, ways] = [&real.sun.maps, &real.way_maps].map(|t| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }));
         let parts = self.gather([&view.camera, &self.instances, &view.boxes, &view.entries, &self.geometry, &real.looks.0]);
         let scene = group(&real.scene, &[
             real.setup.as_entire_binding(), real.table.as_entire_binding(), real.tags.as_entire_binding(), real.gathered.as_entire_binding(),
-            wgpu::BindingResource::TextureView(&maps), wgpu::BindingResource::Sampler(&real.sampler),
+            wgpu::BindingResource::TextureView(&maps), wgpu::BindingResource::Sampler(&real.caster.sampler),
         ]);
         let spans = stats.spans();
         let triangles = spans[0].len() * crate::geometry::CLUSTER_TRIS + spans[1].len() * crate::geometry::SMALL_TRIS;
@@ -843,7 +585,7 @@ impl Engine {
             group(&real.finish[k], &[
                 real.setup.as_entire_binding(), wgpu::BindingResource::TextureView(&screen.light), wgpu::BindingResource::TextureView(depth),
                 wgpu::BindingResource::TextureView(corners), real.meter.as_entire_binding(),
-                real.gathered.as_entire_binding(), wgpu::BindingResource::TextureView(&ways), wgpu::BindingResource::Sampler(&real.sampler), wgpu::BindingResource::Sampler(&real.smooth),
+                real.gathered.as_entire_binding(), wgpu::BindingResource::TextureView(&ways), wgpu::BindingResource::Sampler(&real.caster.sampler), wgpu::BindingResource::Sampler(&real.smooth),
             ])
         };
         // 隅の暗がりを求め、むらをならし、露出を測ってから、画面へ書き出す
