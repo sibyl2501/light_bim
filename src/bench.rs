@@ -311,7 +311,7 @@ fn measure_work(file: &Path, save: bool) -> Result<()> {
     measure("図面を計算する", 3, &mut |_| pages = export::pages(&doc.data, &model, &sheets, &set, |_| true));
     let font = crate::text::japanese_font().context("日本語フォントが見つからない")?;
     measure("PDFにする", 3, &mut |_| drop(crate::pdf::write(&pages, font, std::io::sink())));
-    measure("IFCにする", 3, &mut |_| drop(crate::ifc::write(&doc.data, &model, "測定", 1, "2000-01-01T00:00:00")));
+    measure("IFCにする", 3, &mut |_| drop(crate::ifc::write(&doc.data, &model, "測定", 1, "2000-01-01T00:00:00", &mut std::io::sink())));
     let look = Look::new(Camera::look(Vec3::new(-60.0, -80.0, 60.0), Vec3::new(20.0, 15.0, 45.0)));
     let (dir, right, up) = look.cam.axes();
     measure("3Dで部材を指す", 5, &mut |_| (0..400).for_each(|i| {

@@ -42,8 +42,14 @@ pub fn today() -> String {
     now()[..10].to_owned()
 }
 
+/// IFC を書き出す。失敗したときは、同じ名前の元のファイルを変えない。
 pub fn write_ifc(path: &Path, data: &Data, model: &Model, name: &str, uid: u64) -> Result<()> {
-    std::fs::write(path, crate::ifc::write(data, model, name, uid, &now())).with_context(|| format!("{} に書き込めない", path.display()))
+    let temp = part(path);
+    let done = File::create(&temp).and_then(|mut f| crate::ifc::write(data, model, name, uid, &now(), &mut f)).and_then(|()| std::fs::rename(&temp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    done.with_context(|| format!("{} に書き込めない", path.display()))
 }
 
 /// 建物の名前（ファイル名）

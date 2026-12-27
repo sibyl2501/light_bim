@@ -1318,7 +1318,7 @@ mod tests {
         create(&mut d, Template::House);
         let mut m = Model::default();
         m.rebuild(&d.data, &mut Scene::default());
-        let text = crate::ifc::write(&d.data, &m, "x", 1, "2026-01-01T00:00:00");
+        let text = crate::ifc::written(&d.data, &m, "x", 1, "2026-01-01T00:00:00");
         let file = || File::parse(text.clone().into()).unwrap();
         assert!(read_watched(file(), How::View, &Rules::default(), &w).is_err());
         let w = Watch::default();
@@ -1347,7 +1347,7 @@ mod tests {
         create(&mut d, t);
         let mut m = Model::default();
         m.rebuild(&d.data, &mut Scene::default());
-        let text = crate::ifc::write(&d.data, &m, name, 1, "2026-01-01T00:00:00");
+        let text = crate::ifc::written(&d.data, &m, name, 1, "2026-01-01T00:00:00");
         let i = read(File::parse(text.into()).unwrap(), How::Edit, &Rules::default()).unwrap();
         let report = i.report.clone();
         let mut e = Doc::open(&crate::doc::tests::temp(&format!("ifc-{name}-back"))).unwrap();
@@ -1378,7 +1378,7 @@ mod tests {
         d.commit("配置", items);
         let mut m = Model::default();
         m.rebuild(&d.data, &mut Scene::default());
-        let text = crate::ifc::write(&d.data, &m, "meshes", 1, "2026-01-01T00:00:00");
+        let text = crate::ifc::written(&d.data, &m, "meshes", 1, "2026-01-01T00:00:00");
         assert_eq!([text.matches("=IFCREPRESENTATIONMAP(").count(), text.matches("=IFCMAPPEDITEM(").count()], [1, 5]);
         let i = read(File::parse(text.into()).unwrap(), How::View, &Rules::default()).unwrap();
         assert_eq!((i.elements.len(), i.shapes.len()), (5, 1));
@@ -1401,7 +1401,7 @@ mod tests {
         d.commit("部品", items);
         let mut m = Model::default();
         m.rebuild(&d.data, &mut Scene::default());
-        let text = crate::ifc::write(&d.data, &m, "parts", 1, "2026-01-01T00:00:00");
+        let text = crate::ifc::written(&d.data, &m, "parts", 1, "2026-01-01T00:00:00");
         assert_eq!([text.matches("=IFCREPRESENTATIONMAP(").count(), text.matches("=IFCMAPPEDITEM(").count()], [2, 12]);
         assert!(text.contains("(35,40,27,120000),(0,-45,-45,0)"), "敷地の位置");
         let i = read(File::parse(text.into()).unwrap(), How::View, &Rules::default()).unwrap();
@@ -1415,7 +1415,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("light-bim-source-{}.IFC", std::process::id()));
         let mut kept = Site::default();
         for name in ["1回目", "2回目"] {
-            let text = crate::ifc::write(&d.data, &m, name, 1, "2026-01-01T00:00:00");
+            let text = crate::ifc::written(&d.data, &m, name, 1, "2026-01-01T00:00:00");
             std::fs::write(&path, text).unwrap();
             let i = load(&path, How::View, &Rules::default()).unwrap();
             assert_eq!((i.site.source.as_str(), i.site.note.as_str()), ("出典の例", "角地"), "{name}");
@@ -1427,7 +1427,7 @@ mod tests {
         // 説明のない敷地では、説明の欄にも出典を書くが、読み戻すと出典だけになる
         let only = |s: Site, d: &mut Doc| {
             d.commit("敷地", vec![(9_000_000, Some(Item::Site(s)))]);
-            let text = crate::ifc::write(&d.data, &m, "x", 1, "2026-01-01T00:00:00");
+            let text = crate::ifc::written(&d.data, &m, "x", 1, "2026-01-01T00:00:00");
             let site = text.lines().find(|l| l.contains("=IFCSITE(")).unwrap().to_owned();
             (site, read(File::parse(text.into()).unwrap(), How::View, &Rules::default()).unwrap().site)
         };
@@ -1495,7 +1495,7 @@ mod tests {
         d.commit("壁", items);
         let mut m = Model::default();
         m.rebuild(&d.data, &mut Scene::default());
-        let text = crate::ifc::write(&d.data, &m, "lean", 1, "2026-01-01T00:00:00");
+        let text = crate::ifc::written(&d.data, &m, "lean", 1, "2026-01-01T00:00:00");
         assert!(text.contains("IFCHALFSPACESOLID") && !text.contains("IFCTRIANGULATEDFACESET(#0"));
         let i = read(File::parse(text.into()).unwrap(), How::Edit, &Rules::default()).unwrap();
         let mut e = Doc::open(&crate::doc::tests::temp("ifc-lean-back")).unwrap();
@@ -1544,7 +1544,7 @@ mod tests {
         // 部材を減らし、回転体と円弧も加えて、いろいろな処理を通す
         let ids: Vec<Id> = { let mut v: Vec<Id> = d.data.elements.keys().copied().collect(); v.sort(); v.into_iter().step_by(12).collect() };
         d.data.elements.retain(|i, _| ids.contains(i));
-        let text = crate::ifc::write(&d.data, &m, "x", 1, "2026-01-01T00:00:00");
+        let text = crate::ifc::written(&d.data, &m, "x", 1, "2026-01-01T00:00:00");
         let more = "#900001=IFCCARTESIANPOINT((0.,0.,0.));\n#900002=IFCDIRECTION((0.,1.,0.));\n#900003=IFCAXIS1PLACEMENT(#900001,#900002);\n\
             #900004=IFCAXIS2PLACEMENT3D(#900001,$,$);\n#900005=IFCCARTESIANPOINT((500.,0.));\n#900006=IFCAXIS2PLACEMENT2D(#900005,$);\n\
             #900007=IFCCIRCLE(#900006,100.);\n#900008=IFCTRIMMEDCURVE(#900007,(IFCPARAMETERVALUE(0.)),(IFCPARAMETERVALUE(3.)),.T.,.PARAMETER.);\n\
@@ -1777,7 +1777,7 @@ mod tests {
         create(&mut d, Template::Home);
         let mut m = Model::default();
         m.rebuild(&d.data, &mut Scene::default());
-        let text = crate::ifc::write(&d.data, &m, "x", 1, "2026-01-01T00:00:00");
+        let text = crate::ifc::written(&d.data, &m, "x", 1, "2026-01-01T00:00:00");
         let count = |how: How| {
             let i = read(File::parse(text.clone().into()).unwrap(), how, &Rules::default()).unwrap();
             let fills: usize = i.elements.iter().map(|e| if let Body::Wall { openings, .. } = &e.1 { openings.iter().filter(|o| o.fill != Fill::Open).count() } else { 0 }).sum();

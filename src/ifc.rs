@@ -14,12 +14,17 @@ use glam::{DVec2, DVec3};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::io;
 
 /// STEP の番号
 type Ref = u32;
 
-struct Writer {
+struct Writer<'a> {
+    to: &'a mut dyn io::Write,
+    /// まだ to へ書いていない行
     out: String,
+    /// 書き込みに失敗したときの理由。以後は書かず、最後に返す。
+    failed: Option<io::Error>,
     next: Ref,
     /// 点や向きなど、同じ内容を何度も使う行
     shared: HashMap<String, Ref>,
@@ -67,11 +72,22 @@ fn list(refs: &[Ref]) -> String {
     format!("({})", v.join(","))
 }
 
-impl Writer {
+impl Writer<'_> {
     fn add(&mut self, body: impl AsRef<str>) -> Ref {
         self.next += 1;
         let _ = writeln!(self.out, "#{}={};", self.next, body.as_ref());
+        if self.out.len() >= 1 << 20 {
+            self.flush();
+        }
         self.next
+    }
+
+    /// たまった行を書く。街並みの IFC は数百MBになるので、全体を持たずに少しずつ書く。
+    fn flush(&mut self) {
+        if self.failed.is_none() {
+            self.failed = self.to.write_all(self.out.as_bytes()).err();
+        }
+        self.out.clear();
     }
 
     fn share(&mut self, body: String) -> Ref {
@@ -360,11 +376,16 @@ impl Wall {
     }
 }
 
-/// 建物を IFC4 の文章にする。seed は GlobalId の元になる、建物ごとの番号。
-pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> String {
+/// 建物を IFC4 で to に書く。seed は GlobalId の元になる、建物ごとの番号。
+pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str, to: &mut dyn io::Write) -> io::Result<()> {
     let mut used = std::collections::HashSet::new();
     let repeated = data.elements.values().filter_map(|e| match &e.body { Body::Mesh { shape, .. } => Some(*shape), _ => None }).filter(|s| !used.insert(*s)).collect();
-    let mut w = Writer { out: String::new(), next: 0, shared: HashMap::new(), parts: HashMap::new(), repeated, seed };
+    let mut w = Writer { to, out: String::new(), failed: None, next: 0, shared: HashMap::new(), parts: HashMap::new(), repeated, seed };
+    let _ = write!(
+        w.out,
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');\nFILE_NAME({},'{time}',(''),(''),'light-bim','light-bim','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n",
+        text(&format!("{name}.ifc"))
+    );
     let origin = w.axes(DVec3::ZERO, DVec3::Z, DVec3::X);
     let context = w.add(format!("IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#{origin},$)"));
     let body = w.add(format!("IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#{context},$,.MODEL_VIEW.,$)"));
@@ -409,7 +430,7 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> S
     if !refs.is_empty() {
         w.relate("IFCRELAGGREGATES", "agg-building", 0, format!("#{building},{}", list(&refs)));
     }
-    let Some(ground) = data.sorted_levels().first().map(|l| l.0) else { return finish(w, name, time) };
+    let Some(ground) = data.sorted_levels().first().map(|l| l.0) else { return finish(w) };
 
     if let Some(g) = grid(&mut w, data, plan, storeys[&ground].1) {
         if let Some(s) = storeys.get_mut(&ground) {
@@ -491,15 +512,21 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> S
         let m = w.share(format!("IFCMATERIAL({},$,$)", text(name)));
         w.relate("IFCRELASSOCIATESMATERIAL", "material", i as u64, format!("{},#{m}", list(types)));
     }
-    finish(w, name, time)
+    finish(w)
 }
 
-fn finish(w: Writer, name: &str, time: &str) -> String {
-    format!(
-        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');\nFILE_NAME({},'{time}',(''),(''),'light-bim','light-bim','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
-        text(&format!("{name}.ifc")),
-        w.out
-    )
+fn finish(mut w: Writer) -> io::Result<()> {
+    w.out.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+    w.flush();
+    w.failed.map_or(Ok(()), Err)
+}
+
+/// 書き出す内容を文字列にする
+#[cfg(test)]
+pub fn written(data: &Data, model: &Model, name: &str, seed: u64, time: &str) -> String {
+    let mut out = vec![];
+    write(data, model, name, seed, time, &mut out).unwrap();
+    String::from_utf8(out).unwrap()
 }
 
 /// 通り芯
@@ -843,7 +870,7 @@ mod tests {
             create(&mut d, t);
             let mut m = Model::default();
             m.rebuild(&d.data, &mut Scene::default());
-            let s = write(&d.data, &m, "見本", 42, "2026-12-23T00:00:00");
+            let s = written(&d.data, &m, "見本", 42, "2026-12-23T00:00:00");
             assert!(s.is_ascii());
             let mut guids = HashSet::new();
             let mut last = 0;
@@ -865,7 +892,7 @@ mod tests {
                 }
             }
             assert!(guids.len() > d.data.elements.len());
-            assert_eq!(s, write(&d.data, &m, "見本", 42, "2026-12-23T00:00:00"));
+            assert_eq!(s, written(&d.data, &m, "見本", 42, "2026-12-23T00:00:00"));
             drop(d);
             let _ = std::fs::remove_file(path);
         }
