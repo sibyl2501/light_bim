@@ -2,17 +2,19 @@
 
 use super::Frame;
 use super::gml;
-use super::land::bounds;
+use super::gml::Use;
+use super::land::{Land, bounds};
 use super::shell::Style;
 use super::soup::Soup;
 use super::street::{Spot, Thing, pick};
 use crate::asset::{Asset, Content};
 use crate::build::Builder;
 use crate::doc::*;
+use crate::geometry::{BASE, PAPER, WHITE};
 use crate::parts::Part;
 use crate::region;
 use crate::render::Settings;
-use glam::DVec2;
+use glam::{DVec2, DVec3};
 use std::collections::HashMap;
 
 /// 外壁の仕上げ
@@ -135,6 +137,51 @@ impl<'a> Yard<'a> {
             };
             self.b.object(id, (t.at * 1000.0).round(), snap(t.angle, if matches!(t.of, Thing::Tree | Thing::Yard) { 45.0 } else { 5.0 }));
         }
+    }
+}
+
+/// 商業ビルの、道路に面した壁から突き出す縦長の看板
+pub fn signs(s: &mut Yard, land: &Land, plans: &[Plan]) {
+    const TINTS: [[u8; 3]; 8] = [[196, 40, 36], [24, 78, 148], [232, 176, 30], [30, 120, 72], [236, 234, 228], [214, 92, 28], [40, 40, 44], [150, 36, 92]];
+    let mut lots: Vec<Soup> = (0..TINTS.len()).map(|_| Soup::default()).collect();
+    for (i, p) in plans.iter().enumerate() {
+        let Body3::Faces(f) = &p.body else { continue };
+        let tall = f.iter().flat_map(|f| &f.rings[0]).map(|q| q.z).fold(f64::MIN, f64::max);
+        let size = crate::roof::area(&p.outline).abs();
+        if !(12.0..56.0).contains(&tall) || !(60.0..1100.0).contains(&size) || pick(i, 51) < 0.35 {
+            continue;
+        }
+        let ccw = crate::roof::area(&p.outline) > 0.0;
+        for k in 0..p.outline.len() {
+            let (mut a, mut b) = (p.outline[k], p.outline[(k + 1) % p.outline.len()]);
+            if !ccw {
+                (a, b) = (b, a);
+            }
+            let (d, l) = ((b - a).normalize_or_zero(), a.distance(b));
+            let out = -d.perp();
+            if l < 6.0 || land.roads.of((a + b) / 2.0 + out * 2.0) != Some(Use::Walk) {
+                continue;
+            }
+            let n = i * 31 + k;
+            let own = &mut lots[(pick(n, 52) * TINTS.len() as f64) as usize];
+            let (wide, z0) = (0.9 + 0.5 * pick(n, 53), 4.8);
+            let z1 = z0 + (tall - z0 - 2.0) * (0.45 + 0.5 * pick(n, 54));
+            let at = a + d * if pick(n, 55) < 0.5 { 0.6 } else { l - 0.6 };
+            own.block(at.extend(0.0), out, DVec3::new(0.35, -0.16, z0), DVec3::new(0.35 + wide, 0.16, z1), BASE);
+            // 文字に見える、明るい四角
+            let step = wide * 0.95;
+            for j in 0..((z1 - z0) / step) as usize {
+                if pick(n * 64 + j, 56) < 0.8 {
+                    let z = z1 - (j as f64 + 0.85) * step;
+                    own.block(at.extend(0.0), out, DVec3::new(0.35 + wide * 0.2, -0.175, z), DVec3::new(0.35 + wide * 0.8, 0.175, z + step * 0.62), if pick(n, 57) < 0.5 { PAPER } else { WHITE });
+                }
+            }
+            break;
+        }
+    }
+    for (c, m) in TINTS.iter().zip(&lots) {
+        let id = s.ty(plain(&format!("看板 {:02x}{:02x}{:02x}", c[0], c[1], c[2]), Role::Wall, Material::Panel, 41, *c, [0.0; 2]));
+        s.spread(id, m);
     }
 }
 

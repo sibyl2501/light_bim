@@ -63,6 +63,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   kasumigaseki  公開データから霞が関の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/kasumigaseki.lbim
   umeda         公開データから梅田の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/umeda.lbim
   nakanoshima   公開データから淀屋橋と中之島の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/nakanoshima.lbim
+  osaka         公開データから梅田、中之島、その間のつながった街並みを組み立てる  --umeda <梅田のデータのフォルダ>  --nakanoshima <中之島のデータのフォルダ>  --out target/osaka.lbim
   urban-demo    道路と水辺の部品を並べた架空の街区を作る  --out target/urban.lbim
   navigate   3Dの視点を動かしたときの、1コマの時間を測る  --file <ファイル>
   waits      高画質の表示や図面などで、画面が止まる時間と、結果が出るまでの時間を測る  --file <ファイル>
@@ -146,6 +147,11 @@ pub fn main() -> Result<()> {
                 "nakanoshima" => city::nakanoshima(&dir, &out),
                 _ => city::kasumigaseki(&dir, &out),
             }
+        }
+        // 梅田と中之島は、元のデータのフォルダが別なので、2つとも指定する
+        Some("osaka") => {
+            let of = |k: &str| args.text(k).map(PathBuf::from).with_context(|| format!("{k} で、元のデータを入れたフォルダを指定する"));
+            city::osaka(&of("--umeda")?, &of("--nakanoshima")?, Path::new(args.text("--out").unwrap_or("target/osaka.lbim")))
         }
         Some("catalog") => scenario::catalog(&PathBuf::from(args.text("--out").unwrap_or("target/catalog.lbim")), args.text("--only")),
         Some("sample") => scenario::sample(args.text("--name").unwrap_or("2階建ての住宅"), &PathBuf::from(args.text("--out").unwrap_or("target/sample.lbim"))),

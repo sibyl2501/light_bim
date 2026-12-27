@@ -322,6 +322,41 @@ impl Default for Skins {
     }
 }
 
+/// 仕上げの行、色、目地の間隔、内側の仕上げの行
+type Key = (u32, Option<[u8; 3]>, [u32; 2], u32);
+
+/// 見た目の種類が room を超えるとき、同じ仕上げの中で近い色どうしをまとめる。それぞれが、どの見た目を使うかを返す。
+fn gather(keys: &[Key], rows: &[Row], room: usize) -> Vec<usize> {
+    let mut of: Vec<usize> = (0..keys.len()).collect();
+    let mut left = keys.len();
+    if left <= room {
+        return of;
+    }
+    let rgb = |k: &Key| k.1.map_or(rows[k.0 as usize].rgb, |c| c.map(|v| v as f32 / 255.0));
+    let mut pairs: Vec<(f32, usize, usize)> = vec![];
+    for (j, b) in keys.iter().enumerate() {
+        for (i, a) in keys[..j].iter().enumerate().filter(|(_, a)| (a.0, a.3) == (b.0, b.3)) {
+            let (p, q) = (rgb(a), rgb(b));
+            // 目地の間隔が違うものは、色が少し違うものより後にまとめる
+            let gap = (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f32>().sqrt() + if a.2 == b.2 { 0.0 } else { 0.15 };
+            pairs.push((gap, i, j));
+        }
+    }
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+    for (_, i, j) in pairs {
+        if left == room {
+            break;
+        }
+        // まだまとめていない色か、まとめた組の代表の色どうしだけを比べる。
+        // 組の中の色とも比べると、少しずつ違う色が次々につながり、離れた色まで1つになる。
+        if of[i] == i && of[j] == j {
+            of.iter_mut().filter(|o| **o == j).for_each(|o| *o = i);
+            left -= 1;
+        }
+    }
+    of
+}
+
 impl Skins {
     /// 符号と、取り込んだ材料の内容だけから決まる。変更の順番によらないので、一部だけ直した結果と、全部を作り直した結果が一致する。
     pub fn new(types: &BTreeMap<Id, Type>, paints: &BTreeMap<Id, Paint>) -> Skins {
@@ -343,10 +378,10 @@ impl Skins {
             out.rows[p.slot as usize] = row;
         }
         // 色を変えた符号は、取り込んだ材料が使わない所に入れる
-        let mut free = (FREE..SLOTS).filter(|i| free[*i]).map(|i| i as u32);
+        let free: Vec<u32> = (FREE..SLOTS).filter(|i| free[*i]).map(|i| i as u32).collect();
         let slot = |p: Option<Id>| p.and_then(|p| paints.get(&p)).map(|p| p.slot as u32);
-        let mut made: BTreeMap<(u32, Option<[u8; 3]>, [u32; 2], u32), u32> = BTreeMap::new();
-        for (id, t) in types {
+        // 符号ごとの見た目。色も目地も変えていなければ None で、仕上げの行をそのまま使う。
+        let looks: Vec<(Id, u32, Option<Key>)> = types.iter().map(|(id, t)| {
             let (mut base, mut inner) = sides(t);
             if let Some(s) = slot(t.paint) {
                 (base, inner) = (s, 0);
@@ -356,24 +391,34 @@ impl Skins {
             }
             let joint = t.joint.map(|v| (v / 1000.0) as f32);
             let plain = t.tint.is_none() && joint == [0.0; 2] && inner == 0;
-            let key = (base, t.tint, joint.map(f32::to_bits), inner);
-            let known = if plain { Some(base) } else { made.get(&key).copied() };
-            // 表がいっぱいになったら、変えない見た目で表示する
-            let at = known.or_else(|| free.next()).unwrap_or(base);
-            if known.is_none() && at != base {
-                made.insert(key, at);
-                let mut row = Row { inner, ..out.rows[base as usize] };
-                if let Some(c) = t.tint {
-                    row.rgb = c.map(|v| v as f32 / 255.0);
-                }
-                for k in 0..2 {
-                    if joint[k] > 0.0 {
-                        row.joint[k] = joint[k];
-                    }
-                }
-                out.rows[at as usize] = row;
+            (*id, base, (!plain).then(|| (base, t.tint, joint.map(f32::to_bits), inner)))
+        }).collect();
+        let mut keys: Vec<Key> = vec![];
+        let mut index: BTreeMap<Key, usize> = BTreeMap::new();
+        for k in looks.iter().filter_map(|l| l.2) {
+            index.entry(k).or_insert_with(|| {
+                keys.push(k);
+                keys.len() - 1
+            });
+        }
+        let same = gather(&keys, &out.rows, free.len());
+        let mut at: Vec<Option<u32>> = vec![None; keys.len()];
+        let mut free = free.into_iter();
+        for (i, (base, tint, joint, inner)) in keys.iter().enumerate().filter(|(i, _)| same[*i] == *i) {
+            let Some(s) = free.next() else { break };
+            let mut row = Row { inner: *inner, ..out.rows[*base as usize] };
+            if let Some(c) = tint {
+                row.rgb = c.map(|v| v as f32 / 255.0);
             }
-            out.of.insert(*id, at);
+            for (own, new) in row.joint.iter_mut().zip(joint.map(f32::from_bits)).filter(|j| j.1 > 0.0) {
+                *own = new;
+            }
+            out.rows[s as usize] = row;
+            at[i] = Some(s);
+        }
+        for (id, base, key) in looks {
+            // まとめても入りきらなければ、色を変えない見た目で表示する
+            out.of.insert(id, key.and_then(|k| at[same[index[&k]]]).unwrap_or(base));
         }
         out
     }
@@ -450,14 +495,19 @@ mod tests {
     }
 
     #[test]
-    fn too_many_variations_fall_back_to_the_base_look() {
+    fn too_many_variations_share_the_nearest_look() {
         let types: BTreeMap<Id, Type> = (0..200).map(|i| (i, Type { finish: 1, tint: Some([i as u8, 0, 0]), ..Default::default() })).collect();
         let s = Skins::new(&types, &Default::default());
-        assert_eq!((s.of(127), s.of(128), s.rows.len()), (255, of_finish(1), SLOTS));
+        // 200種類を128行に収めるので、隣り合う色が同じ行になる。色のずれは小さい。
+        let near = |s: &Skins, few: i32| types.iter().all(|(i, t)| s.of(*i) as usize >= FREE && (s.rgb(*i)[0] * 255.0 - t.tint.unwrap()[0] as f32).abs() <= few as f32);
+        assert!(near(&s, 8) && s.rows.len() == SLOTS && s.of.values().collect::<std::collections::HashSet<_>>().len() == SLOTS - FREE);
+        // 仕上げの種類だけで行が足りないときは、色を変えない見た目にする
+        let few = gather(&[(1, None, [0; 2], 1), (1, None, [0; 2], 2), (1, None, [0; 2], 3)], &s.rows, 2);
+        assert_eq!(few, [0, 1, 2]);
         // 取り込んだ材料の行は、符号のために使わない
         let paint = |slot| Paint { name: "石".into(), slot, rgb: None, choice: 31, tint: Some([1, 2, 3]), rough: None, metal: None, images: None };
         let s = Skins::new(&types, &[(900, paint(128)), (901, paint(130))].into());
-        assert_eq!((s.of(0), s.of(1), s.of(125), s.of(126)), (129, 131, 255, of_finish(1)));
+        assert!(near(&s, 8) && types.keys().all(|i| !matches!(s.of(*i), 128 | 130)) && s.of(0) == 129);
         assert_eq!((s.rows[130].pattern, s.rows[130].rgb[2]), (Granite as u32, 3.0 / 255.0));
         let mut two = Type { role: Role::Wall, section: Section::Plate { t: 100.0 }, paint: Some(900), inner_paint: Some(901), ..Default::default() };
         let s = Skins::new(&[(1, two.clone())].into(), &[(900, paint(128)), (901, paint(130))].into());

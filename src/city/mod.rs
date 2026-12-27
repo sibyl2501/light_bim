@@ -21,12 +21,16 @@
 //! - classic.rs：中之島の歴史的建築（中央公会堂、図書館、日本銀行旧館）
 //! - river.rs：川の水面、護岸、橋、川の上の高速道路
 //! - nakanoshima.rs：淀屋橋と中之島の範囲、建物ごとの外観、公園、船、視点
+//! - osaka.rs：梅田、中之島、その間の街をつないだ街並み
+//! - far.rs：細かく作る範囲の外の街
+//! - source.rs：元のデータの読み込み
 //! - umeda.rs：梅田の範囲、建物ごとの外観、観覧車、視点
 //!
 //! 元のデータはリポジトリに入れない。入手元と使い方は docs/verification-22.md にある。
 
 mod classic;
 mod deck;
+mod far;
 mod frame;
 mod gml;
 mod interior;
@@ -34,6 +38,7 @@ mod kasumigaseki;
 mod land;
 mod nakanoshima;
 mod night;
+mod osaka;
 mod osm;
 mod plan;
 mod plaza;
@@ -43,6 +48,7 @@ mod roads;
 mod shell;
 mod site;
 mod soup;
+mod source;
 mod station;
 mod street;
 mod tower;
@@ -51,6 +57,7 @@ mod urban_demo;
 
 pub use kasumigaseki::command as kasumigaseki;
 pub use nakanoshima::command as nakanoshima;
+pub use osaka::command as osaka;
 pub use umeda::command as umeda;
 pub use urban_demo::create as urban_demo;
 

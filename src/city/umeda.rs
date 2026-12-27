@@ -6,13 +6,14 @@
 use super::deck::{self, rings, within};
 use super::frame::{self, Prism, Void};
 use super::gml::{self, Rings, Use};
-use super::land::{self, Cells, Dem, Land, bounds, inside};
+use super::land::{Cells, Land, bounds, inside};
 use super::night::{Glow, Night};
 use super::osm::Way;
 use super::roads::{Net, steps, widen};
 use super::shell::{self, FINS, GLAZED, GRID, RIBBON, Style};
-use super::site::{Body3, Plan, SLAB, Skin, TILE, Yard, center, fit, mm, part, plain, skin, snap};
+use super::site::{Body3, Plan, SLAB, Skin, TILE, Yard, center, fit, mm, part, plain, signs, skin, snap};
 use super::soup::Soup;
+use super::source::Source;
 use super::station::{self, Hall, bar};
 use super::street::{self, Mood, Spot, Spread, Thing, heading, pick};
 use super::interior::Fitter;
@@ -20,26 +21,25 @@ use super::program::{self, Program};
 use super::{Frame, osm, tower};
 use crate::build::Template;
 use crate::doc::*;
-use crate::geometry::{BASE, GLASS, PAPER, SCREEN, WHITE, WINDOW};
+use crate::geometry::{BASE, GLASS, SCREEN, WINDOW};
 use crate::parts::Part;
 use crate::region::{self, Region, Ring};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use glam::{DVec2, DVec3, dvec2};
-use rayon::prelude::*;
 use std::f64::consts::TAU;
 use std::path::Path;
 
 /// 原点。大阪駅の北、ヨドバシ梅田の南の辺り。
-const HERE: Frame = Frame { lat: 34.7030, lon: 135.4965 };
+pub const HERE: Frame = Frame { lat: 34.7030, lon: 135.4965 };
 const SOURCE: &str = "3D都市モデル（Project PLATEAU）大阪市（2025年度）、地理院タイル（標高タイル）、© OpenStreetMap contributors（ODbL）を加工して作成。窓割り、外壁の色、看板などは推定";
 /// 細かく作る範囲（m）
-const LO: DVec2 = DVec2::new(-410.0, -410.0);
-const HI: DVec2 = DVec2::new(410.0, 410.0);
+pub const LO: DVec2 = DVec2::new(-410.0, -410.0);
+pub const HI: DVec2 = DVec2::new(410.0, 410.0);
 /// 遠景として、外形だけを置く距離（m）
 const FAR: f64 = 900.0;
 
 /// 床の高さ（m）。歩行者デッキ、その上の階のデッキ、線路の高架、ホーム。
-const DECK: f64 = 6.6;
+pub const DECK: f64 = 6.6;
 const UPPER: f64 = 12.2;
 const RAIL: f64 = 7.6;
 const PLATFORM: f64 = 8.9;
@@ -172,7 +172,7 @@ impl Above {
 }
 
 /// 2つの出典の建物をまとめる
-fn plans(city: &[gml::Building], map: &osm::Map, above: &Above, land: &Land) -> Vec<Plan> {
+fn plans(city: &[gml::Building], map: &osm::Map, above: &Above, guests: &[Vec<DVec2>], land: &Land) -> Vec<Plan> {
     let within = |c: DVec2| c.cmpgt(LO).all() && c.cmplt(HI).all();
     let mut out: Vec<Plan> = vec![];
     let mut cells = Cells::new(40.0);
@@ -203,6 +203,9 @@ fn plans(city: &[gml::Building], map: &osm::Map, above: &Above, land: &Land) -> 
             continue;
         }
         let ring = mm(&b.outline);
+        if guests.iter().any(|g| region::overlap(&ring, &mm(g)) > region::size(&ring) * 0.3) {
+            continue;
+        }
         let (lo, hi) = bounds(b.outline.iter().copied());
         let hits: Vec<(f64, usize)> = cells.near(lo, hi).into_iter().map(|k| (region::overlap(&ring, &mm(&out[k].outline)), k)).collect();
         if hits.iter().map(|h| h.0).sum::<f64>() > region::size(&ring) * 0.3 {
@@ -512,39 +515,9 @@ fn length(l: &[DVec2]) -> f64 {
 pub fn command(dir: &Path, out: &Path, single: Option<&str>, dxf: bool) -> Result<()> {
     ensure!(single.is_some() || !out.exists(), "{} がすでにある", out.display());
     let time = std::time::Instant::now();
-    let mut files: Vec<_> = std::fs::read_dir(dir).with_context(|| format!("{} を開けない", dir.display()))?.collect::<std::io::Result<Vec<_>>>()?.into_iter().map(|f| f.path()).collect();
-    files.sort();
-    let named = |p: &Path, end: &str| p.to_string_lossy().ends_with(end);
-    let models = files.par_iter().filter(|p| named(p, ".gml") || named(p, ".gml.gz")).map(|p| gml::load(p, &HERE).with_context(|| format!("{} を読めない", p.display()))).collect::<Result<Vec<_>>>()?;
-    let mut city = gml::Model::default();
-    for m in models {
-        city.buildings.extend(m.buildings);
-        city.lots.extend(m.lots);
-    }
-    let mut map = osm::Map::default();
-    for p in files.iter().filter(|p| named(p, ".json")) {
-        let m = osm::parse(&std::fs::read_to_string(p)?, &HERE).with_context(|| format!("{} を読めない", p.display()))?;
-        map.buildings.extend(m.buildings);
-        map.trees.extend(m.trees);
-        map.ways.extend(m.ways);
-    }
-    ensure!(!city.buildings.is_empty() && !map.ways.is_empty(), "{} に、建物の CityGML か OpenStreetMap の JSON がない", dir.display());
-    println!("読み込み {:.1}秒  建物 {}（PLATEAU）{}（OpenStreetMap）  道路の輪郭 {}  樹木 {}", time.elapsed().as_secs_f32(), city.buildings.len(), map.buildings.len(), city.lots.len(), map.trees.len());
-
-    let net = Net::new(&map.ways);
-    let above = Above::new(&map.ways, &net);
-    // 道路を決める前に、建物の輪郭が要る。地面の高さは標高データだけで決める。
-    let bare = Land::new(Dem::load(HERE, &land::tiles(dir)?)?, vec![], LO, HI);
-    let mut plans = plans(&city.buildings, &map, &above, &bare);
-    plans.extend(towers(&map.ways, &bare));
-    let solid: Vec<Ring> = plans.iter().filter(|p| !p.name.ends_with("道路の上")).map(|p| mm(&p.outline)).collect();
-    let paved = net.paved(&city.lots, &solid, LO, HI);
-    let land = Land::new(Dem::load(HERE, &land::tiles(dir)?)?, paved, LO, HI);
-    println!("建物 {}  道路の面 {}  {:.1}秒", plans.len(), land.roads.list.len(), time.elapsed().as_secs_f32());
-
-    let town = Town { land: &land, net: &net, above: &above, plans: &plans, map: &map };
+    let source = Source::load(&[dir], HERE)?;
     if let Some(only) = single {
-        return town.towers(out, only, dxf);
+        return raise(&source, true, |town| town.towers(out, only, dxf))?;
     }
     let mut doc = Doc::open(out)?;
     crate::build::create(&mut doc, Template::Blank);
@@ -553,11 +526,36 @@ pub fn command(dir: &Path, out: &Path, single: Option<&str>, dxf: bool) -> Resul
     let site = Site { latitude: Some(HERE.lat), longitude: Some(HERE.lon), north: 0.0, source: SOURCE.into(), ..Default::default() };
     let id = doc.new_id();
     doc.commit("敷地の位置と出典を記録", vec![(id, Some(Item::Site(site)))]);
-    let items = town.compose(&mut doc, &city.buildings, &city.lots);
+    let items = items(&mut doc, &source, true)?;
     doc.commit("梅田の街並みを配置", items);
     println!("{} 部材  {:.1}秒", doc.data.elements.len(), time.elapsed().as_secs_f32());
     drop(doc);
     crate::save::forget(out)
+}
+
+/// 街並みの部材。alone でなければ、遠景を作らず、隣の範囲の建物が入り込む所に道路や木を置かない。
+pub fn items(doc: &mut Doc, source: &Source, alone: bool) -> Result<crate::build::Items> {
+    raise(source, alone, |town| town.compose(doc, &source.city.buildings, &source.city.lots, alone))
+}
+
+/// 建物、道路、地面を求めて、make に渡す
+fn raise<T>(source: &Source, alone: bool, make: impl FnOnce(&Town) -> T) -> Result<T> {
+    let Source { city, map, .. } = source;
+    let net = Net::new(&map.ways);
+    let above = Above::new(&map.ways, &net);
+    let within = |c: DVec2| c.cmpgt(LO).all() && c.cmplt(HI).all();
+    // 中心は範囲の外にあるが、範囲の中へ入り込んでいる建物の輪郭
+    let over = |r: &Vec<DVec2>| { let (a, b) = bounds(r.iter().copied()); a.cmplt(HI).all() && b.cmpgt(LO).all() };
+    let guests: Vec<Vec<DVec2>> = if alone { vec![] } else { city.buildings.iter().map(footprint).filter(|r| !within(center(r)) && over(r)).collect() };
+    // 道路を決める前に、建物の輪郭が要る。地面の高さは標高データだけで決める。
+    let bare = Land::new(source.dem()?, vec![], LO, HI);
+    let mut plans = plans(&city.buildings, map, &above, &guests, &bare);
+    plans.extend(towers(&map.ways, &bare));
+    let solid: Vec<Ring> = plans.iter().filter(|p| !p.name.ends_with("道路の上")).map(|p| mm(&p.outline)).chain(guests.iter().map(|r| mm(r))).collect();
+    let paved = net.paved(&city.lots, &solid, LO, HI);
+    let land = Land::new(bare.dem, paved, LO, HI);
+    println!("梅田  建物 {}  道路の面 {}", plans.len(), land.roads.list.len());
+    Ok(make(&Town { land: &land, net: &net, above: &above, plans: &plans, map, guests: &guests }))
 }
 
 /// 1棟として扱う建物の組
@@ -583,11 +581,13 @@ struct Town<'a> {
     above: &'a Above,
     plans: &'a [Plan],
     map: &'a osm::Map,
+    /// 隣の範囲から入り込んでいる建物の輪郭
+    guests: &'a [Vec<DVec2>],
 }
 
 impl Town<'_> {
     /// 街並みの部材をすべて作る
-    fn compose(&self, doc: &mut Doc, all: &[gml::Building], lots: &[Rings]) -> crate::build::Items {
+    fn compose(&self, doc: &mut Doc, all: &[gml::Building], lots: &[Rings], alone: bool) -> crate::build::Items {
         let mut s = Yard::new(doc, "梅田", HERE);
         let mut night = Night::default();
         self.ground(&mut s);
@@ -604,7 +604,9 @@ impl Town<'_> {
         }
         let id = s.ty(plain("照明の枠", Role::Object, Material::Steel, 1, [150, 152, 154], [0.0; 2]));
         s.spread(id, &night.frame);
-        self.distance(&mut s, all, lots);
+        if alone {
+            self.distance(&mut s, all, lots);
+        }
         self.shots(&mut s);
         s.b.items
     }
@@ -615,11 +617,12 @@ impl Town<'_> {
 
     fn blocked(&self) -> impl Fn(DVec2) -> bool + '_ {
         let mut foot = Cells::new(20.0);
-        for (i, p) in self.plans.iter().enumerate() {
-            let (lo, hi) = bounds(p.outline.iter().copied());
+        let list: Vec<&Vec<DVec2>> = self.plans.iter().map(|p| &p.outline).chain(self.guests).collect();
+        for (i, r) in list.iter().enumerate() {
+            let (lo, hi) = bounds(r.iter().copied());
             foot.add(lo, hi, i);
         }
-        move |p| foot.near(p, p).into_iter().any(|i| inside(p, &self.plans[i].outline))
+        move |p| foot.near(p, p).into_iter().any(|i| inside(p, list[i]))
     }
 
     /// 地面、車道と歩道、白線
@@ -829,7 +832,7 @@ impl Town<'_> {
         println!("内装  区画 {}  家具 {}  人 {}  立体 {shapes}  三角形 {:.1}百万", fitter.bays, fitter.pieces, fitter.people.len(), faces as f64 / 1e6);
         s.things(&fitter.people);
         println!("躯体  柱 {}  大梁 {}  床 {}  コアの壁 {}  階段 {}", total.columns, total.beams, total.slabs, total.walls, total.stairs);
-        self.signs(s);
+        signs(s, self.land, self.plans);
     }
 
     /// 1棟の外壁と屋上
@@ -893,51 +896,6 @@ impl Town<'_> {
         let id = s.ty(coat(&k));
         s.lump(id, &shell.wall, angle);
         s.lump(top, &shell.top, angle);
-    }
-
-    /// 商業ビルの、道路に面した壁から突き出す縦長の看板
-    fn signs(&self, s: &mut Yard) {
-        const TINTS: [[u8; 3]; 8] = [[196, 40, 36], [24, 78, 148], [232, 176, 30], [30, 120, 72], [236, 234, 228], [214, 92, 28], [40, 40, 44], [150, 36, 92]];
-        let mut lots: Vec<Soup> = (0..TINTS.len()).map(|_| Soup::default()).collect();
-        for (i, p) in self.plans.iter().enumerate() {
-            let Body3::Faces(f) = &p.body else { continue };
-            let tall = f.iter().flat_map(|f| &f.rings[0]).map(|q| q.z).fold(f64::MIN, f64::max);
-            let size = crate::roof::area(&p.outline).abs();
-            if !(12.0..56.0).contains(&tall) || !(60.0..1100.0).contains(&size) || pick(i, 51) < 0.35 {
-                continue;
-            }
-            let ccw = crate::roof::area(&p.outline) > 0.0;
-            for k in 0..p.outline.len() {
-                let (mut a, mut b) = (p.outline[k], p.outline[(k + 1) % p.outline.len()]);
-                if !ccw {
-                    (a, b) = (b, a);
-                }
-                let (d, l) = ((b - a).normalize_or_zero(), a.distance(b));
-                let out = -d.perp();
-                if l < 6.0 || self.land.roads.of((a + b) / 2.0 + out * 2.0) != Some(Use::Walk) {
-                    continue;
-                }
-                let n = i * 31 + k;
-                let own = &mut lots[(pick(n, 52) * TINTS.len() as f64) as usize];
-                let (wide, z0) = (0.9 + 0.5 * pick(n, 53), 4.8);
-                let z1 = z0 + (tall - z0 - 2.0) * (0.45 + 0.5 * pick(n, 54));
-                let at = a + d * if pick(n, 55) < 0.5 { 0.6 } else { l - 0.6 };
-                own.block(at.extend(0.0), out, DVec3::new(0.35, -0.16, z0), DVec3::new(0.35 + wide, 0.16, z1), BASE);
-                // 文字に見える、明るい四角
-                let step = wide * 0.95;
-                for j in 0..((z1 - z0) / step) as usize {
-                    if pick(n * 64 + j, 56) < 0.8 {
-                        let z = z1 - (j as f64 + 0.85) * step;
-                        own.block(at.extend(0.0), out, DVec3::new(0.35 + wide * 0.2, -0.175, z), DVec3::new(0.35 + wide * 0.8, 0.175, z + step * 0.62), if pick(n, 57) < 0.5 { PAPER } else { WHITE });
-                    }
-                }
-                break;
-            }
-        }
-        for (c, m) in TINTS.iter().zip(&lots) {
-            let id = s.ty(plain(&format!("看板 {:02x}{:02x}{:02x}", c[0], c[1], c[2]), Role::Wall, Material::Panel, 41, *c, [0.0; 2]));
-            s.spread(id, m);
-        }
     }
 
     /// 線路の高架、ホーム、大屋根、電車

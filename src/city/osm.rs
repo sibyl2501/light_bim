@@ -4,7 +4,7 @@ use super::Frame;
 use anyhow::{Context, Result};
 use glam::DVec2;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Default)]
 pub struct Building {
@@ -40,7 +40,7 @@ impl Way {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Map {
     pub buildings: Vec<Building>,
     pub trees: Vec<DVec2>,
@@ -81,11 +81,21 @@ fn chain(mut lines: Vec<Vec<DVec2>>) -> Vec<Vec<DVec2>> {
 
 /// 地図のデータを、樹木、線（道路など）、建物の輪郭に分けて読む
 pub fn parse(text: &str, frame: &Frame) -> Result<Map> {
+    parse_new(text, frame, &mut HashSet::new())
+}
+
+/// parse と同じ。範囲の重なるデータを続けて読むときに、seen にある（読み終えた）要素を除く。
+pub fn parse_new(text: &str, frame: &Frame, seen: &mut HashSet<(String, u64)>) -> Result<Map> {
     let v: Value = serde_json::from_str(text)?;
     let point = |p: &Value| Some(frame.plane(p["lat"].as_f64()?, p["lon"].as_f64()?));
     let line = |v: &Value| -> Vec<DVec2> { v["geometry"].as_array().into_iter().flatten().filter_map(point).collect() };
     let mut out = Map::default();
     for e in v["elements"].as_array().context("OpenStreetMap のデータではない")? {
+        if let (Some(kind), Some(id)) = (e["type"].as_str(), e["id"].as_u64())
+            && !seen.insert((kind.into(), id))
+        {
+            continue;
+        }
         let tag = |k: &str| e["tags"][k].as_str();
         let tags: HashMap<String, String> = e["tags"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
         if e["type"] == "node" {
@@ -155,5 +165,15 @@ mod tests {
         assert_eq!((b.name.as_str(), b.storeys, b.height, b.outline.len(), b.holes.len()), ("本庁舎", 5, Some(23.5), 4, 1));
         assert!(area(&b.outline) > 0.0 && area(&b.holes[0]) < 0.0);
         assert!(parse("[]", &Frame { lat: 0.0, lon: 0.0 }).is_err());
+    }
+
+    #[test]
+    fn shared_elements_are_read_only_once() {
+        let f = Frame { lat: 35.0, lon: 139.0 };
+        let one = r#"{"elements":[{"type":"node","id":1,"lat":35.0,"lon":139.0,"tags":{"natural":"tree"}},{"type":"way","id":1,"tags":{"highway":"service"},"geometry":[{"lat":35.0,"lon":139.0},{"lat":35.001,"lon":139.0}]}]}"#;
+        let mut seen = HashSet::new();
+        let a = parse_new(one, &f, &mut seen).unwrap();
+        let b = parse_new(one, &f, &mut seen).unwrap();
+        assert_eq!((a.trees.len(), a.ways.len(), b.trees.len(), b.ways.len()), (1, 1, 0, 0));
     }
 }
