@@ -48,7 +48,8 @@ pub struct Imported {
     /// 部材ごとの、facts での順番
     told: Vec<Vec<u32>>,
     /// 三角形を作った立体の数。同じ形を参照する部材では、1度だけ作る。
-    pub built: usize,
+    #[cfg(test)]
+    built: usize,
     pub report: Vec<String>,
 }
 
@@ -256,6 +257,22 @@ impl Links {
         }
         Links { parent, openings, fills, kinds }
     }
+
+    /// 部材が入っている階の、storeys での順番
+    fn storey(&self, mut id: Ref, storeys: &[(Ref, String, f64)]) -> Option<usize> {
+        for _ in 0..12 {
+            id = *self.parent.get(&id)?;
+            if let Some(i) = storeys.iter().position(|s| s.0 == id) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    /// 部材の材料。部材に書かれていなければ、型の材料。
+    fn stuff<'a>(&self, materials: &'a HashMap<Ref, Stuff>, id: Ref) -> Option<&'a Stuff> {
+        materials.get(&id).or_else(|| materials.get(self.kinds.get(&id)?))
+    }
 }
 
 /// 階：(番号, 名前, 高さ mm)。低い順。
@@ -321,242 +338,348 @@ fn read(file: File, how: How, rules: &Rules) -> Result<Imported> {
 }
 
 /// IFC を読み、階、通り芯、符号、部材に直す。
-/// 関係（どの階にあるか、どの開口か、どの型か）を先に集め、部材を並列に直し、最後に同じものどうしで符号をまとめる。
+///
+/// 1. 部材どうしの関係と材料を集める（Links）
+/// 2. 部材を1つずつ、壁や床などの形に直す。直せないものは立体にする（convert）
+/// 3. 見た目に番号を付け、立体を作る（dress）
+/// 4. 階からの高さに直し（Floors）、同じものどうしで符号をまとめて（Types）、部材にする
 fn read_watched(file: File, how: How, rules: &Rules, watch: &Watch) -> Result<Imported> {
     let g = Reader::new(&file);
-    let Links { parent, openings, fills, kinds } = Links::new(&file);
+    let links = Links::new(&file);
     let materials = ifc_info::materials(&file, &g);
-    // 階
     let storeys = storeys(&file, &g);
-    let storey_of = |mut id: Ref| -> Option<usize> {
-        for _ in 0..12 {
-            id = *parent.get(&id)?;
-            if let Some(i) = storeys.iter().position(|s| s.0 == id) {
-                return Some(i);
-            }
-        }
-        None
-    };
+    let found = convert(&file, &g, &links, &materials, how, watch)?;
 
-    let mut products: Vec<(Ref, usize)> = CLASSES.iter().enumerate().flat_map(|(k, c)| file.of(c.0).iter().map(move |i| (*i, k))).collect();
-    products.extend(others(&file).into_iter().map(|i| (i, CLASSES.len() - 1)));
-    products.sort_unstable();
-    let roofed = file.of("IFCSLAB").iter().chain(file.of("IFCROOF")).any(|i| file.row(*i).is_some_and(|r| r.name == "IFCROOF" || r.text(8) == Some("ROOF")));
-    let stuff = |id: &Ref| materials.get(id).or_else(|| materials.get(kinds.get(id)?));
-    let same = Same::new(&file, &g, &products, &stuff);
-    let ops = Tools { file: &file, g: &g, openings: &openings, fills: &fills, same: &same, roofed, how };
-    let count = AtomicUsize::new(0);
-    let made: Vec<(Ref, usize, Row, Made)> = products
-        .par_iter()
-        .filter_map(|(id, k)| {
-            let n = count.fetch_add(1, Relaxed);
-            if n % 64 == 0 && watch.at(CONVERT.0 + (CONVERT.1 - CONVERT.0) * n as f64 / products.len() as f64).is_err() || watch.stopped() {
-                return None;
-            }
-            let row = file.row(*id)?;
-            let m = ops.convert(*id, CLASSES[*k].1, &row, stuff(id).unwrap_or(&Stuff::default()));
-            Some((*id, *k, row, m))
-        })
-        .collect();
-
-    watch.at(CONVERT.1)?;
-    // 測量座標のように遠く離れた建物は、原点の近くへ寄せる
-    let mut lo = DVec3::MAX;
-    for b in made.iter().flat_map(|m| &m.3.bodies) {
-        lo = lo.min(match &b.0 {
-            Raw::Member { a, b, .. } => a.min(*b),
-            Raw::Wall { a, b, z, .. } => a.min(*b).extend(z.0),
-            Raw::Slab { at, outline, .. } => outline.iter().fold(DVec2::MAX, |l, p| l.min((*p).into())).extend(at.z),
-            Raw::Mesh { at, half, .. } => *at - *half,
-        });
+    let mut levels: Vec<Level> = storeys.iter().map(|s| Level { name: s.1.clone(), z: s.2 }).collect();
+    if levels.is_empty() {
+        levels.push(Level { name: "1F".into(), z: 0.0 });
     }
-    let far = lo.x.abs().max(lo.y.abs()) > 1e6 && lo.x < f64::MAX;
-    let shift = if far { (lo.truncate() / 1000.0).floor() * 1000.0 } else { DVec2::ZERO };
-
-    let mut out = Imported { levels: vec![], grids: vec![], types: vec![], shapes: vec![], elements: vec![], rooms: vec![], paints: vec![], site: ifc_info::site(&file), facts: vec![], told: vec![], built: 0, report: vec![] };
-    out.levels = storeys.iter().map(|s| Level { name: s.1.clone(), z: s.2 }).collect();
-    if out.levels.is_empty() {
-        out.levels.push(Level { name: "1F".into(), z: 0.0 });
-    }
-    let zs: Vec<f64> = out.levels.iter().map(|l| l.z).collect();
-    let mut keys: HashMap<String, usize> = HashMap::new();
-    let mut keep: HashMap<u64, usize> = HashMap::new();
-    let mut told = Told::new(&file, g.unit);
-    // 見た目の組に番号を付けてから、立体を並列に作る。同じ三角形を使う部材は、1つの立体にまとめる。
-    let project = out.site.project.clone();
-    let mut table = Table::new(rules, &project);
-    let mut paint = |k: &Option<Key>| k.as_ref().map(|k| table.add(&k.name, k.rgb, k.choice));
-    let mut looks: Vec<[Option<usize>; 2]> = vec![];
-    let mut slots: Vec<Vec<Option<usize>>> = vec![];
-    let mut lumps: Vec<&Arc<Lump>> = vec![];
-    let mut seen: HashMap<*const Lump, usize> = HashMap::new();
-    // 立体のままの部材ごとの、lumps での順番
-    let mut which: Vec<usize> = vec![];
-    for (raw, a, b) in made.iter().flat_map(|m| &m.3.bodies) {
-        if let Raw::Mesh { parts, .. } = raw {
-            which.push(*seen.entry(Arc::as_ptr(parts)).or_insert_with(|| {
-                slots.push(parts.iter().map(|p| paint(&p.1)).collect());
-                lumps.push(parts);
-                lumps.len() - 1
-            }));
-        } else {
-            looks.push([paint(a), paint(b)]);
-        }
-    }
-    out.paints = table.list;
-    out.built = lumps.len();
-    let mut solids: Vec<Solid> = lumps.par_iter().zip(&slots).map(|(parts, slots)| {
-        let s = shape(parts, |k| slots[k].map_or(geometry::BASE, |p| out.paints[p].slot));
-        Solid { key: s.key(), shape: Some(s), at: 0, main: main_paint(parts, slots, |p| out.paints[p].clear()) }
-    }).collect();
+    let floors = Floors { zs: levels.iter().map(|l| l.z).collect(), shift: away(&found) };
+    let site = ifc_info::site(&file);
+    let Dressed { marks, paints, mut solids } = dress(&found, rules, &site.project);
     watch.at(SOLIDS)?;
-    let mut which = which.into_iter();
-    let mut looks = looks.into_iter();
-    let mut count: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-    let mut miss: BTreeMap<String, usize> = BTreeMap::new();
-    let hosted: HashSet<Ref> = made.iter().flat_map(|m| m.3.hosted.iter().copied()).collect();
-    let (mut blocked, mut healed) = (0, 0);
-    let total = made.len();
-    for (n, (id, k, row, m)) in made.into_iter().enumerate() {
+
+    let (mut types, mut tally, mut info) = (Types::default(), Tally::default(), Told::new(&file, g.unit));
+    let (mut elements, mut told) = (vec![], vec![]);
+    let hosted: HashSet<Ref> = found.iter().flat_map(|f| f.made.hosted.iter().copied()).collect();
+    let mut marks = marks.into_iter();
+    let total = found.len();
+    for (n, Found { id, class, row, made }) in found.into_iter().enumerate() {
         if n % 1024 == 0 {
             watch.at(SOLIDS + (1.0 - SOLIDS) * n as f64 / total as f64)?;
         }
-        let (class, role, label) = CLASSES[k];
-        blocked += m.solid_openings;
-        healed += m.log.healed;
-        m.log.miss.into_iter().for_each(|w| *miss.entry(w).or_default() += 1);
-        if hosted.contains(&id) || m.bodies.is_empty() {
-            // 使わない形の分も、順番を進める
-            for b in &m.bodies {
-                if matches!(b.0, Raw::Mesh { .. }) { which.next().map(drop) } else { looks.next().map(drop) };
-            }
+        let marks: Vec<Mark> = marks.by_ref().take(made.bodies.len()).collect();
+        tally.trouble(made.log, made.solid_openings);
+        if hosted.contains(&id) || made.bodies.is_empty() {
             continue;
         }
-        let kind = kinds.get(&id).and_then(|t| file.row(*t));
-        let stuff = materials.get(&id).or_else(|| kinds.get(&id).and_then(|t| materials.get(t)));
-        let material = stuff.map(Stuff::name);
-        let facts = told.gather(id, &row, label, kinds.get(&id).copied().zip(kind.as_ref()), stuff);
-        let name = kind.as_ref().and_then(|t| t.text(2)).or(row.text(2)).unwrap_or(label).to_owned();
-        let role = refine(role, class, &row, kind.as_ref());
-        let near = |z: f64| zs.iter().rposition(|l| *l <= z + 1.0).unwrap_or(0);
-        let home = storey_of(id);
-        // 高さは属する階からの差で表す。ちょうど別の階の高さなら、その階を基準にする。
-        let point = |p: DVec3, home: Option<usize>| {
-            let l = zs.iter().position(|l| (l - p.z).abs() < 0.5).or(home).unwrap_or_else(|| near(p.z));
-            let round = |v: f64| (v * 1000.0).round() / 1000.0;
-            Point { x: round(p.x - shift.x), y: round(p.y - shift.y), level: l as Id, dz: round(p.z - zs[l]) }
-        };
-        let base = |p: DVec3| {
-            let mut q = point(p, home);
-            if let Some(h) = home {
-                q.dz = ((p.z - zs[h]) * 1000.0).round() / 1000.0;
-                q.level = h as Id;
-            }
-            q
-        };
-        let move_ring = |r: Ring| -> Ring { r.into_iter().map(|p| [0, 1].map(|k| ((p[k] - shift[k]) * 100.0).round() / 100.0)).collect() };
-        for (raw, ..) in m.bodies {
-            let mut role = role;
-            let [mut look, mut inner] = [None; 2];
-            if !matches!(raw, Raw::Mesh { .. }) {
-                [look, inner] = looks.next().unwrap_or_default();
-            }
-            let c = count.entry(label).or_default();
-            if matches!(raw, Raw::Mesh { .. }) { c.1 += 1 } else { c.0 += 1 }
-            let (section, body) = match raw {
-                Raw::Member { a, b, roll, section } => {
-                    let up = a.truncate().distance(b.truncate()) < 1.0;
-                    if !up && role == Role::Column {
-                        role = if (b - a).truncate().length() > (b.z - a.z).abs() { Role::Girder } else { role };
-                    }
-                    (section, Body::Member { a: base(a), b: if up { point(b, home) } else { base(b) }, roll, align: Align::Center, bulge: 0.0, arch: 0.0 })
-                }
-                Raw::Wall { a, b, bulge, z, t, openings, attach, lean } => {
-                    let top = point(a.extend(z.1), home);
-                    (Section::Plate { t }, Body::Wall { a: base(a.extend(z.0)), b: base(b.extend(z.0)), top, offset: 0.0, openings, bulge, attach, lean: (lean.atan().to_degrees() * 1e4).round() / 1e4 })
-                }
-                Raw::Slab { at, outline, holes, slope, t } => {
-                    if role == Role::Object {
-                        role = Role::Site;
-                    }
-                    let holes = holes.into_iter().map(move_ring).collect();
-                    (Section::Plate { t }, Body::Slab { at: base(at), outline: move_ring(outline), holes, slope: slope.into() })
-                }
-                Raw::Mesh { at, angle, .. } => {
-                    let Some(s) = which.next().map(|i| &mut solids[i]) else { break };
-                    look = s.main;
-                    // 元が別でも、できた形が同じなら共有する
-                    if let Some(shape) = s.shape.take() {
-                        s.at = *keep.entry(s.key).or_insert_with(|| {
-                            out.shapes.push(shape);
-                            out.shapes.len() - 1
-                        });
-                    }
-                    let i = s.at;
-                    (Section::Block { w: 1000.0, d: 1000.0, h: 1000.0 }, Body::Mesh { at: base(at), angle, flip: false, shape: i as Id, cuts: vec![] })
-                }
-            };
-            let lump = matches!(body, Body::Mesh { .. });
-            let material = material.as_deref().and_then(guess).unwrap_or(match (section, role) {
-                _ if lump => Material::Panel,
-                (Section::H { .. } | Section::Tube { .. } | Section::Angle { .. } | Section::Channel { .. } | Section::Lip { .. } | Section::Tee { .. }, _) => Material::Steel,
-                (_, Role::Beam | Role::Purlin | Role::Rafter | Role::Stud | Role::Brace) => Material::Timber,
-                (_, Role::Ceiling | Role::Curtain) => Material::Panel,
-                _ => Material::Concrete,
-            });
+        let (class, role, label) = CLASSES[class];
+        let kind = links.kinds.get(&id).copied();
+        let kind_row = kind.and_then(|t| file.row(t));
+        let stuff = links.stuff(&materials, id);
+        let facts = info.gather(id, &row, label, kind.zip(kind_row.as_ref()), stuff);
+        let name = kind_row.as_ref().and_then(|t| t.text(2)).or(row.text(2)).unwrap_or(label);
+        let role = refine(role, class, &row, kind_row.as_ref());
+        let known = stuff.map(Stuff::name).as_deref().and_then(guess);
+        let home = links.storey(id, &storeys);
+        for ((raw, ..), mark) in made.bodies.into_iter().zip(marks) {
             // 立体のままの部材は、種類と、主な材料ごとに1つの符号にまとめる
-            let name = if lump { format!("取込 {label}") } else { name.clone() };
-            let role = if role == Role::Curtain && !lump { Role::Wall } else { role };
+            let (shape, [look, inner]) = match mark {
+                Mark::Solid(i) => { let (shape, main) = solids.place(i); (Some(shape), [main, None]) }
+                Mark::Paint(looks) => (None, looks),
+            };
+            tally.count(label, shape.is_some());
+            let (role, section, body) = floors.body(raw, role, home, shape);
+            let (name, role, material) = if shape.is_some() {
+                (format!("取込 {label}"), role, Material::Panel)
+            } else {
+                (name.to_owned(), if role == Role::Curtain { Role::Wall } else { role }, usual(section, role))
+            };
             // 塗り分けられない形では、内側の見た目を使わない
-            if inner == look || !matches!(body, Body::Wall { .. } | Body::Slab { .. }) {
-                inner = None;
-            }
-            let look = look.take().map(|p| p as Id);
-            let inner = inner.map(|p| p as Id);
-            let key = format!("{name}|{role:?}|{material:?}|{}|{look:?}|{inner:?}", section.label());
-            let ty = *keys.entry(key).or_insert_with(|| {
-                let names: HashSet<&str> = out.types.iter().map(|t| t.name.as_str()).collect();
-                // 同じ型でも寸法が違えば、別の符号にする
-                let name = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name} {n}"))).find(|n| !names.contains(n.as_str())).unwrap_or_default();
-                out.types.push(Type { name, role, material, section, paint: look, inner_paint: inner, ..Default::default() });
-                out.types.len() - 1
-            });
-            out.elements.push((ty, body));
-            out.told.push(facts.clone());
+            let inner = inner.filter(|_| inner != look && matches!(body, Body::Wall { .. } | Body::Slab { .. }));
+            let ty = Type { name, role, material: known.unwrap_or(material), section, paint: look.map(|p| p as Id), inner_paint: inner.map(|p| p as Id), ..Default::default() };
+            elements.push((types.find(ty), body));
+            told.push(facts.clone());
         }
     }
 
-    out.facts = told.facts;
-    out.grids = grids(&file, &g, shift);
-    out.rooms = file.of("IFCSPACE").iter().filter_map(|i| space(&file, &g, *i, shift, &|z| storey_of(*i).unwrap_or_else(|| zs.iter().rposition(|l| *l <= z).unwrap_or(0)))).collect();
-
-    let native: usize = count.values().map(|c| c.0).sum();
-    let lumps: usize = count.values().map(|c| c.1).sum();
-    let list = |k: fn(&(usize, usize)) -> usize| count.iter().filter(|c| k(c.1) > 0).map(|c| format!("{} {}", c.0, k(c.1))).collect::<Vec<_>>().join("、");
-    out.report.push(format!("階 {}、通り芯 {}、部屋 {}", out.levels.len(), out.grids.len(), out.rooms.len()));
-    out.report.push(format!("編集できる部材 {native}個（{}）", list(|c| c.0)));
-    if lumps > 0 {
-        out.report.push(format!("立体のまま取り込んだ部材 {lumps}個（{}）", list(|c| c.1)));
-    }
-    if !out.paints.is_empty() {
-        let found = out.paints.iter().filter(|p| p.choice != crate::paint::PLAIN).count();
-        out.report.push(format!("色と材料 {}種（名前から仕上げを選んだもの {found}種）", out.paints.len()));
-    }
-    if blocked > 0 {
-        out.report.push(format!("開口をあけられなかった壁や床 {blocked}個"));
-    }
-    if healed > 0 {
-        out.report.push(format!("隙間や重なりを直してから切った立体 {healed}個"));
-    }
-    if !miss.is_empty() {
-        out.report.push(format!("読めなかった形：{}", miss.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join("、")));
-    }
-    if far {
-        out.report.push(format!("原点から遠い座標だったので、x を {:.0}m、y を {:.0}m ずらしました", -shift.x / 1000.0, -shift.y / 1000.0));
-    }
-    anyhow::ensure!(native + lumps + out.rooms.len() + out.grids.len() > 0, "IFCの中に、読める部材がない");
+    let shift = floors.shift;
+    let level = |id: Ref, z: f64| links.storey(id, &storeys).unwrap_or_else(|| floors.under(z));
+    let rooms = file.of("IFCSPACE").iter().filter_map(|i| space(&file, &g, *i, shift, &|z| level(*i, z))).collect();
+    let mut out = Imported {
+        levels, grids: grids(&file, &g, shift), types: types.list, shapes: solids.shapes, elements, rooms, paints, site, facts: info.facts, told, report: vec![],
+        #[cfg(test)]
+        built: solids.list.len(),
+    };
+    out.report = tally.report(&out, shift);
+    anyhow::ensure!(out.elements.len() + out.rooms.len() + out.grids.len() > 0, "IFCの中に、読める部材がない");
     watch.at(1.0)?;
     Ok(out)
+}
+
+/// 形に直した部材
+struct Found {
+    id: Ref,
+    /// CLASSES での順番
+    class: usize,
+    row: Row,
+    made: Made,
+}
+
+/// すべての部材を、並列に形へ直す。番号の順に並べる。
+fn convert(file: &File, g: &Reader, links: &Links, materials: &HashMap<Ref, Stuff>, how: How, watch: &Watch) -> Result<Vec<Found>> {
+    let mut products: Vec<(Ref, usize)> = CLASSES.iter().enumerate().flat_map(|(k, c)| file.of(c.0).iter().map(move |i| (*i, k))).collect();
+    products.extend(others(file).into_iter().map(|i| (i, CLASSES.len() - 1)));
+    products.sort_unstable();
+    let roofed = file.of("IFCSLAB").iter().chain(file.of("IFCROOF")).any(|i| file.row(*i).is_some_and(|r| r.name == "IFCROOF" || r.text(8) == Some("ROOF")));
+    let stuff = |id: &Ref| links.stuff(materials, *id);
+    let same = Same::new(file, g, &products, &stuff);
+    let ops = Tools { file, g, links, same: &same, roofed, how };
+    let count = AtomicUsize::new(0);
+    let found = products.par_iter().filter_map(|(id, class)| {
+        let n = count.fetch_add(1, Relaxed);
+        if n % 64 == 0 && watch.at(CONVERT.0 + (CONVERT.1 - CONVERT.0) * n as f64 / products.len() as f64).is_err() || watch.stopped() {
+            return None;
+        }
+        let row = file.row(*id)?;
+        let made = ops.convert(*id, CLASSES[*class].1, &row, stuff(id).unwrap_or(&Stuff::default()));
+        Some(Found { id: *id, class: *class, row, made })
+    }).collect();
+    watch.at(CONVERT.1)?;
+    Ok(found)
+}
+
+/// 測量座標のように遠く離れた建物を、原点の近くへ寄せる距離。近ければ 0。
+fn away(found: &[Found]) -> DVec2 {
+    let lo = found.iter().flat_map(|f| &f.made.bodies).map(|b| match &b.0 {
+        Raw::Member { a, b, .. } => a.min(*b).truncate(),
+        Raw::Wall { a, b, .. } => a.min(*b),
+        Raw::Slab { outline, .. } => outline.iter().fold(DVec2::MAX, |l, p| l.min((*p).into())),
+        Raw::Mesh { at, half, .. } => at.truncate() - *half,
+    }).fold(DVec2::MAX, DVec2::min);
+    if lo.abs().max_element() > 1e6 && lo.x < f64::MAX { (lo / 1000.0).floor() * 1000.0 } else { DVec2::ZERO }
+}
+
+/// 部材の形1つの見た目
+enum Mark {
+    /// 外側か上の面、内側か下の面の、見た目の番号
+    Paint([Option<usize>; 2]),
+    /// 立体のままの形の、Solids::list での順番
+    Solid(usize),
+}
+
+/// 見た目に番号を付けた結果
+struct Dressed {
+    /// found の形と同じ順
+    marks: Vec<Mark>,
+    paints: Vec<Paint>,
+    solids: Solids,
+}
+
+/// 見た目の組に番号を付けてから、立体を並列に作る。同じ三角形を使う部材は、1つの立体にまとめる。
+fn dress(found: &[Found], rules: &Rules, project: &str) -> Dressed {
+    let mut table = Table::new(rules, project);
+    let mut paint = |k: &Option<Key>| k.as_ref().map(|k| table.add(&k.name, k.rgb, k.choice));
+    // 立体ごとの、三角形と、その部分ごとの見た目
+    let mut lumps: Vec<(&Lump, Vec<Option<usize>>)> = vec![];
+    let mut seen: HashMap<*const Lump, usize> = HashMap::new();
+    let marks = found.iter().flat_map(|f| &f.made.bodies).map(|(raw, a, b)| match raw {
+        Raw::Mesh { parts, .. } => Mark::Solid(*seen.entry(Arc::as_ptr(parts)).or_insert_with(|| {
+            lumps.push((parts, parts.iter().map(|p| paint(&p.1)).collect()));
+            lumps.len() - 1
+        })),
+        _ => Mark::Paint([paint(a), paint(b)]),
+    }).collect();
+    let paints = table.list;
+    let list = lumps.par_iter().map(|(parts, slots)| {
+        let s = shape(parts, |k| slots[k].map_or(geometry::BASE, |p| paints[p].slot));
+        Solid { key: s.key(), shape: Some(s), at: 0, main: main_paint(parts, slots, |p| paints[p].clear()) }
+    }).collect();
+    Dressed { marks, paints, solids: Solids { list, shapes: vec![], known: HashMap::new() } }
+}
+
+/// 三角形にした立体
+struct Solid {
+    key: u64,
+    /// 初めて置くときに、Solids::shapes へ移す
+    shape: Option<Shape3>,
+    /// shapes での順番
+    at: usize,
+    /// いちばん広い面の見た目
+    main: Option<usize>,
+}
+
+/// 作った立体と、そのうち部材が使う形の一覧
+struct Solids {
+    list: Vec<Solid>,
+    shapes: Vec<Shape3>,
+    /// 形の中身から求めた値 → shapes での順番
+    known: HashMap<u64, usize>,
+}
+
+impl Solids {
+    /// i 番目の立体を使う部材の、形の番号と見た目。元が別でも、できた形が同じなら共有する。
+    fn place(&mut self, i: usize) -> (usize, Option<usize>) {
+        let s = &mut self.list[i];
+        if let Some(shape) = s.shape.take() {
+            s.at = *self.known.entry(s.key).or_insert_with(|| {
+                self.shapes.push(shape);
+                self.shapes.len() - 1
+            });
+        }
+        (s.at, s.main)
+    }
+}
+
+/// 階の高さと、建物全体を原点へ寄せる距離
+struct Floors {
+    zs: Vec<f64>,
+    shift: DVec2,
+}
+
+impl Floors {
+    /// 高さ z より下にある、いちばん近い階
+    fn under(&self, z: f64) -> usize {
+        self.zs.iter().rposition(|l| *l <= z).unwrap_or(0)
+    }
+
+    /// 階 l からの高さで表した点
+    fn on(&self, p: DVec3, l: usize) -> Point {
+        let round = |v: f64| (v * 1000.0).round() / 1000.0;
+        Point { x: round(p.x - self.shift.x), y: round(p.y - self.shift.y), level: l as Id, dz: round(p.z - self.zs[l]) }
+    }
+
+    /// 高さは属する階 home からの差で表す。ちょうど別の階の高さなら、その階を基準にする。
+    fn point(&self, p: DVec3, home: Option<usize>) -> Point {
+        self.on(p, self.zs.iter().position(|l| (l - p.z).abs() < 0.5).or(home).unwrap_or_else(|| self.under(p.z + 1.0)))
+    }
+
+    fn ring(&self, r: Ring) -> Ring {
+        r.into_iter().map(|p| [0, 1].map(|k| ((p[k] - self.shift[k]) * 100.0).round() / 100.0)).collect()
+    }
+
+    /// 読み取った形を部材にする。役割は、形に合わせて直すことがある。shape は、立体のままの部材が使う形の番号。
+    fn body(&self, raw: Raw, role: Role, home: Option<usize>, shape: Option<usize>) -> (Role, Section, Body) {
+        // 部材の基準になる点は、属する階が分かれば、いつもその階からの高さで表す
+        let base = |p: DVec3| home.map_or_else(|| self.point(p, None), |h| self.on(p, h));
+        match raw {
+            Raw::Member { a, b, roll, section } => {
+                let (flat, rise) = ((b - a).truncate().length(), (b.z - a.z).abs());
+                let up = flat < 1.0;
+                let role = if !up && role == Role::Column && flat > rise { Role::Girder } else { role };
+                (role, section, Body::Member { a: base(a), b: if up { self.point(b, home) } else { base(b) }, roll, align: Align::Center, bulge: 0.0, arch: 0.0 })
+            }
+            Raw::Wall { a, b, bulge, z, t, openings, attach, lean } => {
+                let top = self.point(a.extend(z.1), home);
+                let lean = (lean.atan().to_degrees() * 1e4).round() / 1e4;
+                (role, Section::Plate { t }, Body::Wall { a: base(a.extend(z.0)), b: base(b.extend(z.0)), top, offset: 0.0, openings, bulge, attach, lean })
+            }
+            Raw::Slab { at, outline, holes, slope, t } => {
+                let role = if role == Role::Object { Role::Site } else { role };
+                let holes = holes.into_iter().map(|h| self.ring(h)).collect();
+                (role, Section::Plate { t }, Body::Slab { at: base(at), outline: self.ring(outline), holes, slope: slope.into() })
+            }
+            Raw::Mesh { at, angle, .. } => {
+                (role, Section::Block { w: 1000.0, d: 1000.0, h: 1000.0 }, Body::Mesh { at: base(at), angle, flip: false, shape: shape.unwrap_or(0) as Id, cuts: vec![] })
+            }
+        }
+    }
+}
+
+/// 読み込んだ部材の符号
+#[derive(Default)]
+struct Types {
+    list: Vec<Type>,
+    /// 名前と中身 → list での順番
+    keys: HashMap<String, usize>,
+    names: HashSet<String>,
+    /// 同じ名前に付けた、最後の番号
+    last: HashMap<String, usize>,
+}
+
+impl Types {
+    /// 中身が同じ符号の番号。なければ加える。同じ名前でも寸法などが違えば、別の符号にして番号を付ける。
+    fn find(&mut self, t: Type) -> usize {
+        let key = format!("{}|{:?}|{:?}|{}|{:?}|{:?}", t.name, t.role, t.material, t.section.label(), t.paint, t.inner_paint);
+        if let Some(i) = self.keys.get(&key) {
+            return *i;
+        }
+        let mut name = t.name.clone();
+        while self.names.contains(&name) {
+            let n = self.last.entry(t.name.clone()).or_insert(1);
+            *n += 1;
+            name = format!("{} {n}", t.name);
+        }
+        self.names.insert(name.clone());
+        self.keys.insert(key, self.list.len());
+        self.list.push(Type { name, ..t });
+        self.list.len() - 1
+    }
+}
+
+/// 読み込みの報告に書く数
+#[derive(Default)]
+struct Tally {
+    /// 種類ごとの、編集できる部材と、立体のままの部材の数
+    kinds: BTreeMap<&'static str, (usize, usize)>,
+    /// 読めなかった形と、その数
+    miss: BTreeMap<String, usize>,
+    /// 開口をあけられなかった数と、直してから切った立体の数
+    blocked: usize,
+    healed: usize,
+}
+
+impl Tally {
+    fn trouble(&mut self, log: Log, blocked: usize) {
+        self.blocked += blocked;
+        self.healed += log.healed;
+        log.miss.into_iter().for_each(|w| *self.miss.entry(w).or_default() += 1);
+    }
+
+    fn count(&mut self, label: &'static str, solid: bool) {
+        let c = self.kinds.entry(label).or_default();
+        *if solid { &mut c.1 } else { &mut c.0 } += 1;
+    }
+
+    /// 画面とコマンドに表示する文。shift は、原点へ寄せた距離。
+    fn report(&self, i: &Imported, shift: DVec2) -> Vec<String> {
+        let total = |k: fn(&(usize, usize)) -> usize| self.kinds.values().map(k).sum::<usize>();
+        let list = |k: fn(&(usize, usize)) -> usize| self.kinds.iter().filter(|c| k(c.1) > 0).map(|c| format!("{} {}", c.0, k(c.1))).collect::<Vec<_>>().join("、");
+        let mut out = vec![
+            format!("階 {}、通り芯 {}、部屋 {}", i.levels.len(), i.grids.len(), i.rooms.len()),
+            format!("編集できる部材 {}個（{}）", total(|c| c.0), list(|c| c.0)),
+        ];
+        if total(|c| c.1) > 0 {
+            out.push(format!("立体のまま取り込んだ部材 {}個（{}）", total(|c| c.1), list(|c| c.1)));
+        }
+        if !i.paints.is_empty() {
+            let found = i.paints.iter().filter(|p| p.choice != crate::paint::PLAIN).count();
+            out.push(format!("色と材料 {}種（名前から仕上げを選んだもの {found}種）", i.paints.len()));
+        }
+        if self.blocked > 0 {
+            out.push(format!("開口をあけられなかった壁や床 {}個", self.blocked));
+        }
+        if self.healed > 0 {
+            out.push(format!("隙間や重なりを直してから切った立体 {}個", self.healed));
+        }
+        if !self.miss.is_empty() {
+            out.push(format!("読めなかった形：{}", self.miss.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join("、")));
+        }
+        if shift != DVec2::ZERO {
+            out.push(format!("原点から遠い座標だったので、x を {:.0}m、y を {:.0}m ずらしました", -shift.x / 1000.0, -shift.y / 1000.0));
+        }
+        out
+    }
+}
+
+/// 材料が分からないときに、断面と役割から選ぶ材料
+fn usual(section: Section, role: Role) -> Material {
+    match (section, role) {
+        (Section::H { .. } | Section::Tube { .. } | Section::Angle { .. } | Section::Channel { .. } | Section::Lip { .. } | Section::Tee { .. }, _) => Material::Steel,
+        (_, Role::Beam | Role::Purlin | Role::Rafter | Role::Stud | Role::Brace) => Material::Timber,
+        (_, Role::Ceiling | Role::Curtain) => Material::Panel,
+        _ => Material::Concrete,
+    }
 }
 
 /// 材料の名前から、材料の種類を推測する
@@ -597,17 +720,6 @@ fn refine(role: Role, class: &str, row: &Row, kind: Option<&Row>) -> Role {
         ("IFCCOVERING", "MOLDING" | "SKIRTINGBOARD") => Role::Trim,
         _ => role,
     }
-}
-
-/// 三角形にした立体
-struct Solid {
-    key: u64,
-    /// 初めて置くときに、読み込んだ建物の一覧へ移す
-    shape: Option<Shape3>,
-    /// 一覧での順番
-    at: usize,
-    /// いちばん広い面の見た目
-    main: Option<usize>,
 }
 
 /// 何か所かで使われている、立体のままの形。中心を原点とし、部材の配置のうち位置だけを除いてある。
@@ -693,8 +805,7 @@ fn lump(list: &[Piece], m: &DAffine3, stuff: &Stuff, g: &Reader) -> Lump {
 struct Tools<'a> {
     file: &'a File,
     g: &'a Reader<'a>,
-    openings: &'a HashMap<Ref, Vec<Ref>>,
-    fills: &'a HashMap<Ref, Ref>,
+    links: &'a Links,
     same: &'a Same,
     /// 屋根があるか
     roofed: bool,
@@ -708,7 +819,7 @@ impl Tools<'_> {
         let Some(shape) = row.link(6) else { return m };
         let place = self.g.placement(row.link(5));
         let (angle, back) = upright(&place);
-        let holes = self.openings.get(&id).map_or(&[][..], Vec::as_slice);
+        let holes = self.links.openings.get(&id).map_or(&[][..], Vec::as_slice);
         let same = self.same.get(id).filter(|_| holes.is_empty());
         let fitting = row.name.starts_with("IFCDOOR") || row.name.starts_with("IFCWINDOW");
         let lumped = matches!(role, Role::Object | Role::Site | Role::Railing | Role::Stair) && row.text(8) != Some("LANDING");
@@ -818,7 +929,7 @@ impl Tools<'_> {
                     }
                     // 見るために読むときは、窓とドアを IFC の形のまま置くので、ここでは穴だけをあける
                     let shaped = |r: &Row| self.how == How::View && r.link(6).is_some();
-                    let fill = self.fills.get(&id).and_then(|f| Some((*f, self.file.row(*f)?))).filter(|f| !shaped(&f.1));
+                    let fill = self.links.fills.get(&id).and_then(|f| Some((*f, self.file.row(*f)?))).filter(|f| !shaped(&f.1));
                     let (kind, flip) = fill.as_ref().map_or((Fill::Open, 0), |f| self.fitting(&f.1, s.1 - s.0, &path, (s.0 + s.1) / 2.0));
                     let sill = (h.0 - z.0).max(0.0);
                     let r = |v: f64| (v * 100.0).round() / 100.0;
@@ -1676,6 +1787,16 @@ mod tests {
         let (edit, view) = (count(How::Edit), count(How::View));
         assert!(edit.0 > 10 && edit.1 == 0, "{edit:?}");
         assert_eq!((view.0, view.1, view.2), (0, edit.0, edit.2 + edit.0));
+    }
+
+    #[test]
+    fn types_with_the_same_name_are_numbered_and_the_same_contents_are_shared() {
+        let ty = |name: &str, t: f64| Type { name: name.into(), section: Section::Plate { t }, ..Default::default() };
+        let mut types = Types::default();
+        // 「壁 2」という名前が元からあれば、番号を飛ばす
+        let list = [("壁", 100.0), ("壁 2", 100.0), ("壁", 120.0), ("壁", 100.0), ("壁", 150.0), ("壁 2", 200.0)].map(|(n, t)| types.find(ty(n, t)));
+        assert_eq!(list, [0, 1, 2, 0, 3, 4]);
+        assert_eq!(types.list.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["壁", "壁 2", "壁 3", "壁 4", "壁 2 2"]);
     }
 
     #[test]
