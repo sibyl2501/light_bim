@@ -55,7 +55,9 @@ xattr -cr "$made/LightBIM.app"
 codesign --force --sign - "$made/LightBIM.app"
 
 # 画面は Swift、処理は Rust で作る
-sh scripts/swift.sh "$made/$inner" "${CARGO_TARGET_DIR:-target}/release/liblight_bim.dylib"
+# 本体は、調査用の情報（関数の名前と行番号）を除いて小さくする。異常終了を調べるときは、target/release にある、除く前の本体を使う。
+strip -S -x -o "$made/core.dylib" "${CARGO_TARGET_DIR:-target}/release/liblight_bim.dylib"
+sh scripts/swift.sh "$made/$inner" "$made/core.dylib"
 commit=$(git rev-parse --short HEAD 2>/dev/null || echo 不明)
 [ -z "$(git status --porcelain -- src native Cargo.toml Cargo.lock 2>/dev/null)" ] || commit="$commit に未コミットの変更を加えたもの"
 cat > "$made/$inner/このフォルダについて.txt" <<T

@@ -5,10 +5,16 @@
 
 use crate::doc::{Change, Id, Item};
 use anyhow::{Context, Result, anyhow, bail};
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
+use rayon::prelude::*;
+use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::File;
+use std::io::{BufWriter, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -34,6 +40,13 @@ fn version(i: &Item) -> i64 {
         _ => BASE,
     }
 }
+
+/// 1回分の変更の JSON がこの大きさ（バイト）以上なら、履歴には圧縮して書く。
+/// 圧縮した分は文字列ではなくバイト列になる。形式のバージョンは上げない。前のバージョンでも建物は開けて、
+/// その操作を元に戻すときだけ「読めない」というエラーになり、内容は変わらない。
+const LARGE: usize = 64 << 10;
+/// 圧縮するときに、まとめて1つにする変更の数。分けておくと、書くときも元に戻すときも並列に処理できる。
+const PART: usize = 2048;
 
 /// 書けないときに、やり直すまでの間隔
 const RETRY: Duration = Duration::from_millis(400);
@@ -247,8 +260,8 @@ pub fn write_loop(mut db: Connection, path: PathBuf, rx: Receiver<Message>, stat
                 },
                 Message::Load { seq, reply } => {
                     let read = || -> Result<Vec<Change>> {
-                        let json: String = db.query_row("SELECT changes FROM history WHERE seq = ?", [seq], |r| r.get(0))?;
-                        Ok(serde_json::from_str(&json)?)
+                        let v: Value = db.query_row("SELECT changes FROM history WHERE seq = ?", [seq], |r| r.get(0))?;
+                        unpack(v)
                     };
                     let _ = reply.send(read());
                 }
@@ -312,9 +325,10 @@ fn copy(db: &Connection, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// JSON にする。先に長さを数えて、必要な分だけの領域を使う。
-/// 伸ばしながら書くと、大きな変更では途中の領域が空いたまま残り、メモリの使用量が増える。
-fn json(v: &impl Serialize) -> Result<String> {
+/// 履歴に書く値にする。大きな変更は PART 個ずつ JSON にして圧縮し、
+/// 「長さ（4バイト）、中身」の順につなぐ。
+/// 先に長さを数えて、小さな変更では必要な分だけの領域を使い、大きな変更では JSON の全体をメモリに置かない。
+fn pack(changes: &[Change]) -> Result<Value> {
     struct Count(usize);
     impl std::io::Write for Count {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
@@ -326,10 +340,43 @@ fn json(v: &impl Serialize) -> Result<String> {
         }
     }
     let mut n = Count(0);
-    serde_json::to_writer(&mut n, v)?;
+    serde_json::to_writer(&mut n, changes)?;
+    if n.0 >= LARGE {
+        let parts: Vec<Vec<u8>> = changes
+            .par_chunks(PART)
+            .map(|c| {
+                let mut out = BufWriter::with_capacity(LARGE, ZlibEncoder::new(vec![], Compression::fast()));
+                serde_json::to_writer(&mut out, c)?;
+                Ok(out.into_inner().map_err(|e| e.into_error())?.finish()?)
+            })
+            .collect::<Result<_>>()?;
+        return Ok(Value::Blob(parts.iter().flat_map(|p| [&(p.len() as u32).to_le_bytes(), p.as_slice()].concat()).collect()));
+    }
     let mut out = Vec::with_capacity(n.0);
-    serde_json::to_writer(&mut out, v)?;
-    Ok(String::from_utf8(out)?)
+    serde_json::to_writer(&mut out, changes)?;
+    Ok(Value::Text(String::from_utf8(out)?))
+}
+
+/// 履歴の値を変更の一覧に戻す
+fn unpack(v: Value) -> Result<Vec<Change>> {
+    match v {
+        Value::Text(json) => Ok(serde_json::from_str(&json)?),
+        Value::Blob(packed) => {
+            let (mut parts, mut rest) = (vec![], packed.as_slice());
+            while let Some((n, after)) = rest.split_first_chunk() {
+                let (part, next) = after.split_at_checked(u32::from_le_bytes(*n) as usize).context("履歴が途中で切れている")?;
+                parts.push(part);
+                rest = next;
+            }
+            let read = |part: &&[u8]| -> Result<Vec<Change>> {
+                let mut json = vec![];
+                ZlibDecoder::new(*part).read_to_end(&mut json)?;
+                Ok(serde_json::from_slice(&json)?)
+            };
+            Ok(parts.par_iter().map(read).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect())
+        }
+        _ => bail!("履歴の内容が正しくない"),
+    }
 }
 
 /// 1回の操作を、履歴と一緒に1つのまとまり（トランザクション）として書く
@@ -351,7 +398,7 @@ fn write(db: &mut Connection, r: &Record) -> Result<()> {
         }
         if let Some(label) = &r.label {
             tx.execute("DELETE FROM history WHERE seq >= ?", [r.cursor])?;
-            tx.execute("INSERT INTO history VALUES (?, ?, ?)", params![r.cursor, label, json(r.changes.as_ref())?])?;
+            tx.execute("INSERT INTO history VALUES (?, ?, ?)", params![r.cursor, label, pack(&r.changes)?])?;
         }
         let writes = meta(&tx, "writes")?.unwrap_or(0) + 1;
         tx.execute("INSERT OR REPLACE INTO meta VALUES ('cursor', ?), ('next', ?), ('writes', ?)", params![r.cursor, r.next, writes])?;
@@ -409,6 +456,43 @@ mod tests {
         drop(d);
         let _ = std::fs::remove_file(&p);
     }
+    /// 大きな変更は圧縮して書き、開き直しても、元に戻す操作とやり直しで同じ内容になる。圧縮していない前の履歴も読める。
+    #[test]
+    fn large_changes_are_packed_and_can_be_undone() {
+        let p = crate::doc::tests::temp("save-packed");
+        let mut d = Doc::open(&p).unwrap();
+        crate::build::create(&mut d, crate::build::Template::HighRise);
+        let start = format!("{:?}", d.data.elements.iter().collect::<std::collections::BTreeMap<_, _>>());
+        let shifted: Vec<_> = d.data.elements.iter().map(|(i, e)| {
+            let mut e = e.clone();
+            e.map_xy(|p| p + glam::DVec2::new(123.456, 0.1));
+            (*i, Some(Item::Element(e)))
+        }).collect();
+        let count = d.commit("全体を動かす", shifted).len();
+        let end = format!("{:?}", d.data.elements.iter().collect::<std::collections::BTreeMap<_, _>>());
+        add(&mut d, "小さな変更");
+        drop(d);
+        let db = Connection::open(&p).unwrap();
+        let row = |back: i64| db.query_row("SELECT changes FROM history ORDER BY seq DESC LIMIT 1 OFFSET ?", [back], |r| r.get::<_, Value>(0)).unwrap();
+        assert!(matches!(row(0), Value::Text(_)));
+        let Value::Blob(packed) = row(1) else { panic!("圧縮していない") };
+        let changes = unpack(Value::Blob(packed.clone())).unwrap();
+        let plain = serde_json::to_string(&changes).unwrap();
+        assert!(changes.len() == count && packed.len() * 5 < plain.len(), "{} → {}", plain.len(), packed.len());
+        let mut d = Doc::open(&p).unwrap();
+        for (forward, want) in [(false, &end), (false, &start), (true, &end)] {
+            d.travel(forward).unwrap();
+            assert_eq!(&format!("{:?}", d.data.elements.iter().collect::<std::collections::BTreeMap<_, _>>()), want);
+        }
+        drop(d);
+        // 前のバージョンが書いた、圧縮していない大きな履歴
+        db.execute("UPDATE history SET changes = ?1 WHERE label = '全体を動かす'", [plain]).unwrap();
+        drop(db);
+        let mut d = Doc::open(&p).unwrap();
+        d.travel(false).unwrap();
+        assert_eq!(format!("{:?}", d.data.elements.iter().collect::<std::collections::BTreeMap<_, _>>()), start);
+    }
+
     fn add(d: &mut Doc, name: &str) {
         let id = d.new_id();
         d.commit(name, vec![(id, level(name))]);

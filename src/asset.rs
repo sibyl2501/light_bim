@@ -9,6 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
+use glam::Vec3;
 use hayro::{RenderSettings, render_pdf};
 use hayro::hayro_interpret::font::FontQuery;
 use hayro::hayro_interpret::InterpreterSettings;
@@ -35,6 +36,7 @@ pub struct Shape3 {
     /// 画面と図面で使う、粗い形
     pub coarse: Option<Arc<Shape3>>,
     pub(crate) stamp: Stamp,
+    pub(crate) blocks: Blocks,
 }
 
 /// 求めた番号を保存しておく欄。複製した立体は中身を変えることがあるので、引き継がない。
@@ -48,6 +50,26 @@ impl Clone for Stamp {
 }
 
 impl PartialEq for Stamp {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// 続いて並ぶ三角形を BLOCK 枚ずつ囲む箱（最小、最大）。初めて指されたときに求める。
+/// 取り込んだ立体では隣り合う三角形が近い番号になることが多いので、並べ替えなくても、離れた三角形をまとめて除ける。
+#[derive(Debug, Default)]
+pub(crate) struct Blocks(std::sync::OnceLock<Vec<(Vec3, Vec3)>>);
+
+/// 1つの箱に入れる三角形の数
+pub(crate) const BLOCK: usize = 64;
+
+impl Clone for Blocks {
+    fn clone(&self) -> Self {
+        Blocks::default()
+    }
+}
+
+impl PartialEq for Blocks {
     fn eq(&self, _: &Self) -> bool {
         true
     }
@@ -247,6 +269,16 @@ impl Shape3 {
         (at == v.len()).then_some(s)
     }
 
+    /// 三角形を BLOCK 枚ずつ囲む箱。中の三角形を調べる前に、光線が届かないものを除くのに使う。
+    pub(crate) fn blocks(&self) -> &[(Vec3, Vec3)] {
+        self.blocks.0.get_or_init(|| {
+            self.idx
+                .chunks(BLOCK * 3)
+                .map(|t| t.iter().map(|k| Vec3::from(self.pos[*k as usize])).fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p))))
+                .collect()
+        })
+    }
+
     /// 内容から決まる番号。同じ形なら同じ値になる。
     pub fn key(&self) -> u64 {
         *self.stamp.0.get_or_init(|| {
@@ -256,8 +288,8 @@ impl Shape3 {
             h.finish()
         })
     }
-    pub fn half(&self) -> glam::Vec3 {
-        self.pos.iter().fold(glam::Vec3::splat(1e-4), |a, p| a.max(glam::Vec3::from(*p).abs()))
+    pub fn half(&self) -> Vec3 {
+        self.pos.iter().fold(Vec3::splat(1e-4), |a, p| a.max(Vec3::from(*p).abs()))
     }
 }
 
