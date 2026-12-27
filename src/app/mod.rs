@@ -1113,6 +1113,8 @@ impl App {
         if from != Layout::Render && to == Layout::Render {
             // いつも3Dの今の視点で始める。計算が続いているか、終わった画像をまだ見ていなければ、その画像の視点にする。
             let own = self.windows.studio.as_mut().and_then(|s| s.sight.take().filter(|_| s.unseen()));
+            // 画面の大きさが変わって描き直すので、動かしているときの軽い描き方で先に見せ、その後に細かく描く
+            self.panes[1].moved = Some(std::time::Instant::now());
             self.parked = Some(self.sight());
             if let Some(v) = own {
                 self.see(v);

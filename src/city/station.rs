@@ -1,7 +1,8 @@
 //! 大阪駅の大屋根、時空の広場、連絡橋、ホームの上屋と、大屋根に面したノースゲートビルディングの外壁。長さは m。
 //!
 //! 位置と範囲は PLATEAU と OpenStreetMap、広場の大きさ（37m×83m）は公表された資料による。
-//! 屋根の高さ、トラスの組み方、壁の割り付け、開口の大きさは、写真の中の比率から求めた推定。
+//! 大屋根の断面の形、トラス、南の柱の列は、施工の報告（GBRC Vol.37 No.4、2012年10月）の図と寸法による。
+//! 壁の割り付け、開口の大きさは、写真の中の比率から求めた推定。
 
 use super::deck::{self, rings};
 use super::gml::Face;
@@ -14,7 +15,7 @@ use crate::geometry::{BASE, GLASS, LAMP, LOWE};
 use crate::parts::Part;
 use crate::region::{self, Region};
 use glam::{DVec2, DVec3, dvec2};
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 
 /// 大屋根。南西の角を原点とし、線路に沿う向きを u、北へ向かう向きを v とする。
 pub struct Hall {
@@ -25,14 +26,26 @@ pub struct Hall {
 }
 
 const CORNERS: ([f64; 2], [f64; 2], [f64; 2]) = ([-105.9, -156.6], [50.0, -60.8], [-158.5, -71.7]);
-/// 屋根の高さ。南が低く、北が高い。平均は、PLATEAU にある箱の高さ（49m）とほぼ同じ。
-pub const ROOF: (f64, f64) = (36.0, 59.5);
+/// 屋根の断面：南の端からの距離（v）と、上の面の高さ。南の端はほぼ水平で、柱を過ぎると反り上がり、北へ緩く膨らんで上る。
+/// トラスの側面図から読み取った。最大の傾きは約23度、高低差は約32m（報告の本文では約30m）。
+const RISE: [(f64, f64); 17] = [
+    (0.0, 34.30), (4.6, 34.57), (9.2, 34.78), (13.7, 35.10), (16.0, 35.55), (18.3, 36.18), (20.6, 36.93), (22.9, 37.87), (25.2, 38.92),
+    (27.5, 40.0), (45.8, 48.29), (54.9, 52.11), (64.1, 55.81), (73.2, 59.31), (82.4, 62.55), (91.5, 65.25), (99.9, 66.5),
+];
+/// トラスの下弦材の中心の高さ。両端の支点の近くのほかは、まっすぐ。
+const CHORD: [(f64, f64); 11] = [
+    (0.0, 32.13), (6.3, 31.83), (12.8, 31.75), (17.2, 32.06), (19.8, 32.60), (22.4, 33.40), (27.5, 35.32), (59.5, 48.30), (91.5, 61.25), (96.1, 62.45), (99.9, 62.65),
+];
+/// 南の柱の列の位置（v）
+const POSTS: f64 = 12.4;
+/// 柱の列の上に載る、東西に長い箱形のトラス（東西架構）の幅（v）と高さ。両端から北の建物へ、同じ高さのトラス（南北架構）が延びる。
+const FRAME: (Span, Span) = ((8.4, 16.4), (22.7, 30.4));
 /// 時空の広場の床の高さ。ノースゲートビルディングの5階の床にそろえる。
 const PLAZA: f64 = 24.8;
 /// 連絡橋（3階）の床の高さ
 const BRIDGE: f64 = 14.6;
 /// 広場の範囲（u、v）
-const FLOOR: (Span, Span) = ((71.0, 108.0), (14.0, 99.3));
+const FLOOR: (Span, Span) = ((71.0, 108.0), (16.8, 99.3));
 /// ノースゲートビルディングの、大屋根に面した壁の範囲と高さ
 const NORTH: (Span, Span) = ((4.1, 183.7), (23.2, 61.0));
 /// 開口の幅と高さ。建物を北へ通り抜ける。上端は8階の床。
@@ -48,6 +61,30 @@ const LOBBY: [f64; 2] = [12.8, 18.8];
 const BAYS: usize = 16;
 
 type Span = (f64, f64);
+
+/// 点の列をなめらかにつないだ曲線の、位置 x での値。端の外は、端の傾きのまま延ばす。
+fn curve(list: &[(f64, f64)], x: f64) -> f64 {
+    let slope = |a: (f64, f64), b: (f64, f64)| (b.1 - a.1) / (b.0 - a.0);
+    let n = list.len() - 1;
+    // 点での傾き。前後の区間の傾きを、近い区間ほど重くして平均する。
+    let at = |i: usize| match i {
+        0 => slope(list[0], list[1]),
+        i if i == n => slope(list[n - 1], list[n]),
+        i => {
+            let (a, b) = (list[i].0 - list[i - 1].0, list[i + 1].0 - list[i].0);
+            (slope(list[i - 1], list[i]) * b + slope(list[i], list[i + 1]) * a) / (a + b)
+        }
+    };
+    let i = list[1..n].iter().take_while(|p| p.0 <= x).count();
+    let (a, b) = (list[i], list[i + 1]);
+    let (d, t) = (b.0 - a.0, (x - a.0) / (b.0 - a.0));
+    if !(0.0..=1.0).contains(&t) {
+        let end = if t < 0.0 { 0 } else { n };
+        return list[end].1 + at(end) * (x - list[end].0);
+    }
+    let (t2, t3) = (t * t, t * t * t);
+    a.1 * (2.0 * t3 - 3.0 * t2 + 1.0) + at(i) * d * (t3 - 2.0 * t2 + t) + b.1 * (3.0 * t2 - 2.0 * t3) + at(i + 1) * d * (t3 - t2)
+}
 
 /// 太さのある線材。a から b へ、幅 w、高さ h。
 pub fn bar(out: &mut Soup, a: DVec3, b: DVec3, w: f64, h: f64) {
@@ -95,8 +132,28 @@ impl Hall {
     pub fn at(&self, u: f64, v: f64) -> DVec2 {
         self.o + self.u * u + self.v * v
     }
+    /// 屋根の上の面の高さ
     fn top(&self, v: f64) -> f64 {
-        ROOF.0 + (ROOF.1 - ROOF.0) * v / self.size.y
+        curve(&RISE, v)
+    }
+    /// トラスの下弦材の中心の高さ
+    fn low(&self, v: f64) -> f64 {
+        curve(&CHORD, v)
+    }
+    /// 屋根の面を折る位置（v）。曲がりの強い所ほど細かく分け、隣り合う面の角度の差を小さくする。
+    fn folds(&self, (from, to): Span) -> Vec<f64> {
+        let tilt = |v: f64| ((self.top(v + 0.05) - self.top(v - 0.05)) / 0.1).atan();
+        let mut out = vec![from];
+        let (mut v, mut last) = (from, tilt(from));
+        while v + 0.5 < to {
+            v += 0.25;
+            if (tilt(v) - last).abs() > 0.02 || v - out[out.len() - 1] >= 8.0 {
+                out.push(v);
+                last = tilt(v);
+            }
+        }
+        out.push(to);
+        out
     }
     pub fn ring(&self) -> Vec<DVec2> {
         self.rect((0.0, self.size.x), (0.0, self.size.y))
@@ -124,25 +181,24 @@ impl Hall {
         [(DEEP, (4, 6)), (WELL, (2, 4))].map(|((v0, v1), floors)| (self.at((u0 + u1) / 2.0, (v0 + v1 + 1.0) / 2.0), dvec2(u1 - u0, v1 - v0 + 1.0), floors))
     }
 
-    /// トラスの下弦材の、屋根の面からの深さ
-    fn sag(&self, v: f64) -> f64 {
-        1.7 + 2.9 * (v / self.size.y * PI).sin().max(0.0)
-    }
-
     /// 屋根：上の面、下から見える濃い灰色の折板、明かり取り、鉄骨
     pub fn roof(&self) -> Roof {
         let mut r = Roof::default();
         let step = self.size.x / BAYS as f64;
         let p = |u: f64, v: f64, dz: f64| self.at(u, v).extend(self.top(v) + dz);
-        let (v0, v1) = (-3.0, self.size.y);
+        let (v0, v1) = (0.0, self.size.y);
         // 明かり取りは、南北の端までは届かない
-        let light = (17.0, self.size.y - 6.0);
+        let light = (17.0, self.size.y - 13.0);
         let sheet = |top: &mut Soup, under: &mut Soup, (u0, u1): Span, (v0, v1): Span, thick: f64, mat: u8| {
-            let (a, b, c, d) = (p(u0, v0, 0.0), p(u1, v0, 0.0), p(u1, v1, 0.0), p(u0, v1, 0.0));
             let low = DVec3::Z * thick;
-            top.face(&[vec![a, b, c, d]], mat);
-            top.face(&[vec![a - low, b - low, b, a]], mat);
-            under.face(&[vec![d - low, c - low, b - low, a - low]], mat);
+            for (i, w) in self.folds((v0, v1)).windows(2).enumerate() {
+                let (a, b, c, d) = (p(u0, w[0], 0.0), p(u1, w[0], 0.0), p(u1, w[1], 0.0), p(u0, w[1], 0.0));
+                top.face(&[vec![a, b, c, d]], mat);
+                if i == 0 {
+                    top.face(&[vec![a - low, b - low, b, a]], mat);
+                }
+                under.face(&[vec![d - low, c - low, b - low, a - low]], mat);
+            }
         };
         for i in 0..BAYS {
             let u = i as f64 * step;
@@ -161,7 +217,9 @@ impl Hall {
             // ガラスを受ける細い桟
             for k in 1..3 {
                 let x = a + (b - a) * k as f64 / 3.0;
-                bar(&mut r.steel, p(x, light.0, -0.14), p(x, light.1, -0.14), 0.06, 0.12);
+                for w in self.folds(light).windows(2) {
+                    bar(&mut r.steel, p(x, w[0], -0.14), p(x, w[1], -0.14), 0.06, 0.12);
+                }
             }
         }
         // 折板とガラスを受ける、東西の梁
@@ -169,21 +227,19 @@ impl Hall {
             let v = v0 + 0.2 + (v1 - v0 - 0.4) * k as f64 / 64.0;
             bar(&mut r.steel, p(0.1, v, -0.46), p(self.size.x - 0.1, v, -0.46), 0.09, 0.2);
         }
-        // 南北に架かるトラス。太い下弦材から、左右2本の上弦材へ斜材を広げる。
-        const N: usize = 18;
+        // 南北に架かる三角断面のトラス。太い下弦材から、3.6m 離れた2本の上弦材へ、斜材を広げる。
+        const N: usize = 20;
+        let node = |k: f64| (0.3 + (self.size.y - 0.6) * k / N as f64).clamp(0.3, self.size.y - 0.3);
         for i in 0..=BAYS {
             let c = (i as f64 * step).clamp(2.1, self.size.x - 2.1);
-            let v = |k: f64| 0.4 + (self.size.y - 0.8) * k / N as f64;
-            let low: Vec<DVec3> = (0..=N).map(|k| p(c, v(k as f64), -self.sag(v(k as f64)))).collect();
-            pipe(&mut r.steel, &low, 0.3);
-            for s in [-1.9, 1.9] {
-                bar(&mut r.steel, p(c + s, v(0.0), -0.66), p(c + s, v(N as f64), -0.66), 0.2, 0.2);
+            let low: Vec<DVec3> = (0..=N).map(|k| self.at(c, node(k as f64)).extend(self.low(node(k as f64)))).collect();
+            pipe(&mut r.steel, &low, 0.28);
+            for s in [-1.8, 1.8] {
+                let high: Vec<DVec3> = (0..=N + 1).map(|k| p(c + s, node(k as f64 - 0.5), -0.76)).collect();
+                pipe(&mut r.steel, &high, 0.2);
                 for (k, q) in low.iter().enumerate() {
-                    for e in [-0.5, 0.5] {
-                        let w = k as f64 + e;
-                        if (0.0..=N as f64).contains(&w) {
-                            bar(&mut r.steel, *q, p(c + s, v(w), -0.66), 0.13, 0.13);
-                        }
+                    for e in [high[k], high[k + 1]] {
+                        bar(&mut r.steel, *q, e, 0.16, 0.16);
                     }
                 }
             }
@@ -192,34 +248,59 @@ impl Hall {
         r
     }
 
-    /// 大屋根の南の端を受ける、白い大きなトラスと柱
-    fn south(&self, out: &mut Soup, step: f64) {
-        let (z0, z1, v) = (23.6, 33.4, 2.0);
-        let q = |u: f64, z: f64| self.at(u, v).extend(z);
-        let (a, b) = (0.6, self.size.x - 0.6);
-        bar(out, q(a, z0), q(b, z0), 0.8, 0.9);
-        bar(out, q(a, z1), q(b, z1), 0.7, 0.7);
-        let half = step / 2.0;
-        for i in 0..=BAYS * 2 {
-            let u = (i as f64 * half).clamp(a + 0.4, b - 0.4);
-            self.block(out, (u - 0.22, u + 0.22), (v - 0.25, v + 0.25), (z0, z1), BASE);
-            if i < BAYS * 2 {
-                let n = ((i + 1) as f64 * half).clamp(a + 0.4, b - 0.4);
-                // 柱の上から左右へ下りる向きに、斜材を入れる
-                let (s, e) = if i % 4 < 2 { (z1, z0) } else { (z0, z1) };
-                bar(out, q(u, s), q(n, e), 0.36, 0.36);
-            }
-            if i % 2 == 0 {
-                // 屋根を受ける短い束
-                bar(out, q(u, z1), self.at(u, v + 0.6).extend(self.top(v) - self.sag(v)), 0.4, 0.4);
-            }
-            if i % 4 == 0 && !(FLOOR.0.0 - 1.5..FLOOR.0.1 + 1.5).contains(&u) {
-                out.column(self.at(u.clamp(1.2, self.size.x - 1.2), v).extend(0.3), 0.8, z0 - 0.6, BASE);
+    /// 平行な2枚の面でできた箱形のトラス。line は中心線の両端、wide は幅、gap は縦材の間隔の目安。
+    fn truss(&self, out: &mut Soup, line: (DVec2, DVec2), wide: f64, (z0, z1): Span, gap: f64) {
+        let d = line.1 - line.0;
+        let n = (d.length() / gap).round().max(1.0) as usize;
+        let side = d.normalize().perp() * wide / 2.0;
+        let q = |i: usize, s: f64, z: f64| (line.0 + d * i as f64 / n as f64 + side * s).extend(z);
+        for s in [-1.0, 1.0] {
+            bar(out, q(0, s, z0), q(n, s, z0), 0.55, 0.7);
+            bar(out, q(0, s, z1), q(n, s, z1), 0.55, 0.6);
+            for i in 0..=n {
+                bar(out, q(i, s, z0), q(i, s, z1), 0.36, 0.36);
+                if i < n {
+                    // 柱の上から左右へ下りる向きに、斜材を入れる
+                    let (a, b) = if i % 2 == 0 { (z1, z0) } else { (z0, z1) };
+                    bar(out, q(i, s, a), q(i + 1, s, b), 0.32, 0.32);
+                }
             }
         }
-        // 柱をつなぐ、連絡橋の高さの梁
-        for (s, e) in [(a, FLOOR.0.0 + 1.0), (FLOOR.0.1 - 1.0, b)] {
-            bar(out, q(s, BRIDGE - 0.6), q(e, BRIDGE - 0.6), 0.9, 1.3);
+        for i in 0..=n {
+            for z in [z0, z1] {
+                bar(out, q(i, -1.0, z), q(i, 1.0, z), 0.3, 0.4);
+                if i < n {
+                    let s = if i % 2 == 0 { 1.0 } else { -1.0 };
+                    bar(out, q(i, s, z), q(i + 1, -s, z), 0.2, 0.2);
+                }
+            }
+        }
+    }
+
+    /// 大屋根の南を受ける柱の列と、その上に載るコの字のトラス
+    fn south(&self, out: &mut Soup, step: f64) {
+        let ((v0, v1), (z0, z1)) = FRAME;
+        let (a, b) = (0.8, self.size.x - 0.8);
+        self.truss(out, (self.at(a, POSTS), self.at(b, POSTS)), v1 - v0, (z0, z1), 5.7);
+        // 両端から北の建物へ延びるトラス。北の端は、斜めに下りて壁に付く。
+        for u in [12.2, self.size.x - 12.2] {
+            let (wide, end) = (4.9, DEEP.0 - 9.5);
+            self.truss(out, (self.at(u, v1 + 0.4), self.at(u, end)), wide, (z0, z1), 8.1);
+            for s in [-wide / 2.0, wide / 2.0] {
+                let wall = self.at(u + s, DEEP.0 - 0.6).extend(z0);
+                bar(out, self.at(u + s, end).extend(z1), wall, 0.45, 0.45);
+                bar(out, self.at(u + s, end).extend(z0), wall, 0.55, 0.7);
+            }
+        }
+        for i in 0..=BAYS {
+            // 屋根のトラスを受ける支承と、その下の梁
+            let u = (i as f64 * step).clamp(2.1, self.size.x - 2.1);
+            bar(out, self.at(u, v0).extend(z1), self.at(u, v1).extend(z1), 0.5, 0.7);
+            self.block(out, (u - 0.55, u + 0.55), (POSTS - 0.55, POSTS + 0.55), (z1 + 0.3, self.low(POSTS) - 0.2), BASE);
+        }
+        // 柱。広場と連絡橋の範囲では、床の下に隠れるので作らない。
+        for u in [8.4, 25.5, 37.0, 48.0, 60.7, 116.0, 133.0, 150.0, 172.5] {
+            out.column(self.at(u, POSTS).extend(0.3), 0.8, z0 - 0.6, BASE);
         }
     }
 
@@ -261,7 +342,7 @@ fn lines(list: &[Region], d: DVec2, gap: f64, mut put: impl FnMut(DVec2, DVec2))
             let y = (lo.y + (hi.y - lo.y) * k as f64 / n).clamp(lo.y + 0.06, hi.y - 0.06);
             let mut hit: Vec<f64> = flat.iter().flat_map(|r| (0..r.len()).filter_map(|i| {
                 let (a, b) = (r[i], r[(i + 1) % r.len()]);
-                ((a.y > y) != (b.y > y)).then(|| a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x))
+                ((a.y > y) != (b.y > y)).then_some(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x))
             })).collect();
             hit.sort_by(f64::total_cmp);
             for h in hit.chunks_exact(2).filter(|h| h[1] - h[0] > 0.4) {
@@ -482,7 +563,7 @@ pub fn build(s: &mut Yard, night: &mut Night, stand: &[Region], floor: f64, bloc
         for k in 0..6 {
             let v = 6.0 + k as f64 * 17.6;
             for d in [-0.9, 0.9] {
-                let z = h.top(v) - h.sag(v) - 0.42;
+                let z = h.low(v) - 0.42;
                 night.strip(Glow::White, h.at(u + d, v - 0.28).extend(z), h.at(u + d, v + 0.28).extend(z + 0.14), 0.5);
             }
         }
@@ -606,10 +687,15 @@ mod tests {
         assert!((h.u.dot(h.v)).abs() < 1e-9 && h.at(0.0, h.size.y).distance(CORNERS.2.into()) < 0.5 && (h.size - dvec2(183.0, 99.9)).abs().max_element() < 1.0, "{}", h.size);
         let r = h.roof();
         let cover = r.top.seen_from_above() + r.glass.seen_from_above();
-        // 南へ 3m 張り出した分を含む
-        assert!((cover - h.size.x * (h.size.y + 3.0)).abs() < 5.0, "{cover}");
+        assert!((cover - h.size.x * h.size.y).abs() < 5.0, "{cover}");
         assert_eq!(r.under.seen_from_above(), 0.0);
-        assert!(r.steel.pos.iter().all(|p| p.z < ROOF.1 && p.z > 0.0));
+        assert!(r.steel.pos.iter().all(|p| p.z < h.top(h.size.y) && p.z > 0.0));
+        // 南の端はほぼ水平で、柱を過ぎると急になり、北の端でまた緩くなる。傾きは23度ほどまで。
+        let tilt = |v: f64| ((h.top(v + 0.5) - h.top(v - 0.5)).atan()).to_degrees();
+        assert!(tilt(5.0) < 6.0 && tilt(35.0) > 21.0 && tilt(97.0) < 13.0, "{} {} {}", tilt(5.0), tilt(35.0), tilt(97.0));
+        assert!((0..=99).all(|v| tilt(v as f64) > 0.0 && tilt(v as f64) < 25.5), "{:?}", (0..=99).map(|v| tilt(v as f64)).fold(0.0, f64::max));
+        // トラスの高さは、両端で低く、中央で約5m
+        assert!((0..=99).all(|v| (1.5..6.2).contains(&(h.top(v as f64) - h.low(v as f64)))));
     }
 
     #[test]

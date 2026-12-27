@@ -171,13 +171,17 @@ impl App {
 
     /// 高画質の表示を破棄する。3Dを表示していない間は、メモリを使わないようにする。
     pub(super) fn drop_live(&mut self, renderer: &mut egui_wgpu::Renderer) {
-        self.engine.dim();
+        // レンダリングの画面でも、画像ができるまでは3Dを見せる。影の画像などは、そちらで要らなくなったときに破棄する。
+        if self.layout != Layout::Render {
+            self.engine.dim();
+        }
         let Some(l) = self.viewer.live.take() else { return };
         if let Some(id) = l.image {
             renderer.free_texture(&id);
         }
-        // レンダリングのタブへ移ったときは、形状を引き継ぐ
-        if let Some(s) = self.windows.studio.as_mut().filter(|s| self.layout == Layout::Render && s.world.is_none()) {
+        // レンダリングのタブへ移ったときは、形状を引き継ぐ。隠した部材などが前の計算と違えば、今の3Dの形状に替える。
+        let made = l.world.as_ref().filter(|w| w.1.is_ok()).map(|w| w.0);
+        if let Some(s) = self.windows.studio.as_mut().filter(|s| self.layout == Layout::Render && (s.world.is_none() || made.is_some_and(|k| s.world.as_ref().is_some_and(|w| w.0 != k)))) {
             s.world = l.world;
         }
     }

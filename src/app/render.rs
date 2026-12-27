@@ -316,6 +316,8 @@ impl App {
         let current = s.made.as_ref().is_some_and(|m| m.0 == self.panes[1].cam);
         match (s.image, &s.render) {
             (Some(id), Some(r)) if r.done() > 0 && current => {
+                // 3Dは画像に隠れるので、影の画像などのメモリを空ける
+                self.engine.dim();
                 p.image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             _ => {
@@ -554,7 +556,7 @@ impl App {
     }
 
     /// 開始のボタン。中止した計算と条件が同じなら、続きから計算する。
-    pub(super) fn start_render(&mut self) {
+    pub fn start_render(&mut self) {
         // 「中止しました」などの前の知らせを消す
         self.notice.message = None;
         let Some(s) = &mut self.windows.studio else { return };
@@ -567,8 +569,18 @@ impl App {
         }
     }
 
+    /// レンダリングの画面で、開始を押すまで計算を待つか。Swift の画面では、いつも待つ。
+    pub fn wait_for_start(&mut self, on: bool) {
+        self.native = on;
+    }
+
+    /// レンダリングの画面の画像の、終わった標本数
+    pub fn render_done(&self) -> u32 {
+        self.windows.studio.as_ref().and_then(|s| s.render.as_ref()).map_or(0, |r| r.done())
+    }
+
     /// 計算をやめ、そこまでの画像を残す
-    pub(super) fn stop_render(&mut self) {
+    pub fn stop_render(&mut self) {
         // 形状の準備の間なら、始めるのをやめる
         if self.windows.studio.as_mut().is_some_and(|s| s.go.take().is_some()) {
             return self.say("計算を中止しました。視点を動かせます");
