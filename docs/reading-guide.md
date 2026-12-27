@@ -171,7 +171,7 @@ flowchart LR
 |---|---|
 | 編集データ | `doc.rs` データと履歴、`save.rs` 保存、`ids.rs` 番号を鍵にする表、`asset.rs` 取り込んだ画像・線・立体と下図 |
 | 部材を作る、直す | `build.rs` 一括配置と小屋組、`edit.rs` 延長・切断・分割、`group.rs` グループ、`trim.rs` 端の納まり、`samples/` 見本の建物（`around.rs` は取り込んだ建物の周辺） |
-| 実在する街並み | `city/` 以下。`gml.rs` 3D都市モデル（CityGML）、`osm.rs` OpenStreetMap、`land.rs` 標高と道路、`shell.rs` 窓割り、`street.rs` 街路樹や白線、`roads.rs` 中心線から作る道路、`deck.rs` 歩行者デッキと高架、`frame.rs` 建物の躯体、`night.rs` 夜の照明、`program.rs` 階ごとの用途、`plan.rs` 1区画の設計、`interior.rs` 内装の割り付け、`plaza.rs` ガラス屋根の吹き抜け、`station.rs` 大阪駅、`tower.rs` 1棟ずつのファイルと図面、`kasumigaseki.rs` 霞が関の組み立て、`umeda.rs` 梅田の組み立て |
+| 実在する街並み | `city/` 以下。`gml.rs` 3D都市モデル（CityGML）、`osm.rs` OpenStreetMap、`land.rs` 標高と道路、`shell.rs` 窓割り、`street.rs` 街路樹や白線、`roads.rs` 中心線から作る道路、`deck.rs` 歩行者デッキと高架、`frame.rs` 建物の躯体、`night.rs` 夜の照明、`program.rs` 階ごとの用途、`plan.rs` 1区画の設計、`interior.rs` 内装の割り付け、`plaza.rs` ガラス屋根の吹き抜け、`station.rs` 大阪駅、`tower.rs` 1棟ずつのファイルと図面、`kasumigaseki.rs` 霞が関の組み立て、`umeda.rs` 梅田の組み立て、`river.rs` 川と橋、`classic.rs` 歴史的建築、`nakanoshima.rs` 中之島の組み立て |
 | 立体の計算 | `joint.rs` 取り合い、`derive.rs` 変更の反映、`geometry.rs` 三角形、`sash.rs` 窓とドア、`path.rs` 円弧、`roof.rs` 屋根、`region.rs` 多角形と部屋、`carve.rs` 立体の足し引き |
 | 部品と材料 | `parts/` 部品の一覧（`mod.rs`）と、分類ごとの形（`figure.rs` は人、ほかは家具、水まわり、設備、外構、道路、店舗など）、`foliage.rs` レンダリング用の植栽、`palette.rs` 色と質感、`paint.rs` 取り込んだ材料と仕上げの対応、`layers.rs` 層の材料 |
 | 画面に描く | `scene.rs` 索引、`engine.rs` 1コマの処理、`pool.rs` 形状の用意、`occlusion.rs` 隠れた部材の判定、`pick.rs` 選択、`camera.rs` 視点、`shader.wgsl`、`shared.wgsl` 2つのシェーダーの共通部分 |

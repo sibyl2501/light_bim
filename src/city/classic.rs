@@ -130,7 +130,8 @@ fn elevation(c: &mut Classic, a: DVec2, b: DVec2, f: &Front, blank: bool) {
             pl.boxed(&mut c.stone, (x - 0.1, x + 0.95), (top - 2.7, top - 1.9), (0.0, 0.34), BASE);
         }
     }
-    let n = ((l - 1.8) / f.bay).floor() as usize;
+    // 少し足りないだけの壁にも窓を付ける。左右の塔で窓の数が変わるのを防ぐ。
+    let n = ((l - 1.8) / f.bay + 0.15).floor() as usize;
     if blank || n == 0 {
         return;
     }
@@ -153,9 +154,23 @@ pub fn block(c: &mut Classic, ring: &[DVec2], f: &Front, skip: impl Fn(DVec2, DV
     c.stone.face(&[r.iter().map(|p| p.extend(f.z.1)).collect()], BASE);
 }
 
-/// 反時計回りにそろえ、短い折れを除く
+/// 反時計回りにそろえ、短い折れと、直線の途中の点を除く
 fn tidy(ring: &[DVec2]) -> region::Ring {
-    region::grow(&region::grow(&[region::Region { outline: mm(ring), holes: vec![] }], -350.0), 350.0).into_iter().max_by(|a, b| a.area().total_cmp(&b.area())).map_or_else(|| mm(ring), |r| r.outline)
+    let whole = region::grow(&region::grow(&[region::Region { outline: mm(ring), holes: vec![] }], -350.0), 350.0);
+    let r = whole.into_iter().max_by(|a, b| a.area().total_cmp(&b.area())).map_or_else(|| mm(ring), |r| r.outline);
+    // 縮めて広げると、角の手前に点が残る。残したままだと、1つの壁が分かれて、窓の数が変わる。
+    let mut p = region::points(&r);
+    let mut i = 0;
+    while i < p.len() && p.len() > 3 {
+        let (a, b, c) = (p[(i + p.len() - 1) % p.len()], p[i], p[(i + 1) % p.len()]);
+        if (b - a).angle_to(c - b).abs() < 0.02 {
+            p.remove(i);
+            i = i.saturating_sub(1);
+        } else {
+            i += 1;
+        }
+    }
+    p.into_iter().map(Into::into).collect()
 }
 
 /// 回転体。輪郭は、中心からの距離と高さの並びで、下から上へたどる。sides は辺の数。
@@ -565,5 +580,15 @@ mod tests {
         // 真上から見た面積は、円の面積に近い
         assert!((s.seen_from_above() - PI * 25.0).abs() < 0.5, "{}", s.seen_from_above());
         assert!(s.pos.iter().all(|p| p.length() < 5.0 + 1e-9));
+    }
+
+    #[test]
+    fn walls_are_not_split_at_the_corners() {
+        // 1辺の途中に点があり、もう1辺に浅い段のある長方形
+        let ring = [(0.0, 0.0), (12.0, 0.0), (12.0, 4.0), (12.0, 9.0), (5.0, 9.0), (5.0, 9.2), (0.0, 9.2)].map(|(x, y)| dvec2(x, y));
+        let r = tidy(&ring);
+        assert!((4..=6).contains(&r.len()), "{r:?}");
+        let p = region::points(&r);
+        assert!((0..p.len()).any(|i| (p[i].distance(p[(i + 1) % p.len()]) - 12_000.0).abs() < 5.0));
     }
 }

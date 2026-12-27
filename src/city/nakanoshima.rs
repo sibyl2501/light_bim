@@ -359,6 +359,8 @@ impl Town<'_> {
             let id = s.ty(plain(&format!("照明 {name}"), Role::Object, Material::Panel, 41, tint, METAL));
             s.spread(id, m);
         }
+        let id = s.ty(plain("照明の枠", Role::Object, Material::Steel, 1, [150, 152, 154], METAL));
+        s.spread(id, &night.frame);
         self.distance(&mut s, all, lots);
         self.shots(&mut s);
         s.b.items
@@ -451,10 +453,12 @@ impl Town<'_> {
         super::deck::slab(&mut pier, &region::union(&piers), river::LEVEL + 0.7, 0.8);
         put(plain("船着場", Role::Floor, RC, 34, [150, 146, 138], METAL), &pier);
         // 水上バスと、観光船
-        let boats = [(dvec2(-150.0, -62.0), -0.10, 1.0), (dvec2(190.0, -92.0), 3.05, 0.8), (dvec2(40.0, 104.0), 2.75, 0.8)];
+        let boats = [(dvec2(-150.0, -62.0), -0.10, 1.0), (dvec2(190.0, -110.0), 3.05, 0.8), (dvec2(40.0, 104.0), 2.75, 0.8)];
         let (mut hull, mut glass, mut trim) = (Soup::default(), Soup::default(), Soup::default());
         for (p, a, k) in boats {
-            if within(p, self.water) {
+            // 船首、船尾、両側が水の上にある所にだけ置く
+            let d = DVec2::from_angle(a) * k;
+            if [d * 12.0, d * -11.0, d.perp() * 4.0, d.perp() * -4.0].iter().all(|q| within(p + *q, self.water)) {
                 boat(&mut hull, &mut glass, &mut trim, p, DVec2::from_angle(a), k);
                 for x in [-0.6, 0.0, 0.6] {
                     night.of(Glow::Warm).block(p.extend(river::LEVEL + 2.5 * k), DVec2::from_angle(a), DVec3::new(9.0 * x * k - 1.2, -0.15, 0.0), DVec3::new(9.0 * x * k + 1.2, 0.15, 0.06), BASE);
@@ -588,27 +592,9 @@ impl Town<'_> {
             total.slabs += n.slabs;
             total.walls += n.walls;
             total.stairs += n.stairs;
-            self.lamps(night, &body, seed);
+            lamps(night, &body, seed);
         }
         println!("躯体  柱 {}  大梁 {}  床 {}  コアの壁 {}  階段 {}", total.columns, total.beams, total.slabs, total.walls, total.stairs);
-    }
-
-    /// 窓の明かり：天井の下の、線状の照明。外から見える、外壁に近い所にだけ並べる。階の3割ほどは消しておく。
-    fn lamps(&self, night: &mut Night, b: &frame::Body, seed: usize) {
-        let a = DVec2::from_angle(b.angle);
-        for (k, plate) in frame::plates(b).iter().enumerate() {
-            let Some(above) = b.floors.get(k + 1).copied().or_else(|| b.floors.get(k).map(|z| z + 4000.0)) else { continue };
-            let z = above / 1000.0 - 1.05;
-            let deep = region::grow(plate, -9000.0);
-            for (i, p) in super::deck::posts(&region::grow(plate, -1600.0), b.angle, 4.2, |p| !within(p, &deep)).into_iter().enumerate() {
-                // 部屋ごとに、まとめてつける
-                let room = (dvec2(p.dot(a), p.dot(a.perp())) / 14.0).floor();
-                let m = seed * 977 + k * 61 + (room.x + 40.0) as usize * 13 + (room.y + 40.0) as usize * 7;
-                if pick(m, 401) < if k == 0 { 0.9 } else { 0.62 } && pick(i, 402) < 0.95 {
-                    night.strip(if pick(seed, 403) < 0.25 { Glow::Warm } else { Glow::White }, (p - a * 1.3).extend(z), (p + a * 1.3).extend(z), 0.3);
-                }
-            }
-        }
     }
 
     /// 1棟の外壁と屋上
@@ -778,7 +764,8 @@ impl Town<'_> {
 
     /// 保存した視点：位置（m）、向きと仰角（度）、時刻やレンズ
     fn shots(&self, s: &mut Yard) {
-        s.shot("上空から 東を見る", [-560.0, -40.0, 190.0], 4.0, -20.0, |s| (s.hour, s.lens, s.haze) = (13.5, 24.0, 0.2));
+        s.shot("上空から 東を見る", [-430.0, -70.0, 150.0], 8.0, -20.0, |s| (s.hour, s.lens, s.haze) = (13.5, 24.0, 0.2));
+        s.shot("上空から 西を見る", [330.0, -30.0, 105.0], 174.0, -20.0, |s| (s.hour, s.lens, s.haze) = (10.0, 24.0, 0.2));
         s.shot("中央公会堂の正面", [112.0, 0.4, 4.6], 178.0, 9.0, |s| (s.hour, s.lens, s.haze) = (9.5, 26.0, 0.2));
         s.shot("淀屋橋と土佐堀川", [-120.0, -66.0, 4.6], 178.0, 4.0, |s| (s.hour, s.lens, s.haze) = (10.0, 26.0, 0.3));
         s.shot("御堂筋 淀屋橋の上", [-236.0, -20.0, 5.6], -92.0, 7.0, |s| (s.hour, s.lens, s.haze) = (13.0, 22.0, 0.3));
@@ -787,10 +774,35 @@ impl Town<'_> {
         s.shot("図書館と中央公会堂", [-58.0, -50.0, 24.0], 68.0, -14.0, |s| (s.hour, s.lens, s.haze) = (13.0, 24.0, 0.2));
         s.shot("ばら園と難波橋", [482.0, -88.0, 14.0], 172.0, -6.0, |s| (s.hour, s.lens, s.haze) = (10.0, 22.0, 0.3));
         s.shot("夕方 土佐堀川", [8.0, -78.0, 5.6], 178.0, 4.0, |s| (s.hour, s.lens, s.haze, s.glow) = (17.0, 26.0, 0.6, 0.3));
-        s.shot("夜景 上空から", [-560.0, -40.0, 190.0], 4.0, -20.0, |s| (s.hour, s.lens, s.haze, s.clouds, s.exposure, s.glow) = (18.4, 24.0, 0.2, 0.1, -1.2, 0.1));
+        s.shot("夜景 上空から", [-430.0, -70.0, 150.0], 8.0, -20.0, |s| (s.hour, s.lens, s.haze, s.clouds, s.exposure, s.glow) = (18.4, 24.0, 0.2, 0.1, -1.2, 0.1));
         s.shot("夜景 中央公会堂", [112.0, 0.4, 4.6], 178.0, 9.0, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (18.2, 26.0, 0.1, -1.2, 0.1));
         s.shot("夜景 水晶橋", [-104.0, 128.0, 4.2], -2.0, 4.0, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (18.2, 26.0, 0.1, -1.2, 0.1));
         s.shot("夜景 土佐堀川", [8.0, -78.0, 5.6], 178.0, 4.0, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (18.2, 26.0, 0.1, -1.2, 0.1));
+    }
+}
+
+/// 窓の明かり：天井の下の、線状の照明。外から見える、外壁に近い所にだけ並べる。階の3割ほどは消しておく。
+fn lamps(night: &mut Night, b: &frame::Body, seed: usize) {
+    let a = DVec2::from_angle(b.angle);
+    let tops: Vec<(Vec<DVec2>, f64)> = b.prisms.iter().map(|p| (region::points(&p.ring).into_iter().map(|q| q / 1000.0).collect(), p.z.1 / 1000.0 - shell::PARAPET.1)).collect();
+    for (k, plate) in frame::plates(b).iter().enumerate() {
+        let Some(above) = b.floors.get(k + 1).copied().or_else(|| b.floors.get(k).map(|z| z + 4000.0)) else { continue };
+        let (floor, z) = (b.floors[k] / 1000.0, above / 1000.0 - 1.05);
+        let deep = region::grow(plate, -9000.0);
+        for (i, p) in super::deck::posts(&region::grow(plate, -1600.0), b.angle, 4.2, |p| !within(p, &deep)).into_iter().enumerate() {
+            // 最上階では、屋根の下に収める。天井が低すぎる所には置かない。
+            let roof = tops.iter().filter(|t| inside(p, &t.0)).map(|t| t.1).fold(f64::MIN, f64::max);
+            let z = z.min(roof - 0.9);
+            if z < floor + 1.9 {
+                continue;
+            }
+            // 部屋ごとに、まとめてつける
+            let room = (dvec2(p.dot(a), p.dot(a.perp())) / 14.0).floor();
+            let m = seed * 977 + k * 61 + (room.x + 40.0) as usize * 13 + (room.y + 40.0) as usize * 7;
+            if pick(m, 401) < if k == 0 { 0.9 } else { 0.62 } && pick(i, 402) < 0.95 {
+                night.strip(if pick(seed, 403) < 0.25 { Glow::Warm } else { Glow::White }, (p - a * 1.3).extend(z), (p + a * 1.3).extend(z), 0.3);
+            }
+        }
     }
 }
 
@@ -835,5 +847,20 @@ mod tests {
         boat(&mut a, &mut b, &mut c, DVec2::ZERO, DVec2::X, 1.0);
         let low = a.pos.iter().map(|p| p.z).fold(f64::MAX, f64::min);
         assert!(low < river::LEVEL && a.pos.iter().all(|p| p.z < river::LEVEL + 3.0) && !b.idx.is_empty());
+    }
+
+    #[test]
+    fn lamps_stay_below_the_roof() {
+        // 3階の床から屋根までが 2.5m しかない部分と、4m ある部分
+        let ring = |x: f64| mm(&crate::build::corners(dvec2(x, 0.0), dvec2(x + 30.0, 30.0)));
+        let top = |z: f64| (0.0, (z + shell::PARAPET.1) * 1000.0);
+        let prisms = vec![Prism { ring: ring(0.0), z: top(10.5), over: false }, Prism { ring: ring(30.0), z: top(12.0), over: false }];
+        let body = frame::Body { prisms, angle: 0.0, floors: vec![0.0, 4000.0, 8000.0], voids: vec![], seed: 1, uses: vec![], zones: vec![] };
+        let mut night = Night::default();
+        lamps(&mut night, &body, 1);
+        let all: Vec<DVec3> = night.lit.iter().flat_map(|(_, m)| m.pos.iter().copied()).collect();
+        assert!(!all.is_empty() && all.iter().all(|p| p.z < if p.x < 28.0 { 10.5 } else { 12.0 } - 0.3));
+        // 天井の低い部分の3階には置かない
+        assert!(all.iter().any(|p| p.x > 32.0 && p.z > 8.5) && !all.iter().any(|p| p.x < 28.0 && p.z > 8.5));
     }
 }
