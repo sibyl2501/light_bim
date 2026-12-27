@@ -387,6 +387,24 @@ fn sheets(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     ensure!(std::fs::read(&pdf)?.starts_with(b"%PDF"), "PDFができない");
+    // IFC は、書き出しを始めたときの内容で書く。その後の編集は含まない。
+    let ifc = out.join("sheet.ifc");
+    let _ = std::fs::remove_file(&ifc);
+    ui.app().export_ifc(ifc.clone());
+    ui.app().run(Action::SelectAll);
+    ui.app().run(Action::Delete);
+    ui.app().run(Action::Quantities);
+    ui.settle()?;
+    ensure!(ui.find("部材がありません。", 0).is_ok(), "編集した後の数量表が古い");
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while ui.app().exporting_ifc() && std::time::Instant::now() < limit {
+        ui.step(vec![])?;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    ensure!(std::fs::read_to_string(&ifc)?.contains("IFCCOLUMN"), "IFC に、書き出しを始めたときの柱がない");
+    ui.app().run(Action::Undo);
+    ui.settle()?;
+    ensure!(ui.find("部材がありません。", 0).is_err(), "元に戻した後の数量表が古い");
 
     for (t, name) in [(Template::House, "house"), (Template::Concrete, "concrete"), (Template::Tower, "tower"), (Template::Twisted, "twisted"), (Template::Home, "home")] {
         ui.app().open(&dir.join(format!("{name}.lbim")), Some(t))?;
@@ -1481,6 +1499,11 @@ fn background(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.app().open(&dir.join("background.lbim"), Some(Template::Museum))?;
     ui.app().run(Action::Render);
     ui.app().windows.studio.as_mut().unwrap().settings.samples = 100_000;
+    // 形状は裏で準備するので、計算が始まるまで待つ
+    let t = Instant::now();
+    while state(ui).is_none() && t.elapsed() < Duration::from_secs(20) {
+        ui.step(vec![])?;
+    }
     run(ui, 400)?;
     let (own, first) = (ui.app().panes[1].cam, state(ui).map(|s| s.0));
     ensure!(first.is_some(), "レンダリングが始まらない");
@@ -1613,6 +1636,11 @@ fn viewer(dir: &Path, out: &Path) -> Result<()> {
     ui.key(Key::Escape)?;
     let i = crate::ifc_read::load(&ifc, How::View, &Default::default())?;
     ui.app().open_ifc(&dir.join("viewed.lbim"), i, How::View)?;
+    // 視点の候補は裏で選び、選び終えたら最初の候補に移る
+    ensure!(ui.app().working(), "視点の候補を選び始めない");
+    ui.settle()?;
+    let first = ui.app().doc.data.scenes.values().next().context("視点の候補がない")?.eye;
+    ensure!(ui.app().panes[1].cam.eye == glam::Vec3::from(first), "最初の候補の視点に移らない");
     ui.app().windows.report = None;
     let (scenes, paints) = (ui.app().doc.data.scenes.len(), ui.app().doc.data.paints.len());
     ensure!(ui.app().viewer.on && ui.app().layout == Layout::Space && scenes >= 5 && paints > 20, "見る画面にならない: 視点 {scenes} 材料 {paints}");
@@ -1689,6 +1717,7 @@ fn viewer(dir: &Path, out: &Path) -> Result<()> {
         ui.app().put_around(kind);
         ensure!(ui.app().doc.data.elements.len() > n + 30, "{name}が置かれない");
         ui.app().run(Action::SuggestViews);
+        ui.settle()?;
         ui.app().look_from_name(&names[0]);
         ui.settle()?;
         wait(&mut ui, 40)?;
@@ -1916,6 +1945,60 @@ pub fn navigate(file: &Path) -> Result<()> {
     // 1回の2本指の操作は、9コマに分けて進む
     measure(&mut ui, "回転", &mut |ui, i| { ui.swipe(if i % 2 == 0 { 60.0 } else { -60.0 }, 0.0)?; Ok(9) })?;
     measure(&mut ui, "カーソルを動かす", &mut |ui, i| { ui.hover(c.x + (i % 8) as f32 * 20.0, c.y)?; Ok(1) })?;
+    // 動かしている間は粗く描くので、止めた後に、初めからその視点で描いた場合と同じ細かさに戻るかを比べる
+    ui.pinch(1.2)?;
+    let moving = ui.app().panes[1].stats;
+    ui.settle()?;
+    let (cam, moved) = (ui.app().panes[1].cam, ui.app().panes[1].stats);
+    drop(ui);
+    let mut ui = Headless::new(file, 1320.0, 820.0, 2.0)?;
+    ui.app().viewer.fine = false;
+    ui.app().run(Action::Layout(Layout::Space));
+    ui.step(vec![])?;
+    ui.app().panes[1].cam = cam;
+    ui.settle()?;
+    let fresh = ui.app().panes[1].stats;
+    println!("詳しく描く三角形の組と、詳しく描く大きさの境目: 動かしている間 {} {:.1}px  止めた後 {} {:.1}px  初めからその視点 {} {:.1}px", moving.clusters, moving.detail_px, moved.clusters, moved.detail_px, fresh.clusters, fresh.detail_px);
+    Ok(())
+}
+
+/// 時間のかかる操作を1つずつ行い、画面の処理が止まった最も長い時間と、結果が出るまでの時間を測る
+pub fn waits(file: &Path) -> Result<()> {
+    use std::time::Instant;
+    let t = Instant::now();
+    let mut ui = Headless::new(file, 1320.0, 820.0, 2.0)?;
+    println!("| 操作 | 画面が止まった最長の時間 ms | 結果が出るまで ms | メモリ MB | それまでの最大 MB |\n|---|---|---|---|---|\n| 建物を開く | − | {:.0} | | |", t.elapsed().as_secs_f32() * 1e3);
+    ui.app().viewer.fine = false;
+    let mut measure = |name: &str, start: &mut dyn FnMut(&mut Headless), done: &dyn Fn(&mut Headless) -> bool| -> Result<()> {
+        ui.settle()?;
+        let from = Instant::now();
+        start(&mut ui);
+        ui.step(vec![])?;
+        let mut worst = from.elapsed();
+        while !done(&mut ui) {
+            ensure!(from.elapsed().as_secs() < 60, "{name}：結果が出ない");
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            let t = Instant::now();
+            ui.step(vec![])?;
+            worst = worst.max(t.elapsed());
+        }
+        let (now, most) = crate::bench::footprint();
+        println!("| {name} | {:.0} | {:.0} | {:.0} | {:.0} |", worst.as_secs_f32() * 1e3, from.elapsed().as_secs_f32() * 1e3, crate::bench::mb(now), crate::bench::mb(most));
+        Ok(())
+    };
+    let shown = |ui: &mut Headless| ui.app().live_done().is_some_and(|d| d >= 6);
+    measure("3Dの画面にする", &mut |ui| ui.app().run(Action::Layout(Layout::Space)), &|ui| !ui.app().panes[1].busy())?;
+    measure("高画質の表示にする", &mut |ui| ui.app().viewer.fine = true, &shown)?;
+    measure("分類を1つ隠す", &mut |ui| ui.app().hidden = 1 << Role::Object as u32, &shown)?;
+    measure("隠した分類を戻す", &mut |ui| ui.app().hidden = 0, &shown)?;
+    let idle = |ui: &mut Headless| !ui.app().working();
+    measure("視点の候補を選ぶ", &mut |ui| ui.app().run(Action::SuggestViews), &idle)?;
+    measure("平面図を下見する", &mut |ui| ui.app().run(Action::Drawings), &|ui| ui.app().sheet_page().is_some())?;
+    measure("数量表を開く", &mut |ui| ui.app().run(Action::Quantities), &idle)?;
+    measure("数量表を開き直す", &mut |ui| { ui.app().run(Action::Layout(Layout::Plan)); ui.app().run(Action::Quantities) }, &idle)?;
+    let ifc = std::env::temp_dir().join(format!("light-bim-waits-{}.ifc", std::process::id()));
+    measure("IFCを書き出す", &mut |ui| ui.app().export_ifc(ifc.clone()), &|ui| !ui.app().exporting_ifc())?;
+    let _ = std::fs::remove_file(&ifc);
     Ok(())
 }
 

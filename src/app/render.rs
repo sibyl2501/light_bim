@@ -1,19 +1,21 @@
 //! 「レンダリング」のタブ。3Dの視点で始め、計算している間は視点を固定する。
 
 use super::App;
+use super::later::{Got, Later};
 use super::theme::{CANVAS, RED, act, choice, heading, main_act, muted, option, right, row};
 use super::viewport::Drag;
-use crate::render::{Render, Settings, Tone, Worker, World, town};
+use crate::render::{Render, Settings, Stock, Tone, Worker, World, town};
 use egui::{Color32, ComboBox, DragValue, Frame, Margin, Rect, RichText, Sense, Slider, Ui, pos2, vec2};
 use glam::Vec2;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// 「レンダリング」のタブの状態
 pub struct Studio {
     pub settings: Settings,
-    world: Option<(WorldKey, World)>,
+    pub(super) world: Held,
     pub render: Option<Worker>,
     /// 今の計算の元になった視点と条件
     made: Option<(crate::camera::Camera, Settings)>,
@@ -31,8 +33,8 @@ pub struct Studio {
     free: bool,
     /// 残り時間を見積もるための、少し前からの進み具合：(時刻, 終わった標本の数)
     pace: VecDeque<(Instant, f32)>,
-    /// 開始のボタンが押されて、まだ計算を始めていない（Swift の画面）
-    go: bool,
+    /// 開始のボタンが押されて、まだ計算を始めていない（Swift の画面）。中身は、押したときの視点。
+    go: Option<crate::camera::Camera>,
     /// 今の画像が、今の視点や設定と違う
     stale: bool,
     /// 計算を始めたときの、モデルの版（隠すか出しただけの回数を除く）
@@ -43,7 +45,9 @@ pub struct Studio {
 }
 
 /// 形状を作り直す必要があるかの判断に使う値：モデルの版、隠す分類、表示する高さの範囲、街の外側の種類
-type WorldKey = (u32, u32, Vec2, u32);
+pub(super) type WorldKey = (u32, u32, Vec2, u32);
+/// 使っている形状と、その条件。作れなかったときは、その理由。
+pub(super) type Held = Option<(WorldKey, Result<Arc<World>, String>)>;
 
 const SIZES: [(&str, u32, u32); 11] = [
     ("1280 × 720", 1280, 720), ("1920 × 1080", 1920, 1080), ("2560 × 1440", 2560, 1440), ("3840 × 2160（4K）", 3840, 2160),
@@ -78,7 +82,7 @@ impl Studio {
         crate::sights::locate(&mut settings, site);
         Studio {
             settings,
-            world: None, render: None, made: None, image: None, changed: now, last: None, told: false, seen: false, kept: false, free: false, pace: VecDeque::new(), go: false, stale: true, base: 0, error: None, sight: None,
+            world: None, render: None, made: None, image: None, changed: now, last: None, told: false, seen: false, kept: false, free: false, pace: VecDeque::new(), go: None, stale: true, base: 0, error: None, sight: None,
         }
     }
 
@@ -88,7 +92,12 @@ impl Studio {
 
     /// 計算している途中か
     pub fn busy(&self) -> bool {
-        self.render.as_ref().is_some_and(|r| !r.finished())
+        self.go.is_some() || self.render.as_ref().is_some_and(|r| !r.finished())
+    }
+
+    /// 形状ができるのを待っているか。shown は、このタブを見ているか。
+    pub(super) fn wants(&self, shown: bool) -> bool {
+        self.go.is_some() || shown && self.stale
     }
 
     /// 残り時間の目安（秒）。始めてすぐで、速さが分からないうちは None。
@@ -111,7 +120,7 @@ impl Studio {
 
     /// 計算の途中か、終わった画像をまだ見ていない
     pub(super) fn unseen(&self) -> bool {
-        self.render.is_some() && !(self.finished() && self.seen)
+        self.go.is_some() || self.render.is_some() && !(self.finished() && self.seen)
     }
 
     /// 今の画像に使う明るさ。夜の暗さは、つまみの今の時刻ではなく、画像を計算した時刻で決める。
@@ -140,6 +149,39 @@ impl Studio {
 }
 
 impl App {
+    /// held を、条件 key の形状に替える。別のスレッドで作るので、できるまでは None を返す。
+    /// 1つずつ作り、作っている間に条件が変わったら、できてから今の条件で作り直す。
+    pub(super) fn stage<'a>(&mut self, key: WorldKey, held: &'a mut Held) -> Option<&'a Result<Arc<World>, String>> {
+        while held.as_ref().is_none_or(|h| h.0 != key) {
+            // もう一方の画面が同じ条件のものを使っていれば、それを共有する
+            if let Some(w) = self.work.world.as_ref().filter(|w| w.0 == key).and_then(|w| w.1.upgrade()) {
+                *held = Some((key, Ok(w)));
+                break;
+            }
+            if self.work.stage.is_none() {
+                // 視点の候補を選ぶときにも形状を作るので、終わるのを待って、それを使う
+                if self.work.views.is_some() {
+                    return None;
+                }
+                let old = held.take().and_then(|h| h.1.ok());
+                let (stock, gpu) = (Stock::new(&self.engine.scene, &self.model, key.1, key.2, self.floor(), key.3), self.engine.gpu.clone());
+                self.work.stage = Some((key, Later::start(&self.work.ctx, move || stock.send(&gpu, old))));
+            }
+            let (of, l) = self.work.stage.as_ref()?;
+            let made = match l.get(Duration::ZERO) {
+                Got::Yet => return None,
+                Got::Done(r) => r.map(Arc::new).map_err(|e| format!("{e:#}")),
+                Got::Lost => Err("形状を準備する途中で問題が起きました".into()),
+            };
+            if let Ok(w) = &made {
+                self.work.world = Some((*of, Arc::downgrade(w)));
+            }
+            *held = Some((*of, made));
+            self.work.stage = None;
+        }
+        held.as_ref().map(|h| &h.1)
+    }
+
     pub(super) fn studio(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer) {
         let Some(mut s) = self.windows.studio.take() else { return };
         let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(16, 0));
@@ -160,9 +202,25 @@ impl App {
         if self.layout == super::Layout::Render {
             return;
         }
+        // 開始を押した直後に離れても、形状の準備と計算を続ける
+        if self.windows.studio.as_ref().is_some_and(|s| s.go.is_some()) {
+            let Some(mut s) = self.windows.studio.take() else { return };
+            // 今の3Dの視点ではなく、開始を押したときの視点で計算する
+            let now = self.sight();
+            if let Some(v) = s.sight {
+                self.see(v);
+            }
+            self.progress(&mut s, ctx, renderer);
+            self.see(now);
+            self.windows.studio = Some(s);
+        }
         // 部材を隠すか出しただけなら、できた画像は残す
         let version = self.engine.scene.version - self.engine.scene.veils;
         let Some(s) = self.windows.studio.as_mut() else { return };
+        // 計算を始めずに離れたら、3Dの表示から引き継いだ形状を手放す
+        if s.render.is_none() && s.go.is_none() {
+            s.world = None;
+        }
         if s.world.is_some() && s.base != version {
             (s.world, s.render, s.made) = (None, None, None);
             if let Some(id) = s.image.take() {
@@ -232,8 +290,8 @@ impl App {
         }
         let r = ui.interact(rect, ui.scope_id().with("picture"), Sense::click_and_drag());
         // 計算している間は視点を固定する。動かすと画像と視点が合わなくなるので、先に中止してもらう。
-        if let Some((cam, _)) = s.made.as_ref().filter(|_| self.native && s.busy()) {
-            self.panes[1].cam = *cam;
+        if let Some(cam) = s.go.or(s.made.as_ref().map(|m| m.0)).filter(|_| self.native && s.busy()) {
+            self.panes[1].cam = cam;
             let tried = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Zoom(_) | egui::Event::MouseWheel { .. })));
             if r.drag_started() || std::mem::take(&mut self.control.smart) || r.contains_pointer() && tried {
                 self.say("計算している間は、視点を動かせません。動かすときは「中止」を押してください");
@@ -286,10 +344,10 @@ impl App {
         }
         s.stale = s.world.as_ref().is_none_or(|w| w.0 != key) || s.made.as_ref() != Some(&(look.cam, same.clone()));
         // Swift の画面では、開始のボタンを押すまで計算しない
-        if if self.native { s.go } else { s.stale } {
+        if if self.native { s.go.is_some() } else { s.stale } {
             // 視点を動かしている間は待ち、止まってから始める
             let wait = Duration::from_millis(if s.render.is_none() { 0 } else { 250 });
-            if !s.go && s.changed.elapsed() < wait {
+            if s.go.is_none() && s.changed.elapsed() < wait {
                 // どうせ作り直すので、その間は前の計算を休む
                 if let Some(r) = &s.render {
                     r.order(s.tone(), true, true);
@@ -297,23 +355,23 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(60));
                 return;
             }
-            s.go = false;
-            if s.world.as_ref().is_none_or(|w| w.0 != key) {
-                let ground = self.floor();
-                match World::with_town(&self.engine.scene, &self.model, look.hidden, look.clip, ground, key.3) {
-                    Ok(mut w) => {
-                        w.load(&self.engine.gpu);
-                        s.world = Some((key, w));
-                        s.base = self.engine.scene.version - self.engine.scene.veils;
+            s.base = self.engine.scene.version - self.engine.scene.veils;
+            let world = match self.stage(key, &mut s.world) {
+                None => {
+                    // 形状ができるまで、前の計算を休む
+                    if let Some(r) = &s.render {
+                        r.order(s.tone(), true, true);
                     }
-                    Err(e) => {
-                        s.error = Some(format!("{e:#}"));
-                        return;
-                    }
+                    return;
                 }
-            }
-            let Some((_, world)) = &s.world else { return };
-            let render = match Worker::new(&self.engine.gpu, Render::new(&self.engine.gpu, world, &look.cam, &Settings { focus: self.focal(&s.settings), ..s.settings.clone() })) {
+                Some(Ok(w)) => w.clone(),
+                Some(Err(e)) => {
+                    (s.error, s.go) = (Some(e.clone()), None);
+                    return;
+                }
+            };
+            s.go = None;
+            let render = match Worker::new(&self.engine.gpu, Render::new(&self.engine.gpu, &world, &look.cam, &Settings { focus: self.focal(&s.settings), ..s.settings.clone() })) {
                 Ok(r) => r,
                 Err(e) => {
                     s.error = Some(format!("計算を始められません：{e}"));
@@ -474,6 +532,9 @@ impl App {
     /// 今の計算の、終わった割合、説明、押せるボタン（なければ空）、計算中か
     pub(super) fn render_state(&self) -> Option<(f32, String, &'static str, bool)> {
         let s = self.windows.studio.as_ref().filter(|_| self.layout == super::Layout::Render)?;
+        if s.go.is_some() {
+            return Some((0.0, "建物の形状を準備しています…".into(), "", true));
+        }
         let Some(r) = &s.render else { return Some((0.0, "構図と設定を決めてから始めます".into(), "レンダリングを開始", false)) };
         let (done, total) = (r.done(), r.samples());
         let busy = !s.finished();
@@ -502,12 +563,16 @@ impl App {
                 r.limit(s.settings.samples);
                 (s.kept, s.pace) = (false, VecDeque::new());
             }
-            _ => s.go = true,
+            _ => s.go = Some(self.panes[1].cam),
         }
     }
 
     /// 計算をやめ、そこまでの画像を残す
     pub(super) fn stop_render(&mut self) {
+        // 形状の準備の間なら、始めるのをやめる
+        if self.windows.studio.as_mut().is_some_and(|s| s.go.take().is_some()) {
+            return self.say("計算を中止しました。視点を動かせます");
+        }
         if let Some(r) = self.windows.studio.as_ref().and_then(|s| s.render.as_ref()) {
             r.limit(r.done().max(1));
             self.say("計算を中止しました。視点を動かせます");

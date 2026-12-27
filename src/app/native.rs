@@ -487,7 +487,9 @@ impl App {
         let cam = self.panes[1].cam;
         let eye = if self.viewer.on || self.layout == Layout::Render { format!("{:?}", (cam.eye, cam.yaw, cam.pitch, self.windows.studio.as_ref().is_some_and(|s| s.busy()))) } else { String::new() };
         let job = self.windows.drawings.as_ref().filter(|_| self.exporting()).map(|_| (self.cache.edits, Instant::now().duration_since(self.control.touched).as_millis() / 300));
-        format!("{} {} {} {job:?} {eye}", self.cache.edits, self.selected.stamp(), self.level)
+        // 裏で計算した表と、図面の一覧の枚数
+        let made = (self.cache.table.as_ref().map(|t| t.0), self.windows.drawings.as_ref().map(|d| d.count()));
+        format!("{} {} {} {job:?} {made:?} {eye}", self.cache.edits, self.selected.stamp(), self.level)
     }
 
     /// レイヤーの一覧：部材のある分類と、その中の符号
@@ -541,15 +543,12 @@ impl App {
         self.set_layers(hidden, veiled);
     }
 
-    /// 「一覧表」の中身
+    /// 「一覧表」の中身。計算の途中なら空の表と説明を渡し、終わると page_stamp が変わるので、Swift がもう一度取りに来る。
     fn table_rows(&mut self) -> Value {
-        let t = match self.kind {
-            Some(k) => k.table(&self.doc.data, &self.model),
-            None => self.quantities().0,
-        };
-        let out = json!({ "head": t.head, "widths": t.widths, "rows": t.rows, "note": t.note });
-        self.cache.table = Some((self.cache.edits, self.kind, t));
-        out
+        match self.table(Duration::ZERO) {
+            Some((t, _)) => json!({ "head": t.head, "widths": t.widths, "rows": t.rows, "note": t.note }),
+            None => json!({ "wait": super::tables::COUNTING }),
+        }
     }
 
     /// 階、断面図、立面図の一覧
@@ -591,7 +590,7 @@ impl App {
     /// 次の操作の案内と、直前の操作の結果の知らせ
     fn hint(&self) -> (String, Option<String>) {
         let recent = self.notice.message.as_ref().filter(|m| m.1.elapsed().as_secs_f32() < 6.0).map(|m| m.0.clone());
-        let text = if let Some(b) = self.under.busy() {
+        let text = if let Some(b) = self.doing() {
             b.to_owned()
         } else if !self.layout.modeling() {
             "Esc で作図の画面に戻ります".into()

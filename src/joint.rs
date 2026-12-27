@@ -43,7 +43,7 @@ pub struct Net {
 }
 
 /// 部材を平面上の位置から探すための索引
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Plan {
     pub cells: CellMap<Vec<Id>>,
     /// 吸着先になる点のうち、cells では見つからないもの（床の角、階段の端、円弧の中心など）

@@ -27,11 +27,13 @@ pub struct Config {
     pub occlusion: bool,
     /// 1フレームに描くクラスタ数の目標。超えたら、詳細に描く範囲を一時的に狭める。
     pub target_clusters: usize,
+    /// 視点を動かしている間の目標。止まったら target_clusters に戻し、細かく描き直す。
+    pub moving_clusters: usize,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { geometry_mb: 256, samples: 4, occlusion: true, target_clusters: 40_000 }
+        Config { geometry_mb: 256, samples: 4, occlusion: true, target_clusters: 40_000, moving_clusters: 28_000 }
     }
 }
 
@@ -99,6 +101,15 @@ impl Gpu {
     pub fn submit(&self, commands: wgpu::CommandBuffer) {
         let _gate = self.gate.lock().unwrap();
         self.queue.submit([commands]);
+    }
+
+    /// たまっている転送を GPU に送り、終わるまで待つ。転送用のメモリを空けるために使う。
+    pub fn flush(&self) {
+        {
+            let _gate = self.gate.lock().unwrap();
+            self.queue.submit([]);
+        }
+        let _ = self.wait();
     }
 
     /// 描画面の大きさなどを設定し直す。GPUの処理がすべて終わるのを待つので、
@@ -183,6 +194,24 @@ pub struct View {
     /// 部材を変えた後に手直しした深度か。描き直して、新しい深度に置き換える。
     patched: bool,
     detail_px: f32,
+    /// 視点を動かしているか
+    moving: bool,
+    /// 前に動かしていたときの detail_px。次に動かし始めるとき、最初のコマから軽く描くために使う。
+    moving_px: f32,
+}
+
+impl View {
+    pub fn moving(&self) -> bool {
+        self.moving
+    }
+
+    /// 視点を動かし始めたか、止まったことを伝える。止まったら、いちばん細かい設定に戻す。
+    pub fn set_moving(&mut self, on: bool) {
+        if self.moving != on {
+            (self.detail_px, self.moving_px) = if on { (self.detail_px.max(self.moving_px), self.moving_px) } else { (DETAIL_PX, self.detail_px) };
+            self.moving = on;
+        }
+    }
 }
 
 /// 3Dと平面の描画。部材の索引、GPU の形状キャッシュ、描画の手順を持つ。
@@ -331,6 +360,8 @@ impl Engine {
             depth_map: None,
             patched: false,
             detail_px: DETAIL_PX,
+            moving: false,
+            moving_px: DETAIL_PX,
         }
     }
 
@@ -517,7 +548,7 @@ impl Engine {
         (stats.boxes, stats.clusters) = (boxes.len(), entries.len());
 
         // 描画量が目標を超えたら詳細に描く範囲を狭め、余裕ができたら戻す
-        let goal = self.cfg.target_clusters;
+        let goal = if view.moving { self.cfg.moving_clusters.min(self.cfg.target_clusters) } else { self.cfg.target_clusters };
         if entries.len() > goal {
             view.detail_px *= (entries.len() as f32 / goal as f32).sqrt().clamp(1.02, 1.5);
         } else if entries.len() < goal * 7 / 10 {

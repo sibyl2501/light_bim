@@ -42,7 +42,9 @@ impl Shell {
         let ctx = Context::default();
         style(&ctx);
         let renderer = egui_wgpu::Renderer::new(&gpu.device, format, Default::default());
-        Ok(Shell { ctx, renderer, app: App::new(gpu, path)?, texts: None })
+        let mut app = App::new(gpu, path)?;
+        app.work.ctx = ctx.clone();
+        Ok(Shell { ctx, renderer, app, texts: None })
     }
 
     /// 1フレーム分のUIを処理して描く。次に描き直すまでの時間を返す。
@@ -128,9 +130,10 @@ impl Headless {
 
     /// 読み込みなどが落ち着くまで進める
     pub fn settle(&mut self) -> Result<()> {
-        for _ in 0..200 {
+        let from = Instant::now();
+        while from.elapsed() < Duration::from_secs(20) {
             self.step(vec![])?;
-            if self.shell.app.panes.iter().all(|p| !p.pending) {
+            if self.shell.app.panes.iter().all(|p| !p.busy()) && !self.shell.app.working() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));

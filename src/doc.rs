@@ -14,6 +14,7 @@ use crate::path::Path as Curve;
 use crate::save::{self, Lock, Message, Record, Status};
 use anyhow::{Context, Result, anyhow};
 use glam::{DVec2, DVec3};
+use rayon::prelude::*;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -865,6 +866,39 @@ impl Data {
 
 // ---- 保存 ----
 
+/// ファイルの全項目を読む。JSON を値に変換するのに時間がかかるので、数MBずつためて、並列に変換する。
+fn items(db: &Connection) -> Result<Data> {
+    const PART: usize = 4 << 20;
+    let mut data = Data::default();
+    let mut q = db.prepare("SELECT id, json FROM items")?;
+    let mut rows = q.query([])?;
+    // ためた JSON と、項目ごとの番号、終わりの位置
+    let (mut text, mut ends): (String, Vec<(Id, usize)>) = Default::default();
+    loop {
+        let row = rows.next()?;
+        if let Some(r) = row {
+            text.push_str(r.get_ref(1)?.as_str()?);
+            ends.push((r.get(0)?, text.len()));
+            if text.len() < PART {
+                continue;
+            }
+        }
+        let last = row.is_none();
+        let made: Vec<Item> = (0..ends.len())
+            .into_par_iter()
+            .map(|k| {
+                let ((id, end), from) = (ends[k], if k == 0 { 0 } else { ends[k - 1].1 });
+                serde_json::from_str(&text[from..end]).with_context(|| format!("この版では読めない内容がある（番号 {id}）"))
+            })
+            .collect::<Result<_>>()?;
+        ends.drain(..).zip(made).for_each(|((id, _), item)| data.set(id, Some(item)));
+        text.clear();
+        if last {
+            return Ok(data);
+        }
+    }
+}
+
 /// 開いている建物。変更は commit を通し、データの書き換え、履歴、保存を一緒に進める。
 pub struct Doc {
     pub data: Data,
@@ -911,16 +945,7 @@ impl Doc {
 
     /// ファイルの全項目と、元に戻すための履歴を読む
     fn load(path: &Path, db: &Connection) -> Result<Doc> {
-        let mut data = Data::default();
-        {
-            let mut q = db.prepare("SELECT id, json FROM items")?;
-            let mut rows = q.query([])?;
-            while let Some(r) = rows.next()? {
-                let id: Id = r.get(0)?;
-                let item = serde_json::from_str(r.get_ref(1)?.as_str()?).with_context(|| format!("この版では読めない内容がある（番号 {id}）"))?;
-                data.set(id, Some(item));
-            }
-        }
+        let data = items(db)?;
         let meta = |key: &str| -> Result<Option<i64>> {
             Ok(db.query_row("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0)).optional()?)
         };
@@ -1097,6 +1122,24 @@ pub mod tests {
 
     fn level(z: f64) -> Option<Item> {
         Some(Item::Level(Level { name: "L".into(), z }))
+    }
+
+    /// 何回かに分けて並列に読んでも、内容は変わらず、読めない項目があれば、その番号を知らせる
+    #[test]
+    fn large_files_are_read_in_parallel() {
+        let p = temp("parallel");
+        let mut d = Doc::open(&p).unwrap();
+        // 1回にまとめて読む量（4MB）を超える長さにする
+        let name = |i: u64| format!("{i} {}", "あ".repeat(2000));
+        let items = (0..1500u64).map(|i| (d.new_id(), Some(Item::Level(Level { name: name(i), z: i as f64 })))).collect();
+        d.commit("階", items);
+        let want = d.data.levels.clone();
+        drop(d);
+        assert!(Doc::open(&p).unwrap().data.levels == want);
+        let id = *want.keys().nth(1200).unwrap();
+        Connection::open(&p).unwrap().execute("UPDATE items SET json = '{\"未知\":1}' WHERE id = ?", [id]).unwrap();
+        let e = Doc::open(&p).err().map(|e| format!("{e:#}")).unwrap();
+        assert!(e.contains(&format!("番号 {id}")), "{e}");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! 「図面」のタブ。図面の選択、用紙と縮尺、下見、書き出し。
 
 use super::App;
+use super::later::{Got, Later, SOON};
 use super::theme::{CANVAS, act, choice, heading, item, main_act, row};
 use crate::derive::Model;
 use crate::doc::Data;
@@ -12,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
 
 /// 裏で進めている書き出し
 struct Job {
@@ -20,6 +22,9 @@ struct Job {
     total: usize,
     result: Receiver<anyhow::Result<PathBuf>>,
 }
+
+/// 下見の条件：図面、用紙、縮尺、編集の回数、図面の番号と全体の枚数
+type Key = (Sheet, Paper, f64, u64, (usize, usize));
 
 pub struct Drawings {
     list: Vec<(Sheet, bool)>,
@@ -31,9 +36,14 @@ pub struct Drawings {
     scale: f64,
     /// 追加する断面の (x で切るか, 位置, 奥行き)
     cut: (bool, f64, f64),
-    /// 下見している図面と、その条件・結果
+    /// 表の図面。何枚になるかは、表を計算すると分かる。
+    tables: Vec<Sheet>,
+    counting: Option<Later<Vec<Sheet>>>,
+    /// 下見している図面
     shown: usize,
-    page: Option<(Sheet, Paper, f64, u32, Page)>,
+    /// 下見の図形と、裏で作っている途中のもの
+    page: Option<(Key, Page)>,
+    making: Option<(Key, Later<Page>)>,
     job: Option<Job>,
 }
 
@@ -46,17 +56,37 @@ impl Drawings {
             paper: PAPERS[0],
             scale: 0.0,
             cut: (true, 0.0, 6000.0),
+            tables: vec![],
+            counting: None,
             shown: 0,
             page: None,
+            making: None,
             job: None,
         }
     }
 
-    /// 建物の今の内容に合わせて、図面の一覧を作り直す。外した図面は外したままにする。
-    fn sync(&mut self, data: &Data, model: &Model, edits: u64) {
-        if self.made == Some(edits) {
-            return;
+    /// 建物の今の内容に合わせて、図面の一覧を作り直す。表の枚数は裏で数え、wait の間に終わらなければ、後から一覧に加える。
+    fn sync(&mut self, app: &App, wait: Duration) {
+        let (data, edits) = (&app.doc.data, app.cache.edits);
+        let mut wait = wait;
+        if self.made != Some(edits) {
+            let (copy, model) = (data.clone(), app.model.share());
+            self.counting = Some(Later::start(&app.work.ctx, move || export::tables(&copy, &model)));
+            wait = wait.max(SOON);
+            self.relist(data, edits);
         }
+        let Some(l) = &self.counting else { return };
+        self.tables = match l.get(wait) {
+            Got::Yet => return,
+            Got::Done(t) => t,
+            Got::Lost => vec![],
+        };
+        self.counting = None;
+        self.relist(data, edits);
+    }
+
+    /// 図面の一覧を作り直す。外した図面は外したままにする。
+    fn relist(&mut self, data: &Data, edits: u64) {
         if self.made.is_none() {
             let g = crate::build::grid_positions(data, true);
             self.cut.1 = g.first().zip(g.last()).map_or(0.0, |(a, b)| ((a + b) / 2.0).round());
@@ -64,29 +94,37 @@ impl Drawings {
         self.made = Some(edits);
         let shown = self.list.get(self.shown).map(|s| s.0);
         let old = std::mem::take(&mut self.list);
-        let sheets = export::standard(data).into_iter().chain(export::tables(data, model)).chain(self.own.iter().copied());
+        let sheets = export::standard(data).into_iter().chain(self.tables.iter().copied()).chain(self.own.iter().copied());
         self.list = sheets.map(|s| (s, old.iter().find(|o| o.0 == s).is_none_or(|o| o.1))).collect();
         self.shown = self.list.iter().position(|s| Some(s.0) == shown).unwrap_or(0);
     }
 
     /// 見ていない間、下見の図形を手放す
     pub fn rest(&mut self) {
-        self.page = None;
+        (self.page, self.making) = (None, None);
+    }
+
+    /// 一覧にある図面の枚数
+    pub fn count(&self) -> usize {
+        self.list.len()
+    }
+
+    /// 下見か、表の枚数を、裏で計算しているか
+    pub fn working(&self) -> bool {
+        self.counting.is_some() || self.making.is_some()
     }
 
     pub fn page(&self) -> Option<&Page> {
-        self.page.as_ref().map(|p| &p.4)
+        self.page.as_ref().map(|p| &p.1)
     }
 }
 
 /// 計算に必要なデータの写しを作り、別のスレッドで書き出す。その間も編集を続けられる。
-fn start(data: Data, sheets: Vec<Sheet>, set: Settings, path: PathBuf, ctx: egui::Context) -> Job {
+fn start(data: Data, model: Arc<Model>, sheets: Vec<Sheet>, set: Settings, path: PathBuf, ctx: egui::Context) -> Job {
     let (done, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
     let (tx, result) = channel();
     let job = Job { done: done.clone(), stop: stop.clone(), total: sheets.len(), result };
     std::thread::spawn(move || {
-        let mut model = Model::default();
-        model.rebuild(&data, &mut Default::default());
         let pages = export::pages(&data, &model, &sheets, &set, |n| {
             done.store(n, Ordering::Relaxed);
             ctx.request_repaint();
@@ -114,9 +152,9 @@ impl App {
     /// 図面の書き出しを始める。path が .pdf なら1つのPDF、フォルダーなら図面ごとのDXF。
     pub fn export_drawings(&mut self, path: PathBuf, ctx: &egui::Context) {
         let Some(mut d) = self.windows.drawings.take() else { return };
-        d.sync(&self.doc.data, &self.model, self.cache.edits);
+        d.sync(self, Duration::MAX);
         let sheets: Vec<Sheet> = d.list.iter().filter(|s| s.1).map(|s| s.0).collect();
-        d.job = Some(start(self.doc.data.clone(), sheets, self.sheet_settings(d.paper, d.scale), path, ctx.clone()));
+        d.job = Some(start(self.doc.data.clone(), self.model.share(), sheets, self.sheet_settings(d.paper, d.scale), path, ctx.clone()));
         self.windows.drawings = Some(d);
     }
 
@@ -130,7 +168,7 @@ impl App {
     pub(super) fn show_sheet(&mut self, s: Sheet) {
         self.go(super::Layout::Sheets);
         let Some(mut d) = self.windows.drawings.take() else { return };
-        d.sync(&self.doc.data, &self.model, self.cache.edits);
+        d.sync(self, Duration::ZERO);
         d.shown = d.list.iter().position(|l| l.0 == s).unwrap_or(0);
         self.windows.drawings = Some(d);
     }
@@ -153,7 +191,7 @@ impl App {
     /// 「図面」のタブの画面。左が図面の一覧、右が下見。
     pub(super) fn sheets(&mut self, ui: &mut Ui) {
         let Some(mut d) = self.windows.drawings.take() else { return };
-        d.sync(&self.doc.data, &self.model, self.cache.edits);
+        d.sync(self, Duration::ZERO);
         let mut save = None;
         let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(16, 0));
         if !self.native {
@@ -269,20 +307,54 @@ impl App {
     /// 右側：選んだ図面の下見
     fn preview(&mut self, ui: &mut Ui, d: &mut Drawings) {
         let Some((sheet, _)) = d.list.get(d.shown).copied() else { return };
-        let version = self.cache.edits as u32;
-        let same = d.page.as_ref().is_some_and(|p| (p.0, p.1, p.2, p.3) == (sheet, d.paper, d.scale, version));
-        if !same {
-            let page = compose(&self.doc.data, &self.model, sheet, &self.sheet_settings(d.paper, d.scale), (d.shown + 1, d.list.len()));
-            d.page = Some((sheet, d.paper, d.scale, version, page));
-        }
-        let Some(page) = d.page() else { return };
+        let ready = self.make_page(d, sheet);
+        // 縮尺や用紙を変えたり、編集したりした後は、新しい下見ができるまで前のものを見せる
+        let page = d.page.as_ref().filter(|p| p.0.0 == sheet).map(|p| &p.1);
+        let size = page.map_or(DVec2::new(d.paper.w, d.paper.h), |p| p.size);
         let area = ui.available_rect_before_wrap();
-        let k = (area.width() / page.size.x as f32).min(area.height() / page.size.y as f32);
-        let paper = Rect::from_center_size(area.center(), vec2(page.size.x as f32, page.size.y as f32) * k);
+        let k = (area.width() / size.x as f32).min(area.height() / size.y as f32);
+        let paper = Rect::from_center_size(area.center(), vec2(size.x as f32, size.y as f32) * k);
         ui.allocate_rect(area, Sense::hover());
         let p = ui.painter_at(area);
         p.rect(paper, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(190)), egui::StrokeKind::Outside);
-        paint(&p, page, |q| pos2(paper.left() + q.x as f32 * k, paper.bottom() - q.y as f32 * k), k);
+        if let Some(page) = page {
+            paint(&p, page, |q| pos2(paper.left() + q.x as f32 * k, paper.bottom() - q.y as f32 * k), k);
+        }
+        if !ready {
+            let at = if page.is_some() { paper.center_top() + vec2(0.0, 16.0) } else { paper.center() };
+            let g = p.layout_no_wrap("図面を作成しています…".into(), FontId::proportional(13.0), Color32::from_gray(90));
+            let back = Rect::from_center_size(at, g.size() + vec2(16.0, 8.0));
+            p.rect_filled(back, 0.0, Color32::WHITE);
+            p.galley(back.min + vec2(8.0, 4.0), g, Color32::BLACK);
+        }
+    }
+
+    /// 下見を、今の条件に合わせる。合っていれば true。違えば別のスレッドで作り始め、できるまで false を返す。
+    fn make_page(&self, d: &mut Drawings, sheet: Sheet) -> bool {
+        loop {
+            let key = (sheet, d.paper, d.scale, self.cache.edits, (d.shown + 1, d.list.len()));
+            if d.page.as_ref().is_some_and(|p| p.0 == key) {
+                return true;
+            }
+            let mut wait = Duration::ZERO;
+            if d.making.is_none() {
+                // 図面の枚数が決まってから作る。枚数も図面に書くので、先に作ると作り直しになる。
+                if d.counting.is_some() {
+                    return false;
+                }
+                let (data, model, set) = (self.doc.data.clone(), self.model.share(), self.sheet_settings(d.paper, d.scale));
+                d.making = Some((key, Later::start(&self.work.ctx, move || compose(&data, &model, sheet, &set, key.4))));
+                wait = SOON;
+            }
+            let Some((of, l)) = &d.making else { return false };
+            let page = match l.get(wait) {
+                Got::Yet => return false,
+                Got::Done(p) => p,
+                Got::Lost => Page { size: DVec2::new(d.paper.w, d.paper.h), ..Default::default() },
+            };
+            d.page = Some((*of, page));
+            d.making = None;
+        }
     }
 }
 
@@ -303,7 +375,7 @@ fn paint(p: &egui::Painter, page: &Page, at: impl Fn(DVec2) -> Pos2, k: f32) {
                 fill(p, rings, c, &at);
                 if *width > 0.0 {
                     for r in rings {
-                        p.add(Shape::closed_line(r.iter().map(|q| at(*q)).collect(), pen(*width)));
+                        outline(p, r.iter().map(|q| at(*q)).collect(), pen(*width));
                     }
                 }
             }
@@ -321,6 +393,23 @@ fn paint(p: &egui::Painter, page: &Page, at: impl Fn(DVec2) -> Pos2, k: f32) {
                 p.add(t);
             }
         }
+    }
+}
+
+/// 閉じた輪郭を描く
+fn outline(p: &egui::Painter, ring: Vec<Pos2>, stroke: Stroke) {
+    // 1本の折れ線として描くと、鋭い角の先が長く突き出る。そのような角があれば、辺を1本ずつ描く。
+    let n = ring.len();
+    let sharp = (0..n).any(|i| {
+        let (a, b, c) = (ring[i], ring[(i + 1) % n], ring[(i + 2) % n]);
+        (b - a).normalized().dot((c - b).normalized()) < -0.8
+    });
+    if sharp {
+        for i in 0..n {
+            p.line_segment([ring[i], ring[(i + 1) % n]], stroke);
+        }
+    } else {
+        p.add(Shape::closed_line(ring, stroke));
     }
 }
 
@@ -365,7 +454,7 @@ impl App {
     pub(super) fn sheets_page(&mut self, p: &mut super::page::Page) {
         use super::page::{Line, Pick};
         let Some(mut d) = self.windows.drawings.take() else { return };
-        d.sync(&self.doc.data, &self.model, self.cache.edits);
+        d.sync(self, Duration::ZERO);
         p.title = "図面".into();
         p.heading("用紙");
         let papers: Vec<(usize, &str)> = PAPERS.iter().map(|p| p.name).enumerate().collect();

@@ -12,6 +12,10 @@ use crate::pick;
 use crate::text::number;
 use egui::{Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use glam::{DVec3, Vec3};
+use std::time::{Duration, Instant};
+
+/// 視点がこの時間だけ動かなければ、止まったとみなして細かく描き直す
+pub(super) const SETTLE: Duration = Duration::from_millis(150);
 
 pub enum Drag {
     Orbit(Vec3),
@@ -371,11 +375,21 @@ impl App {
         }
         let key = (look, self.engine.scene.version, self.marks);
         let p = &mut self.panes[pane];
+        if p.drawn.is_some_and(|d| d.0.cam != look.cam) {
+            p.moved = Some(Instant::now());
+        }
+        // 視点を動かしている間は、描く量を減らして1コマの時間を短くする。止まったら、元の細かさで描き直す。
+        let left = p.moved.map_or(Duration::ZERO, |t| SETTLE.saturating_sub(t.elapsed()));
+        let stopped = p.view.moving() && left.is_zero();
+        p.view.set_moving(!left.is_zero());
         let Some((view, id, _)) = &p.target else { return };
-        if p.pending || p.drawn != Some(key) {
+        if p.pending || stopped || p.drawn != Some(key) {
             p.stats = self.engine.render(&mut p.view, &look, view, size[0], size[1]);
             p.pending = p.stats.missing > 0 || p.stats.stale;
             p.drawn = Some(key);
+        }
+        if p.view.moving() {
+            ui.ctx().request_repaint_after(left);
         }
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         ui.painter_at(rect).image(*id, to, uv, Color32::WHITE);

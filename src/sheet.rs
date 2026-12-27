@@ -71,7 +71,7 @@ pub enum Prim {
     Text { at: DVec2, size: f64, text: String, anchor: f64, angle: f64 },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Page {
     pub size: DVec2,
     pub title: String,

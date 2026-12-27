@@ -111,7 +111,7 @@ flowchart LR
     trace -->|標本を足していく| worker
 ```
 
-「レンダリング」のタブは `app/render.rs`、3Dの視点を止めたときに表示を替える処理は `app/viewer.rs` の `live` にある。どちらも同じ `World` と `Worker` を使う。
+「レンダリング」のタブは `app/render.rs`、3Dの視点を止めたときに表示を替える処理は `app/viewer.rs` の `live` にある。どちらも同じ `World` と `Worker` を使う。`World` の形状は `render/mod.rs` の `Stock` が別のスレッドで作り、部材を隠したときや戻したときは、変わった分だけを直す。
 
 ## 読む順番
 
@@ -176,7 +176,7 @@ flowchart LR
 | 部品と材料 | `parts/` 部品の一覧（`mod.rs`）と、分類ごとの形（`figure.rs` は人、ほかは家具、水まわり、設備、外構、道路、店舗など）、`foliage.rs` レンダリング用の植栽、`palette.rs` 色と質感、`paint.rs` 取り込んだ材料と仕上げの対応、`layers.rs` 層の材料 |
 | 画面に描く | `scene.rs` 索引、`engine.rs` 1コマの処理、`pool.rs` 形状の用意、`occlusion.rs` 隠れた部材の判定、`pick.rs` 選択、`camera.rs` 視点、`shader.wgsl`、`shared.wgsl` 2つのシェーダーの共通部分 |
 | 画面（Swift） | `native/` 以下。`Main.swift` 起動とメニュー、`Engine.swift` Rust の呼び出しと画面の状態、`Canvas.swift` 作図面、`Views.swift` 道具とタブとナビゲータ、`Layers.swift` レイヤー、`Page.swift` 設定の欄、`Settings.swift` 仕上げと検索、`Table.swift` 一覧表、`Icons.swift` 道具のアイコン、`light_bim.h` Rust の関数の一覧 |
-| 操作の処理 | `app/` 以下。`mod.rs` 状態と操作、`native.rs` Swift とのつなぎ、`viewport.rs` 平面と3D、`tools.rs` 作図とスナップ、`gestures.rs` 指の操作、`groups.rs` 移動・複写と保存した視点、`lines.rs` 平面の線、`underlay.rs` 下図と読み込み、`pace.rs` 描き直す頻度 |
+| 操作の処理 | `app/` 以下。`mod.rs` 状態と操作、`native.rs` Swift とのつなぎ、`viewport.rs` 平面と3D、`tools.rs` 作図とスナップ、`gestures.rs` 指の操作、`groups.rs` 移動・複写と保存した視点、`lines.rs` 平面の線、`underlay.rs` 下図と読み込み、`pace.rs` 描き直す頻度、`later.rs` 重い計算を別のスレッドで進める仕組み |
 | 設定の項目 | `app/` の、`page.rs` 項目を並べる部品、`pages.rs` 道具と部材、`asks.rs` 小さなウィンドウ、`drawings.rs` 図面、`tables.rs` 表、`render.rs` レンダリング、`viewer.rs` 見る画面、`models.rs` 3Dモデル |
 | egui の画面 | `app/` の、`shell.rs` ウィンドウ、`panels.rs` 上下と左の欄、`editor.rs` 選んだ部材と符号、`options.rs` 道具の設定、`theme.rs` 見た目（作図面の色は、Swift の画面でも使う） |
 | レンダリング | `render/` 以下。`mod.rs` 計算の準備と設定、`bvh.rs` 交差計算の階層、`sun.rs` 太陽と空、`town.rs` 街の外側の建物、`trace.wgsl` 光の計算、`finish.wgsl` 仕上げ、`worker.rs` 専用のスレッド。`sights.rs` は視点の候補を選ぶ |
@@ -212,6 +212,8 @@ flowchart LR
 - **同じ形は1つだけ持つ**（`Model::place` の `shape_ids`）：寸法が同じ部材は、形状を共有する
 - **見えない所は調べない**（`Engine::cull`）：まとまり → 32個の組 → 部材の順に、視野の外と隠れた所を省く
 - **遠くは直方体で描く**（`DETAIL_PX`）：画面で小さく見える部材には、正確な形を使わない
+- **視点を動かしている間は、描く量を減らす**（`Config::moving_clusters`、`View::set_moving`）：直方体で描く範囲を広げ、止まったら元に戻す
+- **重い計算は、別のスレッドで進める**（`Later`、`Model::share`）：建物のデータは複製せずに共有し、計算中に編集したときだけ複製する。図面の下見、数量表、視点の候補、レンダリング用の形状、IFC の書き出しに使う
 - **番号を付けて、前の結果を使い回す**（`Cache`、`Scene::version`）：番号が前と同じなら、求め直さない
 - **使わなくなった形状は、まとめて捨てる**（`Model::bloated`、`renumber`）：1つずつ番号を使い回すと、別のスレッドで作りかけの形状と取り違えるおそれがある。不要な分が十分たまったときと、別の建物を開いたときに、番号を付け直す
 - **レンダリング用の形状は、GPUにだけ置く**（`World::load`）：送り終えたら、手元の並びを捨てる。視点を変えても送り直さない
@@ -237,6 +239,12 @@ target/release/light-bim work
 
 ```bash
 target/release/light-bim ui-bench --skip 2 --limit 1 --out target/ui
+```
+
+大きな建物で画面が止まる時間と、結果が出るまでの時間は、次で測る。視点を動かすときの1コマの時間は `navigate` で測る。
+
+```bash
+target/release/light-bim waits --file 建物.lbim
 ```
 
 `--skip` は 0 ねじれた高層ビル、1 高層ビル、2 高層ビル30棟（96,690部材）、3 と 4 は仕上げまで入った高層ビル2棟。動いている間に、別のターミナルで次を実行すると、どの関数に時間がかかっているかが分かる。

@@ -11,6 +11,7 @@ mod page;
 mod pages;
 mod gestures;
 mod groups;
+mod later;
 mod lines;
 mod models;
 mod native;
@@ -38,12 +39,15 @@ use crate::ids::Selection;
 use crate::ifc_read::How;
 use crate::path::Path as Curve;
 use crate::region::Region;
+use crate::render::World;
 use crate::scene::Scene;
 use anyhow::Result;
 use glam::{DVec2, DVec3, Vec2, Vec3};
+use later::{Got, Later};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Weak;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 pub use gestures::{Hand, Speed};
 pub use models::{guess, standing};
 pub use pace::Pace;
@@ -460,6 +464,8 @@ pub struct Pane {
     target: Option<(wgpu::TextureView, egui::TextureId, [u32; 2])>,
     /// 最後に描いた条件。同じなら描き直さない。
     drawn: Option<(Look, u32, u64)>,
+    /// 最後に視点が動いた時刻
+    moved: Option<Instant>,
     pending: bool,
     /// 建物の全体が入る視点に合わせてあるか。表示する大きさが分かる、次の描画で合わせる。
     fitted: bool,
@@ -473,6 +479,14 @@ pub struct Pane {
     before: Option<(Camera, Camera)>,
     /// 画面上の位置
     rect: egui::Rect,
+}
+
+impl Pane {
+    /// まだ描き直すか。形状の読み込みの途中と、視点が止まるのを待っている間。
+    pub fn busy(&self) -> bool {
+        // 表示していない間は描かれず、moving が残るので、時刻でも確かめる
+        self.pending || self.view.moving() && self.moved.is_some_and(|t| t.elapsed() < 2 * viewport::SETTLE)
+    }
 }
 
 /// 3Dを何としてどこから見るか：視点、隠す分類、表示する高さの範囲
@@ -528,7 +542,7 @@ pub struct Cache {
     /// 符号ごとの使用数と、それを数えたときの編集の回数
     pub uses: Option<(u64, HashMap<Id, usize>)>,
     /// 表示中の表と、それを求めたときの編集の回数
-    pub table: Option<(u64, Option<crate::tables::Kind>, crate::tables::Table)>,
+    pub table: Option<(tables::Key, tables::Made)>,
     /// 選択した部材の集計と、それを求めたときの編集の回数・選択の番号
     pub summary: Option<((u64, u64), Summary)>,
 }
@@ -561,6 +575,31 @@ pub struct Notice {
     pub checked: u64,
     /// 知らせの文と、出した時刻
     pub message: Option<(String, Instant)>,
+}
+
+/// 別のスレッドで進めている計算（later.rs）のうち、画面をまたいで続けるもの
+#[derive(Default)]
+pub struct Work {
+    /// 終わったときに描き直しを求める画面
+    pub ctx: egui::Context,
+    /// 一覧表と、その条件
+    table: Option<(tables::Key, Later<tables::Made>)>,
+    /// IFC の書き出しと、書き出す先
+    ifc: Option<(PathBuf, Later<Result<()>>)>,
+    /// 高画質の表示とレンダリングで使う形状と、最後に作ったもの
+    stage: Option<(render::WorldKey, Later<Result<World>>)>,
+    world: Option<(render::WorldKey, Weak<World>)>,
+    /// 視点の候補
+    views: Option<viewer::Choosing>,
+}
+
+impl Drop for Work {
+    /// 書き出しの途中でアプリを終えても、ファイルを最後まで書く
+    fn drop(&mut self) {
+        if let Some((_, l)) = self.ifc.take() {
+            l.finish();
+        }
+    }
 }
 
 /// 編集中の建物と、画面の状態のすべて
@@ -605,6 +644,7 @@ pub struct App {
     pub control: Control,
     notice: Notice,
     pub viewer: viewer::Viewer,
+    pub work: Work,
     /// Swift の画面から使っているか。メニューや道具は Swift が表示し、ここでは作図面だけを描く。
     native: bool,
     /// 道具を選んだときに外れた選択と、その時刻。道具のダブルクリックで設定を開くときに戻す。
@@ -635,6 +675,7 @@ impl App {
             cam,
             target: None,
             drawn: None,
+            moved: None,
             pending: false,
             fitted: false,
             home: None,
@@ -655,6 +696,7 @@ impl App {
             control: Control { hand: Hand::default(), speed: Speed::default(), settings: None, pace: Pace::default(), slow: false, fingers: false, smart: false, touched: Instant::now() },
             notice: Notice { trouble: None, checked: 0, message: None },
             viewer: Default::default(),
+            work: Default::default(),
             native: false,
             dropped: None,
         };
@@ -680,6 +722,7 @@ impl App {
         self.notice.message = None;
         (self.windows.drawings, self.windows.checks, self.windows.studio, self.windows.model) = (None, None, None, None);
         self.parked = None;
+        (self.work.table, self.work.stage, self.work.views) = (None, None, None);
         // 素材の番号はファイルごとに違うので、前の建物の画像は捨てる
         self.under = Default::default();
         self.input.picked = None;
@@ -1231,10 +1274,7 @@ impl App {
             Action::Ifc => {
                 let name = crate::export::name(&self.doc.path);
                 if let Some(p) = rfd::FileDialog::new().add_filter("IFC", &["ifc"]).set_file_name(format!("{name}.ifc")).save_file() {
-                    self.say(match crate::export::write_ifc(&p, &self.doc.data, &self.model, &name, self.doc.uid) {
-                        Ok(()) => format!("書き出しました：{}", p.display()),
-                        Err(e) => format!("{e:#}"),
-                    });
+                    self.export_ifc(p);
                 }
             }
             Action::Check => self.windows.checks = Some(self.model.check(&self.doc.data)),
@@ -1262,6 +1302,46 @@ impl App {
             Action::Pace(p) => self.set_pace(p),
             Action::Speed(s) => self.set_speed(s),
         }
+    }
+
+    /// IFC を別のスレッドで書き出す。その間も編集を続けられ、始めたときの内容が書かれる。
+    pub fn export_ifc(&mut self, path: PathBuf) {
+        if self.work.ifc.is_some() {
+            return self.say("前の IFC を書き出しています。終わってから、もう一度選んでください");
+        }
+        let (to, data, model, name, uid) = (path.clone(), self.doc.data.clone(), self.model.share(), crate::export::name(&self.doc.path), self.doc.uid);
+        let l = Later::start(&self.work.ctx, move || crate::export::write_ifc(&to, &data, &model, &name, uid));
+        self.work.ifc = Some((path, l));
+    }
+
+    /// IFC の書き出しが終わっていたら知らせる
+    fn finish_ifc(&mut self) {
+        let Some((path, l)) = &self.work.ifc else { return };
+        let text = match l.get(Duration::ZERO) {
+            Got::Yet => return,
+            Got::Done(Ok(())) => format!("書き出しました：{}", path.display()),
+            Got::Done(Err(e)) => format!("{e:#}"),
+            Got::Lost => "IFC の書き出しの途中で問題が起きました".into(),
+        };
+        self.work.ifc = None;
+        self.say(text);
+    }
+
+    /// 裏で進めている読み込みか書き出しの説明
+    fn doing(&self) -> Option<&str> {
+        self.under.busy().or(self.work.ifc.as_ref().map(|_| "IFC を書き出しています…"))
+    }
+
+    /// 画面に出す表や図面、視点の候補を、裏で計算しているか（操作の自動確認用）
+    pub fn working(&self) -> bool {
+        // 表と図面の結果は、そのタブを見ている間だけ受け取る
+        self.work.views.is_some()
+            || self.layout == Layout::Tables && self.work.table.is_some()
+            || self.layout == Layout::Sheets && self.windows.drawings.as_ref().is_some_and(drawings::Drawings::working)
+    }
+
+    pub fn exporting_ifc(&self) -> bool {
+        self.work.ifc.is_some()
     }
 
     fn doc_bodies(&self, tool: Tool) -> Vec<Body> {

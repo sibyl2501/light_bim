@@ -14,7 +14,7 @@ IFC の建物をリアルに見ることと、木造・RC・鉄骨の建物を�
 | [改善点の一覧](docs/improvements.md) | 見つかった問題と、対応の状況 |
 
 <details>
-<summary>検証の記録（28件）</summary>
+<summary>検証の記録（29件）</summary>
 
 | 番号 | 内容 |
 |---|---|
@@ -46,6 +46,7 @@ IFC の建物をリアルに見ることと、木造・RC・鉄骨の建物を�
 | [26](docs/verification-26.md) | 実在する街並み（大阪・梅田）の再現と、躯体、夜景 |
 | [27](docs/verification-27.md) | 梅田の建物の内装、部品の追加、主要な21棟の図面 |
 | [28](docs/verification-28.md) | 夜の明るさ、街の外側、IFC の読み込みの速さ、保存していない画像の確認 |
+| [29](docs/verification-29.md) | 重い計算を裏で進める処理と、視点を動かす間の描画 |
 
 </details>
 

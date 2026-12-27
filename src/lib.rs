@@ -64,6 +64,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   umeda         公開データから梅田の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/umeda.lbim
   urban-demo    道路と水辺の部品を並べた架空の街区を作る  --out target/urban.lbim
   navigate   3Dの視点を動かしたときの、1コマの時間を測る  --file <ファイル>
+  waits      高画質の表示や図面などで、画面が止まる時間と、結果が出るまでの時間を測る  --file <ファイル>
   import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>  --edit（窓とドアを、編集できる建具に直す）
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
   render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角（m と度）か --scene <視点の名前>  --samples 128  --hour 18  --dusk 1（夜を暗く写す）  --town 2（街の外側。0 なし、1 低い街並み、2 高い街並み）
@@ -99,6 +100,7 @@ pub fn main() -> Result<()> {
         samples: args.number("--samples", 4)? as u32,
         occlusion: args.number("--occlusion", 1)? != 0,
         target_clusters: args.number("--target-clusters", 40_000)?,
+        ..Default::default()
     };
     match args.0.first().map(String::as_str) {
         Some("generate") => {
@@ -154,6 +156,7 @@ pub fn main() -> Result<()> {
         Some("window-test") => app::run(args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?, true),
         Some("ui-bench") => scenario::bench(&PathBuf::from(args.text("--out").unwrap_or("target/ui")), args.number("--skip", 0)?, args.number("--limit", 3)?),
         Some("navigate") => scenario::navigate(&args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?),
+        Some("waits") => scenario::waits(&args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?),
         Some("work") => bench::work(&PathBuf::from(args.text("--file").unwrap_or("docs/work.tsv")), args.0.iter().any(|a| a == "--save")),
         Some("naive") => bench::naive(&db, args.number("--sample", 50_000)?),
         None | Some("--file") => {
