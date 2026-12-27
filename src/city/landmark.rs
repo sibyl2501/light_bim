@@ -388,7 +388,7 @@ pub fn extras(s: &mut Yard, name: &str, outline: &[DVec2], foot: f64, high: f64)
     };
     if name.contains("取引所 低層部") {
         // 1935年の市場館から残された、北西の角の円筒の玄関。3層分の付け柱の上に、小さな窓の並ぶ円筒が載る。
-        let (c, r) = (dvec2(319.6, -231.4), 17.1);
+        let (c, r) = (dvec2(319.6, -231.4), 17.8);
         let (mut stone, mut dark) = (Soup::default(), Soup::default());
         lathe(&mut stone, c, 0.0, 56, &[(r + 0.1, foot - 0.5), (r + 0.1, foot + 2.2), (r - 0.25, foot + 2.3), (r - 0.25, foot + 16.6), (r + 0.75, foot + 16.7), (r + 0.75, foot + 17.6), (r + 0.3, foot + 17.8), (r + 0.3, foot + 21.4), (r + 0.5, foot + 21.5), (r + 0.5, foot + 22.2), (0.0, foot + 22.2)]);
         lathe(&mut stone, c, 0.0, 48, &[(13.4, foot + 22.0), (13.4, foot + 24.2), (13.0, foot + 24.4), (13.0, foot + 28.2), (13.5, foot + 28.4), (13.5, foot + 29.4), (12.6, foot + 30.0), (0.0, foot + 30.0)]);

@@ -100,31 +100,39 @@ pub fn write_pdf(path: &Path, pages: &[Page]) -> Result<()> {
     std::fs::write(path, pdf::write(pages, &font)?).with_context(|| format!("{} に書き込めない", path.display()))
 }
 
-/// コマンドから、建物のファイルをPDFに書き出す
-pub fn command(file: &Path, out: &Path) -> Result<()> {
+/// コマンドから、建物のファイルを IFC に書き出す。drawings なら、先に図面の PDF と DXF も作る。
+pub fn command(file: &Path, out: &Path, drawings: bool) -> Result<()> {
     anyhow::ensure!(file.exists(), "{} がない", file.display());
     std::fs::create_dir_all(out)?;
     let doc = Doc::view(file)?;
     let mut model = Model::default();
     model.rebuild(&doc.data, &mut Scene::default());
     let name = name(file);
+    if drawings {
+        draw(&doc, &model, &name, out)?;
+    }
     let t = std::time::Instant::now();
-    let set = Settings { building: name.clone(), date: today(), paper: crate::sheet::PAPERS[0], scale: 0.0 };
+    let ifc = out.join(format!("{name}.ifc"));
+    write_ifc(&ifc, &doc.data, &model, &name, doc.uid)?;
+    println!("IFC {:.1}MB  {:.2}秒  最大メモリ {:.0}MB", crate::bench::mb(std::fs::metadata(&ifc)?.len()), t.elapsed().as_secs_f32(), crate::bench::mb(crate::bench::footprint().1));
+    Ok(())
+}
+
+/// 図面を PDF と DXF に書き出し、一覧を表示する
+fn draw(doc: &Doc, model: &Model, name: &str, out: &Path) -> Result<()> {
+    let t = std::time::Instant::now();
+    let set = Settings { building: name.to_owned(), date: today(), paper: crate::sheet::PAPERS[0], scale: 0.0 };
     let mut list = standard(&doc.data);
-    list.extend(tables(&doc.data, &model));
-    let pages = pages(&doc.data, &model, &list, &set, |n| {
+    list.extend(tables(&doc.data, model));
+    let pages = pages(&doc.data, model, &list, &set, |n| {
         if std::env::var_os("LIGHTBIM_TIMES").is_some() {
             println!("{n} {:.2}", t.elapsed().as_secs_f32());
         }
         true
     });
     write_pdf(&out.join(format!("{name}.pdf")), &pages)?;
-    write_dxf(&out.join("dxf"), &name, &pages)?;
+    write_dxf(&out.join("dxf"), name, &pages)?;
     println!("図面 {}枚  {:.2}秒  最大メモリ {:.0}MB", pages.len(), t.elapsed().as_secs_f32(), crate::bench::mb(crate::bench::footprint().1));
-    let t = std::time::Instant::now();
-    let ifc = out.join(format!("{name}.ifc"));
-    write_ifc(&ifc, &doc.data, &model, &name, doc.uid)?;
-    println!("IFC {:.1}MB  {:.2}秒", crate::bench::mb(std::fs::metadata(&ifc)?.len()), t.elapsed().as_secs_f32());
     for (i, p) in pages.iter().enumerate() {
         println!("  {:2} {} 1/{}", i + 1, p.title, p.scale);
     }

@@ -58,7 +58,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   bench      メモリと描画時間を測る  --geometry-mb 256  --samples 4  --occlusion 1  --target-clusters 40000  --out target/bench
   ui-test    画面に出さずに操作を試す  --out target/ui
   window-test  ウィンドウを開き、最小化中と3Dの回転中の、レンダリングの進み方と描き直しの回数を測る  --file <ファイル>
-  export     図面のPDFとIFCを書き出す   --file <ファイル>  --out target/export
+  export     図面のPDFとIFCを書き出す   --file <ファイル>  --out target/export  --ifc-only（図面を省き、IFC だけを書き出す）
   model      glTF のモデルを1つ置いた建物を作る  --file <glb>  --out <ファイル>  --height <mm>  --motion <番号>,<秒>  --into <建物>（いる人を置き換える）
   kasumigaseki  公開データから霞が関の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/kasumigaseki.lbim
   umeda         公開データから梅田の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/umeda.lbim
@@ -124,7 +124,7 @@ pub fn main() -> Result<()> {
         Some("ui-test") => scenario::run(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
         Some("export") => {
             let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
-            export::command(&file, &PathBuf::from(args.text("--out").unwrap_or("target/export")))
+            export::command(&file, &PathBuf::from(args.text("--out").unwrap_or("target/export")), !args.0.iter().any(|a| a == "--ifc-only"))
         }
         Some("import") => {
             let file = args.text("--file").map(PathBuf::from).context("--file で IFC を指定する")?;
