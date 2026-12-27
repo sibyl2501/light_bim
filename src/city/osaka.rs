@@ -355,7 +355,7 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         {
             let mut doc = Doc::open(&file).unwrap();
-            crate::build::create(&mut doc, Template::Blank);
+            crate::build::create(&mut doc, crate::build::Template::Blank);
             let mut s = Yard::new(&mut doc, "試験", HERE);
             let id = s.ty(plain("床", Role::Floor, Material::Concrete, 1, [200; 3], METAL));
             let mut m = Soup::default();

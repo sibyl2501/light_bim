@@ -63,7 +63,8 @@ impl Wheel {
     pub fn covers(&self, f: &gml::Face) -> bool {
         let r = &f.rings[0];
         let top = r.iter().map(|p| p.z).fold(f64::MIN, f64::max);
-        top > 56.0 && r.iter().all(|p| (p.truncate() - self.c.truncate()).dot(self.d.perp()).abs() < 7.0)
+        // 輪を含む鉛直面の近くで、かつ輪の幅に収まるもの。幅を限らないと、面の延長線上にある離れた建物の壁まで除いてしまう。
+        top > 56.0 && r.iter().map(|p| p.truncate() - self.c.truncate()).all(|q| q.dot(self.d.perp()).abs() < 7.0 && q.dot(self.d).abs() < self.r + 7.0)
     }
 }
 
@@ -107,5 +108,12 @@ mod tests {
         assert!((93.0..97.0).contains(&top) && white.pos.iter().all(|p| p.z > 44.0), "{top}");
         let bottom = red.pos.iter().map(|p| p.z).fold(f64::MAX, f64::min);
         assert!(bottom > 23.0, "{bottom}");
+    }
+
+    #[test]
+    fn walls_of_distant_buildings_are_kept() {
+        let wall = |x: f64| gml::Face { side: gml::Side::Wall, rings: vec![[(0.0, 50.0), (5.0, 50.0), (5.0, 60.0), (0.0, 60.0)].map(|q| (WHEEL.c.truncate() + WHEEL.d * (x + q.0)).extend(q.1)).to_vec()] };
+        assert!(WHEEL.covers(&wall(-30.0)) && WHEEL.covers(&wall(25.0)));
+        assert!(!WHEEL.covers(&wall(-360.0)));
     }
 }
