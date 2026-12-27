@@ -325,36 +325,46 @@ impl Default for Skins {
 /// 仕上げの行、色、目地の間隔、内側の仕上げの行
 type Key = (u32, Option<[u8; 3]>, [u32; 2], u32);
 
-/// 見た目の種類が room を超えるとき、同じ仕上げの中で近い色どうしをまとめる。それぞれが、どの見た目を使うかを返す。
-fn gather(keys: &[Key], rows: &[Row], room: usize) -> Vec<usize> {
+/// 見た目の種類が room を超えるとき、同じ仕上げの中で近い色どうしをまとめる。
+/// それぞれが使う見た目の番号と、その色（組の平均）を返す。まとめたときの色のずれの2乗の合計が、いちばん小さくなる組から順にまとめる。
+fn gather(keys: &[Key], rows: &[Row], room: usize) -> (Vec<usize>, Vec<[f32; 3]>) {
     let mut of: Vec<usize> = (0..keys.len()).collect();
+    let mut rgb: Vec<[f32; 3]> = keys.iter().map(|k| k.1.map_or(rows[k.0 as usize].rgb, |c| c.map(|v| v as f32 / 255.0))).collect();
     let mut left = keys.len();
     if left <= room {
-        return of;
+        return (of, rgb);
     }
-    let rgb = |k: &Key| k.1.map_or(rows[k.0 as usize].rgb, |c| c.map(|v| v as f32 / 255.0));
-    let mut pairs: Vec<(f32, usize, usize)> = vec![];
-    for (j, b) in keys.iter().enumerate() {
-        for (i, a) in keys[..j].iter().enumerate().filter(|(_, a)| (a.0, a.3) == (b.0, b.3)) {
-            let (p, q) = (rgb(a), rgb(b));
-            // 目地の間隔が違うものは、色が少し違うものより後にまとめる
-            let gap = (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f32>().sqrt() + if a.2 == b.2 { 0.0 } else { 0.15 };
-            pairs.push((gap, i, j));
+    let mut count = vec![1.0f32; keys.len()];
+    // a と b をまとめたときの、ずれの増え方。目地の間隔が違うものは、色が少し違うものより後にする。
+    let cost = |rgb: &[[f32; 3]], count: &[f32], a: usize, b: usize| {
+        let gap = (0..3).map(|k| (rgb[a][k] - rgb[b][k]).powi(2)).sum::<f32>() + if keys[a].2 == keys[b].2 { 0.0 } else { 0.0225 };
+        gap * count[a] * count[b] / (count[a] + count[b])
+    };
+    // 組ごとに、自分より後ろの、いちばんまとめやすい相手を保存しておく
+    let nearest = |of: &[usize], rgb: &[[f32; 3]], count: &[f32], a: usize| {
+        (a + 1..keys.len()).filter(|b| of[*b] == *b && (keys[a].0, keys[a].3) == (keys[*b].0, keys[*b].3)).map(|b| (cost(rgb, count, a, b), b)).min_by(|x, y| x.0.total_cmp(&y.0))
+    };
+    let mut best: Vec<Option<(f32, usize)>> = (0..keys.len()).map(|a| nearest(&of, &rgb, &count, a)).collect();
+    while left > room {
+        let Some((a, (_, b))) = (0..keys.len()).filter(|a| of[*a] == *a).filter_map(|a| Some((a, best[a]?))).min_by(|x, y| x.1.0.total_cmp(&y.1.0)) else { break };
+        let (n, m) = (count[a], count[b]);
+        rgb[a] = std::array::from_fn(|k| (rgb[a][k] * n + rgb[b][k] * m) / (n + m));
+        count[a] = n + m;
+        of.iter_mut().filter(|o| **o == b).for_each(|o| *o = a);
+        left -= 1;
+        // 色の変わった組と、それを相手にしていた組だけを調べ直す
+        for c in (0..keys.len()).filter(|c| of[*c] == *c && (keys[*c].0, keys[*c].3) == (keys[a].0, keys[a].3)) {
+            if c == a || best[c].is_some_and(|x| x.1 == a || x.1 == b) {
+                best[c] = nearest(&of, &rgb, &count, c);
+            } else if c < a {
+                let d = cost(&rgb, &count, c, a);
+                if best[c].is_none_or(|x| d < x.0) {
+                    best[c] = Some((d, a));
+                }
+            }
         }
     }
-    pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
-    for (_, i, j) in pairs {
-        if left == room {
-            break;
-        }
-        // まだまとめていない色か、まとめた組の代表の色どうしだけを比べる。
-        // 組の中の色とも比べると、少しずつ違う色が次々につながり、離れた色まで1つになる。
-        if of[i] == i && of[j] == j {
-            of.iter_mut().filter(|o| **o == j).for_each(|o| *o = i);
-            left -= 1;
-        }
-    }
-    of
+    (of, rgb)
 }
 
 impl Skins {
@@ -401,15 +411,12 @@ impl Skins {
                 keys.len() - 1
             });
         }
-        let same = gather(&keys, &out.rows, free.len());
+        let (same, colors) = gather(&keys, &out.rows, free.len());
         let mut at: Vec<Option<u32>> = vec![None; keys.len()];
         let mut free = free.into_iter();
-        for (i, (base, tint, joint, inner)) in keys.iter().enumerate().filter(|(i, _)| same[*i] == *i) {
+        for (i, (base, _, joint, inner)) in keys.iter().enumerate().filter(|(i, _)| same[*i] == *i) {
             let Some(s) = free.next() else { break };
-            let mut row = Row { inner: *inner, ..out.rows[*base as usize] };
-            if let Some(c) = tint {
-                row.rgb = c.map(|v| v as f32 / 255.0);
-            }
+            let mut row = Row { inner: *inner, rgb: colors[i], ..out.rows[*base as usize] };
             for (own, new) in row.joint.iter_mut().zip(joint.map(f32::from_bits)).filter(|j| j.1 > 0.0) {
                 *own = new;
             }
@@ -500,14 +507,19 @@ mod tests {
         let s = Skins::new(&types, &Default::default());
         // 200種類を128行に収めるので、隣り合う色が同じ行になる。色のずれは小さい。
         let near = |s: &Skins, few: i32| types.iter().all(|(i, t)| s.of(*i) as usize >= FREE && (s.rgb(*i)[0] * 255.0 - t.tint.unwrap()[0] as f32).abs() <= few as f32);
-        assert!(near(&s, 8) && s.rows.len() == SLOTS && s.of.values().collect::<std::collections::HashSet<_>>().len() == SLOTS - FREE);
+        assert!(near(&s, 4) && s.rows.len() == SLOTS && s.of.values().collect::<std::collections::HashSet<_>>().len() == SLOTS - FREE);
         // 仕上げの種類だけで行が足りないときは、色を変えない見た目にする
         let few = gather(&[(1, None, [0; 2], 1), (1, None, [0; 2], 2), (1, None, [0; 2], 3)], &s.rows, 2);
-        assert_eq!(few, [0, 1, 2]);
+        assert_eq!(few.0, [0, 1, 2]);
+        // 白に近い色どうしは1つにまとまり、離れた色は、数が少なくても混ざらない
+        let of = |c: [u8; 3]| (1, Some(c), [0; 2], 0);
+        let few = gather(&[of([226, 226, 222]), of([206, 200, 166]), of([214, 217, 212]), of([222, 222, 218]), of([196, 190, 182])], &s.rows, 3);
+        assert_eq!(few.0, [0, 1, 0, 0, 4]);
+        assert!((few.1[0][0] * 255.0 - 662.0 / 3.0).abs() < 0.01 && few.1[1][2] * 255.0 == 166.0);
         // 取り込んだ材料の行は、符号のために使わない
         let paint = |slot| Paint { name: "石".into(), slot, rgb: None, choice: 31, tint: Some([1, 2, 3]), rough: None, metal: None, images: None };
         let s = Skins::new(&types, &[(900, paint(128)), (901, paint(130))].into());
-        assert!(near(&s, 8) && types.keys().all(|i| !matches!(s.of(*i), 128 | 130)) && s.of(0) == 129);
+        assert!(near(&s, 4) && types.keys().all(|i| !matches!(s.of(*i), 128 | 130)) && s.of(0) == 129);
         assert_eq!((s.rows[130].pattern, s.rows[130].rgb[2]), (Granite as u32, 3.0 / 255.0));
         let mut two = Type { role: Role::Wall, section: Section::Plate { t: 100.0 }, paint: Some(900), inner_paint: Some(901), ..Default::default() };
         let s = Skins::new(&[(1, two.clone())].into(), &[(900, paint(128)), (901, paint(130))].into());
