@@ -79,7 +79,7 @@ impl Studio {
     pub fn new(site: Option<&crate::doc::Site>, town: u32) -> Self {
         let now = Instant::now();
         let mut settings = Settings { samples: 128, clouds: 0.45, haze: HAZE, vivid: VIVID, dusk: Some(true), town, upright: false, ..Default::default() };
-        crate::sights::locate(&mut settings, site);
+        crate::render::sights::locate(&mut settings, site);
         Studio {
             settings,
             world: None, render: None, made: None, image: None, changed: now, last: None, told: false, seen: false, kept: false, free: false, pace: VecDeque::new(), go: None, stale: true, base: 0, error: None, sight: None,

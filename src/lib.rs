@@ -1,52 +1,27 @@
 mod app;
-mod asset;
-mod bench;
-mod build;
-mod camera;
-mod carve;
+mod check;
 mod city;
-mod derive;
-mod doc;
-mod drawing;
-mod dxf;
-mod edit;
-mod engine;
-mod export;
-mod foliage;
-mod geometry;
-mod gltf;
-mod group;
-mod ids;
-mod ifc;
-mod ifc_geom;
-mod ifc_info;
-mod ifc_read;
-mod joint;
-mod layers;
-mod model;
-mod occlusion;
-mod paint;
-mod palette;
+mod commands;
+mod data;
+mod exchange;
+mod look;
+mod make;
+mod paper;
 mod parts;
-mod path;
-mod pdf;
-mod pick;
-mod pool;
-mod region;
 mod render;
-mod roof;
 mod samples;
-mod sash;
-mod sights;
-mod save;
-mod scenario;
-mod scene;
-mod sheet;
-mod step;
-mod symbols;
-mod tables;
-mod text;
-mod trim;
+mod solid;
+mod view;
+
+// どのフォルダにあっても、crate::doc のように短く書けるようにする
+use data::{asset, doc, ids, save};
+use make::{build, edit, group, trim};
+use solid::{carve, derive, geometry, joint, path, region, roof, sash};
+use look::{foliage, layers, paint, palette};
+use view::{camera, engine, occlusion, pick, pool, scene};
+use paper::{drawing, sheet, symbols, tables};
+use exchange::{dxf, export, gltf, ifc, ifc_geom, ifc_info, ifc_read, pdf, step, text};
+use check::{bench, measure, model, scenario};
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -104,6 +79,9 @@ pub fn main() -> Result<()> {
         target_clusters: args.number("--target-clusters", 40_000)?,
         ..Default::default()
     };
+    let file = || args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する");
+    let out = |default: &str| PathBuf::from(args.text("--out").unwrap_or(default));
+    let on = |name: &str| args.0.iter().any(|a| a == name);
     match args.0.first().map(String::as_str) {
         Some("generate") => {
             let (n, unique) = (args.number("--elements", 1_000_000)?, args.number("--unique", 5)?);
@@ -113,37 +91,30 @@ pub fn main() -> Result<()> {
                 t.elapsed().as_secs_f32(), db.display(), bench::mb(std::fs::metadata(&db)?.len()));
             Ok(())
         }
-        Some("bench") => bench::run(&db, cfg, &PathBuf::from(args.text("--out").unwrap_or("target/bench"))),
-        Some("ui-test") if args.text("--only") == Some("lean") => scenario::run_leaning(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
-        Some("ui-test") if args.text("--only") == Some("solid") => scenario::run_solids(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
-        Some("ui-test") if args.text("--only") == Some("group") => scenario::run_grouping(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
-        Some("ui-test") if args.text("--only") == Some("render") => scenario::run_background(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
-        Some("ui-test") if args.text("--only") == Some("models") => scenario::run_models(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
-        Some("ui-test") if args.text("--only") == Some("viewer") => scenario::run_viewer(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
-        Some("ui-test") if args.text("--only") == Some("trackpad") => scenario::run_trackpad(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
-        Some("ui-test") => scenario::run(&PathBuf::from(args.text("--out").unwrap_or("target/ui"))),
-        Some("export") => {
-            let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
-            export::command(&file, &PathBuf::from(args.text("--out").unwrap_or("target/export")), !args.0.iter().any(|a| a == "--ifc-only"))
-        }
+        Some("bench") => bench::run(&db, cfg, &out("target/bench")),
+        Some("ui-test") => match args.text("--only") {
+            Some(topic) => scenario::run_only(topic, &out("target/ui")),
+            None => scenario::run(&out("target/ui")),
+        },
+        Some("export") => export::command(&file()?, &out("target/export"), !on("--ifc-only")),
         Some("import") => {
             let file = args.text("--file").map(PathBuf::from).context("--file で IFC を指定する")?;
             let out = args.text("--out").map_or_else(|| file.with_extension("lbim"), PathBuf::from);
-            let how = if args.0.iter().any(|a| a == "--edit") { ifc_read::How::Edit } else { ifc_read::How::View };
-            scenario::import(&file, &out, how)
+            let how = if on("--edit") { ifc_read::How::Edit } else { ifc_read::How::View };
+            commands::import(&file, &out, how)
         }
         Some("model") => {
             let file = args.text("--file").map(PathBuf::from).context("--file で glTF を指定する")?;
             let out = args.text("--out").map_or_else(|| file.with_extension("lbim"), PathBuf::from);
             let motion = args.text("--motion").and_then(|m| m.split_once(',')).and_then(|(a, t)| Some((a.parse().ok()?, t.parse().ok()?)));
-            scenario::model(&file, &out, args.text("--height").and_then(|h| h.parse().ok()), motion, args.text("--into").map(Path::new))
+            commands::model(&file, &out, args.text("--height").and_then(|h| h.parse().ok()), motion, args.text("--into").map(Path::new))
         }
-        Some("urban-demo") => city::urban_demo(Path::new(args.text("--out").unwrap_or("target/urban.lbim"))),
+        Some("urban-demo") => city::urban_demo(&out("target/urban.lbim")),
         Some(town @ ("kasumigaseki" | "umeda" | "nakanoshima")) => {
             let dir = args.text("--dir").map(PathBuf::from).context("--dir で、元のデータを入れたフォルダを指定する")?;
             let out = args.text("--out").map_or_else(|| PathBuf::from(format!("target/{town}.lbim")), PathBuf::from);
             match town {
-                "umeda" => city::umeda(&dir, &out, args.text("--towers"), args.0.iter().any(|a| a == "--dxf")),
+                "umeda" => city::umeda(&dir, &out, args.text("--towers"), on("--dxf")),
                 "nakanoshima" => city::nakanoshima(&dir, &out),
                 _ => city::kasumigaseki(&dir, &out),
             }
@@ -151,24 +122,18 @@ pub fn main() -> Result<()> {
         // 梅田と中之島は、元のデータのフォルダが別なので、2つとも指定する
         Some("osaka") => {
             let of = |k: &str| args.text(k).map(PathBuf::from).with_context(|| format!("{k} で、元のデータを入れたフォルダを指定する"));
-            city::osaka(&of("--umeda")?, &of("--nakanoshima")?, Path::new(args.text("--out").unwrap_or("target/osaka.lbim")))
+            city::osaka(&of("--umeda")?, &of("--nakanoshima")?, &out("target/osaka.lbim"))
         }
-        Some("catalog") => scenario::catalog(&PathBuf::from(args.text("--out").unwrap_or("target/catalog.lbim")), args.text("--only")),
-        Some("sample") => scenario::sample(args.text("--name").unwrap_or("2階建ての住宅"), &PathBuf::from(args.text("--out").unwrap_or("target/sample.lbim"))),
-        Some("finishes") => scenario::finishes(&PathBuf::from(args.text("--out").unwrap_or("target/finishes.lbim"))),
-        Some("shot") => {
-            let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
-            scenario::shot(&file, &PathBuf::from(args.text("--out").unwrap_or("target/shot.png")), args.text("--press").unwrap_or(""))
-        }
-        Some("render") => {
-            let file = args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?;
-            scenario::render(&file, &args.text("--out").map_or(PathBuf::from("target/render.png"), PathBuf::from), &args.0)
-        }
-        Some("window-test") => app::run(args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?, true),
-        Some("ui-bench") => scenario::bench(&PathBuf::from(args.text("--out").unwrap_or("target/ui")), args.number("--skip", 0)?, args.number("--limit", 3)?),
-        Some("navigate") => scenario::navigate(&args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?),
-        Some("waits") => scenario::waits(&args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する")?),
-        Some("work") => bench::work(&PathBuf::from(args.text("--file").unwrap_or("docs/work.tsv")), args.0.iter().any(|a| a == "--save")),
+        Some("catalog") => commands::catalog(&out("target/catalog.lbim"), args.text("--only")),
+        Some("sample") => commands::sample(args.text("--name").unwrap_or("2階建ての住宅"), &out("target/sample.lbim")),
+        Some("finishes") => commands::finishes(&out("target/finishes.lbim")),
+        Some("shot") => commands::shot(&file()?, &out("target/shot.png"), args.text("--press").unwrap_or("")),
+        Some("render") => commands::render(&file()?, &out("target/render.png"), &args.0),
+        Some("window-test") => app::run(file()?, true),
+        Some("ui-bench") => measure::bench(&out("target/ui"), args.number("--skip", 0)?, args.number("--limit", 3)?),
+        Some("navigate") => measure::navigate(&file()?),
+        Some("waits") => measure::waits(&file()?),
+        Some("work") => bench::work(&PathBuf::from(args.text("--file").unwrap_or("docs/work.tsv")), on("--save")),
         Some("naive") => bench::naive(&db, args.number("--sample", 50_000)?),
         None | Some("--file") => {
             let file = args.text("--file").map(PathBuf::from).unwrap_or_else(latest);

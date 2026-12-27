@@ -167,23 +167,26 @@ flowchart LR
 
 ## ファイルの地図
 
+場所は `src/` から書く。フォルダの中のファイルも、コードでは `crate::doc` のように短い名前で参照する（`lib.rs` の先頭でまとめて読み込んでいる）。
+
 | 分担 | ファイル |
 |---|---|
-| 編集データ | `doc.rs` データと履歴、`save.rs` 保存、`ids.rs` 番号を鍵にする表、`asset.rs` 取り込んだ画像・線・立体と下図 |
-| 部材を作る、直す | `build.rs` 一括配置と小屋組、`edit.rs` 延長・切断・分割、`group.rs` グループ、`trim.rs` 端の納まり、`samples/` 見本の建物（`around.rs` は取り込んだ建物の周辺） |
+| 編集データ | `data/` 以下。`doc.rs` データと履歴、`save.rs` 保存、`ids.rs` 番号を鍵にする表、`asset.rs` 取り込んだ画像・線・立体と下図 |
+| 部材を作る、直す | `make/` 以下。`build.rs` 一括配置と小屋組、`edit.rs` 延長・切断・分割、`group.rs` グループ、`trim.rs` 端の納まり、`samples/` 見本の建物（`around.rs` は取り込んだ建物の周辺） |
 | 実在する街並み | `city/` 以下。`gml.rs` 3D都市モデル（CityGML）、`osm.rs` OpenStreetMap、`land.rs` 標高と道路、`shell.rs` 窓割り、`street.rs` 街路樹や白線、`roads.rs` 中心線から作る道路、`deck.rs` 歩行者デッキと高架、`frame.rs` 建物の躯体、`night.rs` 夜の照明、`program.rs` 階ごとの用途、`plan.rs` 1区画の設計、`interior.rs` 内装の割り付け、`plaza.rs` ガラス屋根の吹き抜け、`station.rs` 大阪駅、`tower.rs` 1棟ずつのファイルと図面、`common.rs` どの街並みでも同じ処理（建物の照合と組分け、地面、歩道の人と照明）、`kasumigaseki.rs` 霞が関の組み立て、`umeda.rs` 梅田の組み立て、`canopy.rs`・`train.rs`・`wheel.rs` 梅田の公園の大屋根、電車、観覧車、`river.rs` 川と橋、`classic.rs` 歴史的建築、`nakanoshima.rs` 中之島の組み立て、`osaka.rs` 梅田から中之島までをつないだ街並み、`landmark.rs` 図面と写真を参照した建物の部分ごとの外観、`overpass.rs` 歩道橋、`far.rs` 範囲の外の街、`source.rs` 元のデータの読み込み |
-| 立体の計算 | `joint.rs` 取り合い、`derive.rs` 変更の反映、`geometry.rs` 三角形、`sash.rs` 窓とドア、`path.rs` 円弧、`roof.rs` 屋根、`region.rs` 多角形と部屋、`carve.rs` 立体の足し引き |
-| 部品と材料 | `parts/` 部品の一覧（`mod.rs`）と、分類ごとの形（`figure.rs` は人、ほかは家具、水まわり、設備、外構、道路、店舗など）、`foliage.rs` レンダリング用の植栽、`palette.rs` 色と質感、`paint.rs` 取り込んだ材料と仕上げの対応、`layers.rs` 層の材料 |
-| 画面に描く | `scene.rs` 索引、`engine.rs` 1コマの処理、`pool.rs` 形状の用意、`occlusion.rs` 隠れた部材の判定、`pick.rs` 選択、`camera.rs` 視点、`shader.wgsl`、`shared.wgsl` 2つのシェーダーの共通部分 |
+| 立体の計算 | `solid/` 以下。`joint.rs` 取り合い、`derive.rs` 変更の反映、`geometry.rs` 三角形、`sash.rs` 窓とドア、`path.rs` 円弧、`roof.rs` 屋根、`region.rs` 多角形と部屋、`carve.rs` 立体の足し引き |
+| 部品と材料 | `parts/` 部品の一覧（`mod.rs`）と、分類ごとの形（`figure.rs` は人、ほかは家具、水まわり、設備、外構、道路、店舗など）、`look/` の `foliage.rs` レンダリング用の植栽、`palette.rs` 色と質感、`paint.rs` 取り込んだ材料と仕上げの対応、`layers.rs` 層の材料、`shared.wgsl` 2つのシェーダーの共通部分 |
+| 画面に描く | `view/` 以下。`scene.rs` 索引、`engine.rs` 1コマの処理、`pool.rs` 形状の用意、`occlusion.rs` 隠れた部材の判定、`pick.rs` 選択、`camera.rs` 視点、`shader.wgsl` 画面のシェーダー |
 | 画面（Swift） | `native/` 以下。`Main.swift` 起動とメニュー、`Engine.swift` Rust の呼び出しと画面の状態、`Canvas.swift` 作図面、`Views.swift` 道具とタブとナビゲータ、`Layers.swift` レイヤー、`Page.swift` 設定の欄、`Settings.swift` 仕上げと検索、`Table.swift` 一覧表、`Icons.swift` 道具のアイコン、`light_bim.h` Rust の関数の一覧 |
-| 操作の処理 | `app/` 以下。`mod.rs` 状態と操作、`native.rs` Swift とのつなぎ、`viewport.rs` 平面と3D、`tools.rs` 作図とスナップ、`gestures.rs` 指の操作、`groups.rs` 移動・複写と保存した視点、`lines.rs` 平面の線、`underlay.rs` 下図と読み込み、`pace.rs` 描き直す頻度、`later.rs` 重い計算を別のスレッドで進める仕組み |
+| 操作の処理 | `app/` 以下。`mod.rs` 状態と操作、`native.rs` Swift とのつなぎ、`viewport.rs` 平面と3D、`tools.rs` 作図とスナップ、`gestures.rs` 指の操作、`groups.rs` 移動・複写と保存した視点、`lines.rs` 平面の線、`underlay.rs` 下図と読み込み、`pace.rs` 描き直す頻度、`later.rs` 重い計算を別のスレッドで進める仕組み、`choices.rs` どちらの画面からも使う選択肢と操作 |
 | 設定の項目 | `app/` の `page.rs` 項目を並べる部品、`pages.rs` 道具と部材、`asks.rs` 小さなウィンドウ、`drawings.rs` 図面、`tables.rs` 表、`render.rs` レンダリング、`viewer.rs` 見る画面、`models.rs` 3Dモデル |
+| コマンド | `lib.rs` 引数の受け付け、`commands.rs` 画面を開かずに行う読み込みや画像の作成 |
 | egui の画面 | `app/` の `shell.rs` ウィンドウ、`panels.rs` 上下と左の欄、`editor.rs` 選んだ部材と符号、`options.rs` 道具の設定、`theme.rs` 見た目（作図面の色は Swift の画面でも使う） |
 | レンダリング | `render/` 以下。`mod.rs` 計算の準備と設定、`bvh.rs` 交差計算の階層、`sun.rs` 太陽と空、`town.rs` 街の外側の建物、`trace.wgsl` 光の計算、`finish.wgsl` 仕上げ、`worker.rs` 専用のスレッド。`sights.rs` は視点の候補を選ぶ |
 | 幾何カーネル | `crates/kernel` 以下。ファイルの分担は [kernel-plan.md](kernel-plan.md#構成) にある |
-| 図面と表 | `sheet.rs` 紙への割り付け、`drawing.rs` 切り口と見える線、`symbols.rs` 建具の記号、`tables.rs` 表 |
-| ファイルの受け渡し | `text.rs` 数の書き方と日本語フォント、`export.rs`、`pdf.rs`、`dxf.rs`、`ifc.rs` 書き出し、`step.rs`・`ifc_geom.rs`・`ifc_info.rs`・`ifc_read.rs` 読み込み、`gltf.rs` glTF の3Dモデルの読み込み |
-| 確認と測定 | `scenario.rs` 操作の自動確認、`bench.rs` 速さとメモリ、`model.rs` 100万部材の検証用モデル |
+| 図面と表 | `paper/` 以下。`sheet.rs` 紙への割り付け、`drawing.rs` 切り口と見える線、`symbols.rs` 建具の記号、`tables.rs` 表 |
+| ファイルの受け渡し | `exchange/` 以下。`text.rs` 数の書き方と日本語フォント、`export.rs`、`pdf.rs`、`dxf.rs`、`ifc.rs` 書き出し、`step.rs`・`ifc_geom.rs`・`ifc_info.rs`・`ifc_read.rs` 読み込み、`gltf.rs` glTF の3Dモデルの読み込み |
+| 確認と測定 | `check/` 以下。`scenario/` 操作の自動確認（題材ごとのファイル）、`measure.rs` 操作の速さと待ち時間、`bench.rs` 速さとメモリ、`model.rs` 100万部材の検証用モデル |
 
 ## 変えたいときに直す所
 

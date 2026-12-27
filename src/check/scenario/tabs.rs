@@ -1,0 +1,229 @@
+//! タブの切り替えと、仕上げや納まりの設定
+
+use super::*;
+
+/// タブの切り替え、道具のタイル、階の一覧、レンダリングの画像の上での視点の操作
+pub(super) fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
+    use crate::app::Tool;
+    ui.app().open(&dir.join("tabs.lbim"), Some(Template::Concrete))?;
+    let press = |ui: &mut Headless, text: &str, n: usize| -> Result<()> {
+        let c = ui.find(text, n)?.center();
+        ui.click(c.x, c.y)?;
+        ui.settle()
+    };
+    // 文字をクリックして切り替え、それぞれの画面の中身が出ること
+    for (tab, layout, inside) in [
+        ("図面", Layout::Sheets, "用紙"), ("表", Layout::Tables, "数量表"), ("レンダリング", Layout::Render, "日時と場所"),
+        ("3D", Layout::Space, "この階で切断"), ("平面", Layout::Plan, "階を編集"), ("並べる", Layout::Split, "この階で切断"), ("並べる", Layout::Plan, "階を編集"),
+    ] {
+        press(ui, tab, 0)?;
+        ensure!(ui.app().layout == layout, "{tab} に切り替わらない: {:?}", ui.app().layout);
+        ui.find(inside, 0)?;
+    }
+    // キーでも切り替わり、図面のタブでは道具や削除のキーが無効になる
+    let n = ui.app().doc.data.elements.len();
+    ui.app().run(Action::SelectAll);
+    ui.modifiers = Modifiers::COMMAND;
+    ui.key(Key::Num3)?;
+    ui.modifiers = Modifiers::NONE;
+    ui.key(Key::C)?;
+    ui.key(Key::Backspace)?;
+    let app = ui.app();
+    ensure!(app.layout == Layout::Sheets && app.tool == Tool::Select && app.doc.data.elements.len() == n, "見えていない部材を編集した");
+    ui.key(Key::Escape)?;
+    ensure!(ui.app().layout == Layout::Plan, "Esc で作図の画面に戻らない");
+    ui.app().selected.clear();
+    // 道具のタイル
+    press(ui, "壁", 0)?;
+    ensure!(ui.app().tool == Tool::Wall, "タイルで道具を選べない");
+    ui.key(Key::Escape)?;
+    // 階の一覧で作業中の階を選び、階高を打ち替えると、上の階がまとめて動く
+    press(ui, "3F", 0)?;
+    let app = ui.app();
+    ensure!(app.doc.data.levels[&app.level].name == "3F", "階を選べない");
+    press(ui, "階を編集", 0)?;
+    let z = |ui: &mut Headless, name: &str| ui.app().doc.data.levels.values().find(|l| l.name == name).map_or(0.0, |l| l.z);
+    let (z3, z4, z5) = (z(ui, "3F"), z(ui, "4F"), z(ui, "5F"));
+    let y = ui.find("3F", 0)?.center().y;
+    let left = ui.app().screen(0).rect.left();
+    ui.click(left + 140.0, y)?;
+    ui.modifiers = Modifiers::COMMAND;
+    ui.key(Key::A)?;
+    ui.modifiers = Modifiers::NONE;
+    ui.text("4200")?;
+    ui.key(Key::Enter)?;
+    ui.settle()?;
+    let d = 4200.0 - (z4 - z3);
+    ensure!(d != 0.0 && z(ui, "4F") == z4 + d && z(ui, "5F") == z5 + d, "階高を変えられない: {} {}", z(ui, "4F"), z(ui, "5F"));
+    ui.app().run(Action::Undo);
+    press(ui, "編集を終える", 0)?;
+    // 「全体表示」の後は、タブや並べ方が変わって大きさが変わっても、全体が入り続ける
+    ui.app().run(Action::Fit);
+    for l in [Layout::Plan, Layout::Split, Layout::Plan] {
+        ui.app().run(Action::Layout(l));
+        ui.settle()?;
+        let (a, b) = (plan(ui, 0.0, 0.0), plan(ui, 26_000.0, 13_500.0));
+        let r = ui.app().screen(0).rect;
+        ensure!(r.contains(a.into()) && r.contains(b.into()), "{l:?} で全体が入らない: {a:?} {b:?} {r:?}");
+    }
+    // レンダリングの画像の上をドラッグすると視点が回り、部材は選ばれない
+    ui.app().run(Action::Render);
+    ui.settle()?;
+    let (eye, c) = (ui.app().panes[1].cam.eye, ui.app().screen(1).rect.center());
+    ui.drag([c.x, c.y], [c.x + 90.0, c.y - 20.0], PointerButton::Primary)?;
+    ensure!(ui.app().panes[1].cam.eye.distance(eye) > 1.0 && ui.app().selected.is_empty(), "画像の上で視点が回らない");
+    // 建物を変えると、ほかのタブにいる間に古い画像を破棄する
+    ui.app().run(Action::Layout(Layout::Plan));
+    ui.app().run(Action::GridSlabs);
+    ui.settle()?;
+    ensure!(ui.app().windows.studio.as_ref().is_some_and(|s| s.render.is_none()), "古くなった画像が残る");
+    // 拡大を続けると、窓を通り抜けて部屋の中に入れる
+    ui.app().open(&dir.join("tabs-home.lbim"), Some(Template::Home))?;
+    ui.app().run(Action::Layout(Layout::Space));
+    ui.settle()?;
+    // 南の掃き出し窓の正面、4m手前に立つ
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(1.9, -4.0, 1.6), yaw: 90f32.to_radians(), pitch: 0.0, ortho: 0.0, shift: 0.0 };
+    ui.settle()?;
+    let c = ui.app().screen(1).rect.center();
+    ui.hover(c.x, c.y)?;
+    let mut last = -4.0;
+    for n in 0..60 {
+        ui.scroll(60.0)?;
+        let y = ui.app().panes[1].cam.eye.y;
+        ensure!(y > last + 0.05, "面の手前で止まる: {n}回目 y = {y}");
+        last = y;
+        if y > 1.5 {
+            break;
+        }
+    }
+    ensure!(last > 1.5, "部屋の中に入れない: y = {last}");
+    // 建物から遠く離れて空を指していても、数回の拡大で近づける
+    let there = ui.app().panes[1].cam;
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(1.9, -600.0, 60.0), yaw: 90f32.to_radians(), pitch: 0.3, ortho: 0.0, shift: 0.0 };
+    ui.settle()?;
+    ui.pinch(1.25)?;
+    let far = ui.app().panes[1].cam.eye.y;
+    ensure!((-500.0..-460.0).contains(&far), "遠くから近づくのが遅い: y = {far}");
+    // 地面の近くで地平線を指しても、1回の操作で遠くまで移動しない
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(60.0, 60.0, 1.6), yaw: 45f32.to_radians(), pitch: -0.001, ortho: 0.0, shift: 0.0 };
+    ui.settle()?;
+    let eye = ui.app().panes[1].cam.eye;
+    ui.pinch(1.25)?;
+    let jump = ui.app().panes[1].cam.eye.distance(eye);
+    ensure!(jump < 20.0, "地平線を指すと、一度に {jump}m 進む");
+    ui.app().panes[1].cam = there;
+    ui.settle()?;
+    // Option を押しながらドラッグすると、立ち位置を変えずに見回せる
+    let cam = ui.app().panes[1].cam;
+    ui.modifiers = Modifiers::ALT;
+    ui.drag([c.x, c.y], [c.x + 200.0, c.y], PointerButton::Primary)?;
+    ui.modifiers = Modifiers::NONE;
+    let now = ui.app().panes[1].cam;
+    ensure!(now.eye.distance(cam.eye) < 1e-4 && (now.yaw - cam.yaw).abs() > 0.1, "その場で見回せない: {:?} → {:?}", (cam.eye, cam.yaw), (now.eye, now.yaw));
+    ui.save(&out.join("27-inside.png"))?;
+    // 高いビルでも、3Dに上から下まで入る
+    ui.app().open(&dir.join("tabs-tower.lbim"), Some(Template::Tower))?;
+    for l in [Layout::Space, Layout::Split] {
+        ui.app().run(Action::Layout(l));
+        ui.settle()?;
+        let r = ui.app().screen(1).rect;
+        for (x, y) in [(0.0, 0.0), (43_200.0, 0.0), (0.0, 25_200.0), (43_200.0, 25_200.0)] {
+            for z in [0.0, 100_000.0] {
+                let p = space(ui, DVec3::new(x, y, z));
+                ensure!(r.contains(p.into()), "{l:?} でビルの全体が入らない: {x} {y} {z} → {p:?} {r:?}");
+            }
+        }
+    }
+    println!("タブの試験: 成功");
+    Ok(())
+}
+
+/// 仕上げと納まり：両面の塗り分け、色、天窓、幅木、床の束、杭
+pub(super) fn finishing(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
+    use crate::app::Tool;
+    use crate::doc::{Item, Type};
+    ui.app().open(&dir.join("finishing.lbim"), Some(Template::Empty))?;
+    ui.app().run(Action::Layout(Layout::Plan));
+    ui.settle()?;
+    let ty = crate::build::type_ids(&ui.app().doc.data);
+    let named = |ui: &mut Headless, name: &str| {
+        let d = &ui.app().doc.data;
+        d.elements.values().filter(|e| d.types[&e.ty].name == name).count()
+    };
+    // 壁で囲んで部屋を作り、床を張る
+    ui.key(Key::K)?;
+    ui.app().set_type(Tool::Wall, ty["外壁 サイディング"]);
+    clicks(ui, &[(0.0, 0.0), (12_000.0, 0.0), (12_000.0, 6000.0), (0.0, 6000.0), (0.0, 0.0)])?;
+    ui.key(Key::Escape)?;
+    ui.app().run(Action::AutoRooms);
+    ui.app().run(Action::RoomTrims);
+    ensure!(named(ui, "幅木") == 4, "幅木: {}", named(ui, "幅木"));
+    ui.key(Key::F)?;
+    ui.app().opt.shape = crate::app::Shape::Rect;
+    ui.app().set_type(Tool::Slab, ty["ウッドデッキ"]);
+    clicks(ui, &[(0.0, -3000.0), (6000.0, -200.0)])?;
+    ui.key(Key::Escape)?;
+    let deck = *ui.app().doc.data.elements.iter().find(|e| e.1.ty == ty["ウッドデッキ"]).unwrap().0;
+    let mut e = ui.app().doc.data.elements[&deck].clone();
+    if let Body::Slab { at, .. } = &mut e.body {
+        at.dz = 500.0;
+    }
+    ui.app().commit("床を上げる", vec![(deck, Some(Item::Element(e)))]);
+    ui.app().selected = [deck].into();
+    ui.app().run(Action::FloorPosts);
+    ensure!(named(ui, "大引") >= 3 && named(ui, "床束") >= 12, "束: {} {}", named(ui, "大引"), named(ui, "床束"));
+    // 右の欄で内側の仕上げを選ぶと、素材の表の内側が変わる
+    let wall = ty["外壁 サイディング"];
+    let inner = |ui: &mut Headless| {
+        let s = &ui.app().model.skins;
+        s.rows[s.of(wall) as usize].inner
+    };
+    let before = inner(ui);
+    let id = *ui.app().doc.data.elements.iter().find(|e| e.1.ty == wall).unwrap().0;
+    ui.key(Key::V)?;
+    ui.app().selected = [id].into();
+    ui.settle()?;
+    let y = ui.find("内側の仕上げ", 0)?.center().y;
+    ui.click(1260.0, y)?;
+    ui.settle()?;
+    let c = ui.find("木板", 0)?.center();
+    ui.click(c.x, c.y)?;
+    ui.settle()?;
+    ensure!(inner(ui) != before && ui.app().doc.data.types[&wall].inner == 4, "内側の仕上げを変えられない: {before} → {}", inner(ui));
+    let t = Type { tint: Some([40, 90, 160]), ..ui.app().doc.data.types[&wall].clone() };
+    ui.app().commit("色", vec![(wall, Some(Item::Type(t)))]);
+    ensure!(ui.app().model.skins.rgb(wall)[2] > 0.6, "色を変えられない");
+    ui.app().run(Action::Undo);
+    // 屋根を架けて、天窓を入れる
+    ui.app().selected.clear();
+    ui.app().run(Action::LevelUp);
+    ui.settle()?;
+    ui.key(Key::Y)?;
+    (ui.app().opt.roof, ui.app().opt.ridge_x, ui.app().opt.edges) = (RoofKind::Gable, true, [true; 3]);
+    clicks(ui, &[(0.0, 0.0), (12_000.0, 6000.0)])?;
+    ensure!(named(ui, "破風板") == 6 && named(ui, "雨樋") == 2 && named(ui, "軒天") == 2, "縁の部材がない");
+    ui.key(Key::U)?;
+    ui.app().opt.skylight = true;
+    clicks(ui, &[(4000.0, 800.0), (5500.0, 2000.0)])?;
+    ensure!(named(ui, "天窓") == 1, "天窓が入らない");
+    ui.app().opt.skylight = false;
+    // 杭を選ぶと、せいが杭の長さになる
+    ui.app().run(Action::LevelDown);
+    ui.settle()?;
+    ui.key(Key::J)?;
+    ui.app().set_type(Tool::Footing, ty["杭 場所打ち φ1200"]);
+    ensure!(ui.app().opt.depth == 15_000.0, "杭の長さ: {}", ui.app().opt.depth);
+    clicks(ui, &[(18_000.0, 0.0)])?;
+    ensure!(named(ui, "杭 場所打ち φ1200") == 1, "杭を打てない");
+    ui.app().run(Action::Undo);
+    ui.app().set_type(Tool::Footing, ty["F1 独立基礎"]);
+    ui.key(Key::Escape)?;
+    ui.key(Key::V)?;
+    ui.app().selected = [id].into();
+    ui.app().run(Action::Layout(Layout::Space));
+    ui.app().run(Action::Fit);
+    ui.save(&out.join("28-finishing.png"))?;
+    ui.app().selected.clear();
+    println!("仕上げと納まりの試験: 成功");
+    Ok(())
+}

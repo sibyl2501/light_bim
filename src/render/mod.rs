@@ -2,6 +2,7 @@
 //! 計算はGPUで少しずつ進め、その間も画面の操作を続けられる。
 
 pub mod bvh;
+pub mod sights;
 pub mod sun;
 pub mod town;
 mod worker;

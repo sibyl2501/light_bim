@@ -14,7 +14,7 @@ use crate::engine::NO_CLIP;
 use crate::paint::{self, Choice, Paint, Rules};
 use crate::render::{Render, Settings, Stock, Worker, World, town};
 use crate::samples::around::{self, Around};
-use crate::sights::{self, Sight};
+use crate::render::sights::{self, Sight};
 use anyhow::Result;
 use egui::{Color32, ComboBox, Rect, RichText, Sense, Slider, Stroke, Ui, pos2, vec2};
 use glam::{DVec2, Vec3};

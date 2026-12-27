@@ -1,0 +1,205 @@
+//! 画面を開かずに行うコマンド：読み込み、見本や一覧の作成、画像の作成
+
+use crate::app::Headless;
+use crate::build::Template;
+use crate::doc::{Id, Role};
+use crate::ifc_read::How;
+use anyhow::{Context, Result, ensure};
+use glam::DVec3;
+use std::path::Path;
+
+/// glTF のモデルを1つ置いた建物を作る。into があれば、その建物にいる人をすべてモデルに置き換える。
+pub fn model(file: &Path, out: &Path, height: Option<f64>, motion: Option<(usize, f32)>, into: Option<&Path>) -> Result<()> {
+    ensure!(!out.exists(), "{} がすでにある", out.display());
+    let t = std::time::Instant::now();
+    let m = crate::gltf::open(file)?;
+    let p = m.pose(motion)?;
+    println!("三角形 {}  大きさ {:.2} m  動き {:?}", p.triangles(), p.size(), m.moves);
+    let r = m.make(&p, Some(height.unwrap_or_else(|| crate::app::guess(p.size().as_dvec3() * 1000.0))))?;
+    println!("材料 {}  画像 {}  画面用の三角形 {}  {:.2}秒", r.paints.len(), r.images.len(), r.shape.coarse.as_ref().map_or(r.shape.idx.len(), |c| c.idx.len()) / 3, t.elapsed().as_secs_f32());
+    let mut ui = Headless::new(out, 1320.0, 820.0, 1.0)?;
+    if let Some(b) = into {
+        ui.app().open(b, None)?;
+        let n = ui.app().doc.data.elements.len();
+        let ty = ui.app().add_model(&m.name, r, true)?;
+        let count = ui.app().doc.data.elements.values().filter(|e| e.ty == ty).count();
+        println!("{n} 部材のうち、{count}人を置き換え");
+        return Ok(());
+    }
+    ui.app().open(&out.with_extension("model.lbim"), Some(Template::Empty))?;
+    let h = r.size[2];
+    let ty = ui.app().add_model(&m.name, r, false)?;
+    let app = ui.app();
+    let model = app.doc.data.types[&ty].model.context("モデルがない")?;
+    let id = app.doc.new_id();
+    let at = app.doc.data.point_at(DVec3::ZERO);
+    let gone: Vec<_> = app.doc.data.grids.keys().map(|g| (*g, None)).collect();
+    app.commit("置く", gone);
+    app.commit("置く", vec![(id, Some(crate::doc::Item::Element(crate::doc::Element { ty, body: crate::app::standing(&at, 0.0, false, model, h) })))]);
+    println!("{}", out.with_extension("model.lbim").display());
+    Ok(())
+}
+
+/// IFC を読み込んで、新しい建物のファイルにする
+pub fn import(file: &Path, out: &Path, how: How) -> Result<()> {
+    ensure!(!out.exists(), "{} がすでにある", out.display());
+    let t = std::time::Instant::now();
+    let i = crate::ifc_read::load(file, how, &Default::default())?;
+    let read = t.elapsed().as_secs_f32();
+    i.report.iter().for_each(|l| println!("{l}"));
+    let mut doc = crate::doc::Doc::open(out)?;
+    crate::build::create(&mut doc, Template::Blank);
+    let items = i.items(&mut doc);
+    doc.commit("IFCを読み込み", items);
+    println!("{} 部材  読み込み {read:.2}秒  最大メモリ {:.0}MB", doc.data.elements.len(), crate::bench::mb(crate::bench::footprint().1));
+    Ok(())
+}
+
+/// 見本の建物をファイルに作る。name は一覧の名前の一部。
+pub fn sample(name: &str, path: &Path) -> Result<()> {
+    let list = Template::ALL.iter().map(|t| t.0).chain(Template::FRAMES.iter().map(|t| t.0));
+    let t = list.into_iter().find(|t| t.title().contains(name)).ok_or_else(|| anyhow::anyhow!("「{name}」という見本はない"))?;
+    let time = std::time::Instant::now();
+    let mut doc = crate::doc::Doc::open(path)?;
+    crate::build::create(&mut doc, t);
+    let mut model = crate::derive::Model::default();
+    model.rebuild(&doc.data, &mut Default::default());
+    let w = model.check(&doc.data);
+    println!("{}: {} 部材  形状 {}  点検 {}件  {:.2}秒", t.title(), doc.data.elements.len(), model.shape_count(), w.len(), time.elapsed().as_secs_f32());
+    for (_, text) in w.iter().take(12) {
+        println!("  {text}");
+    }
+    Ok(())
+}
+
+/// すべての仕上げの壁を並べ、後ろに屋根の仕上げを並べた見本を作る
+pub fn finishes(path: &Path) -> Result<()> {
+    use crate::doc::{Doc, FINISHES, Item, Material, Section, Type};
+    use glam::DVec2;
+    let mut doc = Doc::open(path)?;
+    crate::build::create(&mut doc, Template::Empty);
+    let grids: Vec<_> = doc.data.grids.keys().map(|i| (*i, None)).collect();
+    doc.commit("通り芯を消す", grids);
+    let types: Vec<Id> = FINISHES.iter().enumerate().map(|(i, n)| {
+        let id = doc.new_id();
+        let roof = matches!(i + 1, 23..=28);
+        let t = Type { name: (*n).into(), role: if roof { Role::Roof } else { Role::Wall }, material: Material::Panel, section: Section::Plate { t: 100.0 }, finish: i as u8 + 1, ..Default::default() };
+        doc.commit("符号", vec![(id, Some(Item::Type(t)))]);
+        id
+    }).collect();
+    let mut b = crate::build::Builder::new(&mut doc);
+    for (i, ty) in types.iter().enumerate() {
+        let (x, y) = ((i % 10) as f64 * 1700.0, (i / 10) as f64 * 3200.0);
+        if matches!(i + 1, 23..=28) {
+            b.slab(*ty, DVec3::new(x, y, 300.0), crate::build::corners(DVec2::new(x, y), DVec2::new(x + 1500.0, y + 1700.0)), DVec2::new(0.0, 0.7));
+        } else {
+            b.wall(*ty, DVec3::new(x, y, i as f64 / 10.0 % 1.0), DVec2::new(x + 1500.0, y), 1700.0, vec![]);
+        }
+    }
+    let items = b.items;
+    doc.commit("仕上げの見本", items);
+    Ok(())
+}
+
+/// 部品、建具、断面を並べた見本を作る（見た目の確認用）。only があれば、名前にその言葉を含む部品だけを並べる。
+pub fn catalog(path: &Path, only: Option<&str>) -> Result<()> {
+    use crate::doc::{Doc, Section};
+    let mut doc = Doc::open(path)?;
+    crate::build::create(&mut doc, Template::Empty);
+    let grids: Vec<_> = doc.data.grids.keys().map(|i| (*i, None)).collect();
+    doc.commit("通り芯を消す", grids);
+    let ty = crate::build::type_ids(&doc.data);
+    let types = doc.data.types.clone();
+    let mut b = crate::build::Builder::new(&mut doc);
+    let (mut x, mut y, mut deep) = (0.0, 0.0, 0.0f64);
+    for p in crate::parts::PARTS.iter().filter(|p| only.is_none_or(|o| o.split(',').any(|w| p.name.contains(w)))) {
+        let (w, d) = (p.size[0], p.size[1]);
+        if x + w > 26_000.0 {
+            (x, y, deep) = (0.0, y + deep + 1200.0, 0.0);
+        }
+        b.object(ty[p.name], DVec3::new(x + w / 2.0, y + d / 2.0, if p.lift > 0.0 { 300.0 } else { 0.0 }), 0.0);
+        x += w + 500.0;
+        deep = deep.max(d);
+    }
+    if only.is_some() {
+        let items = b.items;
+        doc.commit("部品の見本", items);
+        return Ok(());
+    }
+    // 建具：種類ごとに1つ。枠の色とガラスを順に変える
+    let holes = crate::doc::Fill::ALL.iter().skip(1).enumerate().map(|(n, (fill, _))| {
+        let tall = !fill.is_window();
+        crate::doc::Opening { at: 400.0 + n as f64 * 2100.0, sill: if tall { 0.0 } else { 700.0 }, w: 1700.0, h: if tall { 2100.0 } else { 1300.0 }, fill: *fill, flip: crate::doc::set_fitting_look(0, n % 5, n % 3) }
+    }).collect();
+    b.wall(ty["外壁 サイディング"], DVec3::new(0.0, -9000.0, 0.0), glam::DVec2::new(25_800.0, -9000.0), 2700.0, holes);
+    // 線材の断面
+    (x, y) = (0.0, y + deep + 1500.0);
+    for t in types.values().filter(|t| !matches!(t.section, Section::Plate { .. } | Section::Block { .. })) {
+        b.member(ty[&t.name], DVec3::new(x, y, 900.0), DVec3::new(x, y + 1500.0, 900.0));
+        x += t.section.size().0 + 250.0;
+        if x > 26_000.0 {
+            (x, y) = (0.0, y + 2500.0);
+        }
+    }
+    let items = b.items;
+    doc.commit("部品の見本", items);
+    Ok(())
+}
+
+/// 建物を開いた画面を画像にする。press に / で区切って書いた文字を、順に押してから撮る。
+/// 同じ文字がいくつもあるときは「文字#2」のように上からの番号（0から数える）を、文字のない場所は「@0.5,0.5」のように画面の割合を書く。
+pub fn shot(file: &Path, out: &Path, press: &str) -> Result<()> {
+    let mut ui = Headless::new(file, 1320.0, 820.0, 2.0)?;
+    ui.settle()?;
+    for s in press.split('/').filter(|s| !s.is_empty()) {
+        if let Some((x, y)) = s.strip_prefix('@').and_then(|p| p.split_once(',')) {
+            ui.click(x.parse::<f32>()? * 1320.0, y.parse::<f32>()? * 820.0)?;
+        } else {
+            let (text, n) = s.split_once('#').map_or((s, 0), |(t, n)| (t, n.parse().unwrap_or(0)));
+            let c = ui.find(text, n)?.center();
+            ui.click(c.x, c.y)?;
+        }
+        ui.settle()?;
+    }
+    ui.save(out)?;
+    for p in &ui.app().panes {
+        println!("{:?}", p.stats);
+    }
+    Ok(())
+}
+
+/// 画面を開かずにレンダリングする。--view は視点の位置（m）と、向き（+x を0とする反時計回りの度、仰角の度）。
+pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
+    use crate::render::{Render, Settings, Stock};
+    let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(String::as_str);
+    let num = |k: &str, d: f64| get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
+    let doc = crate::doc::Doc::view(file)?;
+    let (mut model, mut scene) = (crate::derive::Model::default(), crate::scene::Scene::default());
+    model.rebuild(&doc.data, &mut scene);
+    let saved = get("--scene").map(|n| doc.data.scenes.values().find(|s| s.name == n).ok_or_else(|| anyhow::anyhow!("「{n}」という視点はない"))).transpose()?;
+    let v: Vec<f32> = get("--view").unwrap_or("-9,-13,2,55,2").split(',').filter_map(|v| v.parse().ok()).collect();
+    ensure!(v.len() == 5, "--view は5つの数で指定する");
+    let cam = crate::camera::Camera { eye: glam::Vec3::new(v[0], v[1], v[2]), yaw: v[3].to_radians(), pitch: v[4].to_radians(), ortho: 0.0, shift: 0.0 };
+    let cam = saved.map_or(cam, |s| crate::camera::Camera { eye: s.eye.into(), yaw: s.yaw, pitch: s.pitch, ortho: 0.0, shift: 0.0 });
+    let base = saved.and_then(|s| s.shot.clone());
+    let set = Settings {
+        width: num("--width", 1280.0) as u32, height: num("--height", 720.0) as u32, samples: num("--samples", 128.0) as u32,
+        month: num("--month", 4.0) as u32, day: num("--day", 20.0) as u32, hour: num("--hour", 10.0), lens: num("--lens", 22.0) as f32, town: num("--town", 0.0) as u32,
+        exposure: num("--exposure", 0.0) as f32, blur: num("--blur", 0.0) as f32, focus: num("--focus", 0.0) as f32, glow: num("--glow", 0.3) as f32, dusk: Some(get("--dusk") == Some("1")), haze: num("--haze", 1.0), vivid: num("--vivid", 1.0) as f32, white: get("--white") == Some("1"), clouds: num("--clouds", 0.45) as f32, denoise: get("--denoise") != Some("0"), ..Default::default()
+    };
+    let mut set = base.map_or(set.clone(), |b| Settings { samples: set.samples, width: num("--width", b.width as f64) as u32, height: num("--height", b.height as f64) as u32, hour: num("--hour", b.hour), ..b });
+    if set.focus <= 0.0 && set.blur > 0.0 {
+        set.focus = crate::render::center_distance(&scene, &model, &crate::engine::Look::new(cam));
+    }
+    let ground = doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
+    let gpu = crate::engine::Gpu::headless()?;
+    let t = std::time::Instant::now();
+    let hidden = num("--hidden", saved.map_or(0, |s| s.hidden) as f64) as u32;
+    let world = Stock::new(&scene, &model, hidden, crate::engine::NO_CLIP, ground, num("--town", 0.0) as u32).send(&gpu, None)?;
+    println!("形状の準備 {:.2}秒  三角形 {}  {:.1}MB", t.elapsed().as_secs_f32(), world.triangles(), world.bytes() as f64 / 1e6);
+    let mut r = Render::new(&gpu, &world, &cam, &set);
+    r.run(&gpu)?;
+    let rays = set.width as f64 * set.height as f64 * r.done as f64 / 1e6;
+    println!("{}×{}  標本 {}  {:.2}秒  {:.1}百万経路/秒  最大メモリ {:.0}MB", set.width, set.height, r.done, r.seconds, rays / r.seconds as f64, crate::bench::mb(crate::bench::footprint().1));
+    crate::bench::save(&gpu, &r.texture, out)
+}
