@@ -273,7 +273,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 ## テスト
 
 ```bash
-sh scripts/check.sh    # 下の2つに、Swift の画面のビルド、幾何カーネルの試験、処理の重さの確認を加えたもの（数分かかる）
+sh scripts/check.sh    # 下の2つに、clippy、Swift の画面のビルド、幾何カーネルの試験、処理の重さの確認を加えたもの（数分かかる）
 ```
 
 ```bash

@@ -1,0 +1,41 @@
+# main に入れた変更を GitHub の Mac で確かめる：clippy、単体テスト、幾何カーネルの試験。
+#
+# 手元の scripts/check.sh にある次の3つは行わない。
+# - Swift の画面のビルド：macOS 27 の SDK が要る
+# - 画面操作の自動確認：長く、GPU の速さで結果が変わる
+# - 処理の重さ：命令の数を、手元の Mac で測った記録と比べる
+name: check
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md"]
+  # Actions のタブから手動でも始められる
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 続けてプッシュしたときは、古い方を中止して利用時間を節約する
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      # 使っているライブラリのビルド結果を保存し、次から使い回す
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cargo-${{ hashFiles('**/Cargo.lock') }}
+      - run: cargo clippy --release --locked --all-targets -- -D warnings
+      - run: cargo test --release --locked
+      - run: cargo test --release
+        working-directory: crates/kernel
