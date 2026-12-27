@@ -136,11 +136,11 @@ flowchart LR
 
 | 分野 | 最初に見る関数 |
 |---|---|
-| IFC の読み込み | `ifc_read.rs` の `load_watched`、`read_watched` |
+| IFC の読み込み | `ifc_read.rs` の `load_watched`、`read_watched`。部材ごとの変換は `convert`、見た目と立体は `dress`、階からの高さは `Floors`、符号は `Types` |
 | IFC の書き出し | `ifc.rs` の `write` |
 | レンダリング | `render/mod.rs` の `World::with_town` と `Render::new`、`render/trace.wgsl` の `path` |
 | glTF の読み込み | `gltf.rs` の `open` → `Model::pose` → `Model::make`、部品にするのは `app/models.rs` の `add_model` |
-| 図面 | `sheet.rs` の `compose`、`drawing.rs` の `draw` |
+| 図面 | `sheet.rs` の `compose`、`drawing.rs` の `draw`。ファイルへの書き出しは `export.rs` の `drawings` |
 | 立体の足し引き | `carve.rs`。計算の中身は、本体から独立した `crates/kernel` にある。先に [kernel-plan.md](kernel-plan.md) を読むと分かりやすい |
 
 ## 約束
@@ -171,7 +171,7 @@ flowchart LR
 |---|---|
 | 編集データ | `doc.rs` データと履歴、`save.rs` 保存、`ids.rs` 番号を鍵にする表、`asset.rs` 取り込んだ画像・線・立体と下図 |
 | 部材を作る、直す | `build.rs` 一括配置と小屋組、`edit.rs` 延長・切断・分割、`group.rs` グループ、`trim.rs` 端の納まり、`samples/` 見本の建物（`around.rs` は取り込んだ建物の周辺） |
-| 実在する街並み | `city/` 以下。`gml.rs` 3D都市モデル（CityGML）、`osm.rs` OpenStreetMap、`land.rs` 標高と道路、`shell.rs` 窓割り、`street.rs` 街路樹や白線、`roads.rs` 中心線から作る道路、`deck.rs` 歩行者デッキと高架、`frame.rs` 建物の躯体、`night.rs` 夜の照明、`program.rs` 階ごとの用途、`plan.rs` 1区画の設計、`interior.rs` 内装の割り付け、`plaza.rs` ガラス屋根の吹き抜け、`station.rs` 大阪駅、`tower.rs` 1棟ずつのファイルと図面、`kasumigaseki.rs` 霞が関の組み立て、`umeda.rs` 梅田の組み立て、`river.rs` 川と橋、`classic.rs` 歴史的建築、`nakanoshima.rs` 中之島の組み立て、`osaka.rs` 梅田から中之島までをつないだ街並み、`landmark.rs` 図面と写真を参照した建物の部分ごとの外観、`overpass.rs` 歩道橋、`far.rs` 範囲の外の街、`source.rs` 元のデータの読み込み |
+| 実在する街並み | `city/` 以下。`gml.rs` 3D都市モデル（CityGML）、`osm.rs` OpenStreetMap、`land.rs` 標高と道路、`shell.rs` 窓割り、`street.rs` 街路樹や白線、`roads.rs` 中心線から作る道路、`deck.rs` 歩行者デッキと高架、`frame.rs` 建物の躯体、`night.rs` 夜の照明、`program.rs` 階ごとの用途、`plan.rs` 1区画の設計、`interior.rs` 内装の割り付け、`plaza.rs` ガラス屋根の吹き抜け、`station.rs` 大阪駅、`tower.rs` 1棟ずつのファイルと図面、`common.rs` どの街並みでも同じ処理（建物の照合と組分け、地面、歩道の人と照明）、`kasumigaseki.rs` 霞が関の組み立て、`umeda.rs` 梅田の組み立て、`canopy.rs`・`train.rs`・`wheel.rs` 梅田の公園の大屋根、電車、観覧車、`river.rs` 川と橋、`classic.rs` 歴史的建築、`nakanoshima.rs` 中之島の組み立て、`osaka.rs` 梅田から中之島までをつないだ街並み、`landmark.rs` 図面と写真を参照した建物の部分ごとの外観、`overpass.rs` 歩道橋、`far.rs` 範囲の外の街、`source.rs` 元のデータの読み込み |
 | 立体の計算 | `joint.rs` 取り合い、`derive.rs` 変更の反映、`geometry.rs` 三角形、`sash.rs` 窓とドア、`path.rs` 円弧、`roof.rs` 屋根、`region.rs` 多角形と部屋、`carve.rs` 立体の足し引き |
 | 部品と材料 | `parts/` 部品の一覧（`mod.rs`）と、分類ごとの形（`figure.rs` は人、ほかは家具、水まわり、設備、外構、道路、店舗など）、`foliage.rs` レンダリング用の植栽、`palette.rs` 色と質感、`paint.rs` 取り込んだ材料と仕上げの対応、`layers.rs` 層の材料 |
 | 画面に描く | `scene.rs` 索引、`engine.rs` 1コマの処理、`pool.rs` 形状の用意、`occlusion.rs` 隠れた部材の判定、`pick.rs` 選択、`camera.rs` 視点、`shader.wgsl`、`shared.wgsl` 2つのシェーダーの共通部分 |
@@ -221,6 +221,8 @@ flowchart LR
 - レンダリングの計算は4通り用意する（`Programs::trace`）：画像を貼った形の有無と、街の外側の建物の有無の組み合わせごとに、使わない処理を含まないものを使う。1つにまとめると、画像を使わない建物でも約5%遅くなった
 - 重い判定の前に、簡単な判定で候補を減らす（`ifc_read.rs` の `six_faced`）：IFC の壁が傾いた壁かを調べるには、立体の角を誤差なしで求める必要があり、窓の多い外壁では1つに数秒かかる。先に面の数を数えて除くと、梅田の IFC の読み込みが約80秒から約4秒になった
 - 重い形は1度だけ作る（`parts/figure.rs` の `figure`）：人の形は計算が重いので姿勢ごとに保存しておき、大きさだけを合わせる。この計算の中で rayon を使うと、同じ形を待ち合って止まることがあるので、専用のスレッドに分けている
+- 近い照明を階層から選ぶ（`render/mod.rs` の `Lamps`）：照明を近いものどうしでまとめ、まとまりごとに明るさの上限を求める。すでに選んだ24個より暗いまとまりは、中を調べずに除く
+- 図面を1枚ずつ書き、メモリから除く（`export.rs` の `drawings`）：街並みの平面図では線が数百万本になる。全部の図面を計算してから書くと、その分のメモリが要る。1枚の中でも、同じ形の部材は三角形を共有する（`drawing.rs` の `Form`）
 - メモリを一度に確保する（`Vec::with_capacity`、`chunks`）：何万回も呼ばれる所では、確保のやり直しが計算より重い
 
 ## 遅い所の調べ方
