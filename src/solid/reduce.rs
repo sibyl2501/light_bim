@@ -3,6 +3,8 @@
 //! 遠くにあって小さく見える部材のために、元の形とのずれが決めた長さに収まる範囲で、三角形をまとめて大きくする。
 //! - つながった面：頂点を隣の頂点に寄せて、間の三角形をなくす。寄せたときに元の面から離れる距離を、
 //!   面ごとの2次形式（quadric error metrics）で見積もり、離れ方の小さい辺から順に行う。
+//!   この値は面積で重み付けした平均なので、床のように広い面と薄い側面からなる部材では、側面が大きく動いても小さくなる。
+//!   そのため、周りの面と縁がそれぞれ動く距離も頂点ごとに積み上げ、決めた長さを超える寄せ方はしない。
 //! - 葉のように、小さくて数の多いもの：一部だけを残し、その分だけ大きくして、全体の濃さを保つ。
 
 use super::geometry::Mesh;
@@ -296,6 +298,21 @@ fn is_round(pos: &[Vec3], tris: &[[u32; 3]]) -> bool {
     least.iter().filter(|c| (0.85..0.9999).contains(*c)).count() * 2 > pos.len()
 }
 
+/// from を to に寄せたときに、縁の線が from から離れる距離。near は、from を使う三角形。
+/// 縁は、1つの三角形だけが使う辺と、薄い板の上面と下面のように、折り返して重なった三角形どうしの辺。
+fn edge_gap(pos: &[Vec3], list: &[[u32; 3]], near: &[u32], from: u32, to: u32) -> f32 {
+    let (p, q) = (pos[from as usize], pos[to as usize]);
+    let mut most = 0.0f32;
+    for v in near.iter().flat_map(|k| list[*k as usize]).filter(|v| *v != from && *v != to) {
+        let mut sides = near.iter().map(|k| list[*k as usize]).filter(|t| t.contains(&v)).map(|t| normal(pos, &t).normalize_or_zero());
+        let first = sides.next().unwrap_or(Vec3::ZERO);
+        if sides.next().is_none_or(|n| first.dot(n) < -0.5) {
+            most = most.max((p - q).cross((pos[v as usize] - q).normalize_or_zero()).length());
+        }
+    }
+    most
+}
+
 /// 頂点を隣に寄せて、三角形を減らす。slot は、頂点の番号を詰め直すための作業用の並び（すべて u32::MAX）。
 fn collapse(all: &[Vec3], tris: &[[u32; 3]], tolerance: f32, middle: Vec3, slot: &mut [u32]) -> Vec<[u32; 3]> {
     // この面が使う頂点だけに、0 から番号を付ける
@@ -348,6 +365,8 @@ fn collapse(all: &[Vec3], tris: &[[u32; 3]], tolerance: f32, middle: Vec3, slot:
     let most = (tolerance as f64 * 0.6).powi(2);
     let mut target: Vec<u32> = (0..n as u32).collect();
     let mut locked = vec![false; n];
+    // 頂点ごとの、これまでに寄せてできたずれ
+    let mut drift = vec![0.0f32; n];
     let (mut start, mut around) = (vec![0u32; n + 1], vec![0u32; 0]);
     for _ in 0..24 {
         // 頂点ごとの三角形の一覧を、1本の並びに詰める
@@ -388,16 +407,22 @@ fn collapse(all: &[Vec3], tris: &[[u32; 3]], tolerance: f32, middle: Vec3, slot:
             }
             let near = &around[start[from as usize] as usize..start[from as usize + 1] as usize];
             // 寄せたときに裏返る面や、つぶれて細くなる面があれば、やめる
+            let mut far = edge_gap(&pos, &list, near, from, to);
             let bad = near.iter().map(|k| list[*k as usize]).filter(|t| !t.contains(&to)).any(|t| {
                 let old = normal(&pos, &t);
                 let new = normal(&pos, &t.map(|v| if v == from { to } else { v }));
                 let from = pos[from as usize];
-                let sinks = old.dot(from - middle) > 0.0 && old.dot(pos[to as usize] - from) < -sink * old.length();
+                let by = pos[to as usize] - from;
+                let sinks = old.dot(from - middle) > 0.0 && old.dot(by) < -sink * old.length();
+                far = far.max(new.dot(by).abs() / new.length().max(1e-12));
                 sinks || old.dot(new) <= 0.25 * old.length() * new.length()
             });
-            if bad {
+            // 少しずつ何度も寄せて、へこみが埋まってしまわないように、ずれは積み上げて数える
+            far += drift[from as usize];
+            if bad || far > tolerance {
                 continue;
             }
+            drift[to as usize] = drift[to as usize].max(far);
             for k in near {
                 list[*k as usize].iter().for_each(|v| locked[*v as usize] = true);
             }
@@ -466,6 +491,37 @@ mod tests {
         assert!(r.triangles() <= 6, "{}", r.triangles());
         let (lo, hi) = r.bounds();
         assert!(lo.abs().max_element() < 1e-6 && (hi - Vec3::new(1.0, 1.0, 0.0)).abs().max_element() < 1e-6);
+    }
+
+    #[test]
+    fn notches_in_wide_thin_slabs_stay_open() {
+        // 縁を細かく分けた、厚さ15mm の天井。へこみを少しずつ削ると、最後には埋まってしまう。
+        // 1つは幅60m で円弧にへこみ、もう1つは2つの翼が「く」の字に開いた高層ビルの平面。
+        let arc = (0..=60).map(|k| std::f32::consts::PI * k as f32 / 60.0).map(|a| [30.0 - 24.0 * a.cos(), 18.0 * a.sin()]);
+        let bay: Vec<[f32; 2]> = [[0.0, 40.0], [0.0, 0.0]].into_iter().chain(arc).chain([[60.0, 0.0], [60.0, 40.0]]).collect();
+        let wings = vec![
+            [-63.0, 21.0], [-86.0, 7.0], [-69.0, -21.5], [-55.8, -13.5], [-9.2, 14.4], [-9.0, 14.5], [17.75, 29.76], [18.02, 29.91], [18.31, 30.08], [18.47, 29.78], [18.62, 29.52], [24.4, 18.9], [31.8, 6.2],
+            [33.5, 3.4], [59.9, -40.8], [64.6, -39.2], [65.2, -39.0], [67.1, -45.7], [74.0, -46.1], [85.1, -43.2], [83.1, -35.0], [86.1, -34.1], [82.7, -22.2], [78.8, -15.4], [51.4, 9.3], [36.2, 21.9], [33.6, 24.1],
+            [18.0, 37.0], [9.7, 41.5], [2.3, 44.3], [-9.1, 46.1], [-20.5, 45.2], [-32.5, 40.0],
+        ];
+        // 上から見た面積
+        let size = |m: &Mesh| {
+            let pos: Vec<Vec3> = m.pos.iter().map(|p| Vec3::from(*p)).collect();
+            triples(m).iter().map(|t| normal(&pos, t).z.max(0.0)).sum::<f32>() / 2.0
+        };
+        for outline in [bay, wings] {
+            let mut m = Mesh::default();
+            m.extrude(&outline, &[], 0.0, 0.015, |x, y, z| [x, y, z]);
+            // 側面のない、上面だけの形でも調べる
+            let top = Mesh { idx: m.idx.chunks_exact(3).filter(|t| t.iter().all(|v| m.pos[*v as usize][2] > 0.01)).flatten().copied().collect(), ..m.clone() };
+            for m in [m, top] {
+                for tolerance in [0.3, 1.0, 3.0] {
+                    let r = reduce(&m, tolerance);
+                    println!("許すずれ {tolerance}：三角形 {} → {}、面積 {:.0} → {:.0}", m.triangles(), r.triangles(), size(&m), size(&r));
+                    assert!(r.triangles() < m.triangles() && (size(&r) / size(&m) - 1.0).abs() < 0.05);
+                }
+            }
+        }
     }
 
     #[test]
