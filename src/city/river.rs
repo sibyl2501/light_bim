@@ -2,6 +2,7 @@
 //!
 //! 水面と橋の輪郭は OpenStreetMap による。橋の高さ、アーチの数と形、高欄の寸法は、公開資料と写真を見て決めた推定。
 
+use super::classic::lathe;
 use super::deck::{self, rings, within};
 use super::land::{Dem, Land, Span, bounds, inside};
 use super::night::{Glow, Night};
@@ -159,6 +160,10 @@ pub struct Form {
     pub lamps: f64,
     /// アーチと路面の間に、小さなアーチの列を並べる
     pub comb: bool,
+    /// 高欄を、小さいアーチの開口が並ぶ石の壁にし、両端に大きな灯籠を立てる
+    pub arcade: bool,
+    /// 夜の照明の色
+    pub glow: Glow,
 }
 
 pub struct Bridge {
@@ -300,8 +305,10 @@ impl Bridge {
                 let (p, q) = (at(x0), at(x1));
                 // 水面を照らす、高欄の外側の細い光
                 let out = (e.perp() * -0.1).extend(-0.42);
-                beam(night.of(Glow::Warm), p + out, q + out, 0.07, (0.0, 0.05));
-                if self.form.stone {
+                beam(night.of(self.form.glow), p + out, q + out, 0.07, (0.0, 0.05));
+                if self.form.arcade {
+                    arcade(stone, iron, p, q);
+                } else if self.form.stone {
                     beam(stone, p, q, 0.42, (-0.2, 0.28));
                     beam(stone, p, q, 0.42, (0.86, 1.06));
                     let m = ((x1 - x0) / 0.42).floor().max(1.0);
@@ -325,7 +332,12 @@ impl Bridge {
                 continue;
             }
             for k in 0..=m {
-                let c = at((l * k as f64 / m as f64).clamp(0.3, l - 0.3)) + (e.perp() * 0.21).extend(0.0);
+                let c = at((l * k as f64 / m as f64).clamp(0.6, l - 0.6)) + (e.perp() * 0.21).extend(0.0);
+                let end = s.along(c.truncate());
+                if self.form.arcade && !(0.12..0.88).contains(&end) {
+                    lantern(stone, iron, night, c, e);
+                    continue;
+                }
                 stone.block(c, e, DVec3::new(-0.3, -0.3, -0.2), DVec3::new(0.3, 0.3, 1.3), BASE);
                 iron.column(c + DVec3::Z * 1.3, 0.06, 2.0, BASE);
                 iron.block(c, e, DVec3::new(-0.2, -0.2, 3.3), DVec3::new(0.2, 0.2, 3.38), BASE);
@@ -336,10 +348,70 @@ impl Bridge {
     }
 }
 
+/// p から q までの、小さいアーチの開口が並ぶ石の高欄。開口には、青銅の細い棒を立てる。
+fn arcade(stone: &mut Soup, iron: &mut Soup, p: DVec3, q: DVec3) {
+    const THICK: f64 = 0.42;
+    let l = p.truncate().distance(q.truncate());
+    let e = (q - p) / l;
+    let n = e.truncate().perp().normalize_or_zero().extend(0.0) * THICK;
+    beam(stone, p, q, THICK, (-0.2, 0.36));
+    beam(stone, p - n * 0.1, q - n * 0.1, THICK * 1.2, (1.04, 1.24));
+    let m = (l / 1.45).round().max(1.0) as usize;
+    let step = l / m as f64;
+    // 開口の幅の半分、アーチの始まる高さ、壁の上端
+    let (r, spring, top) = (0.27, 0.72, 1.04);
+    for k in 0..m {
+        let c = p + e * step * (k as f64 + 0.5);
+        for (a, b) in [(-step / 2.0, -r), (r, step / 2.0)] {
+            beam(stone, c + e * a, c + e * b, THICK, (0.36, top));
+        }
+        let arc: Vec<DVec3> = (0..=8).map(|i| { let t = i as f64 / 8.0 * std::f64::consts::PI; c - e * (t.cos() * r) + DVec3::Z * (spring + t.sin() * r) }).collect();
+        let mut face = arc.clone();
+        face.extend([c + e * r + DVec3::Z * top, c - e * r + DVec3::Z * top]);
+        // 川の側と道の側の面と、アーチの内側
+        stone.face(&[face.iter().map(|p| *p + n).collect()], BASE);
+        stone.face(&[face.iter().rev().copied().collect()], BASE);
+        for w in arc.windows(2) {
+            stone.face(&[vec![w[0], w[1], w[1] + n, w[0] + n]], BASE);
+        }
+        for x in [-0.09, 0.09] {
+            iron.column(c + e * x + n * 0.5 + DVec3::Z * 0.36, 0.035, 0.6, BASE);
+        }
+    }
+}
+
+/// 橋の端の親柱：石の台と八角の柱の上に、青銅の六角の灯籠を載せる。c は足元、e は橋の向き。
+fn lantern(stone: &mut Soup, iron: &mut Soup, night: &mut Night, c: DVec3, e: DVec2) {
+    let (at, z, turn) = (c.truncate(), c.z, e.to_angle());
+    stone.block(c, e, DVec3::new(-0.6, -0.6, -0.2), DVec3::new(0.6, 0.6, 1.3), BASE);
+    lathe(stone, at, turn, 8, &[(0.48, z + 1.3), (0.44, z + 1.5), (0.33, z + 1.6), (0.31, z + 3.3), (0.42, z + 3.4), (0.42, z + 3.5), (0.0, z + 3.5)]);
+    lathe(iron, at, turn, 6, &[(0.3, z + 3.5), (0.62, z + 3.72), (0.62, z + 3.8), (0.0, z + 3.8)]);
+    lathe(night.of(Glow::Warm), at, turn, 6, &[(0.46, z + 3.8), (0.52, z + 4.55)]);
+    lathe(iron, at, turn, 6, &[(0.5, z + 4.5), (0.66, z + 4.55), (0.66, z + 4.64), (0.4, z + 4.85), (0.12, z + 5.0), (0.05, z + 5.35), (0.0, z + 5.4)]);
+    for i in 0..6 {
+        let d = DVec2::from_angle(turn + i as f64 / 6.0 * std::f64::consts::TAU);
+        iron.block((at + d * 0.52).extend(z), d, DVec3::new(-0.04, -0.04, 3.8), DVec3::new(0.04, 0.04, 4.55), BASE);
+    }
+}
+
 /// 川の上の高速道路の路面の高さ（T.P. m）。大江橋の上に、車の通れる高さを残す。
 pub const HIGH: f64 = 13.0;
 
-/// 高速道路の高架：路面、桁と橋脚、白線
+/// 高架の部分ごとの立体
+#[derive(Default)]
+pub struct Elevated {
+    pub top: Soup,
+    /// 鋼の桁
+    pub beam: Soup,
+    /// 床版、橋脚、道路灯の柱
+    pub body: Soup,
+    /// 遮音壁と、その緑の線
+    pub wall: Soup,
+    pub stripe: Soup,
+    pub line: Soup,
+}
+
+/// 高速道路の高架：中心線と車線の数、路面の範囲
 pub struct Viaduct {
     pub list: Vec<Region>,
     lines: Vec<(Vec<DVec2>, usize)>,
@@ -368,15 +440,27 @@ impl Viaduct {
         out
     }
 
-    pub fn build(&self, foot: impl Fn(DVec2) -> f64, free: impl Fn(DVec2) -> bool, night: &mut Night) -> (Soup, Soup, Soup) {
-        let (mut top, mut body, mut line) = (Soup::default(), Soup::default(), Soup::default());
+    /// foot は柱の足元の高さ、free は柱を立ててよい所か、blue は夜に橋脚を青く照らす所か。
+    pub fn build(&self, foot: impl Fn(DVec2) -> f64, free: impl Fn(DVec2) -> bool, blue: impl Fn(DVec2) -> bool, night: &mut Night) -> Elevated {
+        let Elevated { mut top, mut beam, mut body, mut wall, mut stripe, mut line } = Elevated::default();
         deck::slab(&mut top, &self.list, HIGH, 0.1);
         deck::slab(&mut body, &self.list, HIGH - 0.1, 0.5);
-        deck::slab(&mut body, &region::grow(&self.list, -1300.0), HIGH - 0.6, 1.5);
-        deck::guard(&mut body, &self.list, HIGH, 1.1, 0.25, |_| false);
+        deck::slab(&mut beam, &region::grow(&self.list, -1300.0), HIGH - 0.6, 1.5);
+        // 遮音壁と、その緑の線
+        deck::guard(&mut wall, &self.list, HIGH - 0.6, 2.3, 0.25, |_| false);
+        let wide = region::grow(&self.list, 25.0);
+        deck::guard(&mut stripe, &wide, HIGH + 0.95, 0.16, 0.3, |_| false);
         for (p, d, half) in self.posts(free) {
             let z = foot(p);
             body.block(p.extend(0.0), d, DVec3::new(-1.1, -1.5, z), DVec3::new(1.1, 1.5, HIGH - 3.4), BASE);
+            if blue(p) {
+                // 柱の四方の足元から、柱と桁を照らす光
+                for (x, y) in [(0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0)] {
+                    let n = d.rotate(dvec2(x, y));
+                    let c = p + n * if x == 0.0 { 2.3 } else { 1.9 };
+                    night.of(Glow::Blue).block(c.extend(0.0), n, DVec3::new(-0.2, -1.0, z.max(LEVEL + 0.6)), DVec3::new(0.2, 1.0, z.max(LEVEL + 0.6) + 0.12), BASE);
+                }
+            }
             // 桁を受ける、横に張り出した梁
             for (w, z0, z1) in [(0.55, HIGH - 3.9, HIGH - 3.0), (1.0, HIGH - 3.0, HIGH - 2.1)] {
                 let (o, e) = (p.extend(0.0), DVec3::new(1.2, half * w, z1));
@@ -408,7 +492,7 @@ impl Viaduct {
                 }
             }
         }
-        (top, body, line)
+        Elevated { top, beam, body, wall, stripe, line }
     }
 
     /// 走っている車の位置と向き
@@ -436,7 +520,7 @@ mod tests {
     use super::*;
     use crate::build::corners;
 
-    const ARCH: Form = Form { name: "", bays: &[1.0, 1.0], arch: true, rise: 1.0, stone: true, tint: [0; 3], lamps: 10.0, comb: false };
+    const ARCH: Form = Form { name: "", bays: &[1.0, 1.0], arch: true, rise: 1.0, stone: true, tint: [0; 3], lamps: 10.0, comb: false, arcade: false, glow: Glow::Warm };
 
     fn bridge(form: Form) -> Bridge {
         let ring = corners(dvec2(0.0, -5.0), dvec2(65.0, 5.0));
@@ -454,6 +538,17 @@ mod tests {
         assert!(s.pos.iter().all(|p| p.z < b.span.top(b.span.along(p.truncate())) && p.y.abs() < 5.001));
         // 上の面が、橋の輪郭をちょうど覆う
         assert!((s.seen_from_above() - 650.0).abs() < 1.0, "{}", s.seen_from_above());
+    }
+
+    #[test]
+    fn arcaded_parapets_have_lanterns_at_the_ends() {
+        let b = bridge(Form { arcade: true, ..ARCH });
+        let (mut stone, mut iron, mut night) = (Soup::default(), Soup::default(), Night::default());
+        b.parapet(&mut stone, &mut iron, &mut night);
+        // 灯籠は、橋の両端だけにある。中ほどの灯具は、路面から 4.2m より低い。
+        let high: Vec<&DVec3> = iron.pos.iter().filter(|p| p.z - b.span.top(b.span.along(p.truncate())) > 4.7).collect();
+        assert!(!high.is_empty() && high.iter().all(|p| p.x < 8.0 || p.x > 57.0));
+        assert!(stone.pos.iter().chain(&iron.pos).all(|p| p.is_finite() && p.y.abs() < 6.0));
     }
 
     #[test]

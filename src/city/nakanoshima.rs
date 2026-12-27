@@ -45,22 +45,31 @@ const METAL: [f64; 2] = [0.0; 2];
 
 /// 名前の分かる建物の外観。名前の一部が合うものを、上から順に探す。
 const KNOWN: &[(&str, Skin)] = &[
-    // 深い格子の、灰色の石の外壁
-    ("大阪市役所", skin(31, [168, 164, 156], SLAB, Style { floor: 5.0, ground: 6.0, bay: 3.9, pier: 1.0, band: 1.7, deep: 0.95, lift: 0.7, ..GRID })),
-    ("日本銀行", skin(31, [142, 142, 140], SLAB, Style { floor: 4.6, ground: 6.0, bay: 4.2, pier: 1.9, band: 2.1, deep: 0.4, ..GRID })),
-    // 駅の東西の新しい高層ビル。低層部は LOW で変える。
-    ("ステーションワン", skin(6, [150, 162, 170], METAL, Style { floor: 4.4, bay: 1.8, pier: 0.14, band: 0.6, deep: 0.35, lift: 0.12, ..GLAZED })),
-    ("ゲートタワー", skin(6, [162, 170, 174], METAL, Style { floor: 4.4, bay: 3.2, pier: 0.4, band: 0.7, deep: 0.6, lift: 0.15, ..GLAZED })),
-    ("日本生命淀屋橋", skin(6, [176, 172, 164], METAL, Style { floor: 4.4, bay: 3.2, pier: 0.5, band: 0.8, deep: 0.6, lift: 0.2, ..GLAZED })),
-    ("日本生命本店", skin(31, [196, 186, 168], SLAB, Style { floor: 4.6, ground: 6.5, bay: 4.2, pier: 1.7, band: 1.9, deep: 0.5, ..MASONRY })),
-    ("三井住友銀行", skin(31, [204, 184, 150], SLAB, Style { floor: 4.8, ground: 7.0, bay: 4.4, pier: 2.2, band: 2.0, deep: 0.5, ..MASONRY })),
+    // 明るい御影石。太い柱型の間に、奥まった窓が縦に並ぶ。
+    ("大阪市役所", skin(31, [196, 190, 178], SLAB, Style { floor: 5.0, ground: 6.0, bay: 3.9, pier: 1.3, band: 1.5, deep: 1.1, lift: 0.7, ..GRID })),
+    // 大きな石の面に、小さい窓が点々と並ぶ
+    ("日本銀行", skin(31, [180, 173, 160], SLAB, Style { floor: 4.8, ground: 6.5, bay: 6.4, pier: 4.9, band: 3.3, deep: 0.3, lift: 0.24, ..GRID })),
+    // 淀屋橋駅の東西の高層ビル。低層部は LOW で変える。
+    ("ステーションワン", skin(6, [206, 206, 202], METAL, Style { floor: 4.4, ground: 8.0, bay: 3.2, pier: 0.75, band: 1.0, deep: 0.75, lift: 0.7, ..GRID })),
+    ("ゲートタワー", skin(6, [188, 188, 184], METAL, Style { floor: 4.4, bay: 3.2, pier: 0.45, band: 1.1, deep: 0.6, lift: 0.7, ..GRID })),
+    ("日本生命淀屋橋", skin(6, [176, 172, 164], METAL, Style { floor: 4.6, bay: 3.2, pier: 0.5, band: 0.8, deep: 0.6, lift: 0.2, ..GLAZED })),
+    // 平らな石の壁に、小さい窓
+    ("日本生命本店", skin(31, [206, 192, 164], SLAB, Style { floor: 4.8, ground: 7.0, bay: 3.9, pier: 2.2, band: 2.4, deep: 0.25, lift: 0.2, ..GRID })),
+    ("三井住友銀行", skin(31, [198, 172, 126], SLAB, Style { floor: 5.2, ground: 7.5, bay: 4.4, pier: 2.7, band: 2.7, deep: 0.4, lift: 0.3, ..MASONRY })),
     ("住友ビルディング", skin(31, [186, 184, 178], SLAB, Style { floor: 4.3, ground: 6.0, bay: 3.2, pier: 0.9, band: 1.5, deep: 0.5, ..GRID })),
     ("odona", skin(6, [172, 184, 190], METAL, Style { floor: 4.3, bay: 1.8, pier: 0.14, band: 0.5, deep: 0.3, ..GLAZED })),
-    ("新 ダイビル", skin(31, [190, 184, 172], SLAB, Style { floor: 4.3, ground: 7.0, bay: 3.2, pier: 0.8, band: 1.0, deep: 0.5, ..FINS })),
-    ("堂島浜タワー", skin(6, [96, 128, 160], METAL, Style { floor: 4.2, bay: 1.6, pier: 0.12, band: 0.5, deep: 0.25, ..GLAZED })),
+    // 白いひさしが各階を回り、暗い窓との横縞になる
+    ("新 ダイビル", skin(6, [212, 212, 208], METAL, Style { floor: 4.4, ground: 7.0, band: 0.95, lift: 1.3, ..RIBBON })),
+    ("堂島浜タワー", skin(6, [74, 112, 152], METAL, Style { floor: 4.2, bay: 1.6, pier: 0.12, band: 0.5, deep: 0.25, ..GLAZED })),
+    ("大阪中之島ビル", skin(14, [214, 212, 204], METAL, Style { floor: 4.0, bay: 5.4, pier: 0.8, band: 1.9, deep: 0.35, lift: 0.4, ..GRID })),
+    ("高等裁判所", skin(14, [112, 93, 75], METAL, Style { floor: 4.0, bay: 3.2, pier: 0.4, band: 1.3, deep: 0.9, lift: 0.95, ..GRID })),
+    ("新館", skin(8, [200, 188, 166], TILE, Style { floor: 4.0, bay: 3.4, pier: 1.2, band: 1.9, ..GRID })),
+    ("別館", skin(8, [200, 188, 166], TILE, Style { floor: 4.0, bay: 3.4, pier: 1.2, band: 1.9, ..GRID })),
+    ("あいおい", skin(6, [150, 158, 160], METAL, Style { floor: 4.0, bay: 1.6, pier: 0.14, band: 0.5, deep: 0.3, ..GLAZED })),
     ("取引所", skin(6, [168, 180, 184], METAL, Style { floor: 4.3, bay: 3.0, pier: 0.4, band: 0.9, deep: 0.35, ..GLAZED })),
-    ("東洋陶磁", skin(8, [138, 96, 70], TILE, Style { floor: 4.6, ground: 5.0, bay: 9.0, pier: 6.6, band: 2.6, deep: 0.2, lift: 0.15, ..GRID })),
-    ("こども本の森", skin(2, [168, 168, 166], [1800.0, 900.0], Style { floor: 3.4, ground: 3.8, bay: 0.0, band: 2.4, lift: 0.2, ..RIBBON })),
+    ("東洋陶磁", skin(8, [112, 84, 68], TILE, Style { floor: 4.6, ground: 5.0, bay: 9.0, pier: 6.6, band: 2.6, deep: 0.2, lift: 0.15, ..GRID })),
+    // ほとんど窓のない打放しの壁。細長い開口が、ところどころにある。
+    ("こども本の森", skin(2, [176, 175, 170], [1800.0, 900.0], Style { floor: 5.2, ground: 0.8, bay: 12.0, pier: 8.4, band: 4.5, deep: 0.3, lift: 0.3, ..GRID })),
     ("弁護士会館", skin(8, [140, 88, 70], TILE, Style { floor: 4.3, bay: 3.0, pier: 0.8, band: 1.2, deep: 0.4, ..GRID })),
     ("本館", skin(31, [176, 166, 150], SLAB, Style { floor: 4.4, bay: 3.4, pier: 1.1, band: 1.7, ..GRID })),
     ("北浜ミッドタワー", skin(14, [206, 202, 194], METAL, Style { floor: 3.3, band: 1.3, lift: 0.8, ..RIBBON })),
@@ -68,35 +77,51 @@ const KNOWN: &[(&str, Skin)] = &[
     ("北浜レトロ", skin(3, [150, 72, 52], TILE, MASONRY)),
 ];
 
-/// 名前のない建物のうち、外観をそろえるもの：建物の中の1点と、KNOWN の名前
-const ALIAS: &[((f64, f64), &str)] = &[((-305.0, 35.0), "日本銀行")];
+/// 範囲の西の外にあって、川からよく見える超高層ビルの外観：建物の中の1点と、外観
+const SKYLINE: &[((f64, f64), Skin)] = &[
+    // 中之島セントラルタワー：明るい格子
+    ((-506.0, 32.0), skin(14, [178, 180, 178], METAL, Style { floor: 4.6, bay: 3.2, pier: 0.9, band: 1.5, deep: 0.5, lift: 0.4, ..GRID })),
+    // 大阪三井物産ビル
+    ((-560.0, 28.0), skin(6, [150, 166, 178], METAL, Style { floor: 4.3, bay: 1.8, pier: 0.14, band: 0.6, deep: 0.3, ..GLAZED })),
+    // 中之島フェスティバルタワーと、ウエスト：灰褐色の横の帯
+    ((-646.0, -3.0), skin(6, [138, 138, 134], METAL, Style { floor: 4.5, band: 1.6, lift: 0.4, ..RIBBON })),
+    ((-734.0, -9.0), skin(6, [138, 138, 134], METAL, Style { floor: 4.5, band: 1.6, lift: 0.4, ..RIBBON })),
+];
 
 /// 低層部の外観が高層部と違う建物の、低層部の外観
 const LOW: &[(&str, Skin)] = &[
-    ("ステーションワン", skin(31, [190, 182, 168], SLAB, Style { floor: 4.8, ground: 6.5, bay: 3.6, pier: 1.1, band: 1.2, deep: 0.8, lift: 0.4, ..GRID })),
-    ("ゲートタワー", skin(31, [174, 170, 162], SLAB, Style { floor: 4.8, ground: 6.5, bay: 3.2, pier: 0.8, band: 1.1, deep: 0.8, lift: 0.4, ..GRID })),
+    ("ステーションワン", skin(6, [206, 206, 202], METAL, Style { floor: 4.4, ground: 8.0, bay: 3.2, pier: 0.85, band: 1.1, deep: 0.9, lift: 0.8, ..GRID })),
+    // 石のひさしが、各階に深く張り出す
+    ("ゲートタワー", skin(31, [146, 145, 141], SLAB, Style { floor: 4.6, ground: 7.5, bay: 6.4, pier: 0.5, band: 1.0, deep: 0.5, lift: 1.1, ..GRID })),
     ("取引所", skin(31, [196, 188, 170], SLAB, Style { floor: 5.2, ground: 7.5, bay: 4.2, pier: 1.7, band: 1.8, deep: 0.8, lift: 0.3, ..MASONRY })),
 ];
 
-/// 名前の分からない建物の外観。業務街なので、石とタイルを多くする。
-const COMMON: [Skin; 11] = [
+/// 名前の分からない建物の外観。写真に合わせて、灰色の石と黒いガラスを多くする。
+const COMMON: [Skin; 13] = [
     skin(31, [186, 180, 170], SLAB, GRID),
-    skin(8, [170, 150, 128], TILE, GRID),
+    skin(8, [160, 146, 130], TILE, GRID),
     skin(14, [206, 203, 196], METAL, RIBBON),
     skin(6, [160, 170, 176], METAL, GLAZED),
-    skin(8, [134, 112, 98], TILE, RIBBON),
+    skin(8, [122, 108, 98], TILE, RIBBON),
     skin(31, [158, 156, 152], SLAB, FINS),
-    skin(8, [204, 194, 178], TILE, GRID),
-    skin(8, [112, 98, 90], TILE, GRID),
+    skin(8, [196, 188, 174], TILE, GRID),
+    skin(8, [92, 86, 82], TILE, GRID),
     skin(6, [140, 152, 160], METAL, Style { bay: 3.0, pier: 0.3, band: 0.9, ..GLAZED }),
     skin(31, [198, 192, 180], SLAB, Style { floor: 4.0, bay: 3.0, pier: 0.8, band: 1.3, deep: 0.5, ..GRID }),
-    skin(8, [138, 100, 84], TILE, GRID),
+    skin(8, [126, 88, 72], TILE, GRID),
+    skin(6, [62, 66, 70], METAL, Style { bay: 2.4, pier: 0.2, band: 0.7, ..GLAZED }),
+    skin(14, [78, 76, 74], METAL, Style { band: 1.3, lift: 0.7, ..RIBBON }),
 ];
+
+/// 名前のない建物のうち、外観をそろえるもの：建物の中の1点と、KNOWN の名前
+const ALIAS: &[((f64, f64), &str)] = &[((-305.0, 35.0), "日本銀行")];
 
 /// PLATEAU の測量の後に建て替わった建物の中の1点。この点を含む PLATEAU の建物は使わない。
 const GONE: &[(f64, f64)] = &[
     // 淀屋橋ゲートタワー（2025年12月竣工）の敷地
     (-311.0, -147.0), (-282.0, -153.0), (-287.0, -195.0), (-265.0, -140.0), (-262.0, -165.0), (-265.0, -120.0), (-268.0, -150.0), (-272.0, -128.0),
+    // 日本生命淀屋橋ビル（25階、高さ123m）の敷地
+    (-107.0, -180.0),
     // 淀屋橋ステーションワン（2025年開業）の敷地
     (-186.0, -146.0), (-186.0, -200.0),
 ];
@@ -106,6 +131,8 @@ const GONE: &[(f64, f64)] = &[
 const TOWERS: &[(&str, (f64, f64), f64, f64, f64)] = &[
     ("淀屋橋ゲートタワー", (-290.0, -165.0), 50.0, 135.0, 4.0),
     ("淀屋橋ステーションワン", (-190.0, -175.0), 50.0, 149.2, 3.5),
+    // 低層部と高層部の境が分からないので、低層部は1階分だけにする
+    ("日本生命淀屋橋ビル", (-111.0, -175.0), 9.0, 123.0, 1.5),
     ("大阪取引所", (340.0, -240.0), 25.0, 127.4, 9.0),
 ];
 
@@ -115,17 +142,25 @@ const BANK: (f64, f64) = (-275.0, 30.0);
 /// 図書館の中央の棟、北と南の翼棟、2つの渡り廊下
 const LIBRARY: [(f64, f64); 5] = [(-31.0, 17.0), (-28.0, 48.0), (-31.0, -14.0), (-30.0, 40.0), (-32.5, -5.8)];
 
+/// 青いりんごの彫刻の位置。写真の撮影位置から推定した。
+const APPLE: DVec2 = DVec2::new(258.0, -24.5);
+
 /// 橋ごとの形。径間の数と形は写真を見て決めた。大江橋は、両岸の歩道の下の短いアーチも数えている。
 const FORMS: &[Form] = &[
-    Form { name: "淀屋橋", bays: &[0.35, 1.6, 0.35], arch: true, rise: 0.9, stone: true, tint: [176, 170, 158], lamps: 13.0, comb: false },
-    Form { name: "大江橋", bays: &[0.7, 1.2, 1.2, 0.7], arch: true, rise: 0.8, stone: true, tint: [176, 170, 158], lamps: 18.0, comb: false },
-    Form { name: "水晶橋", bays: &[1.0, 1.0, 1.0, 1.0], arch: true, rise: 1.5, stone: true, tint: [184, 176, 158], lamps: 18.0, comb: true },
-    Form { name: "難波橋", bays: &[1.0, 1.4, 1.0], arch: true, rise: 0.6, stone: true, tint: [168, 164, 156], lamps: 14.0, comb: false },
-    Form { name: "栴檀木橋", bays: &[1.0, 1.2, 1.0], arch: false, rise: 0.8, stone: false, tint: [150, 142, 130], lamps: 14.0, comb: false },
-    Form { name: "鉾流橋", bays: &[1.0, 1.2, 1.0], arch: true, rise: 0.6, stone: true, tint: [172, 168, 158], lamps: 15.0, comb: false },
-    Form { name: "ばらぞの橋", bays: &[1.0], arch: true, rise: 1.2, stone: true, tint: [184, 180, 170], lamps: 12.0, comb: false },
+    Form { name: "淀屋橋", bays: &[0.35, 1.6, 0.35], arch: true, rise: 0.9, stone: true, tint: [176, 170, 158], lamps: 13.0, comb: false, arcade: true, glow: Glow::Warm },
+    Form { name: "大江橋", bays: &[0.7, 1.2, 1.2, 0.7], arch: true, rise: 0.8, stone: true, tint: [176, 170, 158], lamps: 18.0, comb: false, arcade: true, glow: Glow::Warm },
+    Form { name: "水晶橋", bays: &[1.0, 1.0, 1.0, 1.0], arch: true, rise: 1.5, stone: true, tint: [184, 176, 158], lamps: 18.0, comb: true, arcade: false, glow: Glow::Warm },
+    Form { name: "難波橋", bays: &[1.0, 1.4, 1.0], arch: true, rise: 0.6, stone: true, tint: [168, 164, 156], lamps: 14.0, comb: false, arcade: false, glow: Glow::Warm },
+    Form { name: "栴檀木橋", bays: &[1.0, 1.2, 1.0], arch: false, rise: 0.8, stone: false, tint: [150, 142, 130], lamps: 14.0, comb: false, arcade: false, glow: Glow::Warm },
+    Form { name: "鉾流橋", bays: &[1.0, 1.2, 1.0], arch: true, rise: 0.6, stone: true, tint: [172, 168, 158], lamps: 15.0, comb: false, arcade: false, glow: Glow::Warm },
+    Form { name: "ばらぞの橋", bays: &[1.0], arch: true, rise: 1.2, stone: true, tint: [184, 180, 170], lamps: 12.0, comb: false, arcade: false, glow: Glow::Warm },
+    Form { name: "中之島ガーデンブリッジ", bays: &[1.0, 1.2, 1.0], arch: false, rise: 0.8, stone: false, tint: [150, 164, 154], lamps: 16.0, comb: false, arcade: false, glow: Glow::Blue },
 ];
-const OTHER: Form = Form { name: "", bays: &[1.0, 1.0, 1.0], arch: false, rise: 0.5, stone: false, tint: [162, 160, 154], lamps: 16.0, comb: false };
+/// 夜に青く照らされる、大江橋から西の橋脚と護岸の範囲
+fn blue(p: DVec2) -> bool {
+    (-470.0..-248.0).contains(&p.x) && p.y > 60.0
+}
+const OTHER: Form = Form { name: "", bays: &[1.0, 1.0, 1.0], arch: false, rise: 0.5, stone: false, tint: [162, 160, 154], lamps: 16.0, comb: false, arcade: false, glow: Glow::Warm };
 
 fn look(name: &str, i: usize) -> Skin {
     KNOWN.iter().find(|k| name.contains(k.0)).map_or(COMMON[(pick(i, 77) * COMMON.len() as f64) as usize], |k| k.1)
@@ -443,10 +478,24 @@ impl Town<'_> {
             !blocked(p) && !near(3.0).any(|q| self.aloft(q) || blocked(q)) && !near(2.4).any(|q| matches!(self.land.roads.of(q), Some(Use::Carriage | Use::Crossing)))
         };
         let foot = |p: DVec2| if within(p, self.water) { river::LEVEL - 1.5 } else { self.land.z(p) - 0.5 };
-        let (top, body, line) = self.high.build(foot, free, night);
-        put(plain("高速道路の路面", Role::Floor, RC, 33, [82, 83, 86], METAL), &top);
-        put(plain("高速道路の桁と橋脚", Role::Beam, RC, 2, [176, 176, 168], METAL), &body);
-        put(plain("道路 白線", Role::Site, PN, 1, [222, 222, 218], METAL), &line);
+        let h = self.high.build(foot, free, blue, night);
+        put(plain("高速道路の路面", Role::Floor, RC, 33, [82, 83, 86], METAL), &h.top);
+        put(plain("高速道路の鋼の桁", Role::Beam, ST, 1, [206, 200, 166], METAL), &h.beam);
+        put(plain("高速道路の橋脚", Role::Beam, RC, 2, [188, 184, 170], METAL), &h.body);
+        put(plain("高速道路の遮音壁", Role::Railing, PN, 1, [214, 217, 212], METAL), &h.wall);
+        put(plain("高速道路の遮音壁の線", Role::Railing, PN, 1, [96, 152, 118], METAL), &h.stripe);
+        put(plain("道路 白線", Role::Site, PN, 1, [222, 222, 218], METAL), &h.line);
+        // 大江橋から西の、中之島の側の護岸を照らす青い光
+        for r in self.water.iter().flat_map(rings) {
+            for i in 0..r.len() {
+                let (a, b) = (r[i], r[(i + 1) % r.len()]);
+                let n = (b - a).normalize_or_zero().perp();
+                // 川は左にある。北を向く護岸だけにする。
+                if n.y > 0.7 && blue(a) && blue(b) && !self.aloft((a + b) / 2.0) {
+                    river::beam(night.of(Glow::Blue), (a + n * 0.02).extend(river::LEVEL), (b + n * 0.02).extend(river::LEVEL), 0.08, (1.7, 1.85));
+                }
+            }
+        }
         // 船着場
         let piers: Vec<Ring> = self.ways("man_made", &["pier"]).filter_map(|w| w.ring()).map(|r| mm(&r)).collect();
         let mut pier = Soup::default();
@@ -564,7 +613,7 @@ impl Town<'_> {
             let foot = if matches!(main.body, Body3::Raised(..)) { low + 0.5 } else { low };
             let size = of.iter().map(|p| area(&p.outline)).fold(0.0, f64::max);
             let levels = shell::levels(&style, foot, high);
-            let framed = size > FRAMED && !levels.is_empty();
+            let framed = size > FRAMED && !levels.is_empty() && !main.name.contains("こども本の森");
             for p in &of {
                 self.shell(s, p, &Style { ground: style.ground, floor: style.floor, ..p.skin.style }, top, framed.then_some(&levels[..]));
                 // 歩道に面した1階の上に、店先の光の帯を付ける
@@ -594,6 +643,26 @@ impl Town<'_> {
             total.stairs += n.stairs;
             lamps(night, &body, seed);
         }
+        if let Some(p) = self.plans.iter().find(|p| p.name.contains("こども本の森")) {
+            // 外へ張り出す、薄い屋根
+            let mut eaves = Soup::default();
+            super::deck::slab(&mut eaves, &region::grow(&[Region { outline: mm(&p.outline), holes: vec![] }], 1500.0), span(p).1 + 0.05, 0.4);
+            let id = s.ty(plain("こども本の森の屋根", Role::Roof, Material::Concrete, 2, [184, 183, 178], METAL));
+            s.lump(id, &eaves, 0.0);
+            // 川沿いのテラスにある、青いりんごの彫刻
+            let (at, z) = (APPLE, self.land.z(APPLE));
+            let (mut apple, mut stem) = (Soup::default(), Soup::default());
+            classic::lathe(&mut apple, at, 0.0, 28, &(0..=20).map(|i| {
+                let t = i as f64 / 20.0 * std::f64::consts::PI;
+                // 上と下がくぼんだ、りんごの輪郭
+                (1.3 * t.sin().max(0.0) * (1.0 + 0.12 * (-t.cos()).max(0.0)), z + 1.25 - 1.2 * t.cos() * (1.0 - 0.28 * t.cos().abs().powi(6)))
+            }).collect::<Vec<_>>());
+            stem.column(at.extend(z + 1.9), 0.05, 0.75, BASE);
+            for (n, c, m) in [("青りんご", [92, 158, 40], &apple), ("青りんごの軸", [70, 52, 36], &stem)] {
+                let id = s.ty(plain(n, Role::Object, Material::Panel, 1, c, METAL));
+                s.lump(id, m, 0.0);
+            }
+        }
         println!("躯体  柱 {}  大梁 {}  床 {}  コアの壁 {}  階段 {}", total.columns, total.beams, total.slabs, total.walls, total.stairs);
     }
 
@@ -619,8 +688,8 @@ impl Town<'_> {
         for (name, tint, c) in [("公会堂", [186, 182, 170], &list[0]), ("日銀旧館", [158, 158, 154], &list[1]), ("図書館", [166, 162, 152], &list[2])] {
             let Classic { brick, stone, copper, slate, iron } = c;
             for (t, m) in [
-                (plain("歴史的建築 赤れんが", Role::Wall, RC, 3, [168, 76, 52], [215.0, 65.0]), brick), (plain(&format!("歴史的建築 石 {name}"), Role::Wall, RC, 31, tint, [900.0, 450.0]), stone),
-                (plain("歴史的建築 緑青の屋根", Role::Roof, ST, 10, [120, 158, 138], METAL), copper), (plain("歴史的建築 スレートの屋根", Role::Roof, RC, 28, [92, 96, 98], METAL), slate),
+                (plain("歴史的建築 赤れんが", Role::Wall, RC, 3, [156, 80, 62], [215.0, 65.0]), brick), (plain(&format!("歴史的建築 石 {name}"), Role::Wall, RC, 31, tint, [900.0, 450.0]), stone),
+                (plain("歴史的建築 緑青の屋根", Role::Roof, ST, 10, [112, 144, 128], METAL), copper), (plain("歴史的建築 スレートの屋根", Role::Roof, RC, 28, [92, 96, 98], METAL), slate),
                 (plain("歴史的建築 窓枠と扉", Role::Object, PN, 1, [70, 66, 58], METAL), iron),
             ] {
                 let id = s.ty(t);
@@ -699,6 +768,14 @@ impl Town<'_> {
                 continue;
             }
             let (low, high) = b.faces.iter().flat_map(|f| &f.rings[0]).fold((f64::MAX, f64::MIN), |(l, h), q| (l.min(q.z), h.max(q.z)));
+            if let Some((_, k)) = SKYLINE.iter().find(|t| inside(dvec2(t.0.0, t.0.1), &footprint(b))) {
+                let shell = shell::from_faces(&b.faces, &fit(k.style, b.storeys, high - low), low, None);
+                let id = s.ty(coat(k));
+                s.lump(id, &shell.wall, 0.0);
+                let id = s.ty(plain("遠景 屋上", Role::Roof, RC, 14, [148, 148, 144], METAL));
+                s.lump(id, &shell.top, 0.0);
+                continue;
+            }
             let own = &mut sets[(pick(i, 81) * TINTS.len() as f64) as usize];
             if high - low > 40.0 {
                 let shell = shell::from_faces(&b.faces, &fit(Style { floor: 4.0, band: 2.9, ..RIBBON }, b.storeys, high - low), low, None);
@@ -773,6 +850,10 @@ impl Town<'_> {
         s.shot("日本銀行旧館", [-206.0, 26.0, 4.8], 176.0, 6.0, |s| (s.hour, s.lens, s.haze) = (9.5, 24.0, 0.2));
         s.shot("図書館と中央公会堂", [-58.0, -50.0, 24.0], 68.0, -14.0, |s| (s.hour, s.lens, s.haze) = (13.0, 24.0, 0.2));
         s.shot("ばら園と難波橋", [482.0, -88.0, 14.0], 172.0, -6.0, |s| (s.hour, s.lens, s.haze) = (10.0, 22.0, 0.3));
+        s.shot("淀屋橋から西を見る", [-246.0, -61.0, 6.2], 166.0, 10.0, |s| (s.hour, s.lens, s.haze) = (13.5, 26.0, 0.1));
+        s.shot("青りんごと堂島川", [250.5, -28.5, 3.9], 30.0, 6.0, |s| (s.hour, s.lens, s.haze) = (13.5, 24.0, 0.1));
+        s.shot("夜景 大江橋から西を見る", [-234.0, 142.0, 6.4], 172.0, 8.0, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (18.6, 26.0, 0.1, -1.2, 0.1));
+        s.shot("こども本の森", [232.0, -66.0, 4.8], 40.0, 7.0, |s| (s.hour, s.lens, s.haze) = (13.5, 24.0, 0.1));
         s.shot("夕方 土佐堀川", [8.0, -78.0, 5.6], 178.0, 4.0, |s| (s.hour, s.lens, s.haze, s.glow) = (17.0, 26.0, 0.6, 0.3));
         s.shot("夜景 上空から", [-430.0, -70.0, 150.0], 8.0, -20.0, |s| (s.hour, s.lens, s.haze, s.clouds, s.exposure, s.glow) = (18.4, 24.0, 0.2, 0.1, -1.2, 0.1));
         s.shot("夜景 中央公会堂", [112.0, 0.4, 4.6], 178.0, 9.0, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (18.2, 26.0, 0.1, -1.2, 0.1));
@@ -838,7 +919,7 @@ mod tests {
     fn names_choose_the_look() {
         assert!(look("大阪市役所", 0) != look("日本銀行(大阪支店)", 0));
         assert!(low("淀屋橋ゲートタワー 低層部").is_some() && low("淀屋橋ゲートタワー").is_none());
-        assert!(KNOWN.iter().map(|k| k.1).chain(LOW.iter().map(|l| l.1)).chain(COMMON).all(|k| (1..=FINISHES.len()).contains(&(k.finish as usize))));
+        assert!(KNOWN.iter().map(|k| k.1).chain(LOW.iter().map(|l| l.1)).chain(SKYLINE.iter().map(|k| k.1)).chain(COMMON).all(|k| (1..=FINISHES.len()).contains(&(k.finish as usize))));
     }
 
     #[test]

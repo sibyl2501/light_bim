@@ -12,7 +12,7 @@ use crate::region::Region;
 use glam::{DVec2, DVec3};
 
 /// 光る色
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Glow {
     /// 事務室や店の白い光
     White,
@@ -21,6 +21,8 @@ pub enum Glow {
     Red,
     /// 車の前照灯
     Beam,
+    /// 川沿いの橋脚と護岸を照らす青い光
+    Blue,
 }
 
 impl Glow {
@@ -30,6 +32,7 @@ impl Glow {
             Glow::Warm => ("電球色", [255, 206, 142]),
             Glow::Red => ("赤", [255, 38, 30]),
             Glow::Beam => ("前照灯", [255, 255, 250]),
+            Glow::Blue => ("青", [16, 34, 176]),
         }
     }
 }

@@ -174,7 +174,7 @@ fn tidy(ring: &[DVec2]) -> region::Ring {
 }
 
 /// 回転体。輪郭は、中心からの距離と高さの並びで、下から上へたどる。sides は辺の数。
-fn lathe(out: &mut Soup, c: DVec2, turn: f64, sides: usize, line: &[(f64, f64)]) {
+pub fn lathe(out: &mut Soup, c: DVec2, turn: f64, sides: usize, line: &[(f64, f64)]) {
     let at = |i: usize, (r, z): (f64, f64)| (c + DVec2::from_angle(turn + (i % sides) as f64 / sides as f64 * TAU) * r).extend(z);
     for w in line.windows(2) {
         for i in 0..sides {
@@ -485,6 +485,24 @@ pub fn library(blocks: &[Vec<DVec2>], z: f64, night: &mut Night) -> Classic {
     c
 }
 
+/// 壁の前に、石の台、2本ずつ組にした円柱、三角の破風を付ける。x は壁の左端からの位置。
+fn pavilion(c: &mut Classic, pl: &Plane, x: f64, z: f64) {
+    // 幅の半分と、壁からの出
+    const HALF: f64 = 3.7;
+    const OUT: f64 = 1.25;
+    for s in [-1.0, 1.0] {
+        let mid = x + s * (HALF - 1.0);
+        pl.boxed(&mut c.stone, (mid - 1.0, mid + 1.0), (-1.0, 2.0), (0.0, OUT), BASE);
+        for k in [-0.48, 0.48] {
+            pillar(&mut c.stone, pl.p(mid + k, 0.0, OUT - 0.5).truncate(), pl.u, (z + 2.0, z + 7.4), 0.33);
+        }
+    }
+    pl.boxed(&mut c.stone, (x - HALF, x + HALF), (7.4, 8.3), (0.0, OUT), BASE);
+    c.stone.face(&[vec![pl.p(x - HALF, 7.4, 0.0), pl.p(x + HALF, 7.4, 0.0), pl.p(x + HALF, 7.4, OUT), pl.p(x - HALF, 7.4, OUT)]], BASE);
+    pl.boxed(&mut c.stone, (x - HALF - 0.2, x + HALF + 0.2), (8.3, 8.6), (0.0, OUT + 0.25), BASE);
+    pl.gable(&mut c.stone, (x - HALF - 0.2, x + HALF + 0.2), 8.6, 1.9, OUT + 0.2);
+}
+
 /// 日本銀行大阪支店旧館。石の外壁と緑青の屋根、中央のドーム、東の玄関。
 pub fn bank(ring: &[DVec2], z: f64, night: &mut Night) -> Classic {
     let mut c = Classic::default();
@@ -504,6 +522,16 @@ pub fn bank(ring: &[DVec2], z: f64, night: &mut Night) -> Classic {
         pl.boxed(&mut c.copper, (-0.6, l + 0.6), (1.0, 1.2), (0.2, 0.55), BASE);
         for k in 0..(l / 0.5) as usize {
             pl.boxed(&mut c.copper, (k as f64 * 0.5, k as f64 * 0.5 + 0.18), (0.22, 1.0), (0.25, 0.5), BASE);
+        }
+    }
+    // 角に近い所に付く、対の柱と破風。長い壁では両端に付ける。
+    for i in 0..r.len() {
+        let (a, b) = (r[i], r[(i + 1) % r.len()]);
+        let pl = Plane::new(a, b, z);
+        let l = a.distance(b);
+        if l > 18.0 {
+            pavilion(&mut c, &pl, 5.6, z);
+            pavilion(&mut c, &pl, l - 5.6, z);
         }
     }
     let u = DVec2::from_angle(-0.035);
