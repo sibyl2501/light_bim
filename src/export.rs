@@ -120,7 +120,7 @@ pub fn write_dxf(dir: &Path, name: &str, pages: &[Page]) -> Result<()> {
 /// 計算を終えた図面を、1つの PDF に書き出す
 pub fn write_pdf(path: &Path, pages: &[Page]) -> Result<()> {
     let font = crate::text::japanese_font().context("日本語フォントが見つからない")?;
-    create(path, |f| pdf::write(pages, &font, f))
+    create(path, |f| pdf::write(pages, font, f))
 }
 
 /// 図面の書き出し先。どちらか片方だけでもよい。
@@ -199,7 +199,7 @@ fn write_parts(data: &Data, model: &Model, sheets: &[Sheet], set: &Settings, to:
         let path = to.dxf.map(|d| d.join(dxf_name(&set.building, i, &page)));
         lock().files.extend(path.clone());
         let (packed, dxf) = rayon::join(
-            || to.pdf.map(|_| pdf::pack(&page, &font)).transpose(),
+            || to.pdf.map(|_| pdf::pack(&page, font)).transpose(),
             || path.map_or(Ok(()), |p| create(&part(&p), |f| Ok(crate::dxf::write(&page, f)?))),
         );
         dxf?;
@@ -237,7 +237,7 @@ fn write_parts(data: &Data, model: &Model, sheets: &[Sheet], set: &Settings, to:
             }
         }
         drop(tx);
-        writers.into_iter().map(|w| w.join().map_err(|_| anyhow::anyhow!("図面の書き出しの途中で問題が起きました"))?).collect::<Result<()>>()
+        writers.into_iter().try_for_each(|w| w.join().map_err(|_| anyhow::anyhow!("図面の書き出しの途中で問題が起きました"))?)
     })?;
     anyhow::ensure!(!stopped, "図面の書き出しを中止しました");
     let w = writing.into_inner().unwrap_or_else(|e| e.into_inner());

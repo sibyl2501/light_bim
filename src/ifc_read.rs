@@ -1084,7 +1084,7 @@ fn panel(p: &Piece, place: &DAffine3) -> Option<Raw> {
     let top = span(&|q| hi.z - q.z < 1.0);
     let whole = local.iter().all(|q| q.z - lo.z < 1.0 || hi.z - q.z < 1.0) && top.0 - lo.x < size.y + 1.0 && hi.x - top.1 < size.y + 1.0;
     // 傾いた壁に合わせて、端だけが斜めになった壁
-    if let Some(w) = Some(()).filter(|_| !whole).and_then(|_| leaning(&t, o, x)) {
+    if let Some(w) = (!whole).then(|| leaning(&t, o, x)).flatten() {
         return Some(w);
     }
     // 下の角がそろっていなければ、上端以外の形も違う

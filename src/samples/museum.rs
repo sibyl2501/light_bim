@@ -98,7 +98,7 @@ pub fn museum(k: &mut Kit, z: &[f64]) {
     let pool = corners(p(3000.0, -21_000.0), p(w + 9000.0, -3300.0));
     // 水面を抜いた縁
     let rim = corners(p(2400.0, -21_600.0), p(w + 9600.0, -3010.0));
-    k.plate("広場の石", &rim, &[pool.clone()], 340.0);
+    k.plate("広場の石", &rim, std::slice::from_ref(&pool), 340.0);
     k.flat("水面", pool[0], pool[2], 270.0);
     // 水の上に浮かぶ飛石と彫刻の台
     k.flat("広場の石", p(27_000.0, -12_500.0), p(31_000.0, -8500.0), 380.0);

@@ -584,7 +584,7 @@ mod tests {
     use super::*;
 
     fn cross() -> Vec<DVec2> {
-        crate::build::corners(dvec2(10.0, 0.0), dvec2(74.0, 26.0)).into()
+        crate::build::corners(dvec2(10.0, 0.0), dvec2(74.0, 26.0))
     }
 
     #[test]

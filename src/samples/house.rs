@@ -240,7 +240,7 @@ pub fn villa(k: &mut Kit, z: &[f64]) {
     let stair = corners(p(x1 + 65.0, y1 + 20.0), p(x2 - 65.0, d - 90.0));
     let inside = corners(p(0.0, 0.0), p(w, d));
     k.plate("構造用合板 床", &inside, &[], f1 - 16.0);
-    k.plate("構造用合板 床", &inside, &[stair.clone()], f2 + 24.0);
+    k.plate("構造用合板 床", &inside, std::slice::from_ref(&stair), f2 + 24.0);
     k.flat("フロア オーク", p(90.0, 90.0), p(x3 - 65.0, y1 - 65.0), f1);
     k.flat("畳敷き", p(x3 + 65.0, 90.0), p(w - 90.0, y1 - 65.0), f1);
     k.flat("白いタイル", p(90.0, y1 + 65.0), p(x1 - 65.0, d - 90.0), f1);
@@ -248,7 +248,7 @@ pub fn villa(k: &mut Kit, z: &[f64]) {
     k.flat("フロア オーク", p(x2 + 65.0, y1 + 65.0), p(x3 - 65.0, d - 1500.0), f1);
     k.flat("土間タイル", p(x2 + 65.0, d - 1500.0), p(w - 90.0, d - 90.0), f1 - 1.0);
     k.flat("フロア オーク", p(x3 + 65.0, y1 + 65.0), p(w - 90.0, d - 1500.0), f1);
-    k.plate("フロア ウォールナット", &corners(p(90.0, 90.0), p(w - 90.0, d - 90.0)), &[stair.clone()], f2 + 39.0);
+    k.plate("フロア ウォールナット", &corners(p(90.0, 90.0), p(w - 90.0, d - 90.0)), std::slice::from_ref(&stair), f2 + 39.0);
     let ceil = f1 + 2400.0 + 12.0;
     k.flat("天井 板張り", p(90.0, 90.0), p(x3 - 65.0, y1 - 65.0), ceil);
     k.flat("天井 板張り", p(x3 + 65.0, 90.0), p(w - 90.0, y1 - 65.0), ceil);

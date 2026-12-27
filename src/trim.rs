@@ -294,7 +294,7 @@ pub fn skylight(doc: &mut Doc, ring: &Ring, z: f64) -> Items {
     let Some((id, e)) = roofs.filter(|(_, e)| top(e).is_some_and(|h| h > z - 600.0)).min_by(|a, b| top(a.1).unwrap_or(0.0).total_cmp(&top(b.1).unwrap_or(0.0))) else { return vec![] };
     let (id, Body::Slab { at, slope, .. }) = (*id, &e.body) else { return vec![] };
     let (at, slope) = (data.at(at), DVec2::from(*slope));
-    let mut items = crate::edit::cut_slabs(data, |i, _| i == id, &[flat.clone()], || Id::MAX);
+    let mut items = crate::edit::cut_slabs(data, |i, _| i == id, std::slice::from_ref(&flat), || Id::MAX);
     // 穴を横切る垂木は、穴の縁で切る
     let mut rest: Vec<(Id, DVec3, DVec3)> = vec![];
     for (i, m) in &data.elements {

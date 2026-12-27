@@ -1440,7 +1440,7 @@ mod tests {
             let made = new_roof(&mut d, roof, ring.clone(), 6000.0).unwrap();
             for (name, f) in [
                 ("90度回転", &(|p: DVec2| DVec2::new(-p.y, p.x) + 3000.0) as &dyn Fn(DVec2) -> DVec2),
-                ("30度回転", &|p| DVec2::from_angle(0.5236).rotate(p) + 777.0),
+                ("30度回転", &|p| DVec2::from_angle(std::f64::consts::FRAC_PI_6).rotate(p) + 777.0),
                 ("左右反転", &|p| DVec2::new(5000.0 - p.x, p.y)),
                 ("上下反転", &|p| DVec2::new(p.x, 1000.0 - p.y)),
             ] {

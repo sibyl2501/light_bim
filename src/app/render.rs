@@ -692,7 +692,7 @@ impl App {
             o.month = p.whole("月", o.month as i64, "月", 1..=12).map_or(o.month, |n| n as u32);
             o.day = p.whole("日", o.day as i64, "日", 1..=31).map_or(o.day, |n| n as u32);
             hour_row(p, &mut o.hour);
-            let mut north = o.north as f64;
+            let mut north = o.north;
             if p.number("北の向き", &mut north, "°", -180.0..=180.0) {
                 o.north = north as _;
             }

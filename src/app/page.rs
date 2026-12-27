@@ -203,11 +203,10 @@ impl Page {
         let rows: Vec<Value> = lines.iter().map(|l| json!({ "text": l.text, "detail": l.detail, "on": l.on, "color": l.color, "check": l.check })).collect();
         let e = self.row("list", name, json!({ "lines": rows }))?;
         let i = e[0].as_u64()? as usize;
-        Some(match e[1].as_bool() {
+        (i < lines.len()).then(|| match e[1].as_bool() {
             Some(on) => Pick::Check(i, on),
             None => Pick::Line(i),
         })
-        .filter(|_| i < lines.len())
     }
 
     /// 折りたためるまとまり

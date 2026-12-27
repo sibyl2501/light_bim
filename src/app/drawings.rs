@@ -364,7 +364,9 @@ fn paint(p: &egui::Painter, page: &Page, at: impl Fn(DVec2) -> Pos2, k: f32) {
     for prim in &page.prims {
         match prim {
             Prim::Line { a, b, width, dash: Dash::Solid } => drop(p.line_segment([at(*a), at(*b)], pen(*width))),
-            Prim::Line { a, b, width, .. } => drop(p.extend(Shape::dashed_line(&[at(*a), at(*b)], pen(*width), 7.0, 2.5))),
+            Prim::Line { a, b, width, .. } => {
+                p.extend(Shape::dashed_line(&[at(*a), at(*b)], pen(*width), 7.0, 2.5));
+            }
             Prim::Fill { rings, gray, width } => {
                 let c = Color32::from_gray((gray * 255.0) as u8);
                 fill(p, rings, c, &at);

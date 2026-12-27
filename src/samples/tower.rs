@@ -108,8 +108,8 @@ pub fn high_rise(k: &mut Kit, z: &[f64]) {
         }
         // 躯体の床の外側、天井、床の仕上げ、梁と天井裏を隠す帯
         k.plate("事務所の床", &ring(e, OUT - 130.0), &[ring(e, 0.0)], z1);
-        k.plate("天井 岩綿板", &ring(e, OUT - 170.0), &[core.clone()], z1 - 1000.0);
-        k.plate(if ground { "石の床" } else { "タイルカーペット" }, &ring(e, OUT - 170.0), &[core.clone()], z0 + 14.0);
+        k.plate("天井 岩綿板", &ring(e, OUT - 170.0), std::slice::from_ref(&core), z1 - 1000.0);
+        k.plate(if ground { "石の床" } else { "タイルカーペット" }, &ring(e, OUT - 170.0), std::slice::from_ref(&core), z0 + 14.0);
         k.around("スパンドレル", &ring(e, OUT - 150.0), (z1 - 1010.0, z1 + if i + 1 == floors { 0.0 } else { 60.0 }), vec![], false);
         let g = z0 + 14.0;
         if ground {
@@ -199,7 +199,7 @@ pub fn high_rise(k: &mut Kit, z: &[f64]) {
     // ---- 広場 ----
     city(k, p(-22_000.0, -26_000.0), p(xs[n - 1] + 22_000.0, d + 16_000.0));
     let pool = corners(p(2500.0, -17_500.0), p(15_500.0, -10_000.0));
-    k.plate("広場の石", &corners(pool[0] - 500.0, pool[2] + 500.0), &[pool.clone()], 330.0);
+    k.plate("広場の石", &corners(pool[0] - 500.0, pool[2] + 500.0), std::slice::from_ref(&pool), 330.0);
     k.flat("水面", pool[0], pool[2], 270.0);
     for i in 0..5 {
         for (y, side) in [(-8000.0, 0.0), (-14_000.0, 1.0)] {
@@ -245,8 +245,8 @@ pub fn spiral(k: &mut Kit, z: &[f64]) {
     let shaft: Vec<DVec2> = (0..48).map(|i| center + DVec2::from_angle(i as f64 / 48.0 * std::f64::consts::TAU) * 7130.0).collect();
     for i in 0..floors {
         let (n, z0, z1) = (i as f64, z[i], z[i + 1]);
-        k.plate("天井 岩綿板", &outline(19_550.0, n + 0.8), &[shaft.clone()], z1 - 800.0);
-        k.plate(if i == 0 { "石の床" } else { "タイルカーペット" }, &outline(19_600.0, n), &[shaft.clone()], z0 + 14.0);
+        k.plate("天井 岩綿板", &outline(19_550.0, n + 0.8), std::slice::from_ref(&shaft), z1 - 800.0);
+        k.plate(if i == 0 { "石の床" } else { "タイルカーペット" }, &outline(19_600.0, n), std::slice::from_ref(&shaft), z0 + 14.0);
         for s in 0..4 {
             // 梁と天井裏を隠す帯
             let q = twisted_side(s, 19_700.0, n + 1.0);

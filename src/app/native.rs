@@ -298,7 +298,7 @@ impl Native {
             "nav": nav,
             "view": sheet.and_then(|s| a.views().iter().position(|v| *v == s)),
             // 数量表は、ほかの表の次の番号で表す
-            "table": Some(a.kind.map_or(KINDS.len(), |k| k as usize)).filter(|_| a.layout == Layout::Tables),
+            "table": (a.layout == Layout::Tables).then(|| a.kind.map_or(KINDS.len(), |k| k as usize)),
             "asks": a.asking(),
             "viewer": a.viewer.on,
             "work": a.render_state(),

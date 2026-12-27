@@ -254,7 +254,7 @@ impl App {
                 let (p, d) = if g.along_y { (DVec2::new(g.pos, 0.0), DVec2::Y) } else { (DVec2::new(0.0, g.pos), DVec2::X) };
                 push(&mut lines, p, d, format!("通り芯 {}", g.name), limit);
             }
-            let near = Some(at).filter(|_| plan).and_then(|c| self.model.near(c, self.reach(screen, cursor, 9.0)));
+            let near = plan.then_some(at).and_then(|c| self.model.near(c, self.reach(screen, cursor, 9.0)));
             for e in self.listed(&near, moving) {
                 let (Body::Member { a, .. } | Body::Wall { a, .. } | Body::Curtain { a, .. } | Body::Line { a, .. }) = &e.body else { continue };
                 if e.is_line() && (!plan || self.hides(e.ty)) {

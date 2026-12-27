@@ -435,7 +435,9 @@ fn icon(p: &Painter, rect: Rect, t: Tool, ink: Color32, back: Color32) {
         match m {
             Mark::Line(v) => drop(p.add(Shape::line(all(v), pen))),
             Mark::Thin(v) => drop(p.add(Shape::line(all(v), thin))),
-            Mark::Dash(a, b) => drop(p.extend(Shape::dashed_line(&[at(*a), at(*b)], thin, 2.4, 1.6))),
+            Mark::Dash(a, b) => {
+                p.extend(Shape::dashed_line(&[at(*a), at(*b)], thin, 2.4, 1.6));
+            }
             Mark::Ring(v) => drop(p.add(Shape::closed_line(all(v), pen))),
             Mark::Fill(v) => drop(p.add(Shape::convex_polygon(all(v), ink, Stroke::NONE))),
             Mark::Over(v) => drop(p.add(Shape::convex_polygon(all(v), back, pen))),

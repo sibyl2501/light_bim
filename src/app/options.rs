@@ -387,8 +387,5 @@ fn turn_options(ui: &mut Ui, o: &mut Options) -> bool {
         amount(ui, "角度", &mut o.turn_angle, "°", -360.0..=360.0);
         ui.label(muted("正の値なら、左回り"));
     }
-    if !o.turn_points && ui.add(act("選択の中央を中心にして回す")).clicked() {
-        return true;
-    }
-    false
+    !o.turn_points && ui.add(act("選択の中央を中心にして回す")).clicked()
 }

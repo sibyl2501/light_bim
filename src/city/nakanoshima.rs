@@ -745,7 +745,7 @@ mod tests {
         let body = frame::Body { prisms, angle: 0.0, floors: vec![0.0, 4000.0, 8000.0], voids: vec![], seed: 1, uses: vec![], zones: vec![] };
         let mut night = Night::default();
         lamps(&mut night, &body, 1);
-        let all: Vec<DVec3> = night.lit.iter().flat_map(|(_, m)| m.pos.iter().copied()).collect();
+        let all: Vec<DVec3> = night.lit.values().flat_map(|m| m.pos.iter().copied()).collect();
         assert!(!all.is_empty() && all.iter().all(|p| p.z < if p.x < 28.0 { 10.5 } else { 12.0 } - 0.3));
         // 天井の低い部分の3階には置かない
         assert!(all.iter().any(|p| p.x > 32.0 && p.z > 8.5) && !all.iter().any(|p| p.x < 28.0 && p.z > 8.5));

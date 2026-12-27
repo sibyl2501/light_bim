@@ -179,7 +179,7 @@ fn garden(k: &mut Kit, depth: f64, porch: f64, w: f64) {
     let pools = [corners(p(3600.0, -30_000.0), p(BAY * 2.5, -11_000.0)), corners(p(BAY * 3.5, -30_000.0), p(w - 3600.0, -11_000.0))];
     k.plate("砂利 白", &walk, &pools.clone(), 25.0);
     for q in &pools {
-        k.plate("広場の石", &corners(q[0] - 260.0, q[2] + 260.0), &[q.clone()], 70.0);
+        k.plate("広場の石", &corners(q[0] - 260.0, q[2] + 260.0), std::slice::from_ref(q), 70.0);
         k.flat("水面", q[0], q[2], 20.0);
     }
     for i in 0..6 {
