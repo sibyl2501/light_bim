@@ -246,7 +246,7 @@ mod tests {
             let items = build::missing_parts(&d.data).into_iter().map(|t| (d.new_id(), Some(Item::Type(t)))).collect();
             d.commit("都市部品を追加", items);
         }
-        assert_eq!(version(), 13);
+        assert_eq!(version(), 14);
         {
             let mut d = Doc::open(&path).unwrap();
             assert!(build::missing_parts(&d.data).is_empty());
@@ -254,7 +254,7 @@ mod tests {
             d.travel(false).unwrap();
             assert_eq!(build::missing_parts(&d.data).len(), build::later_parts().count());
         }
-        assert_eq!(version(), 13);
+        assert_eq!(version(), 14);
         let mut d = Doc::open(&path).unwrap();
         d.travel(true).unwrap();
         assert!(build::missing_parts(&d.data).is_empty());

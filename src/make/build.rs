@@ -63,7 +63,7 @@ pub fn part_presets() -> Vec<Type> {
 }
 
 /// 部品1種類の、初めの符号（標準の寸法と色）
-fn part_type(p: &crate::parts::Info) -> Type {
+pub(crate) fn part_type(p: &crate::parts::Info) -> Type {
     use crate::parts::Part;
     Type {
         name: p.name.into(),

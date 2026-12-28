@@ -289,7 +289,7 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
         month: num("--month", 4.0) as u32, day: num("--day", 20.0) as u32, hour: num("--hour", 10.0), lens: num("--lens", 22.0) as f32, town: num("--town", 0.0) as u32,
         exposure: num("--exposure", 0.0) as f32, blur: num("--blur", 0.0) as f32, focus: num("--focus", 0.0) as f32, glow: num("--glow", 0.3) as f32, dusk: Some(get("--dusk") == Some("1")), haze: num("--haze", 1.0), vivid: num("--vivid", 1.0) as f32, white: get("--white") == Some("1"), clouds: num("--clouds", 0.45) as f32, denoise: get("--denoise") != Some("0"), ..Default::default()
     };
-    let mut set = base.map_or(set.clone(), |b| Settings { samples: set.samples, width: num("--width", b.width as f64) as u32, height: num("--height", b.height as f64) as u32, hour: num("--hour", b.hour), ..b });
+    let mut set = base.map_or(set.clone(), |b| Settings { samples: set.samples, width: num("--width", b.width as f64) as u32, height: num("--height", b.height as f64) as u32, hour: num("--hour", b.hour), town: num("--town", b.town as f64) as u32, ..b });
     if set.focus <= 0.0 && set.blur > 0.0 {
         set.focus = crate::render::center_distance(&scene, &model, &crate::engine::Look::new(cam));
     }
@@ -301,7 +301,7 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
         return space(gpu, (scene, model, &doc.data), cam, &set, (ground, hidden), (on("--shadow"), on("--real")), out);
     }
     let t = std::time::Instant::now();
-    let world = Stock::new(&scene, &model, hidden, crate::engine::NO_CLIP, ground, num("--town", 0.0) as u32).send(&gpu, None)?;
+    let world = Stock::new(&scene, &model, hidden, crate::engine::NO_CLIP, ground, set.town).send(&gpu, None)?;
     println!("形状の準備 {:.2}秒  三角形 {}  {:.1}MB", t.elapsed().as_secs_f32(), world.triangles(), world.bytes() as f64 / 1e6);
     let mut r = Render::new(&gpu, &world, &cam, &set);
     r.run(&gpu)?;

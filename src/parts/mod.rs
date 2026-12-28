@@ -387,6 +387,10 @@ impl Part {
     pub fn newest(self) -> bool {
         self as u8 >= Part::Gondola as u8
     }
+    /// 使っていると、形式13までの LightBIM では開けない部品：昼白色の庭園灯とダウンライト。部品を加えたら、ここの番号を見直す。
+    pub fn latest(self) -> bool {
+        self as u8 >= Part::CoolBollard as u8
+    }
 
     pub fn info(self) -> &'static Info {
         &PARTS[self as usize]

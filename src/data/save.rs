@@ -27,11 +27,12 @@ const BASE: i64 = 9;
 
 /// 内容を読める最も古い形式。それより前のバージョンでは、読めないか、保存し直すと失われる。
 /// 形式10は道路や水辺の部品と敷地の出典や説明、形式11は平面に描く線、形式12は仕上げの「発光面」、
-/// 形式13は店舗や施設の部品と、道路、橋、植栽の区画、形式14は部材の動きを加えた。
+/// 形式13は店舗や施設の部品と、道路、橋、植栽の区画、形式14は部材の動きと昼白色の照明を加えた。
 fn version(i: &Item) -> i64 {
     const GLOW: u8 = 41;
     match i {
         Item::Motion(_) => 14,
+        Item::Type(t) if t.part.is_some_and(crate::parts::Part::latest) => 14,
         Item::Type(t) if t.part.is_some_and(crate::parts::Part::newest) => 13,
         Item::Type(t) if t.finish == GLOW || t.inner == GLOW => 12,
         Item::Type(t) if t.role == crate::doc::Role::Line => 11,
@@ -617,6 +618,10 @@ mod tests {
         assert_eq!(put(Item::Element(crate::doc::Element { ty: 0, body: line })), 11);
         assert_eq!(put(Item::Site(Site::default())), 11);
         assert_eq!(put(Item::Motion(crate::doc::Motion::default())), 14);
+        // 部品の種類も、加えたときの形式になる
+        let of = |p: crate::parts::Part| version(&Item::Type(crate::build::part_type(p.info())));
+        use crate::parts::Part;
+        assert_eq!([Part::TrafficSignal, Part::Gondola, Part::LightGrid, Part::CoolBollard, Part::CoolDownlight].map(of), [10, 13, 13, 14, 14]);
     }
 
     #[test]
