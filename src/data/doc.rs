@@ -3,6 +3,13 @@
 //! 部材は断面を直接持たず「符号（Type）」を参照し、高さは「階（Level）」からの差で持つ。
 //! そのため、符号や階高を変えると、参照している部材すべてに反映される。
 //! 変更は Change（変更前と変更後の組）として記録し、保存とUndoの両方に使う。
+//!
+//! 前から順に、次のように並んでいる。
+//! 1. 符号（Type）と断面（Section）
+//! 2. 部材（Element）と、種類ごとの位置と寸法（Body）
+//! 3. 部屋、グループ、視点、動きなど、部材以外の項目
+//! 4. 全項目をまとめる Data
+//! 5. 変更の適用、履歴、保存を受け持つ Doc。変更はすべて Doc::commit を通る
 
 use crate::asset::Asset;
 use crate::build::Roof;
@@ -350,6 +357,7 @@ pub const GLASSES: [&str; 4] = ["透明", "型板・すり", "熱線反射", "Lo
 
 /// flip から、枠の色とガラスの種類を読む
 pub fn fitting_look(flip: u8) -> (usize, usize) {
+    // 下の2ビットは開き方なので、2つずらして枠の色（3ビット）、5つずらしてガラスの種類（2ビット）を取り出す
     ((flip as usize >> 2 & 7).min(FRAMES.len() - 1), (flip as usize >> 5 & 3).min(GLASSES.len() - 1))
 }
 
@@ -509,6 +517,9 @@ impl Element {
     /// 平面上の位置をまとめて変換する（移動・回転・鏡映・拡大）
     pub fn map_xy(&mut self, f: impl Fn(DVec2) -> DVec2) {
         // 向きが裏返る変換では、壁の寄りと勾配の向きも変わる
+        // 原点、(1, 0)、(0, 1) の移る先を調べると、変換 f の中身が分かる。
+        // o が平行移動、i と j が、x 軸と y 軸の向きのベクトルの移る先になる。
+        // i と j の外積（perp_dot）が負なら、左右が裏返る変換（鏡映）である。
         let (o, i, j) = (f(DVec2::ZERO), f(DVec2::X), f(DVec2::Y));
         let (i, j) = (i - o, j - o);
         for p in self.points_mut() {
@@ -520,6 +531,7 @@ impl Element {
             }
         }
         match &mut self.body {
+            // 平面で点に見える部材（柱）は、向きを roll だけで表しているので、回した分を roll に足す
             Body::Member { roll, a, b, .. } if a.xy().distance(b.xy()) < 1.0 => {
                 *roll += i.y.atan2(i.x).to_degrees();
                 *roll = (*roll * 1e6).round() / 1e6 % 360.0;
@@ -543,6 +555,7 @@ impl Element {
                 for p in outline.iter_mut().chain(holes.iter_mut().flatten()) {
                     *p = f(DVec2::from(*p)).into();
                 }
+                // 勾配 g は「x、y 方向に1進んだときの上がり」。板と一緒に回すので、i と j の向きに組み直す。
                 let g = DVec2::from(*slope);
                 // 拡大すると、同じ高さの差が長い距離に広がる
                 let k = i.length_squared().max(1e-12);
@@ -651,10 +664,12 @@ impl Room {
         let mut best = (0.0, mid);
         for k in [0.5, 0.42, 0.58, 0.33, 0.67, 0.25, 0.75] {
             let y = lo.y + (hi.y - lo.y) * k;
+            // 高さ y の水平線を部屋の輪郭で切り、部屋の内側にある区間（左端, 右端）を集める
             let mut spans = crate::roof::clip_line(&r, DVec2::new(0.0, y), DVec2::X);
             for h in &self.holes {
                 let h: Vec<DVec2> = h.iter().map(|p| DVec2::from(*p)).collect();
                 for (c, d) in crate::roof::clip_line(&h, DVec2::new(0.0, y), DVec2::X) {
+                    // 穴に掛かる部分 (c, d) を抜き、左に残る区間と右に残る区間に分ける
                     spans = spans.into_iter().flat_map(|(a, b)| [(a, b.min(c)), (a.max(d), b)]).filter(|s| s.1 > s.0).collect();
                 }
             }
@@ -726,9 +741,11 @@ pub struct Pose {
 impl Motion {
     /// 時刻 t でのずれ（mm）。決めた時刻の間は、動き始めと止まる前がゆっくりになるようにつなぐ。
     pub fn shift(&self, t: f64) -> DVec3 {
+        // n は、t より後にある最初の時刻。なければ動き終わっているので、最後の位置を返す。
         let Some(n) = self.poses.iter().position(|p| p.at > t) else { return self.poses.last().map_or(DVec3::ZERO, |p| p.shift.into()) };
         let (a, b) = (&self.poses[n.saturating_sub(1)], &self.poses[n]);
         let k = if b.at > a.at { ((t - a.at) / (b.at - a.at)).clamp(0.0, 1.0) } else { 0.0 };
+        // k は a から b までの進み具合（0〜1）。k²(3−2k) に直すと、0 と 1 の近くで変化が緩やかになる。
         DVec3::from(a.shift).lerp(b.shift.into(), k * k * (3.0 - 2.0 * k))
     }
 
@@ -819,6 +836,8 @@ pub struct Data {
 }
 
 impl Data {
+    /// 番号 id の項目を探す。番号は階、符号、部材などをまたいだ通し番号で、同じ番号が2つの表に入ることはない。
+    /// そのため、表を順に調べて、最初に見つかったものを返せばよい。
     fn get(&self, id: Id) -> Option<Item> {
         (self.levels.get(&id).cloned().map(Item::Level))
             .or_else(|| self.grids.get(&id).cloned().map(Item::Grid))
@@ -926,6 +945,7 @@ fn items(db: &Connection) -> Result<Data> {
             .into_par_iter()
             .map(|k| {
                 let ((id, end), from) = (ends[k], if k == 0 { 0 } else { ends[k - 1].1 });
+                // k 番目の項目は、前の項目の終わりから自分の終わりまでの部分
                 serde_json::from_str(&text[from..end]).with_context(|| format!("このバージョンでは読めない内容がある（番号 {id}）"))
             })
             .collect::<Result<_>>()?;
@@ -1013,6 +1033,9 @@ impl Doc {
                 }
             }
         }
+        // ファイルの中の番号（seq）は1から始まる通し番号。使わない前の部分の数を base とし、
+        // メモリでは、残した部分だけを 1、2、3… と数える。
+        // 例：seq の 101〜150 を使うなら base は 100。ファイルの cursor が 130 なら、ここでは 30 になる。
         let base = rows.get(from).map_or(cursor, |r| r.0 - 1);
         let labels: Vec<String> = rows.into_iter().take(to).skip(from).map(|r| r.1).collect();
         let cursor = cursor.saturating_sub(base).min(labels.len());
@@ -1049,6 +1072,8 @@ impl Doc {
         self.send(Message::Hide(roles, types));
     }
 
+    /// 保存するスレッドに渡す。書き終わるのを待たないので、操作は止まらない。
+    /// 読むだけで開いたときは、そのスレッドがないので何もしない。
     fn send(&self, m: Message) {
         if self.writer.as_ref().is_some_and(|w| w.send(m).is_err()) {
             *self.status.lock().unwrap() = Some("保存処理が止まっています。写しを保存できないため、アプリを開き直してください".into());
@@ -1057,6 +1082,13 @@ impl Doc {
 
     /// 変更を適用して記録する。実際に変わった分だけを返す。
     /// 変更に伴って決まる内容（部屋の輪郭など）も求め、1回の操作として一緒に記録する。
+    ///
+    /// 1. データを書き換え、前と後の値を changes に残す
+    /// 2. その変更によって決まる内容も書き換え、同じ changes にまとめる
+    /// 3. 履歴に加える。元に戻した後なら、やり直せる分は消える
+    /// 4. 保存するスレッドに渡す
+    ///
+    /// 返した changes は、立体の更新（Model::update）などにそのまま渡す。
     pub fn commit(&mut self, label: &str, items: Vec<(Id, Option<Item>)>) -> Arc<Vec<Change>> {
         let mut changes: Vec<Change> = Vec::with_capacity(items.len());
         self.apply(items, &mut changes);
@@ -1073,6 +1105,7 @@ impl Doc {
         if changes.is_empty() {
             return changes;
         }
+        // 元に戻した後に新しい操作をしたら、その先の「やり直し」は成り立たないので消す
         self.labels.truncate(self.cursor);
         self.labels.push(label.into());
         self.cursor += 1;
@@ -1080,6 +1113,7 @@ impl Doc {
         changes
     }
 
+    /// 項目を書き換え、値が変わったものだけを changes に加える
     fn apply(&mut self, items: Vec<(Id, Option<Item>)>, changes: &mut Vec<Change>) {
         for (id, after) in items {
             let before = self.data.get(id);
@@ -1100,6 +1134,7 @@ impl Doc {
 
     /// 元に戻す（forward が false）、またはやり直す。変更内容をディスクから読む。
     pub fn travel(&mut self, forward: bool) -> Result<Arc<Vec<Change>>> {
+        // cursor は「適用済みの操作の数」。やり直すのは次の操作、元に戻すのは最後に適用した操作。
         let seq = if forward { self.cursor + 1 } else { self.cursor };
         if seq == 0 || seq > self.labels.len() {
             return Ok(Default::default());
@@ -1110,6 +1145,8 @@ impl Doc {
         let (tx, rx) = channel();
         self.send(Message::Load { seq: (self.base + seq) as i64, reply: tx });
         let mut changes = rx.recv().map_err(|_| anyhow!("履歴を読めない"))??;
+        // 元に戻すときは、変更前と変更後を入れ替え、記録と逆の順に適用する。
+        // 入れ替えた後は、やり直すときと同じ処理で済む。
         if !forward {
             changes.reverse();
             for c in &mut changes {
@@ -1120,6 +1157,7 @@ impl Doc {
         for c in changes.iter() {
             self.data.set(c.id, c.after.clone());
         }
+        // 書き換えた内容と新しい位置を保存する。label がないので、履歴には加わらない。
         self.cursor = if forward { seq } else { seq - 1 };
         self.send(Message::Apply(Record { changes: changes.clone(), label: None, cursor: (self.base + self.cursor) as i64, next: self.next }));
         Ok(changes)

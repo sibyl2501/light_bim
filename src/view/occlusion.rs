@@ -102,10 +102,12 @@ impl DepthMap {
         if x0 < 0.0 || y0 < 0.0 || x1 >= w as f32 || y1 >= h as f32 {
             return false; // 前の画面の外は判定できない
         }
+        // 直方体の範囲が縦横とも3区画以内に収まる段を選び、調べる区画の数を少なくする
         let size = (x1 - x0).max(y1 - y0).max(1.0);
         let level = (size.log2().ceil() as usize).saturating_sub(1).min(self.levels.len() - 1);
         let (w, h, d) = &self.levels[level];
         let cell = |v: f32, n: usize| (v as usize >> level).min(n - 1);
+        // どの区画でも、最も遠い面が直方体の最も近い所より手前にあれば、完全に隠れている
         (cell(y0, *h)..=cell(y1, *h))
             .all(|y| (cell(x0, *w)..=cell(x1, *w)).all(|x| d[y * w + x] < near * 0.999))
     }
@@ -138,6 +140,7 @@ impl Readback {
     /// 前の結果を待たずに次を送れるように、受け取る場所を3つ持つ。
     pub fn new(device: &wgpu::Device, depth: &wgpu::TextureView, w: u32, h: u32, samples: u32) -> Self {
         let kind = if samples > 1 { "texture_depth_multisampled_2d" } else { "texture_depth_2d" };
+        // 深度の値は「NEAR ÷ 奥行き」なので、小さいほど遠い。8×8画素の最小値を選び、奥行き（m）に直す。
         let source = format!(
             "@group(0) @binding(0) var depth: {kind};
              @group(0) @binding(1) var<storage, read_write> reduced: array<f32>;

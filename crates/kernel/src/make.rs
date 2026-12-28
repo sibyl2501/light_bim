@@ -175,6 +175,7 @@ impl Body {
             return Err(Error::Flat);
         }
         b.fits()?;
+        // 側面：輪郭の辺ごとに四角形を1枚作る
         let mut polys = vec![];
         let mut base = 0u32;
         for r in &rings {
@@ -187,6 +188,7 @@ impl Body {
             base += m;
         }
         b.convex = rings.len() == 1 && (0..flat.len()).all(|i| turn(flat[i], flat[(i + 1) % flat.len()], flat[(i + 2) % flat.len()]) > 0);
+        // 両端の面：断面が凸ならそのまま使い、そうでなければ三角形に分ける
         let cells: Vec<Vec<u32>> = if b.convex {
             vec![(0..n).collect()]
         } else {

@@ -1,5 +1,12 @@
 //! 1フレームの処理：視野判定 → 詳細度の選択 → 足りない形状の要求 → 描画。
 //! モデルと形状キャッシュは Engine が1つだけ持ち、画面ごとの状態は View が持つ。
+//!
+//! 部材の描き方は、画面での大きさで決まる。
+//! - 数画素より小さい部材：描かないか、外接直方体で描く。形状は要らない
+//! - それより大きい部材：形状を、三角形64個以下のクラスタに分けて描く。遠いほど、三角形を減らした段（pool.rs）を使う
+//! - 形状がまだない部材：別のスレッド（Streamer）に作成を依頼し、できるまでは外接直方体で描く（木や人は描かない）
+//!
+//! 読む順は、render（1フレームの全体）、cull（見える部材を選ぶ）、draw（GPU に描かせる）。
 
 use crate::camera::{Camera, FOV_Y};
 use crate::daylight::{self, Daylight, Light};
@@ -310,6 +317,7 @@ const COARSEST: f32 = 0.42;
 const FAR_PX: f32 = 160.0;
 
 /// 部材のクラスタのうち、画面の外にあるものと、裏を向いた面だけのものを見つけるための条件。部材の座標で表す。
+/// クラスタごとに座標を変換しなくて済むように、視野の面と視点の方を、部材の座標に直しておく。
 struct Cut {
     planes: [(Vec3, f32); 5],
     count: usize,
@@ -336,6 +344,7 @@ impl Cut {
 
     fn hides(&self, b: &Bounds) -> bool {
         let [center, half, axis] = [b.center, b.half, b.axis].map(|v| Vec3::from(v.map(f32::from)));
+        // 面から視点への向きと、面の向き（axis から spread まで開く）の内積が、範囲の中のどこでも負なら、すべて裏を向いている
         let behind = b.spread < 127 && self.eye.is_some_and(|(eye, size)| {
             let (v, half) = (eye - center * size, half * size);
             axis.dot(v) + axis.abs().dot(half) + b.spread as f32 * (v.length() + half.length()) < 0.0
@@ -401,10 +410,12 @@ pub(super) fn pipelines(device: &wgpu::Device, module: &wgpu::ShaderModule, layo
                 buffers: &[],
             },
             primitive: wgpu::PrimitiveState {
+                // 切断するときは、切り口から部材の内側が見えるので、裏の面も描く
                 topology,
                 cull_mode: (!clip).then_some(wgpu::Face::Back),
                 ..Default::default()
             },
+            // 深度は、近いほど大きい値にする（reversed-Z）。遠くの面どうしでも、前後を区別する精度が落ちにくい。
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
                 depth_write_enabled: Some(true),
@@ -598,6 +609,7 @@ impl Engine {
         // 画面上の半径 = 半径 × scale ÷ 距離。平行投影では距離によらない。
         let ortho = cam.ortho > 0.0;
         let scale = if ortho { height / 2.0 / cam.ortho } else { height / 2.0 / (FOV_Y / 2.0).tan() };
+        // 前のコマの深度は、部材と表示の条件が、描いたときと同じ場合だけ使える
         let map = view.depth_map.as_ref().filter(|m| {
             let (l, v) = &m.key;
             !ortho && *v == self.scene.version && l.clip == look.clip && l.hidden == look.hidden
@@ -654,7 +666,15 @@ impl Engine {
             .collect()
     }
 
-    /// 1コマ描く。変わった部材を GPU へ送り、見える部材を選び、足りない形状の作成を別のスレッドに依頼してから、描画する。
+    /// 1コマ描く。
+    ///
+    /// 1. 変わった部材と、別のスレッドで作り終えた形状を、GPU へ送る
+    /// 2. 前のコマの深度を読み、隠れた部材の判定に使えるようにする
+    /// 3. 見える部材を選ぶ（cull）
+    /// 4. 描くクラスタの数が上限に収まるように、形状の段の境目（detail_px）を決める
+    /// 5. 部材ごとに段を選び、画面に写るクラスタだけを、描く手順ごとの一覧に入れる
+    /// 6. 足りない形状の作成を、大きく見えるものから順に依頼する
+    /// 7. 一覧を GPU へ送って描く（draw）。描いた量に合わせて、次のコマの境目を直す
     pub fn render(&mut self, view: &mut View, look: &Look, target: &wgpu::TextureView, w: u32, h: u32) -> Stats {
         // 描画の手順ができるまでは、作図用の表示で描く
         let look = &if self.real.real().is_some() { *look } else { Look { light: None, ..*look } };
@@ -709,7 +729,7 @@ impl Engine {
             let i = &self.scene.instances[id as usize];
             pool.choose(i.shape, pool.level(i, px, if solid { detail_px / DETAIL_PX } else { 1.0 }, chain))
         };
-        // 一度に描ける数を超えそうなら、はみ出した部材を直方体にする代わりに、全体で粗い段を選び直す
+        // 一度に描ける数を超えそうなら、はみ出した部材を直方体にする代わりに、全体で粗い段を選び直す。
         // 段が切り替わる回数を減らすため、境目は決まった刻みで動かす
         let mut detail_px = if solid { DETAIL_PX * (((view.detail_px / DETAIL_PX).log2() * 2.0).round() / 2.0).exp2() } else { view.detail_px };
         if solid && view.moving {
@@ -751,6 +771,7 @@ impl Engine {
                     if cut.as_ref().is_some_and(|c| c.hides(b)) {
                         continue;
                     }
+                    // 描く手順の番号。並びは Stats::kinds の説明と同じ。
                     let k = if far && s & (OPEN_SLOT | GLASS_SLOT) == OPEN_SLOT { 5 + (s & SMALL_SLOT != 0) as usize } else if s & GLASS_SLOT != 0 { 4 } else { (s & OPEN_SLOT != 0) as usize * 2 + (s & SMALL_SLOT != 0) as usize };
                     out.lists[k].push([*id, s & SLOT | mark]);
                 }
@@ -1069,6 +1090,7 @@ impl Engine {
             pass.draw(vertices, span);
         }
         pass.set_pipeline(boxes);
+        // 直方体は、頂点14個のつながった三角形（12枚）で描ける
         pass.draw(0..14, 0..stats.boxes as u32);
         pass.set_pipeline(glass);
         pass.draw(ALL, panes);

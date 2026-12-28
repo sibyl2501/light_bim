@@ -138,6 +138,7 @@ impl App {
             self.panes[pane].drag = None;
         }
 
+        // 建物を描き、その上に下絵、通り芯、寸法、作図中の線を順に重ねる
         self.paint(ui, renderer, pane, rect, rect);
         if pane == 1 {
             self.live(ui, renderer, rect);

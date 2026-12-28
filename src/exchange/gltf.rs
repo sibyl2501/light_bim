@@ -156,9 +156,11 @@ fn parse(bytes: &[u8], dir: &Path, name: String) -> Result<Model> {
     let word = |i: usize| bytes.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
     let (json, mut own): (&[u8], Option<&[u8]>) = if bytes.starts_with(b"glTF") {
         ensure!(word(4) == Some(2), "glTF のバージョンが古い。2.0 で書き出してください");
+        // 12バイトの見出しの後ろに、(長さ, 種類, 中身) のまとまりが続く
         let (mut at, mut json, mut bin) = (12, None, None);
         while let (Some(n), Some(kind)) = (word(at), word(at + 4)) {
             let body = bytes.get(at + 8..(at + 8).saturating_add(n)).context("ファイルが途中で切れている")?;
+            // 2つの数は、「JSON」と「BIN」の文字を4バイトの整数として読んだ値
             match kind {
                 0x4E4F_534A => json = json.or(Some(body)),
                 0x004E_4942 => bin = bin.or(Some(body)),
@@ -240,6 +242,7 @@ impl Model {
         }
         let unit = a.get("normalized").and_then(Value::as_bool).unwrap_or(false);
         let kind = num(a, "componentType")?;
+        // 数の種類の番号：5120 i8、5121 u8、5122 i16、5123 u16、5125 u32、5126 f32
         let read = |b: &[u8], kind: usize| -> Option<f32> {
             Some(match kind {
                 5120 => { let v = *b.first()? as i8 as f32; if unit { (v / 127.0).max(-1.0) } else { v } }

@@ -1,6 +1,6 @@
 # コードの読み方
 
-約6万2千行のコードを、どこからどの順に読めばよいかをまとめる。関数名はエディタの検索でそのまま探せる。
+約7万7千行のコードを、どこからどの順に読めばよいかをまとめる。関数名はエディタの検索でそのまま探せる。
 
 | 知りたいこと | 読む所 |
 |---|---|
@@ -127,6 +127,8 @@ flowchart LR
 | 6 | `app/mod.rs` | `App`、`Action`、`App::run`、`App::commit` |
 | 7 | `app/viewport.rs`、`app/tools.rs` | `viewport`、`snap`、`draft` |
 | 8 | `app/native.rs`、`native/Engine.swift`、`native/Page.swift` | `command`、`page`、`PageModel` |
+
+長い関数には、処理の段階ごとに「1. 〜」「2. 〜」のような番号付きのコメントがある。先にコメントだけを読むと、全体の流れが分かる。
 
 `App` の項目は、`Input`（入力の途中）、`Cache`（前に求めた結果）、`Control`（操作の設定）、`Notice`（知らせ）、`Viewer`（見る画面）に分けてある。
 

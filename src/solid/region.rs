@@ -58,6 +58,7 @@ pub fn inside(p: DVec2, ring: &[[f64; 2]]) -> bool {
         if (a + d * t).distance(p) < 1.0 {
             return true;
         }
+        // p から x の正の向きへ引いた半直線が、輪郭と奇数回交われば内側にある
         if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / d.y * d.x {
             odd = !odd;
         }
@@ -178,6 +179,7 @@ pub fn enclosed(data: &Data, level: Id) -> Vec<Region> {
         list.iter().enumerate().any(|(i, w)| i != me && (w.path.a.distance(p) < 1.0 || w.path.b.distance(p) < 1.0))
     };
     let (mut lo, mut hi) = (DVec2::MAX, DVec2::MIN);
+    // それぞれの壁が、平面で占める範囲
     let foot: Vec<Ring> = list
         .iter()
         .enumerate()
@@ -205,6 +207,7 @@ pub fn enclosed(data: &Data, level: Id) -> Vec<Region> {
         })
         .collect();
     let (lo, hi) = (lo - 1000.0, hi + 1000.0);
+    // 全体を覆う板から、壁の範囲を引く。残りのうち、板の縁につながっていないものが、壁に囲まれた範囲になる。
     let sheet = vec![[lo.x, lo.y], [hi.x, lo.y], [hi.x, hi.y], [lo.x, hi.y]];
     subtract(&sheet, &[], &foot)
         .into_iter()

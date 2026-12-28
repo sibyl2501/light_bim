@@ -68,6 +68,7 @@ impl Body {
     fn orient(&mut self) -> Result<()> {
         // 頂点を共有する面を1つの部分とする
         let mut root: Vec<u32> = (0..self.verts.len() as u32).collect();
+        // v の属する部分の代表の頂点（union-find）
         fn top(root: &mut [u32], mut v: u32) -> u32 {
             while root[v as usize] != v {
                 root[v as usize] = root[root[v as usize] as usize];
@@ -89,6 +90,7 @@ impl Body {
         parts.sort_by_key(|p| p[0].origin);
         for p in &mut parts {
             self.polys = std::mem::take(p);
+            // 体積が負なら、面がすべて内側を向いている
             if self.volume() < 0.0 {
                 self.polys = std::mem::take(&mut self.polys).into_iter().map(Poly::reversed).collect();
             }
@@ -99,6 +101,7 @@ impl Body {
             let bounds: Vec<_> = parts.iter().map(|p| crate::body::extent(p)).collect();
             for i in 0..parts.len() {
                 let q = parts[i][0].clone();
+                // この部分を囲んでいる、ほかの部分の数
                 let mut depth = 0;
                 for j in (0..parts.len()).filter(|j| *j != i) {
                     if !apart((&q.lo, &q.hi), (&bounds[j].0, &bounds[j].1)) {

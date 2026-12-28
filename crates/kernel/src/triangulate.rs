@@ -39,8 +39,10 @@ fn bridge(ring: &[u32], holes: &[Vec<u32>], (i, s): (usize, usize), at: &impl Fn
         let q = at(ring[i]);
         (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)
     };
+    // 外周側の近い点から順に試す
     let mut order: Vec<(f64, usize)> = (0..ring.len()).map(|i| (far(i), i)).collect();
     order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // つなぐ線 h-o が、辺 a-b と交わるか触れるか。互いの両端が相手の線の両側に分かれていれば交わる。
     let blocked = |o: u32, a: u32, b: u32| {
         let shared = |v: u32| v == h || v == o;
         match (shared(a), shared(b)) {

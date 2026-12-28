@@ -1,6 +1,13 @@
 //! 建物全体の立体と、変更した部材の反映。
 //!
 //! 部材1つの立体の求め方（取り合い）は joint.rs にある。結果は保存せず、部材を変更したら、近くの部材だけを求め直す。
+//!
+//! Model の主な関数
+//! - rebuild：全部材を求め直す。ファイルを開いたときなどに使う
+//! - update：変更（Change）から、影響を受ける部材を選んで求め直す
+//! - place：選んだ部材の立体を求め、表示用の索引（Scene）に入れる。rebuild と update は、最後にこれを呼ぶ
+//! - repaint、veil、highlight、advance：立体は求め直さず、索引の色、印、位置だけを書き換える
+//! - check：支えのない梁など、構造として不自然な所を探す
 
 use crate::asset::{Asset, Content, Texture};
 use crate::doc::{Body, Change, Data, Element, Id, Item, Point, Role, Type};
@@ -32,6 +39,7 @@ fn style(skins: &Skins, veiled: &HashSet<Id>, data: &Data, e: &Element) -> Optio
     let category = if veiled.contains(&e.ty) { VEILED } else if ground { GROUND } else { t.role as u32 };
     // 頂点が色を持つのは、開口をあけていない、画像付きの立体だけ
     let toned = matches!(&e.body, Body::Mesh { shape, cuts, .. } if cuts.is_empty() && matches!(data.assets.get(shape), Some(Asset { content: Content::Shape(s), .. }) if !s.tone.is_empty()));
+    // 下位8ビットが素材の番号、12ビット目が頂点の色の印、16ビット目からが分類（scene.rs の Instance::style）
     Some(skins.of(e.ty) | category << CATEGORY_SHIFT | if toned { TONED } else { 0 })
 }
 
@@ -234,6 +242,12 @@ impl Model {
     }
 
     /// 変更した部材と、その影響を受ける部材だけを求め直す
+    ///
+    /// 1. 変更の内容から、変わった符号、階、素材を集める
+    /// 2. それを使っている部材も含めて、形や位置の変わる部材（moves）を決める
+    /// 3. moves の、変更前と変更後の両方の位置で、周りの区画と高さの範囲（hit）を集める
+    /// 4. hit に掛かる部材も touched に加える。柱を動かすと、そこで止まっていた梁の長さも変わるため
+    /// 5. touched の部材を place で求め直す
     pub fn update(&mut self, data: &Data, scene: &mut Scene, changes: &[Change]) {
         // 形の変わる符号（変更前の内容）、色だけが変わる符号、高さの変わる階、差し替わった素材
         let (mut types, mut levels, mut assets) = (HashMap::new(), HashSet::new(), HashSet::new());
@@ -266,6 +280,7 @@ impl Model {
             Some(before) => before.map(|t: &Type| t.section.size()),
             None => data.types.get(&ty).map(|t| t.section.size()),
         }.unwrap_or_default();
+        // direct は、部材そのものを変更した番号。残りの moves は、符号、階、素材を変えたために形が変わる部材。
         let direct: IdSet = changes.iter().filter(|c| matches!((&c.before, &c.after), (Some(Item::Element(_)), _) | (_, Some(Item::Element(_))))).map(|c| c.id).collect();
         let mut moves: Vec<(Id, Option<&Element>, Option<&Element>)> = changes
             .iter()
@@ -333,6 +348,7 @@ impl Model {
                 roofs.iter().any(|(lo, hi)| (mid - r).cmple(*hi).all() && (mid + r).cmpge(*lo).all()).then_some(*id)
             }));
         }
+        // 同じ区画にあっても、高さの重ならない部材（別の階の梁など）は取り合わないので除く
         for (c, z) in hit.into_iter().filter(|_| !most) {
             touched.extend(self.plan.cells.get(&c).into_iter().flatten().filter(|i| {
                 data.elements.get(i).is_none_or(|e| {
@@ -365,6 +381,7 @@ impl Model {
             for k in range.clone() {
                 let Some(e) = Some(scene.ids[k]).filter(|i| ids.contains(i)).and_then(|i| data.elements.get(&i)) else { continue };
                 let s = &mut scene.instances[k].style;
+                // 素材の番号（下位8ビット）だけを書き換え、分類や選択の印は残す
                 *s = *s & !0xFF | style(&self.skins, &self.veiled, data, e).unwrap_or(0) & 0xFF;
             }
             scene.dirty.push(range.start as u32..range.end as u32);
@@ -390,6 +407,8 @@ impl Model {
         list.par_sort_unstable();
         let mut groups: HashMap<usize, Vec<(Instance, Id)>> = HashMap::new();
         let net = Arc::make_mut(&mut self.net);
+        // 求め直す部材を、入っていたまとまりから外す。外すだけで新しい部材が入らないまとまりも作り直すので、
+        // 空の一覧を groups に入れておく。
         for id in ids {
             if let Some(c) = self.home.remove(id) {
                 groups.entry(c).or_default();
@@ -421,6 +440,7 @@ impl Model {
                 });
                 // 床と梁の上面が同じ高さだと、面が重なってちらつくので、表示だけ床を2mm上げる
                 let mut center = (s.center + DVec3::Z * if style >> CATEGORY_SHIFT == Role::Floor as u32 { 0.002 } else { 0.0 }).as_vec3();
+                // どのまとまりに入れるかは、中心が入る 24×24×8m の区画で決める。動く部材だけは、動きごとに1つにまとめる。
                 let k = (s.center / DVec3::new(24.0, 24.0, 8.0)).floor().as_ivec3();
                 let ride = self.rides.get(&id).and_then(|m| Some((*m, *shifts.get(m)?)));
                 if let Some((_, shift)) = ride {
@@ -445,7 +465,8 @@ impl Model {
         }
         let mut order: Vec<_> = groups.into_iter().collect();
         order.sort_by_key(|g| g.0);
-        // 影響を受けなかった部材はそのまま残す
+        // 部材が動いたり消えたりすると、その奥の部材が見えるようになる。
+        // 前にあった範囲を Scene に渡し、その範囲だけ、隠れた部材の判定をやり直せるようにする。
         let vacated: Vec<Vec<(Vec3, Vec3)>> = if ids.len() > 4096 {
             vec![]
         } else {
@@ -461,6 +482,7 @@ impl Model {
                 })
                 .collect()
         };
+        // 変わったまとまりごとに、求め直した部材と、影響を受けなかった部材を合わせ、視野判定の組の順に並べる
         let ready: Vec<_> = order
             .into_par_iter()
             .map(|(c, mut items)| {
@@ -502,6 +524,7 @@ impl Model {
             let mut hit = false;
             for k in range.clone() {
                 let Some(e) = data.elements.get(&scene.ids[k]).filter(|e| changed.contains(&e.ty)) else { continue };
+                // 分類の5ビットだけを書き換える
                 let mask = 31 << CATEGORY_SHIFT;
                 let s = &mut scene.instances[k].style;
                 *s = *s & !mask | style(&self.skins, &self.veiled, data, e).unwrap_or(0) & mask;
@@ -525,6 +548,7 @@ impl Model {
     /// 選択中・指している部材の印を付け替える。選択が前と同じなら、指している部材だけを調べる。
     pub fn highlight(&mut self, scene: &mut Scene, selected: &Selection, hovered: Option<Id>) {
         let mut changed = IdSet::default();
+        // 選択から外れた部材と、新しく選択した部材だけを changed に集める
         if self.shown != selected.stamp() {
             self.shown = selected.stamp();
             changed.extend(self.flags.keys().filter(|i| !selected.contains(i)));
@@ -586,12 +610,14 @@ impl Model {
                 }
                 let m = joiner.bar(*id)?;
                 let near = |p: DVec3, m: &Bar| joiner.touching(p, m, boards);
+                // 柱は下端、梁は両端が、ほかの部材に接しているかを調べる
                 if m.role == Role::Column && !near(m.a, &m) {
                     return Some((*id, format!("{name}：柱の下に支える部材がない")));
                 }
                 if matches!(m.role, Role::Girder | Role::Beam | Role::Purlin) && !(near(m.a, &m) && near(m.b, &m)) {
                     return Some((*id, format!("{name}：梁の端に支える部材がない")));
                 }
+                // 役割と両端の位置が同じ部材（始点と終点は逆でもよい）を探す。番号の大きい方だけを知らせる。
                 let twin = joiner.bars(m.a.truncate(), *id, (m.a.z, m.a.z)).any(|o| {
                     o.id < *id && o.role == m.role
                         && (o.a.distance(m.a) < EPS && o.b.distance(m.b) < EPS || o.a.distance(m.b) < EPS && o.b.distance(m.a) < EPS)

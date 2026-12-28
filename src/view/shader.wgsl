@@ -37,6 +37,7 @@ fn place(i: Instance, n: u32, local: vec3f, at: vec3f, lines: u32) -> Varying {
 
 // 頂点データを読まずに、14頂点の三角形ストリップで直方体を描く
 fn box_corner(v: u32, id: u32) -> Varying {
+    // 3つの定数は、14個の頂点の x, y, z がそれぞれ正か負かを、1ビットずつ並べたもの
     let b = 1u << v;
     let corner = vec3f(
         select(-1.0, 1.0, (0x287au & b) != 0u),
@@ -51,6 +52,8 @@ fn box_corner(v: u32, id: u32) -> Varying {
     return place(i, id, corner, corner, 8u);
 }
 
+// クラスタの先頭48語にある、v 番目のバイト。下位7ビットが頂点の番号、最上位のビットが輪郭線を描く辺の印。
+// 頂点は48語の後ろに、1つにつき2語（頂点の色があれば3語）で続く。
 fn index_byte(base: u32, v: u32) -> u32 {
     return (clusters[base + v / 4u] >> (8u * (v % 4u))) & 0xffu;
 }
@@ -115,6 +118,7 @@ fn outline(in: Varying) -> f32 {
         else if a.z >= a.x { near = min(d.x, d.y); wide = max(w.x, w.y); }
         return (1.0 - smoothstep(0.6, 1.6, near)) * (1.0 - smoothstep(0.1, 0.5, wide));
     }
+    // 三角形では、重心座標の各成分が、向かいの辺までの距離に比例する
     let d = in.at / max(w, vec3f(1e-6));
     var near = 9.0;
     var wide = 0.0;

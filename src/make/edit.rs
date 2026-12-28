@@ -29,6 +29,7 @@ fn locate(p: &Path, q: DVec2, near: f64) -> f64 {
 
 /// line（延ばした先も含む）と p が交わる、p の上の位置
 fn crossings(p: &Path, line: &Path, near: f64) -> Vec<f64> {
+    // 中心 c、半径 r の円と、点 o を通る向き d の直線との交点
     let on_circle = |c: DVec2, r: f64, o: DVec2, d: DVec2| -> Vec<DVec2> {
         let t = (c - o).dot(d);
         let h2 = r * r - (o + d * t).distance_squared(c);
@@ -36,6 +37,7 @@ fn crossings(p: &Path, line: &Path, near: f64) -> Vec<f64> {
     };
     let dir = |p: &Path| (p.b - p.a).normalize_or_zero();
     let hits: Vec<DVec2> = match (p.center(), line.center()) {
+        // 直線と直線
         (None, None) => {
             let (d, e) = (dir(p), dir(line));
             let det = d.perp_dot(e);
@@ -43,6 +45,7 @@ fn crossings(p: &Path, line: &Path, near: f64) -> Vec<f64> {
         }
         (Some(c), None) => on_circle(c, p.a.distance(c), line.a, dir(line)),
         (None, Some(c)) => on_circle(c, line.a.distance(c), p.a, dir(p)),
+        // 円と円。中心 c から k への線に沿った距離 x と、その線からの離れ h で、2つの交点を求める。
         (Some(c), Some(k)) => {
             let (r, q, d) = (p.a.distance(c), line.a.distance(k), c.distance(k));
             if d < 1e-6 || d > r + q || d < (r - q).abs() {

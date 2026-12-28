@@ -6,6 +6,14 @@
 //! - 壁どうしの角は留め、柱に当たる壁は柱の面で、梁の下の壁は梁の下端で止まる
 //!
 //! 結果は保存しない。部材を変更したら、近くの部材だけを求め直す。
+//!
+//! 1つの部材の立体（Solid）は、相手を探す → 両端や上端を詰める → 断面や輪郭を押し出す、の順に求める。
+//! - Plan：平面を2m角の区画に分け、区画から部材を引く索引。相手を探すのに使う
+//! - Bar：線材1本を、端点の座標、断面の寸法、基準線からの上下のずれに直したもの
+//! - Joiner::solid：入口。部材の種類ごとに member（線材）、wall、slab などを呼ぶ
+//! - Joiner::trim、post_range：梁の端と柱の上下を詰める長さ
+//! - Joiner::wall_end、wall_line：壁の両端と上端
+//! - WallLine::under：上端を屋根の下面に合わせた壁
 
 use crate::asset::{Content, split_key};
 use crate::doc::{Align, Body, Data, Element, Fill, Id, Material, Opening, Role, Section, Type};
@@ -73,6 +81,7 @@ pub fn cells(e: &Element, (w, h): (f64, f64)) -> HashSet<(i32, i32), Build> {
 fn along(path: &Path, r: f64) -> HashSet<(i32, i32), Build> {
     let mut out = HashSet::default();
     let len = path.len();
+    // 線の上に約1mおきに点を取り、その周り r の範囲に掛かる区画を集める
     let n = (len / (CELL / 2.0)).ceil().max(1.0) as i32;
     for i in 0..=n {
         let p = path.point(len * i as f64 / n as f64);
@@ -249,7 +258,7 @@ impl Bar {
         let Body::Member { a, b, roll, align, arch, .. } = &e.body else { return None };
         let t = data.types.get(&e.ty)?;
         let (mut a, mut b) = (data.at(a), data.at(b));
-        // 傾いた柱も、柱として梁や壁を止める
+        // 傾いた柱（水平なずれが高さより小さいもの）も、柱として梁や壁を止める
         let lean = a.truncate().distance(b.truncate());
         let post = lean < EPS || t.role == Role::Column && lean < (b.z - a.z).abs();
         if post && a.z > b.z {
@@ -281,12 +290,14 @@ impl Bar {
     }
     /// 高さ z で、点 p から柱の外周まで方向 d に測った距離。p が柱の外なら None。
     fn exit(&self, p: DVec2, d: DVec2, z: f64) -> Option<f64> {
+        // 断面の辺が x 軸と y 軸に平行になる向きに回してから測る
         let r = DVec2::from_angle(-self.roll);
         let (q, d) = (r.rotate(p - self.axis(z)), r.rotate(d));
         let half = DVec2::new(self.w, self.h) / 2.0;
         if q.x.abs() > half.x + EPS || q.y.abs() > half.y + EPS {
             return None;
         }
+        // 1つの軸について、位置 q から d の向きにある面までの距離。2つの軸のうち、先に当たる方を答えにする。
         let side = |q: f64, d: f64, h: f64| if d.abs() < 1e-9 { f64::MAX } else { (h - q * d.signum()) / d.abs() };
         Some(side(q.x, d.x, half.x).min(side(q.y, d.y, half.y)).max(0.0))
     }
@@ -358,11 +369,13 @@ impl<'a> Joiner<'a> {
         for part in list.chunks(1 << 13) {
             bars.extend(part.par_iter().filter_map(|(i, e)| Bar::new(**i, e, data)).collect::<Vec<_>>());
         }
+        // 番号から bars の位置を引く表。番号は小さい整数なので、ハッシュ表より配列の方が速い。
         let mut at = vec![u32::MAX; bars.iter().map(|b| b.id as usize + 1).max().unwrap_or(0)];
         for (k, b) in bars.iter().enumerate() {
             at[b.id as usize] = k as u32;
         }
         let top = data.elements.keys().max().map_or(0, |i| *i as usize + 1);
+        // 全部材の高さの範囲を、番号の順に並べる
         let mut spans = vec![(f32::MIN, f32::MAX); top];
         let list: Vec<(&Id, &Element)> = data.elements.iter().collect();
         for part in list.chunks(1 << 14) {
@@ -372,6 +385,7 @@ impl<'a> Joiner<'a> {
                 spans[**id as usize] = s;
             }
         }
+        // Plan の区画ごとに、部材を低い順に並べ直し、1列にまとめる
         let mut rows: Vec<Row> = Vec::with_capacity(plan.cells.values().map(Vec::len).sum());
         let cells = plan
             .cells
@@ -422,6 +436,11 @@ impl<'a> Joiner<'a> {
     }
 
     /// 線材の端を詰める長さ（負なら伸ばす）。end は端の位置、dir は部材の内側へ向かう向き。
+    ///
+    /// 次の順に調べ、当てはまったところで決める。
+    /// 1. 端が柱の中にあれば、柱の面まで詰める
+    /// 2. 水平な梁の端が、ほかの梁の途中に当たれば、その側面まで詰める（T字）
+    /// 3. 端どうしが集まる角では、優先する梁を相手の外側の面まで伸ばし、ほかの梁をその側面まで詰める
     fn trim(&self, m: &Bar, end: DVec3, dir: DVec2) -> f64 {
         if m.loose {
             return 0.0;
@@ -452,6 +471,7 @@ impl<'a> Joiner<'a> {
         }
         // 相手が途中を通り抜けていれば、その側面で止める
         for o in &others {
+            // 角度を付けて当たるときは、側面までの距離が「幅の半分 ÷ sin」に伸びる
             let sin = o.dir_at(p).perp_dot(dir).abs();
             if sin > 0.05 && o.passes(p, EPS).is_some_and(|t| t > o.w / 2.0 + EPS) {
                 cut = cut.max(o.w / 2.0 / sin);
@@ -469,12 +489,14 @@ impl<'a> Joiner<'a> {
                 if a.distance(p) < EPS { Some((d0, o)) } else if b.distance(p) < EPS { Some((-d1, o)) } else { None }
             })
             .collect();
+        // 向き d の梁の反対側に、一直線に続く梁があるか。あれば、合わせて1本の通った梁として扱う。
         let straight = |d: DVec2, id: Id| {
             dir.dot(d) < -0.999 && id != m.id || ends.iter().any(|(e, o)| o.id != id && e.dot(d) < -0.999)
         };
         let crossing: Vec<_> = ends.iter().filter(|(d, _)| d.perp_dot(dir).abs() > 0.05).collect();
         let mine = straight(dir, m.id);
         let paired: Vec<_> = crossing.iter().filter(|(d, o)| straight(*d, o.id)).collect();
+        // 相手の芯から側面までの距離を、この梁の向きに測ったもの
         let reach = |(d, o): &(DVec2, &Bar)| o.w / 2.0 / d.perp_dot(dir).abs();
         // せいの大きい方、同じなら先に置いた方を優先する
         let wins = |o: &Bar| (m.h, std::cmp::Reverse(m.id)) > (o.h, std::cmp::Reverse(o.id));
@@ -482,10 +504,13 @@ impl<'a> Joiner<'a> {
             // 一直線に続く相手がいる。交わる組がなければ、そのまま突き付ける
             paired.iter().filter(|c| !wins(c.1)).map(|c| reach(c)).fold(0.0, f64::max)
         } else if !paired.is_empty() {
+            // 相手だけが一直線に続いている。T字と同じように、その側面で止める。
             paired.iter().map(|c| reach(c)).fold(0.0, f64::max)
         } else if crossing.iter().all(|c| wins(c.1)) {
+            // 角でせいがいちばん大きい。相手の外側の面まで伸ばして、角を埋める。交わる相手がいなければ 0 になる。
             -crossing.iter().map(|c| reach(c)).fold(0.0, f64::max)
         } else {
+            // 優先する梁がほかにあるので、その側面で止める
             crossing.iter().map(|c| reach(c)).fold(0.0, f64::max)
         }
     }
@@ -502,9 +527,11 @@ impl<'a> Joiner<'a> {
                 continue;
             }
             let (bottom, top) = (o.a.z + o.low, o.a.z + o.high);
+            // 柱の上端に載る梁：柱を梁の下端で止める
             if top >= m.b.z - EPS && bottom < m.b.z - EPS && bottom > m.a.z + EPS {
                 hi = hi.min(bottom);
             }
+            // 柱の下端にある土台や梁：柱をその上端から始める
             if bottom <= m.a.z + EPS && top > m.a.z + EPS && top < m.b.z - EPS {
                 lo = lo.max(top);
             }
@@ -514,6 +541,9 @@ impl<'a> Joiner<'a> {
 
     /// 壁の端の処理。dir は壁の内側へ向かう向き、left は壁の左向き。
     /// k は高さあたりの左へのずれ、thick は水平に測った厚さ。
+    ///
+    /// 柱の中で終わるなら柱の面、ほかの壁の途中に当たるならその側面で止める。
+    /// 端どうしが1対1で出会う角は留めにし、3枚以上が集まる端は、芯の位置で切ったままにする。
     fn wall_end(&self, id: Id, p: DVec2, dir: DVec2, left: DVec2, z: (f64, f64), k: f64, thick: f64) -> WallEnd {
         let end = |cut: f64, shear: f64| WallEnd { cut, shear, slant: 0.0 };
         let ahead = DVec2::new(left.y, -left.x);
@@ -527,6 +557,7 @@ impl<'a> Joiner<'a> {
         // slide は、この壁の左へ1進むとき、相手の線も左へいくつ進むか。
         let lean = |cut: f64, d: DVec2, m: f64, base: f64, slide: f64| {
             let det = ahead.perp_dot(d);
+            // この壁の線を左へ own、相手の線を左へ other だけ平行に動かしたとき、交点がこの壁に沿って進む長さ
             let meet = |own: f64, other: f64| (d.perp() * other - left * own).perp_dot(d) / det;
             let shift = meet(0.0, m * (z.0 - base));
             WallEnd { cut: cut + shift * ahead.dot(dir), shear: meet(1.0, slide).clamp(-3.0, 3.0), slant: meet(k, m).clamp(-5.0, 5.0) }
@@ -563,6 +594,7 @@ impl<'a> Joiner<'a> {
         match corner[..] {
             // 2枚だけの角は、二等分線で留めにする
             [(o, _, 0.0, ..)] if k == 0.0 => {
+                // e は2枚の壁の向きの二等分線。左へ1進むあいだに、壁の進む向きへ along / across だけずれる線になる。
                 let e = (dir + o).normalize_or_zero();
                 let (along, across) = (e.dot(ahead), e.dot(left));
                 end(0.0, if across.abs() < 1e-6 { 0.0 } else { (along / across).clamp(-3.0, 3.0) })
@@ -820,7 +852,9 @@ impl<'a> Joiner<'a> {
         // 蹴上げは200mm以下にする
         let n = (rise / 200.0).ceil().max(1.0);
         let (tread, riser) = (run / n, rise / n);
+        // 段裏の厚さは勾配に直角に測る。ここでは鉛直に測った長さが要るので、cos で割る。
         let waist = ty.section.size().0 / (tread / (tread * tread + riser * riser).sqrt());
+        // 横から見た輪郭。下の端から段を上り、上の端で段裏の厚さだけ下がって、斜めに戻る。
         let mut ring = vec![[0.0, 0.0]];
         for i in 0..n as i32 {
             let i = i as f64;
@@ -865,6 +899,7 @@ impl<'a> Joiner<'a> {
             rot = DQuat::from_rotation_z(m.roll) * DQuat::from_mat3(&DMat3::from_cols(DVec3::Z, DVec3::X, DVec3::Y));
         } else {
             let (t0, t1) = (m.path.tangent(0.0), m.path.tangent(m.path.len()));
+            // 平面で円弧になっている部材と、反りのある部材は、軸に沿って断面を動かして作る
             if m.path.theta != 0.0 || m.arch != 0.0 {
                 let len = m.path.len();
                 let range = (self.trim(m, m.a, t0), len - self.trim(m, m.b, -t1));
@@ -875,6 +910,7 @@ impl<'a> Joiner<'a> {
             }
             let d2 = t0;
             let d = (b - a).normalize();
+            // k は、平面で1進む間の動き。trim の長さは平面で測るので、勾配があっても水平な長さで詰められる。
             let k = d / d.truncate().length();
             a += k * self.trim(m, m.a, d2);
             b -= k * self.trim(m, m.b, -d2);
@@ -908,6 +944,7 @@ impl<'a> Joiner<'a> {
             params: None,
             net: Net { length, volume: section.area() / 1e6 * length, area: 0.0 },
         };
+        // 端を直角に切る矩形断面は、直方体のままで表せる。形状を作らずに済み、表示も速い。
         if shear == 0.0 && matches!(section, Section::Rect { .. } | Section::Plate { .. }) {
             return Some(s);
         }
@@ -990,9 +1027,11 @@ fn sweep(path: &Path, z: (f64, f64), arch: f64, range: (f64, f64), offset: f64, 
         }
     };
     let (t0, t1) = (locate(s0), locate(s1));
+    // 平面と鉛直面の円弧のうち、細かく分ける方に合わせる
     let n = path.segments().max(profile.segments());
     let frame = DVec2::from_angle(-(path.b - path.a).to_angle());
     let grade = (z.1 - z.0) / len;
+    // 円弧上の位置 t での、断面の中心と、断面の横と上の向き。芯の両端を結ぶ線を x 軸とする座標で求める。
     let at = |t: f64| {
         let q = profile.point(t.clamp(0.0, total));
         let s = q.x.clamp(0.0, len);
@@ -1068,13 +1107,20 @@ impl WallLine {
     }
 
     /// 上端を屋根の下面に合わせた壁。layer なら建具を付けない。
+    ///
+    /// 1. 上端の線が折れる可能性のある位置（at）を集める
+    /// 2. 位置の間ごとに、壁の右の面と左の面での屋根の高さを調べ、上端の線（tops）を作る
+    /// 3. 開口を、上端の線より下に収める
+    /// 4. 面積と体積を求め、板の立体にする
     fn under(&self, covers: &[Cover], offset: f64, t: f64, openings: &[Opening], layer: bool) -> Option<Solid> {
         let stops = self.stops(offset, t);
+        // 位置 s での留めの傾き。区切りの間は直線で補う。
         let shear = |s: f64| {
             let k = stops.partition_point(|v| v.0 <= s).clamp(1, stops.len() - 1);
             let (a, b) = (stops[k - 1], stops[k]);
             a.1 + (b.1 - a.1) * ((s - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)
         };
+        // 位置 s での、壁の面の平面上の点。side は -1 が右の面、0 が中央、1 が左の面。
         let face = |s: f64, side: f64| {
             let d = self.path.tangent(s);
             self.path.point(s) + (d.perp() + d * shear(s)) * (offset + side * t / 2.0)
@@ -1096,6 +1142,7 @@ impl WallLine {
         // 端の位置は、間引きで動かないようにする
         *at.first_mut()? = self.l0;
         *at.last_mut()? = self.l1;
+        // 上端の線の点：[位置, 右の面の高さ, 左の面の高さ]。高さは壁の下端から測る。
         let mut tops: Vec<[f64; 3]> = vec![];
         for w in at.windows(2) {
             let mid = (w[0] + w[1]) / 2.0;
@@ -1112,6 +1159,7 @@ impl WallLine {
             }
             tops.push([w[1], r[1], l[1]]);
         }
+        // 区間 s0〜s1 での、上端のいちばん低い高さ
         let low = |s0: f64, s1: f64| {
             let height = |s: f64| {
                 let k = tops.partition_point(|v| v[0] <= s).clamp(1, tops.len() - 1);
@@ -1170,6 +1218,7 @@ impl Joiner<'_> {
     /// 部材 m の端 p が、他の部材に接しているか
     pub fn touching(&self, p: DVec3, m: &Bar, boards: &Boards) -> bool {
         let q = p.truncate();
+        // 上下に 60mm までの隙間は、接しているとみなす
         let z = if m.post { (p.z - 60.0, p.z + 60.0) } else { (p.z + m.low - 60.0, p.z + m.high + 60.0) };
         let bar = self.bars(q, m.id, z).any(|o| {
             if o.post {

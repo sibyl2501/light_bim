@@ -49,11 +49,13 @@ impl Shell {
 
     /// 1フレーム分のUIを処理して描く。次に描き直すまでの時間を返す。
     pub fn frame(&mut self, input: RawInput, target: &wgpu::TextureView, size: [u32; 2]) -> (egui::PlatformOutput, Duration) {
+        // 1. 画面の部品を並べながら、操作を処理する
         let out = self.ctx.run_ui(input, |ui| self.app.ui(ui, &mut self.renderer));
         if let Some(list) = &mut self.texts {
             list.clear();
             out.shapes.iter().for_each(|s| texts(&s.shape, s.clip_rect, list));
         }
+        // 2. 部品を三角形に分け、文字や絵の画像のうち、変わった所を GPU へ送る
         let jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: out.pixels_per_point };
         let gpu = &self.app.engine.gpu;
@@ -62,6 +64,7 @@ impl Shell {
                 self.renderer.update_texture(&gpu.device, &gpu.queue, *id, delta);
             }
         }
+        // 3. 三角形を画面に描く
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let extra = self.renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, &jobs, &screen);
         {
@@ -346,6 +349,7 @@ impl Trial {
             println!("{name}: {time:.1}秒で {:.1} 標本（1秒に {:.1}）、描き直し 1秒に {:.1}コマ（呼び出し {:.0}回）、CPU {:.0}%",
                 now - self.mark.1, (now - self.mark.1) / time, r.calls[1] as f32 / time, r.calls[0] as f32 / time, (cpu_time() - self.mark.2) / time * 100.0);
         }
+        // STEPS の番号ごとの操作：0 レンダリングを始める、2 最小化する、4 元に戻す、5 と 7 視点を回し続ける、6 回すのをやめる
         match self.step {
             0 => {
                 app.run(super::Action::Render);

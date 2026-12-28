@@ -276,6 +276,7 @@ impl App {
         }
         let z = self.work_z();
         let press = s.on_plane(from, z)?;
+        // base は動かす基準の点、along は部材の途中をつかんだときの線の向き
         let take = |base: DVec3, along| Some(Carry { base, shift: base - press, along, by: DVec2::ZERO });
         let grips = self.grips();
         if let Some(g) = grips.iter().find(|g| s.at(**g).is_some_and(|p| p.0.distance(from) < 10.0)) {
@@ -292,6 +293,7 @@ impl App {
             lo <= clip.y && hi >= clip.x && !self.hides(e.ty) && data.types.get(&e.ty).is_none_or(|t| look.hidden >> t.role as u32 & 1 == 0)
         };
         let (o, d) = s.ray(from);
+        // カーソルの下にある、選択中の線か、最も手前の部材
         let hit = self.line_at(s, from).filter(|h| self.selected.contains(&h.0)).map(|h| h.0).or_else(|| pick::pick(&self.engine.scene, &self.model, &look, o, d).map(|h| h.0));
         // 縮小すると壁や梁は数点の幅になるので、軸線の近くでもつかめるようにする
         let reach = self.reach(s, from, 6.0);

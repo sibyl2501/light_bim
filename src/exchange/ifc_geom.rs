@@ -79,12 +79,14 @@ pub struct Skin {
     pub clear: f64,
 }
 
+/// 原点 o、z 軸の向き z、x 軸のおおよその向き x から、直交する座標系を作る
 fn affine(o: DVec3, z: DVec3, x: DVec3) -> DAffine3 {
     let z = z.try_normalize().unwrap_or(DVec3::Z);
     let x = (x - z * x.dot(z)).try_normalize().unwrap_or_else(|| z.any_orthonormal_vector());
     DAffine3::from_mat3_translation(DMat3::from_cols(x, z.cross(x), z), o)
 }
 
+/// 多角形の法線（Newell の方法）。長さは面積の2倍。頂点が1つの平面から少し外れていても求められる。
 pub fn newell(p: &[DVec3]) -> DVec3 {
     (0..p.len()).map(|i| p[i].cross(p[(i + 1) % p.len()])).sum()
 }
@@ -97,6 +99,7 @@ impl Tris {
         if n == DVec3::ZERO {
             return;
         }
+        // 面の上の2つの軸 u, v で平面の座標に直し、穴を除いた範囲を三角形に分ける
         let u = n.any_orthonormal_vector();
         let v = n.cross(u);
         let base = self.pos.len() as u32;
@@ -109,6 +112,7 @@ impl Tris {
         }
         let tris = if rings.len() == 1 && outer.len() == 3 { vec![0, 1, 2] } else { earcutr::earcut(&flat, &starts, 2).unwrap_or_default() };
         self.pos.extend(rings.iter().flatten());
+        // 三角形の回る向きを、外周とそろえる
         for t in tris.chunks_exact(3) {
             let p = |i: usize| DVec2::new(flat[i * 2], flat[i * 2 + 1]);
             let ccw = (p(t[1]) - p(t[0])).perp_dot(p(t[2]) - p(t[0])) >= 0.0;
@@ -117,6 +121,7 @@ impl Tris {
         }
     }
 
+    /// 体積。原点と各三角形が作る四面体の、符号付きの体積を足す。面がすべて裏返っていれば負になる。
     pub fn volume(&self) -> f64 {
         let p = |i: u32| self.pos[i as usize];
         self.idx.chunks_exact(3).map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2])))).sum::<f64>() / 6.0
@@ -127,6 +132,7 @@ impl Tris {
         let mut out = Tris::default();
         let side = |p: DVec3| (p - o).dot(n);
         let mut cut: Vec<(DVec3, DVec3)> = vec![];
+        // 三角形を1つずつ切る。残る側の頂点と、平面をまたぐ辺の交点を順に並べると、残る多角形になる。
         for t in self.idx.chunks_exact(3) {
             let p = [t[0], t[1], t[2]].map(|i| self.pos[i as usize]);
             let d = p.map(side);
@@ -154,6 +160,7 @@ impl Tris {
                 cut.push(if a.1 { (b.0, a.0) } else { (a.0, b.0) });
             }
         }
+        // 切り口の線分を、端の点が同じものどうしでつなぎ、閉じた輪郭にする
         let key = |p: DVec3| (p * 100.0).round().as_i64vec3();
         let mut next: HashMap<glam::I64Vec3, Vec<DVec3>> = HashMap::new();
         for (a, b) in cut.iter().filter(|(a, b)| key(*a) != key(*b)) {
@@ -190,6 +197,7 @@ impl Tris {
 
     fn moved(&self, m: &DAffine3) -> Tris {
         let mut idx = self.idx.clone();
+        // 鏡映では面が裏返るので、頂点の順を入れ替えて表に戻す
         if m.matrix3.determinant() < 0.0 {
             idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
         }
@@ -394,6 +402,7 @@ impl<'a> Reader<'a> {
     pub fn placement(&self, id: Option<Ref>) -> DAffine3 {
         let mut m = DAffine3::IDENTITY;
         let mut next = id;
+        // 配置は親からの位置で書かれているので、親をたどりながら、その変換を左から掛けていく
         for _ in 0..DEEP {
             let Some(r) = next.and_then(|i| self.file.row(i)) else { break };
             if r.name != "IFCLOCALPLACEMENT" {
@@ -449,6 +458,7 @@ impl<'a> Reader<'a> {
                 }
                 out
             }
+            // つないだ曲線。印が F の曲線は、逆向きにたどる。
             "IFCCOMPOSITECURVE" | "IFC2DCOMPOSITECURVE" => {
                 let mut out: Vec<DVec3> = vec![];
                 for s in r.at(0).links().into_iter().filter_map(|s| self.file.row(s)) {
@@ -464,6 +474,7 @@ impl<'a> Reader<'a> {
             }
             "IFCCIRCLE" => self.round(&r, 0.0, std::f64::consts::TAU),
             "IFCELLIPSE" => self.round(&r, 0.0, std::f64::consts::TAU),
+            // 曲線の一部。両端は、点か、曲線の上の位置を表す数で書かれている。
             "IFCTRIMMEDCURVE" => {
                 let Some(b) = r.link(0).and_then(|b| self.file.row(b)) else { return vec![] };
                 let sense = r.text(3) != Some("F");
@@ -532,6 +543,7 @@ impl<'a> Reader<'a> {
     /// 断面を読む。depth は、ほかの断面を参照する深さ。
     fn profiles(&self, id: Ref, depth: usize) -> Vec<Profile> {
         let Some(r) = self.file.row(id).filter(|_| depth < 6) else { return vec![] };
+        // 番号は、IFC の仕様での属性の並び（0 から数える）。2 が位置、3 から後ろは断面の種類ごとの寸法。
         let n = |i: usize| r.num(i).unwrap_or(0.0) * self.unit;
         let place = || self.axes2(r.link(2));
         let (section, rings, place) = match r.name.as_str() {
@@ -628,6 +640,7 @@ impl<'a> Reader<'a> {
         let Some(r) = self.file.row(id).filter(|_| depth < DEEP) else { return vec![] };
         let color = self.colors.get(&id).copied();
         let mesh = |t: Tris| vec![Piece { geo: Geo::Mesh(t), color, clipped: false, carved: false }];
+        // 属性の番号は、IFC の仕様での並び（0 から数える）。例えば押し出しは、0 断面、1 位置、2 向き、3 長さ。
         let mut out = match r.name.as_str() {
             "IFCEXTRUDEDAREASOLID" | "IFCEXTRUDEDAREASOLIDTAPERED" => {
                 let at = self.axes(r.link(1));
@@ -639,6 +652,7 @@ impl<'a> Reader<'a> {
                 }
                 list.into_iter().map(|profile| Piece { geo: Geo::Extrude { at, profile, dir }, color, clipped: false, carved: false }).collect()
             }
+            // 断面を、軸の周りに回した立体
             "IFCREVOLVEDAREASOLID" => {
                 let at = self.axes(r.link(1));
                 let axis = r.link(2).and_then(|a| self.file.row(a));
@@ -647,9 +661,11 @@ impl<'a> Reader<'a> {
                 let turn = r.num(3).unwrap_or(0.0) * self.angle;
                 r.link(0).map_or(vec![], |p| self.profiles(p, 0)).iter().flat_map(|p| mesh(revolve(p, o, d, turn).moved(&at))).collect()
             }
+            // 平らな面を1枚ずつ並べた立体
             "IFCFACETEDBREP" | "IFCFACETEDBREPWITHVOIDS" => r.link(0).map_or(vec![], |s| mesh(self.shell(&[s]))),
             "IFCSHELLBASEDSURFACEMODEL" | "IFCFACEBASEDSURFACEMODEL" => mesh(self.shell(&r.at(0).links())),
             "IFCCLOSEDSHELL" | "IFCOPENSHELL" | "IFCCONNECTEDFACESET" => mesh(self.shell(&[id])),
+            // 三角形の集まり。頂点の番号は 1 から始まる。map があれば、それを通して別の番号に読み替える。
             "IFCTRIANGULATEDFACESET" | "IFCTRIANGULATEDIRREGULARNETWORK" => {
                 let pos = r.link(0).map_or(vec![], |p| self.points(p));
                 let map = r.at(4).nums();
@@ -659,6 +675,7 @@ impl<'a> Reader<'a> {
                 let idx = tri.filter(|t| t.iter().all(|v| fix(*v) >= 1.0 && fix(*v) <= n)).flat_map(|t| t.into_iter().map(|v| fix(v) as u32 - 1).collect::<Vec<_>>()).collect();
                 mesh(Tris { pos, idx })
             }
+            // 多角形の面の集まり。穴のある面も含む。
             "IFCPOLYGONALFACESET" => {
                 let pos = r.link(0).map_or(vec![], |p| self.points(p));
                 let mut t = Tris::default();
@@ -670,6 +687,7 @@ impl<'a> Reader<'a> {
                 }
                 mesh(t)
             }
+            // 別の所に1度だけ書かれた形を、位置や大きさを変えて置いたもの
             "IFCMAPPEDITEM" => {
                 let Some(map) = r.link(0).and_then(|m| self.file.row(m)) else { return vec![] };
                 let to = r.link(1).and_then(|t| self.file.row(t)).map_or(DAffine3::IDENTITY, |t| self.operator(&t));
@@ -677,6 +695,7 @@ impl<'a> Reader<'a> {
                 let items = map.link(1).and_then(|r| self.file.row(r)).map_or(vec![], |r| r.at(3).links());
                 items.into_iter().flat_map(|i| self.item(i, depth + 1, miss)).map(|p| Piece { geo: p.geo.moved(&m), ..p }).collect()
             }
+            // 立体どうしの足し引き。相手が HALFSPACE（平面の片側全体）なら、平面で切る計算で済ませる。
             "IFCBOOLEANCLIPPINGRESULT" | "IFCBOOLEANRESULT" => {
                 let mut list = r.link(1).map_or(vec![], |a| self.item(a, depth + 1, miss));
                 let (Some(op), Some(id)) = (r.text(0), r.link(2)) else { return list };
@@ -712,6 +731,7 @@ impl<'a> Reader<'a> {
                 let profile = Profile { section: Some(section), rings: vec![ring], place: DAffine2::from_translation(place) };
                 vec![Piece { geo: Geo::Extrude { at, profile, dir: at.transform_vector3(DVec3::Z) * h }, color, clipped: false, carved: false }]
             }
+            // 線に沿って円を動かした立体（鉄筋や管）。折れ線の区間ごとに円柱を置く。
             "IFCSWEPTDISKSOLID" => {
                 let p = r.link(0).map_or(vec![], |c| self.curve(c, 0));
                 let radius = r.num(1).unwrap_or(0.01) * self.unit;
@@ -726,6 +746,7 @@ impl<'a> Reader<'a> {
                 }
                 mesh(t)
             }
+            // 立体ではなく、範囲や線を表すもの
             "IFCBOUNDINGBOX" | "IFCGEOMETRICCURVESET" | "IFCGEOMETRICSET" | "IFCPOLYLINE" => vec![],
             other => {
                 miss.push(other.into());

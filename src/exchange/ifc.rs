@@ -108,6 +108,7 @@ impl Writer<'_> {
                 *h ^= *h >> 29;
             }
         }
+        // 128ビットの値を、IFC で決められた64種類の文字を使い、22文字で書く
         let bits = (hash[0] as u128) << 64 | hash[1] as u128;
         const DIGITS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
         let s: String = (0..22).map(|i| DIGITS[(bits >> (126 - i * 6) & 63) as usize] as char).collect();
@@ -257,6 +258,7 @@ fn class(t: &Type, body: &Body) -> (&'static str, &'static str, &'static str) {
             _ if t.role == Role::Object => ("IFCFURNITURE", ".NOTDEFINED.", ""),
             _ => ("IFCBUILDINGELEMENTPROXY", ".NOTDEFINED.", ""),
         },
+        // 取り込んだ立体は断面や厚さが分からないので、数量を書かない
         (Body::Mesh { .. }, role) => match role {
             Role::Wall => ("IFCWALL", ".NOTDEFINED.", ""),
             Role::Floor => ("IFCSLAB", ".FLOOR.", ""),
@@ -320,6 +322,8 @@ impl Wall {
         if *kind != Kind::Panel {
             return None;
         }
+        // パラメータの並び：4 高さ、5 厚さ、6 折れ点の数、7 から折れ点ごとに5つ（位置、左向き、長さ）。
+        // その後ろに、壁の種類（0 垂直、4 傾き）、開口の数、傾きの3つの数（傾いた壁だけ）、開口ごとの5つの数が続く。
         let n = p[6] as usize;
         let v = |i: usize| p[i] as f64;
         let line = (0..n).map(|i| 7 + i * 5).map(|i| (DVec2::new(v(i), v(i + 1)), DVec2::new(v(i + 2), v(i + 3)), v(i + 4))).collect();
@@ -616,6 +620,7 @@ fn element(w: &mut Writer, data: &Data, id: Id, e: &Element, t: &Type, rgb: [f64
     let look = material(data, t);
     // ガラスとして取り込んだ材料は、透けることも書く
     let clear = t.paint.and_then(|p| data.paints.get(&p)).is_some_and(Paint::clear) as u8 as f64 * 0.6;
+    // 1. 断面と押し出しで表せるなら、寸法の読める形で書く
     let (place, mut kind, mut items) = swept(w, e, t, s, wall.as_ref(), storey, center);
     for i in &items {
         w.paint(*i, &look, rgb, clear);
@@ -625,6 +630,7 @@ fn element(w: &mut Writer, data: &Data, id: Id, e: &Element, t: &Type, rgb: [f64
     let again = matches!(&e.body, Body::Mesh { shape, .. } if w.repeated.contains(shape));
     let part = s.params.as_ref().filter(|p| p.0 == Kind::Part || again).map(|p| (e.ty, p.1.iter().map(|v| v.to_bits()).collect::<Vec<u32>>()));
     let known = part.as_ref().and_then(|k| w.parts.get(k).copied());
+    // 2. 表せなければ、素材ごとに分けた三角形の面で書く
     if items.is_empty() && known.is_none() {
         kind = "Tessellation";
         let mesh = match &s.params {
@@ -644,6 +650,7 @@ fn element(w: &mut Writer, data: &Data, id: Id, e: &Element, t: &Type, rgb: [f64
             }
         }
     }
+    // 3. 何度も使う形は1つだけ書いておき、部材からはそれを参照する
     if let Some(key) = part {
         let map = known.unwrap_or_else(|| {
             let r = w.add(format!("IFCSHAPEREPRESENTATION(#{body},'Body','{kind}',{})", list(&items)));
@@ -657,6 +664,7 @@ fn element(w: &mut Writer, data: &Data, id: Id, e: &Element, t: &Type, rgb: [f64
         items = vec![w.add(format!("IFCMAPPEDITEM(#{map},#{to})"))];
         kind = "MappedRepresentation";
     }
+    // 4. 部材の行を書き、種類に応じた属性、開口に入る建具、数量を付ける
     let shape = w.shape(body, kind, &items);
     let g = w.guid("element", id as u64);
     let head = format!("{g},$,{},$,{},#{place},#{shape},'{id}'", text(&t.name), text(&t.section.label()));

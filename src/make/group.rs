@@ -14,11 +14,13 @@ fn round(p: DVec2) -> DVec2 {
 }
 
 impl Place {
+    /// 組の中での座標を、建物の座標に直す。鏡映、回転、移動の順に行う。
     fn out(&self, p: DVec2) -> DVec2 {
         let p = if self.flip { DVec2::new(-p.x, p.y) } else { p };
         DVec2::from(self.at) + DVec2::from_angle(self.angle.to_radians()).rotate(p)
     }
 
+    /// 建物の座標を、組の中での座標に直す。out の逆の変換。
     fn into(&self, p: DVec2) -> DVec2 {
         let q = DVec2::from_angle(-self.angle.to_radians()).rotate(p - DVec2::from(self.at));
         if self.flip { DVec2::new(-q.x, q.y) } else { q }
@@ -26,6 +28,7 @@ impl Place {
 
     /// 平面の変換と、高さの移動をした後の位置
     pub fn mapped(&self, f: impl Fn(DVec2) -> DVec2, dz: f64) -> Place {
+        // 原点と2つの軸の先を変換し、その位置関係から向きと裏返しを求め直す
         let (o, x, y) = (f(self.out(DVec2::ZERO)), f(self.out(DVec2::X * 1e4)), f(self.out(DVec2::Y * 1e4)));
         let angle = (y - o).to_angle().to_degrees() - 90.0;
         Place {
@@ -204,6 +207,7 @@ pub fn follow(data: &Data, changes: &[Change]) -> Items {
     if data.groups.is_empty() {
         return vec![];
     }
+    // 1. 変わった部材：(変更前, 変更後)。消した部材では、変更後が None になる。
     let mut touched: HashMap<Id, (&Element, Option<&Element>)> = HashMap::new();
     for c in changes {
         if let Some(Item::Element(b)) = &c.before {
@@ -213,6 +217,7 @@ pub fn follow(data: &Data, changes: &[Change]) -> Items {
     if touched.is_empty() {
         return vec![];
     }
+    // 2. 変わった部材を含むグループごとに、変更をほかの写しへ反映する
     let mut items = vec![];
     for (id, group) in &data.groups {
         if !group.copies.iter().any(|c| c.members.iter().any(|m| touched.contains_key(m))) {
@@ -222,6 +227,7 @@ pub fn follow(data: &Data, changes: &[Change]) -> Items {
         let mut g = group.clone();
         // 部材をすべて消した写しは、その場所だけを取り除く
         g.copies.retain(|c| !c.members.iter().all(|m| matches!(touched.get(m), Some((_, None)))));
+        // 写しの中での順番ごとの変更。(変えた写しの番号, 変更後の部材) か、消したことを表す None。
         let mut next: BTreeMap<usize, Option<(usize, Element)>> = BTreeMap::new();
         for k in 0..g.copies.len() {
             let c = g.copies[k].clone();
@@ -249,6 +255,7 @@ pub fn follow(data: &Data, changes: &[Change]) -> Items {
             }
             g.copies[k] = now;
         }
+        // 変えた写しからほかの写しへ、置いた場所の違いに合わせて座標を直しながら写す
         for (s, change) in &next {
             for (k, c) in g.copies.iter().enumerate() {
                 let m = c.members[*s];
@@ -259,6 +266,7 @@ pub fn follow(data: &Data, changes: &[Change]) -> Items {
                 }
             }
         }
+        // 消した部材を、どの写しの一覧からも除き、同じ順番の部材どうしの対応を保つ
         for c in &mut g.copies {
             let mut s = 0;
             c.members.retain(|_| {

@@ -47,12 +47,14 @@ pub fn roof_edges(b: &mut Builder, r: &Roof, from: usize, wall: &[DVec2], over: 
         (*ty == r.board).then(|| Face { at: data.at(at), slope: (*slope).into(), ring })
     }).collect();
     let g = r.pitch / 10.0;
+    // 屋根に垂直に測った厚さを、鉛直に測った長さへ直す倍率
     let steep = (1.0 + g * g).sqrt();
     let under = (size(r.board).1 + size(r.rafter).1) * steep;
     let (fascia, gutter, pipe) = (size(r.fascia).0, size(r.gutter).0, size(r.spout).0);
     let ground = bottom(data);
     let mut bars: Vec<(Id, DVec3, DVec3)> = vec![];
     let mut slabs: Vec<(Id, DVec3, Ring, Vec<Ring>, DVec2)> = vec![];
+    // 屋根の面ごとに、縁の辺を1つずつ調べて、付ける部材を決める
     for (n, f) in faces.iter().enumerate() {
         for i in 0..f.ring.len() {
             let (p, q) = (f.ring[i], f.ring[(i + 1) % f.ring.len()]);
@@ -69,6 +71,7 @@ pub fn roof_edges(b: &mut Builder, r: &Roof, from: usize, wall: &[DVec2], over: 
                 let end = |p: DVec2, e: f64| (p + d * e + out * (fascia / 2.0)).extend(f.z(p + d * e) + 4.0);
                 bars.push((r.fascia, end(p, -fascia), end(q, fascia)));
             }
+            // 軒：水平で、屋根が外へ向かって下がる辺
             let eave = (f.z(p) - f.z(q)).abs() < 1.0 && f.slope.dot(out) < 0.0;
             if r.gutter > 0 && eave {
                 let off = out * (fascia + gutter / 2.0 + 2.0);
@@ -126,6 +129,7 @@ pub fn room_edges(doc: &mut Doc, level: Id) -> Items {
     let size = |id: Id| data.types.get(&id).map_or((0.0, 0.0), |t| t.section.size());
     let ((sw, sh), (cw, _)) = (size(skirt), size(crown));
     let mut bars: Vec<(Id, DVec3, DVec3)> = vec![];
+    // 部屋ごとに、壁の面までの距離と開口を調べ、面の線の交点を角として、出入口を避けて並べる
     for room in data.rooms.values().filter(|r| r.level == level) {
         let mut ring = roof::simplify(&region::points(&room.outline));
         if ring.len() < 3 {
@@ -231,6 +235,7 @@ pub fn floor_posts(doc: &mut Doc, ids: &[Id]) -> Items {
                 _ => None,
             }).filter(|z| *z < under - h).fold(bottom(data), f64::max)
         };
+        // 大引は床の長い方に沿わせ、910mm 以内の間隔で並べる
         let x = hi.x - lo.x >= hi.y - lo.y;
         let (d, n, across) = if x { (DVec2::X, DVec2::Y, hi.y - lo.y) } else { (DVec2::Y, DVec2::X, hi.x - lo.x) };
         let rows = ((across - w) / 910.0).ceil().max(1.0) as i32;
@@ -242,6 +247,7 @@ pub fn floor_posts(doc: &mut Doc, ids: &[Id]) -> Items {
                     continue;
                 }
                 bars.push((joist, (p + d * s0).extend(under), (p + d * s1).extend(under)));
+                // 束は、大引に沿って 1200mm 以内の間隔で立てる
                 let k = ((s1 - s0 - w) / 1200.0).ceil().max(1.0) as i32;
                 for j in 0..=k {
                     let c = p + d * (s0 + w / 2.0 + (s1 - s0 - w) * j as f64 / k as f64);

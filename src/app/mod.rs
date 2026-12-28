@@ -3,6 +3,12 @@
 //! - Swift の画面に出す項目：page.rs、pages.rs、asks.rs と、render.rs・drawings.rs・viewer.rs などの末尾
 //! - 作図面の中（両方の画面で使う）：viewport.rs、tools.rs、gestures.rs、lines.rs
 //! - egui の画面（操作の自動確認と、コマンドで直接開いたときに使う）：shell.rs、panels.rs、editor.rs、options.rs
+//!
+//! 操作が画面に反映されるまで
+//! 1. メニューやキーは Action になり、App::run に入る。作図面のクリックは tools.rs の App::click に入る
+//! 2. 建物を変える操作は、変更する項目の一覧（Items）を作り、App::commit に渡す
+//! 3. App::commit は、Doc::commit でデータと保存を進め、App::applied で立体（Model::update）と選択を直す
+//! 4. 次に画面を描くとき、Engine が変わった部材だけを GPU へ送る
 
 mod asks;
 mod choices;
@@ -676,6 +682,7 @@ impl App {
             add_presets(&mut doc);
         }
         let (mut model, mut scene) = (Model::default(), Scene::default());
+        // 全部材の立体を求める。形状（三角形）は、表示に必要になったものから、別のスレッドで作る。
         model.rebuild(&doc.data, &mut scene);
         let sources = sources(&model);
         let cfg = Config { geometry_mb: 64, geometry_most: 192, ..Default::default() };
@@ -877,6 +884,7 @@ impl App {
         if self.model.bloated(&self.engine.scene) {
             self.renumber();
         }
+        // 新しくできた形状の番号の分だけ、形状の置き場の表を広げる
         self.engine.pool.grow(self.model.shape_count());
         self.selected.retain(|i| self.doc.data.elements.contains_key(i));
         if !self.doc.data.levels.contains_key(&self.level) {
@@ -1014,6 +1022,7 @@ impl App {
         }
         let z = self.doc.data.levels.get(&self.level).map_or(0.0, |l| l.z);
         let (m, top) = ((z / 1000.0) as f32, (self.next_z(z) / 1000.0) as f32);
+        // 平面は、作業中の階の少し下から少し上までを表示する。3Dは、表示の範囲（Range）に従う。
         if pane == 0 {
             l.background = if l.dark { [0.105, 0.11, 0.12] } else { [0.985, 0.985, 0.985] };
             l.clip = Vec2::new(m - 1.3, m + 1.2);
@@ -1161,9 +1170,11 @@ impl App {
         let z = self.work_z();
         let top = self.next_z(z);
         match a {
+            // ---- 道具と履歴 ----
             Action::Tool(t) => self.set_tool(t),
             Action::Undo => self.travel(false),
             Action::Redo => self.travel(true),
+            // ---- 選択した部材 ----
             Action::Delete => {
                 let items = self.selected.iter().map(|i| (*i, None)).collect();
                 self.commit("削除", items);
@@ -1223,6 +1234,7 @@ impl App {
                 self.commit(if on { "壁の上端を屋根に合わせる" } else { "壁の上端を階の高さに戻す" }, items);
                 self.say(if on { "壁の上端を屋根に合わせました" } else { "壁の上端を階の高さに戻しました" });
             }
+            // ---- 複数の部材や部屋をまとめて作る ----
             Action::AutoRooms => {
                 let made = crate::region::missing_rooms(&self.doc.data, self.level);
                 let n = made.len();
@@ -1261,6 +1273,7 @@ impl App {
                 self.commit(["通り芯に柱を配置", "通り芯に梁を配置", "通り芯に床を配置"][(tool != Tool::Column) as usize + (tool == Tool::Slab) as usize], items);
                 self.say(if skipped > 0 { format!("{n}個を配置しました（{skipped}か所はすでに部材があります）") } else { format!("{n}個を配置しました") });
             }
+            // ---- 画面の切り替えと表示の範囲 ----
             Action::Layout(l) => self.go(l),
             Action::Range(r) => self.range = r,
             Action::ShowAll => {
@@ -1289,6 +1302,7 @@ impl App {
                 self.kind = self.kind.or(Some(crate::tables::Kind::Area));
                 self.go(Layout::Tables);
             }
+            // ---- 読み込みと書き出し、別の画面を開くもの ----
             Action::ViewIfc => self.pick_ifc(How::View),
             Action::OpenIfc => self.pick_ifc(How::Edit),
             Action::Viewer => self.toggle_viewer(),
@@ -1306,6 +1320,7 @@ impl App {
                 }
             }
             Action::Check => self.windows.checks = Some(self.model.check(&self.doc.data)),
+            // ---- ファイル ----
             Action::New => self.windows.new = true,
             Action::Open => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("light-bim", &["lbim"]).pick_file() {
@@ -1325,6 +1340,7 @@ impl App {
                     });
                 }
             }
+            // ---- 設定 ----
             Action::Palette => self.windows.palette = Some(Default::default()),
             Action::Hand(h) => self.set_hand(h),
             Action::Pace(p) => self.set_pace(p),

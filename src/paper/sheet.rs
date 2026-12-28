@@ -303,6 +303,7 @@ pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number:
     let paper = if tall < wide * 0.8 { DVec2::new(set.paper.h, set.paper.w) } else { DVec2::new(set.paper.w, set.paper.h) };
     let fit = wide.min(if paper.x < paper.y { tall } else { wide });
     let scale = if set.scale > 0.0 { set.scale } else { SCALES.iter().copied().find(|s| *s >= fit - 1e-6).unwrap_or((fit / 100.0).ceil() * 100.0) };
+    // 余白を除いた範囲の中央に、図を置く
     let area = room(paper.x, paper.y);
     let corner = DVec2::new(FRAME + LEFT, FRAME + TITLE + BOTTOM);
     let shift = corner + (area - size * 1000.0 / scale) / 2.0 - lo * 1000.0 / scale;

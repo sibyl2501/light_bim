@@ -1,4 +1,9 @@
 //! 作図ツール：スナップ、点の入力、部材の配置。
+//!
+//! 作図面で部材を描くときの順
+//! 1. snap：カーソルの近くで、端点や交点など、合わせる点を決める。カーソルを動かすたびに呼ぶ
+//! 2. draft：次の点をそこにしたときにできる部材を作る。確定前の表示にも、確定するときにも使う
+//! 3. click：点を1つ入力する。必要な数がそろったら、draft の部材を commit で建物に加える
 
 use super::lines::line_type;
 use super::{App, Shape, Tool};
@@ -74,6 +79,8 @@ pub fn parse_input(s: &str) -> Option<Vec<f64>> {
 }
 
 /// 四則演算とかっこを含む式を計算する。読めない式なら None。
+/// 足し算と引き算（sum）の中で、掛け算と割り算（product）を、その中で数とかっこ（atom）を読む。
+/// 内側の関数ほど先に計算されるので、演算の優先順位のとおりになる（再帰下降構文解析）。
 pub fn expression(s: &str) -> Option<f64> {
     fn sum(s: &mut &[u8]) -> Option<f64> {
         let mut v = product(s)?;
@@ -145,6 +152,12 @@ impl App {
     }
 
     /// last を前の点とみなしてスナップする。moving なら、選択中の部材は動かしている途中なので、合わせる相手から外す。
+    /// free はスナップを止めるとき、lock は Shift で向きを固定しているとき。
+    ///
+    /// 1. 通り芯の交点、端点、中点などのうち、カーソルから11画素以内で最も近い点に合わせる
+    /// 2. 点がなければ、水平・垂直・45°、通り芯、部材の軸線、下図の線のうち、近くを通る線を集める
+    /// 3. 近くで2本が交わればその交点、そうでなければ最も近い線の上で、刻みに合う位置にする
+    /// 4. 線もなければ、前の点（なければ原点）から刻みに合う位置にする
     #[allow(clippy::too_many_arguments)]
     pub(super) fn snap_from(&self, pane: usize, screen: &Screen, cursor: Pos2, free: bool, lock: bool, last: Option<DVec3>, moving: bool) -> Option<Snap> {
         let plan = pane == 0;
@@ -154,6 +167,8 @@ impl App {
         let look = self.look(pane);
         let mut best: Option<(f32, Snap)> = None;
         if !free {
+            // 点を1つ調べ、これまでの候補より良ければ best に入れる。
+            // penalty は種類ごとの優先度で、小さいほど選ばれやすい（通り芯の交点 0、端点 0.5、中点 3 など）。
             let mut node = |p: DVec3, label: &str, penalty: f32| {
                 let Some((s, depth)) = screen.at(p) else { return };
                 // 透視図では、同じくらいの近さなら手前の点を優先する
@@ -285,6 +300,7 @@ impl App {
         if let Some(first) = lines.first() {
             let second = lines.iter().skip(1).find(|l| l.d.perp_dot(first.d).abs() > 0.05);
             if let Some(l) = second {
+                // first の線の上を、l と交わる所まで進む長さ
                 let t = (l.p - first.p).perp_dot(l.d) / first.d.perp_dot(l.d);
                 let p = first.p + first.d * t;
                 let near = screen.at(p.extend(z)).is_some_and(|s| s.0.distance(cursor) < 14.0);
@@ -416,7 +432,8 @@ impl App {
         best.map_or((at, self.opt.angle), |(_, c, a)| (c.extend(at.z), (a * 1e6).round() / 1e6))
     }
 
-    /// 次の点を p としたときにできる部材。確定前の表示にも使う。
+    /// 次の点を p としたときにできる部材と、操作の名前。確定前の表示にも使う。
+    /// 部材を作って返すだけで、建物には加えない。点が足りないときや、作れない位置では None。
     pub fn draft(&mut self, p: DVec3, plan: bool) -> Option<(&'static str, Items)> {
         if self.tool == Tool::Room {
             let name = format!("部屋{}", self.doc.data.rooms.len() + 1);
@@ -593,6 +610,7 @@ impl App {
             self.input.points.push(p);
             return self.align_underlay();
         }
+        // 部材ができるまでに入力する点の数。寸法と多角形は点の数え方が違うので、この中で処理を終える。
         let need = match self.tool {
             Tool::Column | Tool::Footing | Tool::Object => 1,
             Tool::Room if self.opt.room_auto => 1,
@@ -639,6 +657,7 @@ impl App {
             }
             _ => 2,
         };
+        // まだ足りなければ、点を加えて次のクリックを待つ
         if self.input.points.len() + 1 < need {
             self.input.points.push(p);
             return;
@@ -660,6 +679,7 @@ impl App {
                 return self.say(format!("ここにはすでに「{}」があります", o.name));
             }
         }
+        // 階段の通る床に、穴をあける
         if self.tool == Tool::Stair && self.opt.stair_void {
             // 上る高さは、作った階段の最も高い点で決まる
             let high = items.iter().filter_map(|(_, i)| if let Some(Item::Element(e)) = i { Some(e) } else { None });
@@ -799,6 +819,7 @@ impl App {
 
     /// 部材を直接指すツール（延長切断、平行、分割）でのクリック
     pub fn click_line(&mut self, hit: Option<(Id, DVec3)>, cursor: DVec2, reach: f64) {
+        // トリムは2回クリックする。1回目で境界（picked）を決め、2回目で、延ばすか切る部材を選ぶ。平行と分割は1回で終わる。
         let result = match (self.tool, hit) {
             (Tool::Trim, hit) if self.input.picked.is_none() => {
                 let line = hit.and_then(|(id, p)| Some((Some(id), p.truncate(), self.doc.data.elements.get(&id)?.path().filter(|p| p.chord() > 1.0)?)));
@@ -908,6 +929,7 @@ fn arc_points(a: DVec2, b: DVec2, p: DVec2) -> Vec<DVec2> {
     path.points().into_iter().skip(1).map(|p| (p * 100.0).round() / 100.0).collect()
 }
 
+/// 作った部材 id に曲がりを付ける。curve は平面での円弧、rise は線材の反り、shift は壁の芯ずれ。
 fn set_curve(items: &mut Items, id: Id, curve: f64, rise: f64, shift: f64) {
     let Some((_, Some(Item::Element(e)))) = items.iter_mut().find(|i| i.0 == id) else { return };
     match &mut e.body {

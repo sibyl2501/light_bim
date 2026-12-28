@@ -373,6 +373,7 @@ fn in_the_way(center: vec3f, half: vec3f, e: vec3f) -> bool {
 
 // ---- 反射 ----
 
+// 法線 n を z 軸とする直交座標系。n がどの向きでも、割り算の分母が 0 に近づかない求め方（Duff ほか）。
 fn basis(n: vec3f) -> mat3x3f {
     let s = select(-1.0, 1.0, n.z >= 0.0);
     let a = -1.0 / (s + n.z);
@@ -400,18 +401,22 @@ fn evaluate(s: Surface, n: vec3f, v: vec3f, l: vec3f) -> Bsdf {
     let nl = dot(n, l);
     let nv = max(dot(n, v), 1e-3);
     if nl <= 0.0 { return Bsdf(vec3f(0.0), 0.0); }
+    // h は、v と l の中間の向き。この向きを向いた微小な面だけが、l の光を v へ鏡のように返す。
     let h = normalize(v + l);
     let nh = clamp(dot(n, h), 0.0, 1.0);
     let vh = clamp(dot(v, h), 1e-4, 1.0);
     let a = max(s.rough * s.rough, 0.002);
     let a2 = a * a;
+    // d は、h を向いた微小な面の割合。粗い面ほど広く散らばる。
     let k = nh * nh * (a2 - 1.0) + 1.0;
     let d = a2 / (PI * k * k);
+    // gv と gl は、ほかの微小な面にさえぎられずに見える割合（Smith の式）
     let gv = 2.0 * nv / (nv + sqrt(a2 + (1.0 - a2) * nv * nv));
     let gl = 2.0 * nl / (nl + sqrt(a2 + (1.0 - a2) * nl * nl));
     let f = fresnel(mix(vec3f(0.04), s.rgb, s.metal), vh);
     let spec = f * d * gv * gl / (4.0 * nv);
     let diffuse = (1.0 - f) * (1.0 - s.metal) * s.rgb / PI * nl;
+    // 確率密度は、鏡面の反射から選ぶ場合と、四方へ散る反射から選ぶ場合を、選ぶ確率で重み付けした和
     let p = chance(s, nv);
     return Bsdf(spec + diffuse, p * d * gv / (4.0 * nv) + (1.0 - p) * nl / PI);
 }

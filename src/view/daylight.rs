@@ -425,6 +425,7 @@ impl Engine {
         let gpu = self.gpu.clone();
         let (device, queue) = (&gpu.device, &gpu.queue);
         let sun = sun::direction(light.sun.0, light.sun.1, light.north);
+        // 1. 素材の表と空の色の表を、変わったときだけ送り直す
         if real.looks.1 != self.scene.looks_version {
             let rows: Vec<_> = self.scene.looks.iter().map(|r| r.linear()).collect();
             queue.write_buffer(&real.looks.0, 0, bytemuck::cast_slice(&rows));
@@ -436,15 +437,18 @@ impl Engine {
             queue.write_buffer(&real.table, 0, bytemuck::cast_slice(&table));
             real.sky = Some((sky, sunlight));
         }
+        // 2. 太陽の影の画像と、空の向きごとの深度の画像を、必要な分だけ描き直す
         let late = self.cast_all(real, look, sun, view.moving());
         let (Some(stage), Some((_, sunlight))) = (&real.stage, real.sky) else { return false };
 
+        // 3. 視点と光の条件をまとめて送る。どのシェーダーも、同じ Setup を読む。
         let aspect = full.0 as f32 / full.1 as f32;
         let (dir, right, up) = look.cam.axes();
         let t = (FOV_Y / 2.0).tan();
         let (across, along) = sides(sun);
         let setup = Setup {
             sun: sun.into(),
+            // 太陽の見かけの半径（ラジアン、約0.27度）。もやが濃いほど、輪郭をぼかして広げる。
             sun_size: 0.0047 * (1.0 + light.haze as f32),
             sunlight,
             ground: stage.ground,
@@ -456,6 +460,7 @@ impl Engine {
             exposure: 2f32.powf(light.tone.exposure),
             vivid: light.tone.vivid,
             dusk: light.tone.dusk,
+            // 視点を動かしている間は、露出を少しずつ合わせ、明るさが急に変わらないようにする
             blend: if view.moving() && real.metered { 0.25 } else { 1.0 },
             town: stage.first,
             pad: 0,
@@ -473,6 +478,7 @@ impl Engine {
         queue.write_buffer(&real.setup, 0, bytemuck::bytes_of(&setup));
         real.metered = true;
 
+        // 4. 途中の結果を描く画像を、画面の大きさが変わったときだけ作り直す
         if real.screen.as_ref().is_none_or(|s| s.size != full) {
             let make = |w, h, format, sample_count, usage| {
                 let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
@@ -496,6 +502,7 @@ impl Engine {
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
         };
         let mut encoder = device.create_command_encoder(&Default::default());
+        // 5. 空と地面から来る光を、向きごとの係数にまとめる。空か素材が変わったときだけ計算する。
         let probed = (sky, light.clouds, stage.ground_look, self.scene.looks_version);
         if real.probed != Some(probed) {
             let bind = group(&real.probe.get_bind_group_layout(0), &[&real.setup, &real.table, &real.looks.0, &real.gathered].map(|b| b.as_entire_binding()));
@@ -512,6 +519,8 @@ impl Engine {
             real.setup.as_entire_binding(), real.table.as_entire_binding(), real.tags.as_entire_binding(), real.gathered.as_entire_binding(),
             wgpu::BindingResource::TextureView(&maps), wgpu::BindingResource::Sampler(&real.caster.sampler),
         ]);
+        // 6. 描くクラスタの三角形を、頂点の番号の並びに書き出す（weld.wgsl）。
+        // 先頭の16バイトは三角形の数などで、その後ろに三角形1つにつき12バイトが続く。
         let spans = stats.spans();
         let triangles = spans[0].len() * crate::geometry::CLUSTER_TRIS + spans[1].len() * crate::geometry::SMALL_TRIS;
         let need = 16 + triangles as u64 * 12;
@@ -528,6 +537,7 @@ impl Engine {
             let groups = triangles.div_ceil(64) as u32;
             pass.dispatch_workgroups(groups.min(256), groups.div_ceil(256), 1);
         }
+        // 7. 形状を描く。手前ほど深度の値が大きい（reversed-Z）ので、最も遠い 0 で消してから始める。
         let shown = |z: f32| z >= look.clip.x && z <= look.clip.y;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -553,6 +563,7 @@ impl Engine {
             pass.set_bind_group(0, &parts, &[]);
             let [_, _, leaf, few, clear, far, far_few] = spans;
             let panes = (stats.boxes - stats.panes) as u32;
+            // 不透明な形状：ふつうのクラスタ、葉と枝、遠くの葉、直方体の順
             pass.set_pipeline(clusters);
             pass.set_index_buffer(real.welded.slice(16..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..triangles as u32 * 3, 0, 0..1);
@@ -564,6 +575,7 @@ impl Engine {
             pass.draw(FEW, far_few);
             pass.set_pipeline(boxes);
             pass.draw(0..14, 0..panes);
+            // 敷地の周りの想像の建物。部材の並びの代わりに、建物の並びを渡して同じように描く。
             if let Some((b, n)) = &stage.town {
                 pass.set_bind_group(0, &self.gather([&view.camera, b, &view.boxes, &view.entries, &self.geometry, &real.looks.0]), &[]);
                 pass.set_pipeline(town);
@@ -574,13 +586,16 @@ impl Engine {
                 pass.set_pipeline(ground);
                 pass.draw(0..4, 0..1);
             }
+            // 空は、まだ何も描かれていない画素だけに描く
             pass.set_pipeline(sky);
             pass.draw(0..3, 0..1);
+            // ガラスは、奥の色を透かして見せるので最後に描く
             pass.set_pipeline(glass_boxes);
             pass.draw(0..14, panes..stats.boxes as u32);
             pass.set_pipeline(glass);
             pass.draw(ALL, clear);
         }
+        // 8. 描いた画像を仕上げる。k は、0 が計算シェーダー用、1 が描画用の組。
         let finish = |k: usize, corners: &wgpu::TextureView| {
             group(&real.finish[k], &[
                 real.setup.as_entire_binding(), wgpu::BindingResource::TextureView(&screen.light), wgpu::BindingResource::TextureView(depth),

@@ -163,6 +163,7 @@ impl Body {
             let along = |n: [f64; 3]| (0..3).map(|k| n[k] * faces[seed].normal[k]).sum::<f64>();
             let mut group = vec![seed];
             let mut points = corners_of(g, seed);
+            // 隣の面へ順に広げる。group の done 番目より前は、隣を調べ終えた面。
             let mut done = 0;
             while done < group.len() {
                 for t in &next[group[done]] {
@@ -289,6 +290,7 @@ impl Body {
     fn pave(&mut self, on: Facing, origin: Origin, edges: Vec<Edge>) -> Result<()> {
         let mut q = self.expanse(on)?;
         q.origin = origin;
+        // (残っている範囲, その中の辺)。最も長い辺の平面で範囲を2つに切り、辺も両側へ振り分けることを繰り返す。
         let mut todo = vec![(q, edges)];
         while let Some((q, list)) = todo.pop() {
             let length = |e: &Edge| {

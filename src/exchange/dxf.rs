@@ -14,6 +14,8 @@ use std::io::Write;
 #[derive(Clone, Default)]
 struct Entity {
     kind: String,
+    /// (番号, 値)。番号（グループコード）は、8 がレイヤー、10 と 20、11 と 21 が点の x と y、
+    /// 40 が半径や文字の高さ、50 と 51 が角度、70 が種類ごとの印などを表す。
     values: Vec<(i32, String)>,
     /// 折れ線の頂点など、後に続く要素
     parts: Vec<Entity>,
@@ -147,6 +149,7 @@ impl Reader {
     /// 図形1つを線と文字に直して加える。ブロックの中の図形は、置いた位置に合わせながら順にたどる（depth は入れ子の深さ）。
     fn put(&mut self, e: &Entity, to: &DAffine2, parent: Option<u16>, depth: usize) {
         self.seen += 1;
+        // 67 が 1 なら印刷用の用紙に置いた図形、60 が 1 なら非表示の図形なので、読まない
         if depth > 12 || self.count >= MOST || self.seen > MOST * 4 || e.num(67) == Some(1.0) || e.num(60) == Some(1.0) {
             return;
         }
@@ -156,8 +159,10 @@ impl Reader {
             Some(p) if name == "0" => p,
             _ => self.layer(&name),
         };
+        // 裏返しの座標系で書かれた図形は、x の向きが逆になる
         let flip = DAffine2::from_mat2(DMat2::from_diagonal(DVec2::new(if e.mirrored() { -1.0 } else { 1.0 }, 1.0)));
         let own = *to * flip;
+        // (点, 膨らみ) の並びを折れ線に直す。膨らみは円弧の角度の4分の1の正接で、0 ならまっすぐ。
         let bent = |p: &[(DVec2, f64)], closed: bool| -> Vec<DVec2> {
             let n = p.len();
             let mut out: Vec<DVec2> = p.first().map(|p| p.0).into_iter().collect();
@@ -254,6 +259,7 @@ impl Reader {
                 if e.kind == "DIMENSION" {
                     return list.iter().for_each(|x| self.put(x, to, Some(layer), depth + 1));
                 }
+                // 41 と 42 が拡大の割合、50 が回転、70 と 71 が縦横に並べる数、44 と 45 が並べる間隔
                 let k = |c: i32| e.num(c).unwrap_or(1.0);
                 let size = DVec2::new(k(41), k(42));
                 let turn = DMat2::from_angle(e.num(50).unwrap_or(0.0).to_radians());
@@ -262,6 +268,7 @@ impl Reader {
                 for i in 0..cols {
                     for j in 0..rows {
                         let at = e.at(10).unwrap_or_default() + turn * (gap * DVec2::new(i as f64, j as f64));
+                        // ブロックの基点を原点に移してから、拡大、回転、配置の順に変換する
                         let m = own * DAffine2::from_mat2_translation(turn * DMat2::from_diagonal(size), at) * DAffine2::from_translation(-base);
                         list.iter().for_each(|x| self.put(x, &m, Some(layer), depth + 1));
                     }
@@ -288,6 +295,7 @@ fn spline(e: &Entity) -> Vec<DVec2> {
     (0..=steps)
         .map(|i| {
             let t = a + (b - a) * i as f64 / steps as f64;
+            // t を含むノットの区間 k を探し、関係する制御点を順に内分して、曲線の上の点を求める（ドブールのアルゴリズム）
             let k = (d..n).rev().find(|k| t >= knots[*k] && knots[*k] < knots[*k + 1]).unwrap_or(d);
             let mut q: Vec<(DVec2, f64)> = (0..=d).map(|j| (p[k - d + j] * w[k - d + j], w[k - d + j])).collect();
             for r in 1..=d {
@@ -344,6 +352,7 @@ pub fn read(bytes: &[u8]) -> Result<(Lines, Vec<u16>)> {
                 if section == "HEADER" {
                     let i = e.values.iter().position(|v| v.0 == 9 && v.1.trim() == "$INSUNITS");
                     let code = i.and_then(|i| e.values.get(i + 1)).and_then(|v| v.1.trim().parse::<i32>().ok());
+                    // 1 インチ、2 フィート、5 cm、6 m。それ以外は mm とみなす。
                     unit = match code {
                         Some(1) => 25.4,
                         Some(2) => 304.8,
@@ -356,6 +365,7 @@ pub fn read(bytes: &[u8]) -> Result<(Lines, Vec<u16>)> {
             "LAYER" if section == "TABLES" => {
                 let name = e.text(2).unwrap_or("0").trim().to_owned();
                 let i = r.layer(&name);
+                // 色の番号が負なら非表示、70 の最下位ビットが立っていればフリーズされている
                 if e.num(62).is_some_and(|c| c < 0.0) || e.num(70).unwrap_or(0.0) as i32 & 1 == 1 {
                     off.push(i);
                 }

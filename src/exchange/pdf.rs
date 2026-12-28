@@ -65,6 +65,8 @@ fn content(page: &Page, face: &ttf_parser::Face, out: &mut impl Write) -> std::i
         *state = (width, dash);
     };
     let em = face.units_per_em() as f64;
+    // PDF の命令：m 始点、l 直線、c 3次曲線、h 閉じる、S 線を引く、f 塗る、B 塗って線を引く、
+    // w 線の太さ、d 破線、g 灰色の濃さ。f* と B* は、内側の輪郭を穴として抜く。
     for p in &page.prims {
         if s.len() >= 1 << 16 {
             out.write_all(s.as_bytes())?;
@@ -92,6 +94,7 @@ fn content(page: &Page, face: &ttf_parser::Face, out: &mut impl Write) -> std::i
             Prim::Circle { c, r, width } => {
                 stroke(&mut s, *width, Dash::Solid, &mut state);
                 let (c, r) = (*c * PT, r * PT);
+                // 円を、4本の3次曲線で近似する
                 let k = r * 0.5523;
                 let _ = writeln!(s, "1 g {} {} m", num(c.x + r), num(c.y));
                 for (dx, dy) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {

@@ -25,6 +25,7 @@ pub fn build(boxes: &[(Vec3, Vec3)], leaf: usize) -> (Vec<Node>, Vec<u32>) {
     let mut stack = vec![(0usize, 0usize, boxes.len())];
     while let Some((node, start, end)) = stack.pop() {
         let items = &mut order[start..end];
+        // 要素全体の範囲と、中心の範囲。中心は、割り算を省くために2倍の値（a + b）で扱う。
         let (mut lo, mut hi, mut clo, mut chi) = (Vec3::MAX, Vec3::MIN, Vec3::MAX, Vec3::MIN);
         for i in items.iter() {
             let (a, b) = boxes[*i as usize];
@@ -67,12 +68,14 @@ fn split(items: &mut [u32], boxes: &[(Vec3, Vec3)], lo: Vec3, hi: Vec3) -> Optio
             let (a, b) = boxes[i as usize];
             (((a + b)[axis] - lo[axis]) / size[axis] * BINS as f32).min(BINS as f32 - 1.0) as usize
         };
+        // 中心の位置で、要素を12の区間に振り分ける
         let mut bins = [(0usize, Vec3::MAX, Vec3::MIN); BINS];
         for i in items.iter() {
             let b = &mut bins[bin(*i)];
             let (p, q) = boxes[*i as usize];
             *b = (b.0 + 1, b.1.min(p), b.2.max(q));
         }
+        // 区間の境目ごとに、右側へまとめた場合の数と表面積を、後ろから順に求めておく
         let mut right = [(0usize, 0f32); BINS];
         let (mut n, mut a, mut b) = (0, Vec3::MAX, Vec3::MIN);
         for k in (1..BINS).rev() {
@@ -83,6 +86,7 @@ fn split(items: &mut [u32], boxes: &[(Vec3, Vec3)], lo: Vec3, hi: Vec3) -> Optio
         for k in 1..BINS {
             (n, a, b) = (n + bins[k - 1].0, a.min(bins[k - 1].1), b.max(bins[k - 1].2));
             if n > 0 && right[k].0 > 0 {
+                // 光線が当たる確率は表面積に比例するので、数×表面積の和が小さいほど調べる量が少ない
                 let cost = n as f32 * area(a, b) + right[k].0 as f32 * right[k].1;
                 if best.is_none_or(|b| cost < b.0) {
                     best = Some((cost, axis, k));
@@ -98,6 +102,7 @@ fn split(items: &mut [u32], boxes: &[(Vec3, Vec3)], lo: Vec3, hi: Vec3) -> Optio
         let (a, b) = boxes[*i as usize];
         (((a + b)[axis] - lo[axis]) / size[axis] * BINS as f32).min(BINS as f32 - 1.0) as usize
     };
+    // 区間 k より前の要素を、並びの前に集める
     let mut at = 0;
     for i in 0..items.len() {
         if key(&items[i]) < k {

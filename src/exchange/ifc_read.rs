@@ -3,6 +3,13 @@
 //! まっすぐな壁・柱・梁と、平らな床・屋根は、断面や厚さを読み取って普通の部材にする。
 //! 読み取れない形は、三角形の立体のまま取り込む（移動と回転だけができる）。
 //! 色と材料の名前は、ペイント（paint.rs）として、どちらの部材にも引き継ぐ。
+//!
+//! 全体の流れは read_watched、部材1つの直し方は Tools::convert にある。
+//!
+//! IFC のファイルでは、1つのものを、番号の付いた1行（Row）で表す。r.text(2) や r.link(5) の数字は、
+//! IFC の規格で決まっている属性の順番で、0 から数える。建物の部材では次のようになる。
+//! 0 GlobalId、2 名前、4 種類の補足、5 置き場所（ObjectPlacement）、6 形（Representation）、7 タグ、8 細かい種類（PredefinedType。種類によってはない）
+//! link は、ほかの行への参照を返す。
 
 use crate::asset::{Asset, Content, Fact, Facts, Shape3};
 use crate::build::Items;
@@ -55,6 +62,7 @@ pub struct Imported {
 
 impl Imported {
     /// 建物に加える内容にする。同じ内容の符号がすでにあれば、それを使う。
+    /// 読み込んだ一覧での順番を、建物の中の番号（Id）に置き換えながら、参照される側から順に加える。
     pub fn items(self, doc: &mut Doc) -> Items {
         let mut items: Items = vec![];
         let mut add = |doc: &mut Doc, i: Item| {
@@ -80,6 +88,7 @@ impl Imported {
                 if let Some((id, _)) = same {
                     return *id;
                 }
+                // 同じ名前の別の符号があれば、後ろに番号を付ける
                 let base = t.name.clone();
                 let mut n = 2;
                 while names.contains(&t.name) {
@@ -814,6 +823,11 @@ struct Tools<'a> {
 
 impl Tools<'_> {
     /// 部材1つを、編集できる形に直す。直せない形は、立体のまま取り込む。
+    ///
+    /// 1. 家具や建具など、立体のまま取り込むと決まっていて、同じ形をほかの部材も使うものは、共有の形を置いて終える
+    /// 2. 形を、壁（wall、panel）、線材（member）、板（plate）のどれかとして読む
+    /// 3. 部材の形をすべて読めたら、開口を建具や穴として入れて終える
+    /// 4. 1つでも読めない形があれば、開口を引き算した立体にする
     fn convert(&self, id: Ref, role: Role, row: &Row, stuff: &Stuff) -> Made {
         let mut m = Made { bodies: vec![], hosted: vec![], log: Log::default(), solid_openings: 0 };
         let Some(shape) = row.link(6) else { return m };
@@ -990,6 +1004,8 @@ fn core(ring: &[DVec2]) -> Option<(DVec2, DVec2, f64, f64)> {
     }
     // 両側の面の点が向かい合うように組にする
     let mut best: Option<(f64, Vec<DVec2>, f64)> = None;
+    // 輪郭の n 個の点は、片側の面を進み、端で折り返して、反対側の面を戻る。
+    // どこで折り返すかは決まっていないので、始まりの点 k を順に変えて、厚さが一定になる組み方を探す。
     for k in 0..n / 2 {
         let pair: Vec<(DVec2, DVec2)> = (0..n / 2).map(|i| (r[(k + i) % n], r[(k + n - 1 - i) % n])).collect();
         let t = pair[0].0.distance(pair[0].1);
@@ -1181,6 +1197,7 @@ fn member(p: &Piece) -> Option<Raw> {
         return None;
     }
     // 端を鉛直に切った勾配のある部材では、軸に直角に測ったせいに直す
+    // skew は、断面の縦の向きと軸の向きの内積。0 なら、断面は軸に直角になっている。
     let skew = tall.dot(d);
     let section = match section {
         s if skew.abs() <= 1e-3 => s,
@@ -1229,6 +1246,7 @@ fn plate(g: &Geo) -> Option<Raw> {
     };
     let outline = ring(&profile.rings[0], true);
     let p = lift(at, profile, &profile.rings[0])[0] + up;
+    // 面に直角な向き n から、x、y 方向に1進んだときの上がりを求める
     let slope = DVec2::new(-n.x / n.z, -n.y / n.z);
     let slope = if slope.length() < 1e-6 { DVec2::ZERO } else { slope };
     let holes = profile.rings[1..].iter().map(|r| ring(r, false)).collect();

@@ -1,4 +1,12 @@
 // 光の経路を1画素ずつ追う（パストレーシング）。1回の実行で、各画素に標本を1つ加える。
+//
+// 面が視点へ返す明るさは、あらゆる向きから届く光の合計（積分）になる。すべての向きは計算できないので、
+// 向きを乱数で選んで追い、その向きの選ばれやすさ（pdf）で割ってから平均する（モンテカルロ法）。
+// 標本を増やすほど、平均は正しい明るさに近づき、画像のざらつきが減る。
+//
+// 処理の順：main（画素から光線を出す）→ path（反射を繰り返して明るさを集める）。path の中では、反射のたびに
+// trace（当たる面を探す）→ surface（素材を求める）→ sunshine と lamplight（直接届く光）→ sample_direction（次の向き）と進む。
+//
 // MAPPED は画像を貼った形があるか、TOWN は街の外側に想像の建物があるか。render/mod.rs が、組み合わせごとに計算を用意する。
 const NEAR = 24u;
 
@@ -71,7 +79,7 @@ struct Hit {
     bary: vec2f,
 }
 
-// 24ビットに収めた向きを戻す
+// 24ビットに収めた向きを戻す。向きは、八面体の表面に写し、平面に開いた12ビット2つの座標で保存している。
 fn unpack_normal(v: u32) -> vec3f {
     let p = vec2f(f32(v & 4095u), f32((v >> 12u) & 4095u)) / 4095.0 * 2.0 - 1.0;
     let z = 1.0 - abs(p.x) - abs(p.y);
@@ -88,6 +96,7 @@ fn enter(n: Node, o: vec3f, inv: vec3f, far: f32) -> f32 {
     let b = (n.max - o) * inv;
     let lo = min(a, b);
     let hi = max(a, b);
+    // 3つの軸のどれでも範囲の中にいる区間が、t0 から t1 まで。空なら通らない（スラブ法）。
     let t0 = max(max(lo.x, lo.y), max(lo.z, 0.0));
     let t1 = min(min(hi.x, hi.y), min(hi.z, far));
     return select(1e30, t0, t0 <= t1);
@@ -231,7 +240,9 @@ var<private> from_eye = false;
 // 街の外側の、想像の建物か
 fn is_town(item: u32) -> bool { return TOWN && ((items[item].look >> 8u) & 255u) == 3u; }
 
-// shadow が true なら、間に不透明なものがあるかだけを調べ、ガラスを通った割合を through に掛ける
+// 光線が最初に当たる面を探す。o が始点、d が向き、far が調べる長さ。
+// 部材の階層をたどって光線の通る部材を見つけ、部材の中では、形状の階層をたどって三角形を見つける。
+// shadow が true なら、間に不透明なものがあるかだけを調べ、ガラスを通った割合を through に掛ける。
 fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>) -> Hit {
     var hit = Hit(far, BOX, vec3f(0.0), 0u, vec3f(0.0), BOX, vec2f(0.0));
     var stack: array<u32, 40>;
@@ -244,6 +255,8 @@ fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>
         if n.count == 0u {
             let a = enter(nodes[n.first], o, inv, hit.t);
             let b = enter(nodes[n.first + 1u], o, inv, hit.t);
+            // 近い方の子から調べ、遠い方は stack に入れておく。近くの面に当たれば、遠い方は調べずに済むことが多い。
+            // 2つの子の番号の和から near を引くと、もう一方の番号になる。
             let near = select(n.first + 1u, n.first, a <= b);
             if min(a, b) < 1e29 {
                 if max(a, b) < 1e29 && sp < 40u { stack[sp] = n.first + n.first + 1u - near; sp += 1u; }
@@ -254,6 +267,7 @@ fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>
             for (var k = n.first; k < n.first + n.count; k++) {
                 let it = items[k];
                 if TOWN && ((it.look >> 8u) & 255u) == 3u && (without_town || from_eye && in_the_way(it.center, it.half, setup.eye)) { continue; }
+                // 光線を部材の座標に直す。部材を回さずに済むので、同じ形状を何か所でも使える。
                 let lo = unturn(it.rot, o - it.center);
                 let ld = unturn(it.rot, d);
                 let li = safe_inverse(ld);
@@ -265,6 +279,7 @@ fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>
                     let t0 = max(mn.x, max(mn.y, mn.z));
                     let t1 = min(mx.x, min(mx.y, mx.z));
                     if t0 > t1 || t1 <= 1e-5 { continue; }
+                    // t0 は直方体に入る距離、t1 は出る距離。始点が中にあるか、手前の面が切断で消えていれば、出る側の面に当たる。
                     var t = t0;
                     var s = vec3f(0.0);
                     if t0 > 1e-5 && t0 < hit.t && shown(o.z + d.z * t0) {
@@ -299,6 +314,7 @@ fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>
                         } else {
                             for (var i = c.first; i < c.first + c.count; i++) {
                                 let tri = triangles[i];
+                                // 光線と三角形の交差（Möller–Trumbore 法）。u と v は重心座標で、どちらも0以上、和が1以下なら三角形の中に当たる。
                                 let p = cross(ld, tri.e2);
                                 let det = dot(tri.e1, p);
                                 if abs(det) < 1e-12 { continue; }
@@ -389,6 +405,7 @@ fn sample_direction(s: Surface, n: vec3f, v: vec3f) -> vec3f {
         let half = m * normalize(vec3f(a * h.x, a * h.y, max(h.z, 1e-6)));
         return reflect(-v, half);
     }
+    // 拡散反射：面に垂直な向きほど選ばれやすくする（cos に比例）
     let r = sqrt(r1);
     return m * vec3f(r * cos(r2), r * sin(r2), sqrt(max(1.0 - r1, 0.0)));
 }
@@ -441,7 +458,7 @@ fn in_cell(cell: u32, light: u32) -> bool {
     return false;
 }
 
-// 照明から直接届く光で、面が v へ返す明るさ。計算するのは、乱数で選んだ照明1つだけ。
+// 照明から直接届く光で、面が v へ返す明るさ。計算するのは、乱数で選んだ照明1つだけ（リサンプリング、RIS）。
 fn lamplight(p: vec3f, n: vec3f, v: vec3f, s: Surface) -> vec3f {
     if setup.lights == 0u { return vec3f(0.0); }
     // 照明を何個か選び、その中から、近くて明るいものほど高い確率で1つを使う。
@@ -468,6 +485,7 @@ fn lamplight(p: vec3f, n: vec3f, v: vec3f, s: Surface) -> vec3f {
             // どちらかが裏を向いていても、大きな照明の端は見えることがあるので、0にはしない
             let w = c.glow * c.r * c.r / far * (down + 0.02) * (max(dot(dir, n), 0.0) + 0.05);
             sum += w;
+            // ここまでの合計に対する割合の確率で入れ替えると、最後には、w に比例した確率で1つが残る
             if rand() * sum < w { i = c; own = w; }
         }
         if own <= 0.0 { return vec3f(0.0); }
@@ -521,6 +539,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
     var choice = spread;
     // 明るさの単位は太陽の強さによるので、夜や室内でも同じ割合で外れ値を抑える
     for (var bounce = 0u; bounce < setup.bounces + 12u; bounce++) {
+        // 1. 当たる面を探す。部材と、限りなく広がる地面のうち、近い方。
         var none = 1.0;
         if TOWN { from_eye = first; }
         var hit = trace(o, d, 1e5, false, &none);
@@ -531,6 +550,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             let t = (setup.ground - o.z) / d.z;
             if t > 1e-4 && t < hit.t && t < 2e4 { hit.t = t; hit.item = BOX; on_ground = true; }
         }
+        // 2. 何にも当たらなければ、空と太陽の光を足して終える
         if hit.item == BOX && !on_ground {
             var c = hills(d, clouds(d, sky(vec3f(d.xy, max(d.z, 0.0)))));
             if sharp && dot(d, setup.sun) > cos(setup.sun_size) && setup.sun.z > 0.0 {
@@ -547,6 +567,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             out.light += weight * far * sky(normalize(vec3f(d.xy, 0.03)));
             weight *= 1.0 - far;
         }
+        // 3. 当たった面の素材 s と向き n を求める。ガラスなら、反射するか通すかを選んで、次の面へ進む。
         var p = o + d * hit.t;
         // 芝の葉に当たったか、周りの葉に遮られずに届く光の割合
         var blade = false;
@@ -587,6 +608,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
                 // 熱線反射ガラスは、多く反射し、通す光を減らす
                 let dark = hit.mat == MAT_TINT || looks[look].glass == 1u;
                 let low = hit.mat == MAT_LOWE || looks[look].glass == 2u;
+                // 反射する割合は、正面から見ると base で、斜めになるほど1に近づく（Schlick の近似）
                 let base = select(select(0.04, 0.22, dark), 0.13, low);
                 let f = base + (1.0 - base) * pow(1.0 - c, 5.0);
                 let pick = select(rand(), choice, first);
@@ -660,6 +682,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
                 }
             }
         }
+        // 4. 面そのものが光っていれば、その光を足す
         if looks[look].pattern == PAT_LAMP {
             if first { out.rgb = vec3f(1.0); out.normal = n; out.depth = hit.t; }
             // 照明器具。直接照らす分は lamplight で数えているので、見えるときだけ加える。
@@ -686,6 +709,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
             out.normal = n;
             out.depth = hit.t;
         }
+        // 5. 太陽と照明から直接届く光を足す
         let v = -d;
         o = p + plain * 5e-4;
         var direct = sunshine(o, n, v, s) + lamplight(o, n, v, s);
@@ -704,6 +728,7 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
         out.light += limit(weight * direct, select(12.0, 1e5, first));
         diffuse += 1u;
         if diffuse >= setup.bounces { break; }
+        // 6. 次に進む向きを選ぶ。薄い葉では、4割を裏へ通し、残りを反射させる。選んだ割合で割るので、平均は変わらない。
         if thin && rand() < 0.4 {
             let r = sqrt(rand());
             let a = rand() * 2.0 * PI;
@@ -722,8 +747,9 @@ fn path(origin: vec3f, direction: vec3f, spread: f32) -> Result {
         if dot(l, plain) <= 0.0 { break; }
         let f = evaluate(s, n, v, l);
         if f.pdf <= 1e-7 { break; }
+        // 選ばれやすさで割る。選ばれやすい向きばかり数えても、平均が正しい明るさになる。
         weight *= f.value / f.pdf;
-        // 寄与の小さい経路は、確率で打ち切る
+        // 寄与の小さい経路は、確率 1 - q で打ち切る。続けるときに q で割るので、平均は変わらない（ロシアンルーレット）。
         // 葉や芝は反射する光が少ないので、早くから打ち切る
         if diffuse > 2u || thin {
             let q = clamp(max(weight.r, max(weight.g, weight.b)) * select(1.0, 1.6, thin), 0.05, select(0.95, 1.0, thin));
@@ -760,6 +786,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     d = normalize(d);
     var c = path(eye, d, fract(hash(vec3f(vec2f(pixel), 7.0)) + f32(setup.frame) * 0.61803399));
+    // 計算できなかった値（NaN）や、大きすぎる値は捨てる。1つでも足すと、その画素の平均が元に戻らない。
     if !(luminance(c.light) >= 0.0 && luminance(c.light) < 1e6) { c.light = vec3f(0.0); }
     if setup.frame == 0u { total[at] = vec4f(0.0); guide[at] = vec4u(0u); }
     let y = luminance(c.light);

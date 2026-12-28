@@ -23,7 +23,9 @@ pub enum Op {
 }
 
 impl Op {
-    /// 元の立体の面のうち、相手から見てこの位置にあるものを残すか
+    /// 元の立体の面のうち、相手から見てこの位置にあるものを残すか。
+    /// Flush は相手の面と重なっている部分で、true なら同じ向き、false なら逆向き。
+    /// 引くときの Flush(false) は、相手が外側から接しているだけの面なので、削らずに残す。
     fn keeps(self, p: Place) -> bool {
         match self {
             Op::Subtract => matches!(p, Place::Outside | Place::Flush(false)),
@@ -131,6 +133,7 @@ impl Body {
         if op != Op::Intersect {
             keep.extend(away);
         }
+        // 引くときは、相手の面が穴の内側の面になる。外を向く側が逆になるので、裏返して加える。
         keep.extend(add.into_iter().map(|p| if op == Op::Subtract { p.reversed() } else { p }));
         self.convex = convex;
         self.polys = keep;
@@ -138,6 +141,9 @@ impl Body {
     }
 
     /// 凸の相手の面で順に切り、残す部分を keep に入れる。相手の内側に入った部分を返す。
+    ///
+    /// 凸の立体の内側とは、すべての面の内側にある範囲のこと。そこで、面 p を相手の面の平面で1枚ずつ切り、
+    /// 外側に出た部分を out に移しながら、残り rest を次の平面で切る。最後まで残った rest が、相手の内側に入る。
     fn clip(&mut self, near: &[Poly], tool: &[Poly], op: Op, keep: &mut Vec<Poly>) -> Result<Vec<Poly>> {
         let mut sides: Vec<Facing> = tool.iter().map(|p| p.on).collect();
         sides.sort_unstable();
@@ -155,6 +161,8 @@ impl Body {
                 match self.split(&rest, *f)? {
                     Cut::Inside => {}
                     Cut::Outside => {
+                        // 1枚でも、その外側に rest がすべて出たら、p は相手の内側に入っていない。
+                        // それまでに切った部分は使わず、元の面のまま残す。
                         keep.extend(op.keeps(Place::Outside).then(|| p.clone()));
                         continue 'next;
                     }
@@ -164,6 +172,7 @@ impl Body {
                     }
                 }
             }
+            // 内側と外側の両方を残すなら、切った面ではなく、元の面を残して、面の数を増やさない
             match (op.keeps(Place::Outside), op.keeps(place)) {
                 (true, true) => keep.push(p.clone()),
                 (true, false) => keep.extend(out),

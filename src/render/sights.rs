@@ -124,6 +124,7 @@ pub fn inside(world: &World, data: &Data, lo: Vec3, hi: Vec3, base: &Settings) -
     const MOST: usize = 8;
     let mut out: Vec<Sight> = vec![];
     let mut add = |name: String, spots: &mut dyn Iterator<Item = Vec3>| {
+        // 上に天井、下に床がある位置だけを使う
         let covered = |p: &Vec3| world.reach(*p, Vec3::Z, 9.0).is_some() && world.reach(*p, -Vec3::Z, 2.2).is_some();
         let best = spots.filter(covered).filter_map(|p| view(world, p).map(|v| (p, v))).max_by(|a, b| a.1.1.total_cmp(&b.1.1));
         // 見通しの短い、収納のような所は外す
@@ -144,6 +145,7 @@ pub fn inside(world: &World, data: &Data, lo: Vec3, hi: Vec3, base: &Settings) -
             let level = data.levels.get(&r.level);
             let z = (level.map_or(0.0, |l| l.z) / 1000.0) as f32 + 1.5;
             let (a, b) = r.outline.iter().map(|p| DVec2::from(*p)).fold((DVec2::MAX, DVec2::MIN), |(l, h), p| (l.min(p), h.max(p)));
+            // 部屋を格子に分け、床から 1.5m の高さの点を候補にする
             let step = ((b - a).max_element() / 9.0).max(500.0);
             let grid = (1..20).flat_map(|i| (1..20).map(move |j| (i, j))).map(|(i, j)| a + DVec2::new(i as f64, j as f64) * step - step * 0.4).filter(|q| q.x < b.x && q.y < b.y);
             let mut spots = grid.filter(|q| crate::region::inside(*q, &r.outline)).map(|q| (q / 1000.0).as_vec2().extend(z));

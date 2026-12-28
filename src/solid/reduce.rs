@@ -334,6 +334,7 @@ fn collapse(all: &[Vec3], tris: &[[u32; 3]], tolerance: f32, middle: Vec3, slot:
     let n = pos.len();
     let deep = |v: u32| pos[v as usize].as_dvec3();
 
+    // 頂点ごとに、周りの面までの距離の2乗を求める式を作る
     let mut quadric = vec![Quadric::default(); n];
     let mut edges: Vec<(u32, u32, u32)> = Vec::with_capacity(list.len() * 3);
     for (k, t) in list.iter().enumerate() {
@@ -368,6 +369,7 @@ fn collapse(all: &[Vec3], tris: &[[u32; 3]], tolerance: f32, middle: Vec3, slot:
     // 頂点ごとの、これまでに寄せてできたずれ
     let mut drift = vec![0.0f32; n];
     let (mut start, mut around) = (vec![0u32; n + 1], vec![0u32; 0]);
+    // 寄せられる頂点がなくなるまで繰り返す。1回の中では、寄せた頂点の周りを locked にして、同じ面を2度変えない。
     for _ in 0..24 {
         // 頂点ごとの三角形の一覧を、1本の並びに詰める
         start.iter_mut().for_each(|v| *v = 0);

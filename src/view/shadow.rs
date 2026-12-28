@@ -235,6 +235,7 @@ impl Shade {
 impl Engine {
     /// 影の画像に写る部材：直方体で描くものと、(影の画像での半径, 正確な形状で描くもの)
     fn casters(&self, f: &Frame, look: &Look) -> (Vec<u32>, Vec<(f32, u32)>) {
+        // 影の画像の1画素が、実際の長さで何 m に当たるか。これより小さい部材は写さない。
         let texel = f.half * 2.0 / f.side as f32;
         // 太陽の向きには範囲を区切らない。遠くの高い建物も、影を落とすことがある。
         let outside = |center: Vec3, reach: &dyn Fn(Vec3) -> f32| [f.across, f.along].iter().any(|a| (center - f.center).dot(*a).abs() > f.half + reach(*a));
@@ -270,6 +271,7 @@ impl Engine {
 
     /// 影の画像を1枚、maps の k 番目に描く。old は、そこにある前の画像の条件。
     fn cast(&mut self, c: &mut Caster, maps: &wgpu::Texture, k: usize, f: &Frame, look: &Look, key: CastKey, old: Cast) -> Cast {
+        // 1. 大きく写る部材から順に、使う形状の段を選び、描くクラスタを集める
         let (mut boxes, mut detail) = self.casters(f, look);
         let chain = look.chain();
         detail.par_sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
@@ -297,19 +299,23 @@ impl Engine {
             }
             self.pool.touch(key, self.frame);
         }
+        // 2. 三角形の多いクラスタ、少ないクラスタの順に並べ、描画命令を1回ずつで済ませる
         let full = entries.len() as u32;
         entries.append(&mut few);
         entries.truncate(MAX_CLUSTERS);
+        // 同じ条件での描き直しなら回数を数え、回数に応じて間隔を空ける（Cast::stale）
         let tries = if old.key == key && old.center == f.center && old.half == f.half { old.tries + 1 } else { 0 };
         let gpu = &self.gpu;
         if c.boxes.size() < boxes.len() as u64 * 4 {
             c.boxes = gpu.buffer("cast boxes", boxes.len() as u64 * 8, wgpu::BufferUsages::STORAGE);
         }
+        // 3. 光の側から見る変換と、描く部材とクラスタの番号を送る
         let uniform = CameraUniform { view_proj: f.matrix(), eye: f.center, ortho: f.half, dir: -f.sun, edges: 0.0, clip: look.clip, pad: Vec2::ZERO };
         gpu.queue.write_buffer(&c.camera, 0, bytemuck::bytes_of(&uniform));
         gpu.queue.write_buffer(&c.boxes, 0, bytemuck::cast_slice(&boxes));
         gpu.queue.write_buffer(&c.entries, 0, bytemuck::cast_slice(&entries));
         let bind = self.gather([&c.camera, &self.instances, &c.boxes, &c.entries, &self.geometry, &self.looks.0]);
+        // 4. 深度だけを描く。画面の深度とは逆に、光に近いほど値が小さい。
         let view = maps.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: k as u32, array_layer_count: Some(1), ..Default::default() });
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {

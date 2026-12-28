@@ -122,10 +122,12 @@ fn shrink(ring: Vec<Vertex>, edges: &[Edge], pieces: &mut [Vec<[DVec2; 4]>], loo
     if n < 3 || area(&points) < 1.0 {
         return;
     }
+    // 角の速度。両側の辺がどちらも内側へ速さ1で動くように決まる。
     let speed: Vec<DVec2> =
         (0..n).map(|i| velocity(edges[ring[(i + n - 1) % n].edge].dir, edges[ring[i].edge].dir)).collect();
     // 次に起きること：(時刻, 分割なら (凹んだ角, 当たる辺))
     let mut next: (f64, Option<(usize, usize)>) = (f64::MAX, None);
+    // 1. 辺が消える時刻：今の長さを、両端の角が近づく速さで割る
     for i in 0..n {
         let j = (i + 1) % n;
         let d = edges[ring[i].edge].dir;
@@ -137,6 +139,7 @@ fn shrink(ring: Vec<Vertex>, edges: &[Edge], pieces: &mut [Vec<[DVec2; 4]>], loo
             }
         }
     }
+    // 2. 凹んだ角が別の辺に当たる時刻：辺までの距離を、近づく速さで割る
     for i in 0..n {
         let (before, after) = (edges[ring[(i + n - 1) % n].edge].dir, edges[ring[i].edge].dir);
         if before.perp_dot(after) > -1e-9 {
@@ -157,6 +160,7 @@ fn shrink(ring: Vec<Vertex>, edges: &[Edge], pieces: &mut [Vec<[DVec2; 4]>], loo
             if t >= next.0 - 1e-9 {
                 continue;
             }
+            // その時刻に、当たる位置が辺の両端の間にあるときだけ採用する
             let hit = ring[i].p + speed[i] * t;
             let (p, q) = (ring[j].p + speed[j] * t, ring[k].p + speed[k] * t);
             if (hit - p).dot(e.dir) > -EPS && (q - hit).dot(e.dir) > -EPS {
@@ -168,11 +172,13 @@ fn shrink(ring: Vec<Vertex>, edges: &[Edge], pieces: &mut [Vec<[DVec2; 4]>], loo
     if t == f64::MAX {
         return;
     }
+    // 3. 次に何かが起きる時刻まで進め、各辺が通った四角形を、その辺の屋根面に加える
     let moved: Vec<Vertex> = (0..n).map(|i| Vertex { p: ring[i].p + speed[i] * t, edge: ring[i].edge }).collect();
     for i in 0..n {
         let j = (i + 1) % n;
         pieces[ring[i].edge].push([ring[i].p, ring[j].p, moved[j].p, moved[i].p]);
     }
+    // 4. 凹んだ角が辺に当たったのなら、その点で輪郭を2つに分ける
     let around = |from: usize, to: usize| -> Vec<Vertex> {
         let count = (to + n - from) % n + 1;
         (0..count).map(|k| moved[(from + k) % n]).collect()

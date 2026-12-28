@@ -214,6 +214,8 @@ fn section(pos: &[Vec3], idx: &[u32]) -> Vec<Vec<DVec2>> {
     let mut at: HashMap<Key, DVec2, Build> = HashMap::default();
     for t in idx.chunks_exact(3) {
         let (mut enter, mut leave) = (None, None);
+        // 切断面をまたぐ三角形では、辺のうち2つが切断面と交わる。手前から奥へ向かう辺を leave、逆を enter とすると、
+        // 隣の三角形とは向きが逆になるので、enter から leave へつなぐだけで輪郭が一周する。
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             if front(a) == front(b) {
                 continue;
@@ -233,6 +235,7 @@ fn section(pos: &[Vec3], idx: &[u32]) -> Vec<Vec<DVec2>> {
     let mut starts: Vec<Key> = next.keys().copied().collect();
     starts.sort_unstable();
     for s in starts {
+        // 始めの点に戻るまで、次の点をたどる
         while let Some(mut k) = next.get_mut(&s).and_then(Vec::pop) {
             let mut ring = vec![at[&s]];
             while k != s {
@@ -307,6 +310,8 @@ impl Depth {
                     }
                 }
             }
+            // 行 y と輪郭の交点を左から並べると、1つ目から2つ目、3つ目から4つ目の間が内側になる。
+            // 切り口は切断面の上にあるので、奥行きは 0。
             xs.sort_by(f32::total_cmp);
             for s in xs.chunks_exact(2).filter(|s| s[1] >= 0.0 && s[0] <= self.w as f32 - 1.0) {
                 for x in s[0].ceil().max(0.0) as usize..=(s[1].floor().max(0.0) as usize).min(self.w - 1) {
@@ -325,6 +330,7 @@ impl Depth {
         let lo = c[0].min(c[1]).min(c[2]).ceil().max(Vec2::ZERO);
         let hi = c[0].max(c[1]).max(c[2]).floor().min(Vec2::new(self.w as f32 - 1.0, self.h as f32 - 1.0));
         // 奥行きは画面上で1次式になるので、行ごとに両端を求め、その間を塗る
+        // 三角形の中で値 f が、x と y に1画素進むごとにどれだけ増えるか
         let grad = |f: fn(&Vec3) -> f32| {
             let (d1, d2) = (f(&p[1]) - f(&p[0]), f(&p[2]) - f(&p[0]));
             let (e1, e2) = (c[1] - c[0], c[2] - c[0]);
@@ -395,6 +401,7 @@ fn outlines(form: &Form, pos: &[Vec3], mut each: impl FnMut(Vec3, Vec3)) {
     let own;
     let edges = if form.shared { form.edges.get_or_init(|| form.edges()) } else { own = form.edges(); &own };
     for e in edges {
+        // 描くのは、片側にしか面のない辺、2つの面の向きが30度以上違う辺、曲面で表と裏の境目になる辺
         let drawn = e.sides[1] == NONE || {
             let (a, b) = (normal(e.sides[0]), normal(e.sides[1]));
             // 植栽の葉と人は、外側の輪郭だけを描く
@@ -406,7 +413,14 @@ fn outlines(form: &Form, pos: &[Vec3], mut each: impl FnMut(Vec3, Vec3)) {
     }
 }
 
-/// crop なら、建物の周囲 crop（m）までで切り抜く。None なら外構も含めて全体を描く。
+/// 1枚の図を計算する。crop なら、建物の周囲 crop（m）までで切り抜く。None なら外構も含めて全体を描く。
+///
+/// 1. 図に入る部材を選び、図面の座標での範囲を求める（pieces）
+/// 2. 部材の面を奥行きの画像（Depth）に描く。切断面に掛かる部材は、切り口の輪郭も求める（section）
+/// 3. 部材の辺（outlines）のうち、手前の面に隠れない部分だけを線にする（visible）
+/// 4. 範囲からはみ出した線を切り詰め、重なった線を1本にする
+///
+/// 2 をすべて終えてから 3 に進む。途中の画像と比べると、後から描く面に隠れる線が残ってしまう。
 pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>, crop: Option<f64>) -> Drawing {
     let mut list = pieces(data, model, eye, skip);
     let bounds = |list: &[Piece], site: bool| {
@@ -521,6 +535,7 @@ fn visible(buffer: &Depth, mut a: Vec3, mut b: Vec3, limit: f32, out: &mut Vec<[
         return; // 奥へまっすぐ伸びる辺は、図では点になる
     }
     let n = (len / buffer.px).ceil().max(2.0) as usize;
+    // 辺の上に1画素おきに点を取り、見えるかを調べる。見える点が続く範囲（runs）を、1本の線にする。
     let seen: Vec<bool> = (0..=n).map(|i| a.lerp(b, i as f32 / n as f32)).map(|p| buffer.sees(p.truncate(), p.z)).collect();
     // 画素の粗さによる1〜2点の途切れはつなぎ、同じ長さの切れ端は捨てる
     let mut runs: Vec<(usize, usize)> = vec![];

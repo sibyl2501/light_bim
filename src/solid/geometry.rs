@@ -3,6 +3,13 @@
 //! どの部材も、原点を中心とする外接直方体（params の先頭3値が x, y, z の寸法）に
 //! ちょうど収まるように作る。形状を作らなくても外接直方体が分かるので、
 //! 索引の作成と視野判定に形状は要らない。
+//!
+//! 使われる順
+//! 1. solid、sweep、panel：部材の寸法から params を作る（joint.rs から呼ぶ）
+//! 2. build：params から三角形（Mesh）を作る。表示や書き出しで必要になったときに呼ぶ
+//! 3. clusters：三角形を、GPU に送る64個以下のまとまり（Cluster）に分ける
+//!
+//! params の4番目から後の意味は、種類（Kind）ごとに違う。作る関数と読む関数で、並びをそろえる。
 
 use glam::Vec3;
 
@@ -232,8 +239,10 @@ impl Mesh {
             starts.push(n);
             n += r.len();
         }
+        // 穴を除いた断面を三角形に分ける。starts は、輪郭ごとの最初の点の番号。
         let tris = earcutr::earcut(&flat, &starts[1..], 2).unwrap_or_default();
         let base = self.pos.len() as u32;
+        // 頂点は、w0 側の全部、w1 側の全部の順に並べる。w0 側の番号に n を足すと、w1 側の同じ点になる。
         for w in [w0, w1] {
             for p in rings.iter().flatten() {
                 self.pos.push(map(p[0], p[1], w));
@@ -247,8 +256,10 @@ impl Mesh {
                 std::mem::swap(&mut b, &mut c);
             }
             let (a, b, c) = (a as u32 + base, b as u32 + base, c as u32 + base);
+            // w0 側の面は w1 側と逆を向くので、頂点の順も逆にする
             self.idx.extend([a, c, b, a + n, b + n, c + n]);
         }
+        // 側面。輪郭の辺ごとに、三角形を2つ張る。
         for (r, s) in rings.iter().zip(&starts) {
             for i in 0..r.len() {
                 let a = base + (s + i) as u32;
@@ -454,7 +465,8 @@ impl Mesh {
         });
     }
 
-    /// 断面を stations に沿って動かす
+    /// 断面を stations に沿って動かす。
+    /// p[3] は stations の数。続けて1つにつき9個（位置、断面の横の向き、上の向き）、最後に断面の輪郭（read_rings）。
     fn sweep(&mut self, p: &[f32]) {
         let n = p[3] as usize;
         let v = |k: usize| Vec3::new(p[k], p[k + 1], p[k + 2]);
@@ -471,6 +483,7 @@ impl Mesh {
         let ring = ring as u32;
         let last = (n as u32 - 1) * ring;
         for t in flat.idx.chunks_exact(3) {
+            // 3点とも始めの断面にあれば始めの端の面、1点もなければ終わりの端の面、混ざっていれば側面
             let ends = t.iter().filter(|i| **i < ring).count();
             match ends {
                 3 => self.idx.extend(t),
@@ -512,7 +525,11 @@ impl Mesh {
         }
     }
 
-    /// 開口や建具のある壁、カーテンウォール、手すり
+    /// 開口や建具のある壁、カーテンウォール、手すり。p は panel 関数で作る。
+    ///
+    /// p[3..7] は、中心の高さ、高さ、厚さ、区切りの数 n。
+    /// 続けて区切りごとに5個：位置 x, y、左向きのベクトル x, y、始点からの長さ。
+    /// 残り（rest）の先頭が種類で、0 壁、1 カーテンウォール、2 手すり、3 上端が屋根に沿う壁、4 傾いた壁。
     fn panels(&mut self, p: &[f32]) {
         let (cz, height, thick, n) = (p[3], p[4], p[5], p[6] as usize);
         let line: Vec<&[f32]> = p[7..7 + n * 5].chunks_exact(5).collect();
@@ -555,6 +572,7 @@ impl Mesh {
         let empty = |s: f32, z: f32| holes.iter().any(|h| s > h[0] && s < h[2] && z > h[1] && z < h[3]);
         // 屋根に合わせた上端：(始点からの長さ, 右の面の高さ, 左の面の高さ)
         let tops: Vec<&[f32]> = if rest[0] == 3.0 { rest[3 + holes.len() * 5..].chunks_exact(3).collect() } else { vec![] };
+        // 開口の端と壁の区切りで、壁を格子に切る。開口の中の升目だけを空けて、残りを立体にする。
         let ss = breaks(stops.iter().copied().chain(holes.iter().flat_map(|h| [h[0], h[2]])).chain(tops.iter().map(|t| t[0])));
         let zs = breaks([0.0, height].into_iter().chain(holes.iter().flat_map(|h| [h[1], h[3]])));
         if tops.is_empty() {
@@ -576,6 +594,7 @@ impl Mesh {
         if tops.is_empty() {
             self.mat = (0..self.pos.len()).map(|i| if i % 2 == 1 { INNER } else { BASE }).collect();
         }
+        // h[4] は、下の4ビットが建具の種類、その上が開き方（flip）
         for h in holes.iter().filter(|h| h[4] as u32 % 16 != 0) {
             crate::sash::fill(h, thick, &mut |s, y, z, mat| self.block(&at, &stops, s, y, z, mat));
         }
@@ -626,6 +645,7 @@ impl Mesh {
     /// 長さと高さで区切った升目のうち、filled のものだけを厚さ half×2 の立体にする
     fn cells(&mut self, at: &impl Fn(f32, f32, f32) -> [f32; 3], ss: &[f32], zs: &[f32], half: f32, filled: impl Fn(f32, f32) -> bool) {
         let (n, m) = (ss.len() as i32 - 1, zs.len() as i32 - 1);
+        // 升目 (i, k) に立体があるか。壁の外なら偽。
         let on = |i: i32, k: i32| {
             i >= 0 && k >= 0 && i < n && k < m
                 && filled((ss[i as usize] + ss[i as usize + 1]) / 2.0, (zs[k as usize] + zs[k as usize + 1]) / 2.0)
@@ -636,6 +656,7 @@ impl Mesh {
                 self.pos.extend([at(*s, -half, *z), at(*s, half, *z)]);
             }
         }
+        // 長さ i 番目、高さ k 番目の頂点。side は 0 が右の面、1 が左の面。
         let v = |i: i32, k: i32, side: u32| base + (i as u32 * zs.len() as u32 + k as u32) * 2 + side;
         let mut quad = |q: [u32; 4]| self.idx.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
         for i in 0..n {
@@ -646,6 +667,7 @@ impl Mesh {
                 let (j, l) = (i + 1, k + 1);
                 quad([v(i, k, 0), v(j, k, 0), v(j, l, 0), v(i, l, 0)]);
                 quad([v(j, k, 1), v(i, k, 1), v(i, l, 1), v(j, l, 1)]);
+                // 隣の升目が空いている側にだけ、厚さの面を張る。壁の端と、開口の内側の面になる。
                 if !on(i - 1, k) { quad([v(i, k, 1), v(i, k, 0), v(i, l, 0), v(i, l, 1)]); }
                 if !on(j, k) { quad([v(j, k, 0), v(j, k, 1), v(j, l, 1), v(j, l, 0)]); }
                 if !on(i, k - 1) { quad([v(i, k, 1), v(j, k, 1), v(j, k, 0), v(i, k, 0)]); }
@@ -658,6 +680,7 @@ impl Mesh {
     fn weld(&mut self) {
         let mut first: std::collections::HashMap<[u32; 3], u32> = Default::default();
         let (mut pos, mut mat) = (vec![], vec![]);
+        // ビット列で比べるので、0 を足して -0.0 を 0.0 にそろえておく
         let to: Vec<u32> = self.pos.iter().zip(&self.mat).map(|(p, m)| {
             *first.entry(p.map(|v| (v + 0.0).to_bits())).or_insert_with(|| {
                 pos.push(*p);
@@ -741,6 +764,7 @@ pub fn build(kind: Kind, p: &[f32]) -> Mesh {
             let (axis, h, s0, s1) = (p[3], p[4], p[5], p[6]);
             let rings = read_rings(&p[7..]);
             let Some((outer, holes)) = rings.split_first() else { return m };
+            // axis、s0、s1 の意味は、solid 関数の説明にある
             match axis as u8 {
                 0 => m.extrude(outer, holes, -h, h, |u, v, w| {
                     [w + v * if w < 0.0 { s0 } else { s1 }, u, v]
@@ -962,6 +986,7 @@ impl Cluster {
             (b - a).cross(c - a).try_normalize()
         }).collect();
         let axis = normals.iter().sum::<Vec3>().normalize_or_zero();
+        // least は、平均の向きから最も離れた面との角度の cos。それを sin に直して spread に入れる。
         let least = normals.iter().map(|n| n.dot(axis)).fold(1.0, f32::min);
         // 向きを i8 に丸めた分の余裕を加える
         let spread = if least > 0.0 && !self.is_open() { ((1.0 - least * least).sqrt() * 127.0 + 3.0).ceil().min(127.0) } else { 127.0 };
@@ -985,7 +1010,8 @@ pub fn quantize(p: [f32; 3], half: Vec3) -> [i16; 4] {
     [q(p[0], half.x), q(p[1], half.y), q(p[2], half.z), 0]
 }
 
-/// 輪郭線として描く辺（面の向きが30度以上変わる辺）
+/// 輪郭線として描く辺（面の向きが30度以上変わる辺）。
+/// 辺ごとに最初の面の向きを first に入れ、もう1つの面の向きが近ければ smooth に入れて、最後に除く。
 pub fn sharp_edges(mesh: &Mesh) -> std::collections::HashSet<(u32, u32)> {
     let p = |i: u32| Vec3::from(mesh.pos[i as usize]);
     let mut first = std::collections::HashMap::<(u32, u32), Vec3>::new();
@@ -1030,7 +1056,8 @@ fn grouped(mesh: &Mesh) -> Vec<&[u32]> {
     order
 }
 
-/// 形状を、GPUに送る固定長のクラスタ（三角形64個まで）に分ける
+/// 形状を、GPUに送る固定長のクラスタ（三角形64個まで）に分ける。
+/// 頂点番号を7ビットに収めるため、クラスタごとに0から振り直す。複数のクラスタで使う頂点は、それぞれに入れる。
 pub fn clusters(mesh: &Mesh, half: Vec3) -> Vec<Cluster> {
     let sharp = sharp_edges(mesh);
     let mat = |v: u32| mesh.mat.get(v as usize).copied().unwrap_or(BASE);
@@ -1040,6 +1067,7 @@ pub fn clusters(mesh: &Mesh, half: Vec3) -> Vec<Cluster> {
     let mut cur = Cluster([0; CLUSTER_BYTES]);
     let (mut verts, mut tris) = (Vec::<u32>::new(), 0);
     for t in grouped(mesh) {
+        // この三角形のために、新しく加える頂点の数
         let added = t.iter().filter(|v| !verts.contains(v)).count();
         // ガラスと、裏も描くものは別に描くので、同じクラスタに混ぜない
         let own = kind(mat(t[0]));
