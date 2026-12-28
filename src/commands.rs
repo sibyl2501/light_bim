@@ -171,7 +171,7 @@ pub fn shot(file: &Path, out: &Path, press: &str) -> Result<()> {
 /// 3Dと同じ描き方で、画像を1枚作る。形状と影がそろうまで描いてから、1コマの時間を測る。
 /// shadow なら影を付け、real ならリアルな表示にする。
 #[allow(clippy::too_many_arguments)]
-fn space(gpu: crate::engine::Gpu, (scene, mut model, data): (crate::scene::Scene, crate::derive::Model, &crate::doc::Data), cam: crate::camera::Camera, set: &crate::render::Settings, ground: f32, (shadow, real): (bool, bool), out: &Path) -> Result<()> {
+fn space(gpu: crate::engine::Gpu, (scene, mut model, data): (crate::scene::Scene, crate::derive::Model, &crate::doc::Data), cam: crate::camera::Camera, set: &crate::render::Settings, (ground, hidden): (f32, u32), (shadow, real): (bool, bool), out: &Path) -> Result<()> {
     use crate::daylight::Daylight;
     // シェーダーは表示する色をそのまま書くので、変換を挟まない形式にする
     let format = wgpu::TextureFormat::Rgba8Unorm;
@@ -183,7 +183,7 @@ fn space(gpu: crate::engine::Gpu, (scene, mut model, data): (crate::scene::Scene
     let target = e.gpu.target(set.width, set.height, format);
     let to = target.create_view(&Default::default());
     let (high, side) = set.sun();
-    let look = crate::engine::Look { shadow: shadow.then(|| crate::render::sun::direction(high, side, set.north)), light: real.then(|| Daylight::new(set, ground)), ..crate::engine::Look::new(cam) };
+    let look = crate::engine::Look { shadow: shadow.then(|| crate::render::sun::direction(high, side, set.north)), light: real.then(|| Daylight::new(set, ground)), hidden, ..crate::engine::Look::new(cam) };
     let start = std::time::Instant::now();
     loop {
         e.surround(&look, &model);
@@ -294,13 +294,13 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
         set.focus = crate::render::center_distance(&scene, &model, &crate::engine::Look::new(cam));
     }
     let ground = doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
+    let hidden = num("--hidden", saved.map_or(0, |s| s.hidden) as f64) as u32;
     let gpu = crate::engine::Gpu::headless()?;
     let on = |k: &str| args.iter().any(|a| a == k);
     if on("--space") {
-        return space(gpu, (scene, model, &doc.data), cam, &set, ground, (on("--shadow"), on("--real")), out);
+        return space(gpu, (scene, model, &doc.data), cam, &set, (ground, hidden), (on("--shadow"), on("--real")), out);
     }
     let t = std::time::Instant::now();
-    let hidden = num("--hidden", saved.map_or(0, |s| s.hidden) as f64) as u32;
     let world = Stock::new(&scene, &model, hidden, crate::engine::NO_CLIP, ground, num("--town", 0.0) as u32).send(&gpu, None)?;
     println!("形状の準備 {:.2}秒  三角形 {}  {:.1}MB", t.elapsed().as_secs_f32(), world.triangles(), world.bytes() as f64 / 1e6);
     let mut r = Render::new(&gpu, &world, &cam, &set);

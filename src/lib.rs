@@ -39,6 +39,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   umeda         公開データから梅田の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/umeda.lbim
   nakanoshima   公開データから淀屋橋と中之島の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/nakanoshima.lbim
   osaka         公開データから梅田、中之島、その間のつながった街並みを組み立てる  --umeda <梅田のデータのフォルダ>  --nakanoshima <中之島のデータのフォルダ>  --roads <範囲の外の道路のデータのフォルダ（なくてもよい）>  --out target/osaka.lbim
+  tokyo3        箱根の地形の上に、ビルが地下へ下がる架空の街（第3新東京市）を作る  --dir <標高タイルのフォルダ>  --out target/tokyo3.lbim
   urban-demo    道路と水辺の部品を並べた架空の街区を作る  --out target/urban.lbim
   navigate   3Dの視点を動かしたときの、1コマの時間を測る  --file <ファイル>
   waits      高画質の表示や図面などで、画面が止まる時間と、結果が出るまでの時間を測る  --file <ファイル>
@@ -112,12 +113,13 @@ pub fn main() -> Result<()> {
             commands::model(&file, &out, args.text("--height").and_then(|h| h.parse().ok()), motion, args.text("--into").map(Path::new))
         }
         Some("urban-demo") => city::urban_demo(&out("target/urban.lbim")),
-        Some(town @ ("kasumigaseki" | "umeda" | "nakanoshima")) => {
+        Some(town @ ("kasumigaseki" | "umeda" | "nakanoshima" | "tokyo3")) => {
             let dir = args.text("--dir").map(PathBuf::from).context("--dir で、元のデータを入れたフォルダを指定する")?;
             let out = args.text("--out").map_or_else(|| PathBuf::from(format!("target/{town}.lbim")), PathBuf::from);
             match town {
                 "umeda" => city::umeda(&dir, &out, args.text("--towers"), on("--dxf")),
                 "nakanoshima" => city::nakanoshima(&dir, &out),
+                "tokyo3" => city::tokyo3(&dir, &out),
                 _ => city::kasumigaseki(&dir, &out),
             }
         }

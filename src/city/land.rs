@@ -10,9 +10,12 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// 地理院タイルの標高（PNG形式、ズームレベル15）。横に x、縦に y の順で並ぶ。
-const ZOOM: u32 = 15;
+/// 地理院タイルの標高（PNG形式）の、1枚の画素の数。横に x、縦に y の順で並ぶ。
 const TILE: usize = 256;
+/// 街並みに使う、5mメッシュのズームレベル
+pub const FINE: u32 = 15;
+/// 山地まで値がある、10mメッシュのズームレベル
+pub const WIDE: u32 = 14;
 
 /// これより狭い欠測は、水面ではなく、測れなかった所とみなす（画素数）
 const POND: usize = 60;
@@ -20,6 +23,7 @@ const POND: usize = 60;
 #[derive(Clone)]
 pub struct Dem {
     frame: Frame,
+    zoom: u32,
     /// 左上のタイルの番号と、画素の数
     corner: (u32, u32),
     size: (usize, usize),
@@ -28,15 +32,15 @@ pub struct Dem {
 }
 
 /// 経度と緯度から、タイル全体での画素の位置を求める（ウェブメルカトル）
-fn pixel(lat: f64, lon: f64) -> DVec2 {
-    let n = (1u32 << ZOOM) as f64 * TILE as f64;
+fn pixel(zoom: u32, lat: f64, lon: f64) -> DVec2 {
+    let n = (1u32 << zoom) as f64 * TILE as f64;
     let y = (1.0 - lat.to_radians().tan().asinh() / std::f64::consts::PI) / 2.0;
     DVec2::new((lon + 180.0) / 360.0 * n, y * n)
 }
 
 impl Dem {
     /// (x の番号, y の番号, 画素の RGB) の並びから作る
-    pub fn new(frame: Frame, tiles: &[(u32, u32, Vec<u8>)]) -> Result<Dem> {
+    pub fn new(frame: Frame, zoom: u32, tiles: &[(u32, u32, Vec<u8>)]) -> Result<Dem> {
         let (x0, y0) = (tiles.iter().map(|t| t.0).min().context("標高のタイルがない")?, tiles.iter().map(|t| t.1).min().unwrap_or(0));
         let (x1, y1) = (tiles.iter().map(|t| t.0).max().unwrap_or(0), tiles.iter().map(|t| t.1).max().unwrap_or(0));
         let size = ((x1 - x0 + 1) as usize * TILE, (y1 - y0 + 1) as usize * TILE);
@@ -53,14 +57,15 @@ impl Dem {
                 }
             }
         }
-        let mut d = Dem { frame, corner: (x0, y0), size, water: vec![false; z.len()], z };
+        let mut d = Dem { frame, zoom, corner: (x0, y0), size, water: vec![false; z.len()], z };
         d.fill();
         Ok(d)
     }
 
-    pub fn load(frame: Frame, files: &[(u32, u32, std::path::PathBuf)]) -> Result<Dem> {
+    /// tiles で集めた、ズームレベルが zoom のファイルから作る
+    pub fn load(frame: Frame, zoom: u32, files: &[(u32, u32, std::path::PathBuf)]) -> Result<Dem> {
         let tiles = files.iter().map(|(x, y, p)| Ok((*x, *y, image::open(p).with_context(|| format!("{} を読めない", p.display()))?.to_rgb8().into_raw()))).collect::<Result<Vec<_>>>()?;
-        Dem::new(frame, &tiles)
+        Dem::new(frame, zoom, &tiles)
     }
 
     fn near(&self, i: usize) -> impl Iterator<Item = usize> + use<> {
@@ -120,9 +125,27 @@ impl Dem {
         }
     }
 
+    /// 点 p を含む、同じ高さの続く範囲を水面にする。10mメッシュの湖には欠測がなく、水面の高さが入っているため。
+    pub fn lake(&mut self, p: DVec2) {
+        let q = self.at(p);
+        let start = self.index(q.x, q.y);
+        let mut front = vec![start];
+        self.water[start] = true;
+        while let Some(i) = front.pop() {
+            let next: Vec<usize> = self.near(i).filter(|j| !self.water[*j] && (self.z[*j] - self.z[start]).abs() < 0.05).collect();
+            next.iter().for_each(|j| self.water[*j] = true);
+            front.extend(next);
+        }
+    }
+
+    /// 高さを変える。f は、画素の位置、今の高さ、水面かどうかから、新しい高さを返す。
+    pub fn reshape(&mut self, f: impl Fn(DVec2, f64, bool) -> f64 + Sync) {
+        self.z = (0..self.z.len()).into_par_iter().map(|i| f(self.place(i), self.z[i] as f64, self.water[i]) as f32).collect();
+    }
+
     /// i 番目の画素の中心の、平面の位置
     fn place(&self, i: usize) -> DVec2 {
-        let n = (1u32 << ZOOM) as f64 * TILE as f64;
+        let n = (1u32 << self.zoom) as f64 * TILE as f64;
         let x = (i % self.size.0) as f64 + 0.5 + self.corner.0 as f64 * TILE as f64;
         let y = (i / self.size.0) as f64 + 0.5 + self.corner.1 as f64 * TILE as f64;
         let lat = (std::f64::consts::PI * (1.0 - 2.0 * y / n)).sinh().atan().to_degrees();
@@ -132,7 +155,7 @@ impl Dem {
     /// 平面の位置の、画素での位置
     fn at(&self, p: DVec2) -> DVec2 {
         let (lat, lon) = self.frame.globe(p);
-        pixel(lat, lon) - DVec2::new(self.corner.0 as f64, self.corner.1 as f64) * TILE as f64
+        pixel(self.zoom, lat, lon) - DVec2::new(self.corner.0 as f64, self.corner.1 as f64) * TILE as f64
     }
 
     fn index(&self, x: f64, y: f64) -> usize {
@@ -546,13 +569,13 @@ impl Roads {
     }
 }
 
-/// 名前が dem_15_x_y.png のファイルを集める
-pub fn tiles(dir: &Path) -> Result<Vec<(u32, u32, std::path::PathBuf)>> {
+/// 名前が dem_<ズームレベル>_x_y.png のファイルを集める
+pub fn tiles(dir: &Path, zoom: u32) -> Result<Vec<(u32, u32, std::path::PathBuf)>> {
     let mut out = vec![];
     for f in std::fs::read_dir(dir)? {
         let p = f?.path();
         let name = p.file_stem().and_then(|n| n.to_str()).unwrap_or("").to_owned();
-        let n: Vec<u32> = name.strip_prefix("dem_15_").into_iter().flat_map(|n| n.split('_')).filter_map(|n| n.parse().ok()).collect();
+        let n: Vec<u32> = name.strip_prefix(&format!("dem_{zoom}_")).into_iter().flat_map(|n| n.split('_')).filter_map(|n| n.parse().ok()).collect();
         if let [x, y] = n[..] {
             out.push((x, y, p));
         }
@@ -568,13 +591,13 @@ mod tests {
 
     /// 高さを式で決めたタイル1枚。NaN は欠測。
     fn dem(z: impl Fn(usize, usize) -> f64) -> Dem {
-        let c = pixel(HERE.lat, HERE.lon) / TILE as f64;
+        let c = pixel(FINE, HERE.lat, HERE.lon) / TILE as f64;
         let rgb = (0..TILE * TILE).flat_map(|i| {
             let v = z(i % TILE, i / TILE);
             let n = if v.is_nan() { 1 << 23 } else { ((v * 100.0).round() as i32) & 0xff_ffff };
             [(n >> 16) as u8, (n >> 8) as u8, n as u8]
         });
-        Dem::new(HERE, &[(c.x as u32, c.y as u32, rgb.collect())]).unwrap()
+        Dem::new(HERE, FINE, &[(c.x as u32, c.y as u32, rgb.collect())]).unwrap()
     }
 
     fn strip(of: Use, lod: u8, y: (f64, f64), z: f64) -> Paved {
@@ -597,6 +620,18 @@ mod tests {
         let span = Span { ring, a: mid - DVec2::X * 10.0, b: mid + DVec2::X * 10.0, z: (6.0, 6.0), rise: 1.0 };
         let land = Land::bridged(d, vec![], vec![span], mid - 50.0, mid + 50.0);
         assert!((land.z(mid) - 7.0).abs() < 1e-6 && land.z(mid + DVec2::X * 20.0) < 5.1);
+    }
+
+    #[test]
+    fn lakes_are_flat_areas_and_stay_when_the_land_is_reshaped() {
+        // 西の 80 画素が湖、その東に 5m の岸。離れた所に、湖と同じ高さの低い土地がある。
+        let mut d = dem(|x, _| if !(80..200).contains(&x) { 3.0 } else { 8.0 });
+        let at = |d: &Dem, x: usize| d.place(TILE * 100 + x);
+        let (lake, shore, far) = (at(&d, 40), at(&d, 120), at(&d, 230));
+        d.lake(lake);
+        assert!(d.is_water(lake) && !d.is_water(shore) && !d.is_water(far));
+        d.reshape(|_, z, wet| if wet { z } else { z + 10.0 });
+        assert!((d.z(lake) - 3.0).abs() < 1e-4 && (d.z(shore) - 18.0).abs() < 1e-4 && (d.z(far) - 13.0).abs() < 1e-4);
     }
 
     #[test]

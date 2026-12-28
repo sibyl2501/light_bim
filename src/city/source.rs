@@ -28,7 +28,7 @@ impl Source {
                     files.push(p);
                 }
             }
-            tiles.extend(land::tiles(dir)?.into_iter().map(|(x, y, p)| ((x, y), p)));
+            tiles.extend(land::tiles(dir, land::FINE)?.into_iter().map(|(x, y, p)| ((x, y), p)));
         }
         let named = |p: &Path, end: &str| p.to_string_lossy().ends_with(end);
         let models = files.par_iter().filter(|p| named(p, ".gml") || named(p, ".gml.gz")).map(|p| gml::load(p, &frame).with_context(|| format!("{} を読めない", p.display()))).collect::<Result<Vec<_>>>()?;
@@ -51,6 +51,6 @@ impl Source {
     }
 
     pub fn dem(&self) -> Result<Dem> {
-        Dem::load(self.frame, &self.tiles)
+        Dem::load(self.frame, land::FINE, &self.tiles)
     }
 }

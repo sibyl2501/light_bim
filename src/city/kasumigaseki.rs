@@ -345,7 +345,7 @@ pub fn command(dir: &Path, out: &Path) -> Result<()> {
     ensure!(!city.roads.is_empty(), "{} に、道路の CityGML がない", dir.display());
     println!("読み込み {:.1}秒  建物 {}（PLATEAU）{}（OpenStreetMap）  道路の面 {}  樹木 {}", time.elapsed().as_secs_f32(), city.buildings.len(), map.buildings.len(), city.roads.len(), map.trees.len());
 
-    let land = Land::new(Dem::load(HERE, &land::tiles(dir)?)?, city.roads, LO, HI);
+    let land = Land::new(Dem::load(HERE, land::FINE, &land::tiles(dir, land::FINE)?)?, city.roads, LO, HI);
     let plans = plans(city.buildings, map.buildings, &land);
     // 高さは東京湾平均海面（T.P.）から測る
     let mut doc = common::create(out, HERE, SOURCE, &[("T.P. 0m", 0.0), ("桜田通り", 8000.0)])?;

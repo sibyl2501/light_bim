@@ -468,7 +468,7 @@ mod tests {
         let house = mm(&crate::build::corners(DVec2::new(40.0, 30.0), DVec2::new(30.0, 40.0)));
         let paved = net.paved(&[], &[house], lo, hi, false);
         let f = Frame { lat: 35.6742, lon: 139.7512 };
-        (net, Land::new(Dem::new(f, &[(29104, 12904, vec![0; 256 * 256 * 3])]).unwrap(), paved, lo, hi))
+        (net, Land::new(Dem::new(f, 15, &[(29104, 12904, vec![0; 256 * 256 * 3])]).unwrap(), paved, lo, hi))
     }
 
     #[test]

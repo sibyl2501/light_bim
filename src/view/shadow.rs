@@ -4,6 +4,7 @@
 
 use super::engine::{ALL, CameraUniform, Engine, FEW, Gpu, Look, MAX_CLUSTERS, NO_CLIP};
 use super::pool::{GLASS_SLOT, SLOT, SMALL_SLOT};
+use crate::doc::Role;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 
@@ -333,6 +334,19 @@ impl Engine {
         Cast { center: f.center, half: f.half, key, missing, tries, made: self.pool.made, frame: self.frame }
     }
 
+    /// 視点の真下にある、敷地の面のうち、いちばん高いものの高さ。なければ low。
+    /// 深い地下のある建物では、建物全体のいちばん低い所を地面とみなすと、地上から見たときの影が粗くなるため。
+    fn footing(&self, eye: Vec3, low: f32) -> f32 {
+        let over = |lo: Vec3, hi: Vec3| lo.x <= eye.x && eye.x <= hi.x && lo.y <= eye.y && eye.y <= hi.y && lo.z < eye.z;
+        let list = self.scene.chunks.iter().filter(|c| over(c.min, c.max)).flat_map(|c| &c.groups).filter(|g| over(g.min, g.max));
+        list.flat_map(|g| &self.scene.instances[g.first as usize..(g.first + g.count) as usize]).filter(|i| i.category() == crate::derive::GROUND || i.category() == Role::Site as u32).fold(low, |z, i| {
+            let (mid, half) = (Vec3::from(i.center), i.world_half());
+            // 起伏のある地形は、囲む箱の上端が視点より高ければ、中ほどの高さで代える
+            let top = if mid.z + half.z < eye.z { mid.z + half.z } else { mid.z };
+            if over(mid - half, mid + half) && top < eye.z { z.max(top) } else { z }
+        })
+    }
+
     /// 影の画像を描き直す準備。視点を動かしている間は1コマに1枚だけにして、1コマの時間を延ばさない。
     /// range は部材全体の範囲、ground は地面の高さ。
     pub(super) fn round(&self, c: &mut Caster, look: &Look, range: (Vec3, Vec3), ground: f32, moving: bool) -> Round {
@@ -341,7 +355,7 @@ impl Engine {
         // 見ている所までの距離。水平に近い向きでは、目の前とみなす。
         let cam = &look.cam;
         let dir = cam.axes().0;
-        let high = (cam.eye.z - ground).max(1.5);
+        let high = (cam.eye.z - self.footing(cam.eye, ground)).max(1.5);
         let away = (high / (-dir.z).max(0.15)).min(high * 6.0).max(8.0);
         // 範囲は1.5倍ずつの段にする。境目で行き来しないように、少し超えただけでは変えない。
         let want = (away * 1.25 / NEAREST).max(1.0).log(1.5);

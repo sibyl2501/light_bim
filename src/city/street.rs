@@ -293,7 +293,7 @@ mod tests {
         let p = |x: f64, y: f64| DVec3::new(x, y, 5.0);
         let strip = |of, y0, y1| Paved { of, lod: 3, rings: vec![vec![p(-100.0, y0), p(100.0, y0), p(100.0, y1), p(-100.0, y1)]] };
         let f = Frame { lat: 35.6742, lon: 139.7512 };
-        let dem = Dem::new(f, &[(29104, 12904, vec![0; 256 * 256 * 3])]).unwrap();
+        let dem = Dem::new(f, 15, &[(29104, 12904, vec![0; 256 * 256 * 3])]).unwrap();
         Land::new(dem, vec![strip(Use::Walk, -5.0, 0.0), strip(Use::Carriage, 0.0, 13.0), strip(Use::Walk, 13.0, 18.0)], DVec2::splat(-120.0), DVec2::splat(120.0))
     }
 

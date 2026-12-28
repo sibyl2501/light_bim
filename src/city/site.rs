@@ -8,10 +8,12 @@ use super::land::{Land, bounds};
 use super::shell::{self, Style};
 use super::soup::{Soup, normal};
 use super::street::{Spot, Thing, pick};
+use super::terrain::Sheet;
 use crate::asset::{Asset, Content};
 use crate::build::Builder;
 use crate::doc::*;
 use crate::geometry::{BASE, PAPER, WHITE};
+use crate::paint::{self, Images, Paint};
 use crate::parts::Part;
 use crate::region;
 use crate::render::Settings;
@@ -133,12 +135,42 @@ impl<'a> Yard<'a> {
         id
     }
 
-    pub fn lump(&mut self, ty: Id, s: &Soup, angle: f64) {
-        let Some((mid, shape)) = s.shape(angle) else { return };
+    /// 立体を1つの部材として置く。面がなければ何も置かない。
+    pub fn lump(&mut self, ty: Id, s: &Soup, angle: f64) -> Option<Id> {
+        let (mid, shape) = s.shape(angle)?;
         let id = self.b.doc.new_id();
         self.b.items.push((id, Some(Item::Asset(Asset { name: self.name.into(), content: Content::Shape(shape.into()) }))));
         let at = self.b.point((mid * 1000.0).round());
-        self.b.add(ty, Body::Mesh { at, angle: angle.to_degrees(), flip: false, shape: id, cuts: vec![] });
+        Some(self.b.add(ty, Body::Mesh { at, angle: angle.to_degrees(), flip: false, shape: id, cuts: vec![] }))
+    }
+
+    /// 上から見た画像を貼った地形を置く。slot は、立体に入れた素材の番号。
+    pub fn drape(&mut self, name: &str, sheet: Sheet, slot: u8) {
+        let mut asset = |content: Content| {
+            let id = self.b.doc.new_id();
+            self.b.items.push((id, Some(Item::Asset(Asset { name: name.into(), content }))));
+            id
+        };
+        let base = asset(Content::Texture(sheet.image.into()));
+        let shapes: Vec<(DVec3, Id)> = sheet.tiles.into_iter().map(|(mid, s)| (mid, asset(Content::Shape(s.into())))).collect();
+        let white = Some([255; 3]);
+        let images = Images { base: Some(base), ..Default::default() };
+        let paint = Paint { name: name.into(), slot, rgb: white, choice: paint::PLAIN, tint: white, rough: Some(0.95), metal: Some(0.0), images: Some(images) };
+        let id = self.b.doc.new_id();
+        self.b.items.push((id, Some(Item::Paint(paint))));
+        let ty = self.ty(plain(name, Role::Site, Material::Concrete, 14, [92, 108, 66], METAL));
+        for (mid, shape) in shapes {
+            let at = self.b.point((mid * 1000.0).round());
+            self.b.add(ty, Body::Mesh { at, angle: 0.0, flip: false, shape, cuts: vec![] });
+        }
+    }
+
+    /// 部材の集まり members に、時刻に合わせた動きを付ける
+    pub fn motion(&mut self, name: &str, members: Vec<Id>, poses: Vec<Pose>) {
+        if !members.is_empty() {
+            let id = self.b.doc.new_id();
+            self.b.items.push((id, Some(Item::Motion(Motion { name: name.into(), members, poses }))));
+        }
     }
 
     /// 広い面。まとめて描画から外せるように、区画に分ける。
