@@ -153,20 +153,20 @@ const APPLE: DVec2 = DVec2::new(258.0, -24.5);
 
 /// 橋ごとの形。径間の数と形は写真を見て決めた。大江橋は、両岸の歩道の下の短いアーチも数えている。
 const FORMS: &[Form] = &[
-    Form { name: "淀屋橋", bays: &[0.35, 1.6, 0.35], arch: true, rise: 0.9, stone: true, tint: [176, 170, 158], lamps: 13.0, comb: false, arcade: true, glow: Glow::Warm },
-    Form { name: "大江橋", bays: &[0.7, 1.2, 1.2, 0.7], arch: true, rise: 0.8, stone: true, tint: [176, 170, 158], lamps: 18.0, comb: false, arcade: true, glow: Glow::Warm },
-    Form { name: "水晶橋", bays: &[1.0, 1.0, 1.0, 1.0], arch: true, rise: 1.5, stone: true, tint: [184, 176, 158], lamps: 18.0, comb: true, arcade: false, glow: Glow::Warm },
-    Form { name: "難波橋", bays: &[1.0, 1.4, 1.0], arch: true, rise: 0.6, stone: true, tint: [168, 164, 156], lamps: 14.0, comb: false, arcade: false, glow: Glow::Warm },
-    Form { name: "栴檀木橋", bays: &[1.0, 1.2, 1.0], arch: false, rise: 0.8, stone: false, tint: [150, 142, 130], lamps: 14.0, comb: false, arcade: false, glow: Glow::Warm },
-    Form { name: "鉾流橋", bays: &[1.0, 1.2, 1.0], arch: true, rise: 0.6, stone: true, tint: [172, 168, 158], lamps: 15.0, comb: false, arcade: false, glow: Glow::Warm },
-    Form { name: "ばらぞの橋", bays: &[1.0], arch: true, rise: 1.2, stone: true, tint: [184, 180, 170], lamps: 12.0, comb: false, arcade: false, glow: Glow::Warm },
+    Form { name: "淀屋橋", bays: &[0.35, 1.6, 0.35], arch: true, rise: 0.9, stone: true, tint: [176, 170, 158], lamps: 13.0, comb: false, arcade: true, glow: Glow::White },
+    Form { name: "大江橋", bays: &[0.7, 1.2, 1.2, 0.7], arch: true, rise: 0.8, stone: true, tint: [176, 170, 158], lamps: 18.0, comb: false, arcade: true, glow: Glow::White },
+    Form { name: "水晶橋", bays: &[1.0, 1.0, 1.0, 1.0], arch: true, rise: 1.5, stone: true, tint: [184, 176, 158], lamps: 18.0, comb: true, arcade: false, glow: Glow::White },
+    Form { name: "難波橋", bays: &[1.0, 1.4, 1.0], arch: true, rise: 0.6, stone: true, tint: [168, 164, 156], lamps: 14.0, comb: false, arcade: false, glow: Glow::White },
+    Form { name: "栴檀木橋", bays: &[1.0, 1.2, 1.0], arch: false, rise: 0.8, stone: false, tint: [150, 142, 130], lamps: 14.0, comb: false, arcade: false, glow: Glow::White },
+    Form { name: "鉾流橋", bays: &[1.0, 1.2, 1.0], arch: true, rise: 0.6, stone: true, tint: [172, 168, 158], lamps: 15.0, comb: false, arcade: false, glow: Glow::White },
+    Form { name: "ばらぞの橋", bays: &[1.0], arch: true, rise: 1.2, stone: true, tint: [184, 180, 170], lamps: 12.0, comb: false, arcade: false, glow: Glow::White },
     Form { name: "中之島ガーデンブリッジ", bays: &[1.0, 1.2, 1.0], arch: false, rise: 0.8, stone: false, tint: [150, 164, 154], lamps: 16.0, comb: false, arcade: false, glow: Glow::Blue },
 ];
 /// 夜に青く照らされる、大江橋から西の橋脚と護岸の範囲
 fn blue(p: DVec2) -> bool {
     (-470.0..-248.0).contains(&p.x) && p.y > 60.0
 }
-const OTHER: Form = Form { name: "", bays: &[1.0, 1.0, 1.0], arch: false, rise: 0.5, stone: false, tint: [162, 160, 154], lamps: 16.0, comb: false, arcade: false, glow: Glow::Warm };
+const OTHER: Form = Form { name: "", bays: &[1.0, 1.0, 1.0], arch: false, rise: 0.5, stone: false, tint: [162, 160, 154], lamps: 16.0, comb: false, arcade: false, glow: Glow::White };
 
 /// 1回に組み立てる範囲。中之島のほかに、梅田との間の街でも使う（osaka.rs）。
 pub struct Place {
@@ -449,7 +449,7 @@ impl Town<'_> {
             if [d * 12.0, d * -11.0, d.perp() * 4.0, d.perp() * -4.0].iter().all(|q| within(p + *q, self.water)) {
                 boat(&mut hull, &mut glass, &mut trim, p, DVec2::from_angle(a), k);
                 for x in [-0.6, 0.0, 0.6] {
-                    night.of(Glow::Warm).block(p.extend(river::LEVEL + 2.5 * k), DVec2::from_angle(a), DVec3::new(9.0 * x * k - 1.2, -0.15, 0.0), DVec3::new(9.0 * x * k + 1.2, 0.15, 0.06), BASE);
+                    night.of(Glow::White).block(p.extend(river::LEVEL + 2.5 * k), DVec2::from_angle(a), DVec3::new(9.0 * x * k - 1.2, -0.15, 0.0), DVec3::new(9.0 * x * k + 1.2, 0.15, 0.06), BASE);
                 }
             }
         }

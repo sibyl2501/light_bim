@@ -356,7 +356,7 @@ fn lines(list: &[Region], d: DVec2, gap: f64, mut put: impl FnMut(DVec2, DVec2))
 fn lantern(pole: &mut Soup, night: &mut Night, p: DVec3, tall: f64) {
     pole.column(p, 0.1, tall - 0.22, BASE);
     pole.column(p + DVec3::Z * (tall - 0.22), 0.2, 0.22, BASE);
-    night.of(Glow::Warm).column(p + DVec3::Z * tall, 0.25, 0.62, BASE);
+    night.of(Glow::White).column(p + DVec3::Z * tall, 0.25, 0.62, BASE);
     pole.column(p + DVec3::Z * (tall + 0.62), 0.42, 0.06, BASE);
     pole.column(p + DVec3::Z * (tall + 0.68), 0.22, 0.1, BASE);
 }
@@ -431,7 +431,7 @@ fn north(s: &mut Yard, night: &mut Night, h: &Hall) {
     while k < DEEP.1 - 2.0 {
         for i in 0..11 {
             let u = GATE.0.0 + 2.2 + i as f64 * 3.25;
-            night.strip(Glow::Warm, h.at(u - 0.7, k).extend(CEILING - 0.14), h.at(u + 0.7, k).extend(CEILING - 0.14), 0.35);
+            night.strip(Glow::White, h.at(u - 0.7, k).extend(CEILING - 0.14), h.at(u + 0.7, k).extend(CEILING - 0.14), 0.35);
         }
         k += 5.4;
     }
@@ -640,7 +640,7 @@ fn plaza(s: &mut Yard, night: &mut Night, h: &Hall, blocked: &dyn Fn(DVec2) -> b
     h.block(&mut glass, u, (v.0 + 0.05, v.0 + 0.08), (z1 + 0.1, z1 + 1.3), GLASS);
     h.block(&mut rail, u, (v.0, v.0 + 0.16), (z1 + 1.3, z1 + 1.38), BASE);
     h.block(&mut edge, u, (v.0 - 0.3, v.0 + 0.05), (z1 - 2.3, z1 + 0.15), BASE);
-    night.edge(Glow::Warm, &high, z1, shut);
+    night.edge(Glow::White, &high, z1, shut);
     let list = [
         (plain("駅の連絡橋と広場", Role::Floor, RC, 31, [186, 180, 168], [600.0, 600.0]), &slab), (plain("連絡橋と広場の縁", Role::Beam, ST, 1, [198, 198, 194], [2400.0, 0.0]), &edge),
         (plain("連絡橋のガラスの壁", Role::Curtain, PN, 1, [196, 210, 212], [0.0; 2]), &glass), (plain("連絡橋の枠と灯柱", Role::Object, ST, 1, [150, 152, 154], [0.0; 2]), &frame),

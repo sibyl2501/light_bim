@@ -14,9 +14,9 @@ use glam::{DVec2, DVec3};
 /// 光る色
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Glow {
-    /// 事務室、店、道路の、青みのある白い光。夜景の基本の色にする。
+    /// 事務室、店、道路、橋、建物の外側を照らす、青みのある白い光。夜景の基本の色にする。
     White,
-    /// 電球色。飲食店、橋の灯具と、たまにある黄色い階
+    /// 電球色。飲食店や客室と、たまにある黄色い階や店先
     Warm,
     Red,
     /// 車の前照灯

@@ -808,7 +808,7 @@ fn below_(center: Vec3, half: Vec3) -> Vec3 {
 
 /// 照明器具の光源。glow は、日の当たる面の明るさ（約10万ルクス）を基準にした値。
 fn light(p: Part, center: Vec3, half: Vec3) -> Light {
-    let rgb = LOOKS[crate::palette::of_material(if matches!(p, Part::LightRows | Part::StreetLamp) { LAMP_WHITE } else { LAMP }) as usize].linear();
+    let rgb = LOOKS[crate::palette::of_material(if p.cool() { LAMP_WHITE } else { LAMP }) as usize].linear();
     // 範囲に並べた照明は、合計の光束が同じ、1枚の円い光源で表す
     let sheet = |lux: f32| {
         // lux は、器具から出る光束を、照らす床の面積で割った値
@@ -818,7 +818,7 @@ fn light(p: Part, center: Vec3, half: Vec3) -> Light {
     let below = below_(center, half);
     let (at, r, normal, glow) = match p {
         // 光束 800 / 4000 / 1000 ルーメンの器具に相当
-        Part::Downlight => (below, half.x * 0.8, Vec3::NEG_Z, 5.2),
+        Part::Downlight | Part::CoolDownlight => (below, half.x * 0.8, Vec3::NEG_Z, 5.2),
         Part::CeilingLight => (below, half.x * 0.8, Vec3::NEG_Z, 1.2),
         // 壁付けの灯具と庭園灯：光る部分の中心から、全方向を照らす
         Part::Panel => (below, half.x.min(half.y) * 0.9, Vec3::NEG_Z, 2.6),
@@ -835,7 +835,7 @@ fn light(p: Part, center: Vec3, half: Vec3) -> Light {
         // 街路灯：腕の先から下を照らす
         Part::StreetLamp => (center + Vec3::Z * (half.z - 0.12), 0.14, Vec3::NEG_Z, 9.0),
         Part::Bracket => (center - Vec3::Z * 0.0, half.x * 0.9, Vec3::ZERO, 0.7),
-        Part::Bollard => (center + Vec3::Z * half.z * 0.75, half.x * 0.6, Vec3::ZERO, 0.6),
+        Part::Bollard | Part::CoolBollard => (center + Vec3::Z * half.z * 0.75, half.x * 0.6, Vec3::ZERO, 0.6),
         // 光る部分を包む球より少し大きい所から照らし、自分の形で影を作らないようにする
         Part::Lantern => (center + Vec3::Z * half.z * 0.1, half.x * 1.5, Vec3::ZERO, 0.09),
         Part::FloorLamp => (center + Vec3::Z * half.z * 0.80, half.x * 1.15, Vec3::ZERO, 0.16),

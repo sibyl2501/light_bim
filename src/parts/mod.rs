@@ -187,6 +187,8 @@ pub enum Part {
     ExitSign,
     LightRows,
     LightGrid,
+    CoolBollard,
+    CoolDownlight,
 }
 
 /// 部品の分類
@@ -208,7 +210,7 @@ const fn info(part: Part, name: &'static str, group: usize, size: [f64; 3], lift
     Info { part, name, group, size, lift, wall }
 }
 
-pub const PARTS: [Info; 159] = [
+pub const PARTS: [Info; 161] = [
     info(Part::Desk, "机", 0, [1400.0, 700.0, 720.0], 0.0, true),
     info(Part::OfficeChair, "事務椅子", 0, [600.0, 600.0, 950.0], 0.0, false),
     info(Part::Table, "テーブル", 0, [1500.0, 850.0, 720.0], 0.0, false),
@@ -368,6 +370,8 @@ pub const PARTS: [Info; 159] = [
     info(Part::ExitSign, "誘導灯", 2, [420.0, 70.0, 220.0], 2250.0, true),
     info(Part::LightRows, "ライン照明の列", 2, [6000.0, 6000.0, 60.0], 2740.0, false),
     info(Part::LightGrid, "ダウンライトの格子", 2, [6000.0, 6000.0, 40.0], 2760.0, false),
+    info(Part::CoolBollard, "庭園灯 昼白色", 3, [180.0, 180.0, 800.0], 0.0, false),
+    info(Part::CoolDownlight, "ダウンライト 昼白色", 2, [120.0, 120.0, 40.0], 2360.0, false),
 ];
 
 impl Part {
@@ -422,11 +426,17 @@ impl Part {
         })
     }
 
-    /// 光る部品なら、光の強さ（W/sr/m² に相当する相対値）
+    /// 光が、電球色ではなく、青みのある白か
+    pub fn cool(self) -> bool {
+        matches!(self, Part::LightRows | Part::StreetLamp | Part::CoolBollard | Part::CoolDownlight)
+    }
+
+    /// 周りを照らす部品か
     pub fn light(self) -> bool {
         matches!(self, Part::Downlight | Part::Pendant | Part::CeilingLight | Part::Bracket | Part::Bollard | Part::StreetLamp | Part::Panel
             | Part::Lantern | Part::FloorLamp | Part::Globe | Part::Candles | Part::FirePit | Part::DeskLamp
-            | Part::LineLight | Part::Spots | Part::HighBay | Part::Chandelier | Part::FootLight | Part::Floodlight | Part::LightRows | Part::LightGrid)
+            | Part::LineLight | Part::Spots | Part::HighBay | Part::Chandelier | Part::FootLight | Part::Floodlight | Part::LightRows | Part::LightGrid
+            | Part::CoolBollard | Part::CoolDownlight)
     }
 }
 
@@ -520,7 +530,8 @@ fn shape(m: &mut Mesh, part: Part, x: f32, y: f32, h: f32) {
         Part::Bath => water::bath(m, x, y, h),
         Part::Washer => water::washer(m, x, y, h),
         Part::AirCon => equipment::air_con(m, x, y, h),
-        Part::Downlight => equipment::downlight(m, x, h),
+        Part::Downlight => equipment::downlight(m, x, h, LAMP),
+        Part::CoolDownlight => equipment::downlight(m, x, h, LAMP_WHITE),
         Part::Pendant => equipment::pendant(m, x, h),
         Part::CeilingLight => equipment::ceiling_light(m, x, h),
         Part::Elevator => equipment::elevator(m, x, y, h),
@@ -552,7 +563,8 @@ fn shape(m: &mut Mesh, part: Part, x: f32, y: f32, h: f32) {
         Part::Solar => equipment::solar(m, x, y, h),
         Part::Escalator => equipment::escalator(m, x, y, h),
         Part::Bracket => equipment::bracket(m, x, y, h),
-        Part::Bollard => outdoor::bollard(m, x, h),
+        Part::Bollard => outdoor::bollard(m, x, h, LAMP),
+        Part::CoolBollard => outdoor::bollard(m, x, h, LAMP_WHITE),
         Part::Parking => outdoor::parking(m, x, y, h),
         Part::Gate => outdoor::gate(m, x, y, h),
         Part::Ramp => outdoor::ramp(m, x, y, h),

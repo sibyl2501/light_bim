@@ -408,12 +408,12 @@ impl Fitter {
         }
     }
 
-    /// 階 k の照明の色をそろえる。客席や客室のほかは、青みのある白にして、たまに電球色の階を混ぜる。
+    /// 階 k の照明の色をそろえる。基本は青みのある白にして、たまに電球色の階を混ぜる。
+    /// 客席や客室のある階では、電球色の階を少し増やす。
     fn tone(kit: &mut Kit, of: Use, seed: usize, k: usize) {
-        if !matches!(of, Use::Food | Use::Hotel | Use::Hall | Use::Theater) {
-            let warm = super::night::floor_glow(seed, k) == super::night::Glow::Warm;
-            kit.lamps.iter_mut().for_each(|l| l.3 = warm);
-        }
+        let cosy = matches!(of, Use::Food | Use::Hotel | Use::Hall | Use::Theater) && super::street::pick(seed * 61 + k, 409) < 0.25;
+        let warm = cosy || super::night::floor_glow(seed, k) == super::night::Glow::Warm;
+        kit.lamps.iter_mut().for_each(|l| l.3 = warm);
     }
 
     /// 照明。街全体では光る面、棟ごとのファイルでは照明器具の部品を置く。

@@ -144,11 +144,11 @@ pub(super) fn fence(m: &mut Mesh, x: f32, y: f32, h: f32) {
     }
 }
 
-/// 庭園灯
-pub(super) fn bollard(m: &mut Mesh, x: f32, h: f32) {
+/// 庭園灯。lamp は光る面の素材（電球色か白）。
+pub(super) fn bollard(m: &mut Mesh, x: f32, h: f32, lamp: u8) {
     rod(m, 0.0, 0.0, x * 0.75, 0.0, h * 0.8, DARK);
     rod(m, 0.0, 0.0, x, 0.0, 0.02, DARK);
-    rod(m, 0.0, 0.0, x * 0.62, h * 0.8, h * 0.95, LAMP);
+    rod(m, 0.0, 0.0, x * 0.62, h * 0.8, h * 0.95, lamp);
     rod(m, 0.0, 0.0, x, h * 0.95, h, DARK);
 }
 

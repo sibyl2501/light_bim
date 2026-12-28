@@ -9,11 +9,11 @@ pub(super) fn air_con(m: &mut Mesh, x: f32, y: f32, h: f32) {
     cube(m, [-x + 0.05, -y + 0.03, -0.004], [x - 0.05, -y + 0.09, 0.001], DARK);
 }
 
-/// ダウンライト
-pub(super) fn downlight(m: &mut Mesh, x: f32, h: f32) {
+/// ダウンライト。lamp は光る面の素材（電球色か白）。
+pub(super) fn downlight(m: &mut Mesh, x: f32, h: f32, lamp: u8) {
     m.with(WHITE, |m| m.prism(&circle(0.0, 0.0, x, 28), &[circle(0.0, 0.0, x * 0.82, 28)], 0.0, 0.006));
     m.with(WHITE, |m| m.prism(&circle(0.0, 0.0, x * 0.9, 28), &[circle(0.0, 0.0, x * 0.82, 28)], 0.0061, h));
-    m.with(LAMP, |m| m.cylinder(0.0, 0.0, x * 0.8, h * 0.35, h * 0.6, 28));
+    m.with(lamp, |m| m.cylinder(0.0, 0.0, x * 0.8, h * 0.35, h * 0.6, 28));
 }
 
 /// ペンダントライト

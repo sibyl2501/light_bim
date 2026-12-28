@@ -380,7 +380,7 @@ pub fn hall(ring: &[DVec2], z: f64, night: &mut Night) -> Classic {
             pl.boxed(&mut c.iron, (x - 0.95, x + 0.95), (1.5, 4.6), (0.0, 0.06), BASE);
             pl.boxed(&mut c.stone, (x - 1.3, x + 1.3), (4.6, 5.0), (0.0, 0.3), BASE);
             pl.boxed(&mut c.copper, (x - 1.6, x + 1.6), (5.0, 5.12), (0.0, 1.7), BASE);
-            night.of(Glow::Warm).block(pl.p(x, 4.45, 0.4), pl.u, DVec3::new(-0.5, -0.08, 0.0), DVec3::new(0.5, 0.08, 0.1), BASE);
+            night.of(Glow::White).block(pl.p(x, 4.45, 0.4), pl.u, DVec3::new(-0.5, -0.08, 0.0), DVec3::new(0.5, 0.08, 0.1), BASE);
         }
         for k in 0..4 {
             let x = l / 2.0 + (k as f64 - 1.5) * 4.2;
@@ -405,7 +405,7 @@ fn light(c: &mut Classic, ring: &[DVec2], z: f64, night: &mut Night) {
         if l > 3.0 {
             let pl = Plane::new(a, b, z);
             pl.boxed(&mut c.iron, (0.5, l - 0.5), (0.0, 0.25), (1.3, 1.65), BASE);
-            pl.boxed(night.of(Glow::Warm), (0.6, l - 0.6), (0.25, 0.29), (1.36, 1.6), BASE);
+            pl.boxed(night.of(Glow::White), (0.6, l - 0.6), (0.25, 0.29), (1.36, 1.6), BASE);
         }
     }
 }
@@ -474,7 +474,7 @@ pub fn library(blocks: &[Vec<DVec2>], z: f64, night: &mut Night) -> Classic {
     }
     pl.boxed(&mut c.iron, (l / 2.0 - 1.3, l / 2.0 + 1.3), (FLOOR, FLOOR + 4.2), (0.0, 0.08), BASE);
     pl.boxed(&mut c.stone, (l / 2.0 - 1.8, l / 2.0 + 1.8), (FLOOR + 4.2, FLOOR + 4.9), (0.0, 0.5), BASE);
-    night.of(Glow::Warm).block(pl.p(l / 2.0, FLOOR + 7.0, 1.6), pl.u, DVec3::new(-0.25, -0.25, 0.0), DVec3::new(0.25, 0.25, 0.7), BASE);
+    night.of(Glow::White).block(pl.p(l / 2.0, FLOOR + 7.0, 1.6), pl.u, DVec3::new(-0.25, -0.25, 0.0), DVec3::new(0.25, 0.25, 0.7), BASE);
     for k in 0..17 {
         let d = DEEP + 6.2 - k as f64 * 0.365;
         c.stone.block(pl.p(l / 2.0, 0.0, 0.0), pl.n, DVec3::new(0.0, -4.6, 0.0), DVec3::new(d, 4.6, FLOOR * (k + 1) as f64 / 17.0), BASE);
@@ -575,7 +575,7 @@ pub fn bank(ring: &[DVec2], z: f64, night: &mut Night) -> Classic {
     pl.boxed(&mut c.iron, (2.6, 5.0), (0.5, 4.6), (0.0, 0.08), BASE);
     let up = Plane { o: pl.p(-1.9, f.z.1 - z, 1.0), u: pl.u, n: pl.n };
     up.gable(&mut c.copper, (0.0, 11.4), 0.2, 2.6, 0.5);
-    night.of(Glow::Warm).block(pl.p(3.8, 6.0, o / 2.0), pl.u, DVec3::new(-0.3, -0.3, 0.0), DVec3::new(0.3, 0.3, 0.5), BASE);
+    night.of(Glow::White).block(pl.p(3.8, 6.0, o / 2.0), pl.u, DVec3::new(-0.3, -0.3, 0.0), DVec3::new(0.3, 0.3, 0.5), BASE);
     c
 }
 

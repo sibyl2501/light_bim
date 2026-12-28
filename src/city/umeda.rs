@@ -249,12 +249,12 @@ fn crown(night: &mut Night, p: &Plan, high: f64) {
                     let (lo, hi) = at.iter().fold((f64::MAX, f64::MIN), |(l, h), q| (l.min(q.dot(u)), h.max(q.dot(u))));
                     let foot = n.truncate() * at[0].dot(n.truncate());
                     if hi - lo > 2.0 {
-                        night.of(Glow::Warm).block(foot.extend(top - 1.2), u, DVec3::new(lo + 0.2, -0.75, 0.0), DVec3::new(hi - 0.2, -0.62, 0.45), BASE);
+                        night.of(Glow::White).block(foot.extend(top - 1.2), u, DVec3::new(lo + 0.2, -0.75, 0.0), DVec3::new(hi - 0.2, -0.62, 0.45), BASE);
                     }
                 }
             }
         }
-        Body3::Raised(_, z) if z.1 > high - 16.0 => night.band(Glow::Warm, &p.outline, (z.1 - 1.2, z.1 - 0.75), 0.7, |_, _| true),
+        Body3::Raised(_, z) if z.1 > high - 16.0 => night.band(Glow::White, &p.outline, (z.1 - 1.2, z.1 - 0.75), 0.7, |_, _| true),
         _ => {}
     }
 }
@@ -647,8 +647,8 @@ impl Town<'_> {
             let list = region::minus(&region::meet(list, &range), &solid);
             deck::slab(&mut floor, &list, z, 0.9);
             deck::guard(&mut rail, &list, z, 1.15, 0.05, |p| blocked(p) || landing.iter().any(|q| q.distance(p) < 2.6));
-            night.edge(Glow::Warm, &list, z, |p| blocked(p) || landing.iter().any(|q| q.distance(p) < 2.6));
-            night.rows(Glow::Warm, &list, DVec2::from_angle(0.52), z - 0.95, dvec2(4.0, 7.0), 0.14);
+            night.edge(Glow::White, &list, z, |p| blocked(p) || landing.iter().any(|q| q.distance(p) < 2.6));
+            night.rows(Glow::White, &list, DVec2::from_angle(0.52), z - 0.95, dvec2(4.0, 7.0), 0.14);
             for p in deck::posts(&list, 0.52, 11.0, |p| !matches!(land.roads.of(p), Some(Use::Carriage | Use::Crossing)) && !within(p, &a.rail)) {
                 post.column(p.extend(land.z(p)), 0.35, z - 0.9 - land.z(p), BASE);
             }
@@ -681,7 +681,7 @@ impl Town<'_> {
         }
         // うめきた公園の大屋根
         let (mut white, mut thin) = (Soup::default(), Soup::default());
-        let bulb = s.ty(part("ダウンライト 屋外", Part::Downlight, [240.0, 240.0, 120.0], None));
+        let bulb = s.ty(part("ダウンライト 屋外 昼白色", Part::CoolDownlight, [240.0, 240.0, 120.0], None));
         for w in self.area.map.ways.iter().filter(|w| w.tag("roof:shape") == "dome") {
             if let Some(r) = w.ring() {
                 let z = land.z(center(&r));

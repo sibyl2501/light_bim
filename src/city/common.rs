@@ -151,7 +151,7 @@ impl Set<'_> {
     pub fn shopfront(&self, night: &mut Night, land: &Land, p: &Plan) {
         let front = self.foot + self.style.ground.min(5.0) - 0.75;
         if p.span().0 < self.foot + 1.0 && self.high - self.foot > 6.0 {
-            let glow = if pick(self.seed, 95) < 0.3 { Glow::Warm } else { Glow::White };
+            let glow = if pick(self.seed, 95) < 0.12 { Glow::Warm } else { Glow::White };
             night.band(glow, &p.outline, (front, front + 0.16), 0.75, |q, out| matches!(land.roads.of(q + out * 2.5), Some(Use::Walk)));
         }
     }
@@ -297,7 +297,7 @@ impl<'a> Area<'a> {
 
     /// 公園や広場の歩道の脇に、低い庭園灯を step ごとに並べる
     pub fn bollards(&self, s: &mut Yard, step: f64, free: impl Fn(DVec2) -> bool) {
-        let post = s.ty(part("庭園灯", Part::Bollard, [160.0, 160.0, 900.0], None));
+        let post = s.ty(part("庭園灯 昼白色", Part::CoolBollard, [160.0, 160.0, 900.0], None));
         let mut used = Spread::new();
         for w in self.paths() {
             for (p, d) in steps(&w.line, step) {

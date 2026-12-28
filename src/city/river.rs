@@ -343,7 +343,7 @@ impl Bridge {
                 stone.block(c, e, DVec3::new(-0.3, -0.3, -0.2), DVec3::new(0.3, 0.3, 1.3), BASE);
                 iron.column(c + DVec3::Z * 1.3, 0.06, 2.0, BASE);
                 iron.block(c, e, DVec3::new(-0.2, -0.2, 3.3), DVec3::new(0.2, 0.2, 3.38), BASE);
-                night.of(Glow::Warm).block(c, e, DVec3::new(-0.16, -0.16, 3.38), DVec3::new(0.16, 0.16, 3.85), BASE);
+                night.of(Glow::White).block(c, e, DVec3::new(-0.16, -0.16, 3.38), DVec3::new(0.16, 0.16, 3.85), BASE);
                 iron.block(c, e, DVec3::new(-0.22, -0.22, 3.85), DVec3::new(0.22, 0.22, 3.95), BASE);
             }
         }
@@ -388,7 +388,7 @@ fn lantern(stone: &mut Soup, iron: &mut Soup, night: &mut Night, c: DVec3, e: DV
     stone.block(c, e, DVec3::new(-0.6, -0.6, -0.2), DVec3::new(0.6, 0.6, 1.3), BASE);
     lathe(stone, at, turn, 8, &[(0.48, z + 1.3), (0.44, z + 1.5), (0.33, z + 1.6), (0.31, z + 3.3), (0.42, z + 3.4), (0.42, z + 3.5), (0.0, z + 3.5)]);
     lathe(iron, at, turn, 6, &[(0.3, z + 3.5), (0.62, z + 3.72), (0.62, z + 3.8), (0.0, z + 3.8)]);
-    lathe(night.of(Glow::Warm), at, turn, 6, &[(0.46, z + 3.8), (0.52, z + 4.55)]);
+    lathe(night.of(Glow::White), at, turn, 6, &[(0.46, z + 3.8), (0.52, z + 4.55)]);
     lathe(iron, at, turn, 6, &[(0.5, z + 4.5), (0.66, z + 4.55), (0.66, z + 4.64), (0.4, z + 4.85), (0.12, z + 5.0), (0.05, z + 5.35), (0.0, z + 5.4)]);
     for i in 0..6 {
         let d = DVec2::from_angle(turn + i as f64 / 6.0 * std::f64::consts::TAU);
@@ -522,7 +522,7 @@ mod tests {
     use super::*;
     use crate::build::corners;
 
-    const ARCH: Form = Form { name: "", bays: &[1.0, 1.0], arch: true, rise: 1.0, stone: true, tint: [0; 3], lamps: 10.0, comb: false, arcade: false, glow: Glow::Warm };
+    const ARCH: Form = Form { name: "", bays: &[1.0, 1.0], arch: true, rise: 1.0, stone: true, tint: [0; 3], lamps: 10.0, comb: false, arcade: false, glow: Glow::White };
 
     fn bridge(form: Form) -> Bridge {
         let ring = corners(dvec2(0.0, -5.0), dvec2(65.0, 5.0));
