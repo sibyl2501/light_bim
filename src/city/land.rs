@@ -39,6 +39,12 @@ fn pixel(zoom: u32, lat: f64, lon: f64) -> DVec2 {
 }
 
 impl Dem {
+    /// 高さの一定な、試験用の標高
+    #[cfg(test)]
+    pub fn flat(z: f32) -> Dem {
+        Dem { frame: Frame { lat: 34.7, lon: 135.5 }, zoom: 15, corner: (0, 0), size: (2, 2), water: vec![false; 4], z: vec![z; 4] }
+    }
+
     /// (x の番号, y の番号, 画素の RGB) の並びから作る
     pub fn new(frame: Frame, zoom: u32, tiles: &[(u32, u32, Vec<u8>)]) -> Result<Dem> {
         let (x0, y0) = (tiles.iter().map(|t| t.0).min().context("標高のタイルがない")?, tiles.iter().map(|t| t.1).min().unwrap_or(0));

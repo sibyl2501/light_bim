@@ -203,9 +203,36 @@ fn plans(city: &[gml::Building], map: &osm::Map, above: &Above, guests: &[Vec<DV
 /// 部分ごとの高さから、個別に作る建物。名前の一部で探すが、「大阪駅前第4ビル」などは大阪駅に含めない。
 const SPECIAL: [&str; 5] = ["JPタワー大阪", "ツインタワーズ・サウス", "大阪駅", "南館 ゲートタワー", "南館 サウスタワー"];
 
-/// 部分ごとに、範囲と高さの分かっている建物。at を含む輪郭を使う。
+/// 大阪梅田ツインタワーズ・サウス。base は、高層部のある西の街区の輪郭と高さ、others は同じ建物のほかの低層部。
+/// 高層部の幅、2つの棟の段差、縦の溝は、大阪府の「おおさか環境にやさしい建築賞」の資料の写真と断面図から読み取った推定。
+fn hanshin(base: &Plan, others: &[Plan]) -> Vec<Plan> {
+    let Body3::Raised(_, (foot, _)) = base.body else { return vec![] };
+    // 北西の壁に沿った向きを u、奥へ向かう向きを v とする。原点は街区の西の角。
+    let r = &base.outline;
+    let west = r.iter().copied().min_by(|a, b| a.x.total_cmp(&b.x)).unwrap_or_default();
+    let u = r.iter().map(|p| *p - west).max_by(|a, b| (a.y + a.x * 0.6).total_cmp(&(b.y + b.x * 0.6))).unwrap_or(DVec2::X).normalize();
+    let at = |x: f64, y: f64| west + u * x - u.perp() * y;
+    let plan = |name: &str, outline: Vec<DVec2>, z: (f64, f64)| Plan { name: format!("ツインタワーズ・サウス{name}"), storeys: 0, outline, skin: base.skin, body: Body3::Raised(vec![], (foot + z.0, foot + z.1)) };
+    let ring = |list: &[(f64, f64)]| list.iter().rev().map(|p| at(p.0, p.1)).collect::<Vec<_>>();
+    let mut out = vec![
+        plan("", ring(&[(3.6, 6.5), (57.6, 6.5), (57.6, 48.0), (3.6, 48.0)]), (0.0, 189.4)),
+        // 手前の棟は一段低く、縦の溝で2つに分かれる
+        plan(" 前", ring(&[(3.6, 0.7), (22.0, 0.7), (22.0, 3.2), (24.4, 3.2), (24.4, 0.7), (50.0, 0.7), (50.0, 6.5), (3.6, 6.5)]), (0.0, 177.5)),
+        plan(" 低層", r.clone(), (0.0, 49.5)),
+    ];
+    // 低層部の上の、外周から下がった階。上は庭園になっている。
+    let whole: Vec<_> = others.iter().filter(|p| p.name.starts_with("ツインタワーズ・サウス")).map(|p| &p.outline).chain([r]).map(|r| mm(r)).collect();
+    let back = region::grow(&region::union(&whole), -8000.0).into_iter().max_by(|a, b| a.area().total_cmp(&b.area()));
+    out.extend(back.map(|b| plan(" 11階", rings(&b).remove(0), (48.0, 62.0))));
+    out
+}
+
+/// 部分ごとに、範囲と高さの分かっている建物。at を含む輪郭のうち、いちばん小さいものを使う。建物全体の輪郭にも、いちばん高い部分の高さが付いているため。
 fn towers(ways: &[Way], land: &Land) -> Vec<Plan> {
-    let find = |at: (f64, f64), levels: &str| ways.iter().filter(|w| !w.tag("building:part").is_empty() || !w.tag("building").is_empty()).filter(|w| w.tag("building:levels") == levels || w.tag("height") == levels).filter_map(|w| w.ring()).find(|r| inside(dvec2(at.0, at.1), r));
+    let find = |at: (f64, f64), levels: &str| {
+        let list = ways.iter().filter(|w| !w.tag("building:part").is_empty() || !w.tag("building").is_empty()).filter(|w| w.tag("building:levels") == levels || w.tag("height") == levels);
+        list.filter_map(|w| w.ring()).filter(|r| inside(dvec2(at.0, at.1), r)).min_by(|a, b| crate::roof::area(a).abs().total_cmp(&crate::roof::area(b).abs()))
+    };
     let list = [
         ("JPタワー大阪 低層", (-215.0, -262.0), "2", 0.0, 11.0), ("JPタワー大阪 中層", (-215.0, -262.0), "44", 11.0, 44.0), ("JPタワー大阪", (-210.0, -258.0), "188", 44.0, 188.0),
         ("JPタワー大阪 北", (-229.0, -238.0), "136.5", 44.0, 136.5), ("JPタワー大阪 南", (-194.0, -272.0), "136.5", 44.0, 136.5),
@@ -221,16 +248,9 @@ fn towers(ways: &[Way], land: &Land) -> Vec<Plan> {
             Some(Plan { skin: look(name, 0), name: name.into(), storeys: 0, outline, body: Body3::Raised(vec![], (if z0 == 0.0 { z - 0.5 } else { z + z0 }, z + z1)) })
         })
         .collect();
-    // 阪神百貨店の上の高層部は、低層部の輪郭より奥に下がっている。写真では、道路に面した側で 10m ほど。
-    if let Some(p) = out.iter_mut().find(|p| p.name == "ツインタワーズ・サウス") {
-        let whole = [Region { outline: mm(&p.outline), holes: vec![] }];
-        let back = region::grow(&whole, -10_000.0).into_iter().max_by(|a, b| a.area().total_cmp(&b.area()));
-        if let (Some(back), Body3::Raised(_, z)) = (back, &p.body) {
-            let body = Body3::Raised(vec![], (z.0, z.0 + 49.5));
-            let low = std::mem::replace(&mut p.outline, rings(&back).remove(0));
-            let skin = p.skin;
-            out.push(Plan { name: "ツインタワーズ・サウス 低層".into(), storeys: 0, outline: low, skin, body });
-        }
+    if let Some(i) = out.iter().position(|p| p.name == "ツインタワーズ・サウス") {
+        let p = out.swap_remove(i);
+        out.extend(hanshin(&p, &out));
     }
     out
 }
@@ -738,7 +758,7 @@ impl Town<'_> {
 
     /// 範囲の外の街
     fn distance(&self, s: &mut Yard, all: &[gml::Building], lots: &[Rings]) {
-        Far { dem: &self.area.land.dem, water: &[], areas: &[(LO, HI)], at: DVec2::ZERO, reach: FAR, tall: 40.0, skyline: &[] }.build(s, all, lots, &self.area.map.ways);
+        Far { dem: &self.area.land.dem, water: &[], bridges: &[], areas: &[(LO, HI)], at: DVec2::ZERO, reach: FAR, tall: 40.0, skyline: &[] }.build(s, all, lots, &self.area.map.ways);
     }
 
     /// 保存した視点：位置（m）、向きと仰角（度）、時刻やレンズ

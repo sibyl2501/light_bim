@@ -85,6 +85,7 @@ const PARTS: &[Part] = &[
     part("ツインタワーズ・ノース", (53.0, 64.0), skin(6, [176, 194, 184], METAL, Style { bay: 1.6, pier: 0.14, band: 0.6, deep: 0.3, ..GLAZED })),
     part("ツインタワーズ・ノース", (64.0, 200.0), skin(1, [222, 221, 215], METAL, Style { bay: 1.6, pier: 0.5, band: 1.9, deep: 0.55, lift: 0.12, ..FINS })),
     // 大阪梅田ツインタワーズ・サウス。低層部は、斜めに折れた白い板を市松に並べる
+    part("ツインタワーズ・サウス 11階", ALL, skin(6, [150, 160, 166], METAL, Style { floor: 6.0, ground: 6.0, bay: 3.0, pier: 0.16, band: 0.7, ..GLAZED })),
     part("ツインタワーズ・サウス", (0.0, 7.5), skin(6, [120, 126, 130], METAL, Style { bay: 3.6, pier: 0.35, band: 0.8, ..GLAZED })),
     part("ツインタワーズ・サウス", (7.5, 49.6), skin(1, [228, 228, 224], METAL, Style { bay: 2.7, pier: 1.2, band: 0.5, deep: 0.48, lift: 0.1, relief: Relief::Slant, ..GRID })),
     // グランフロント大阪。低層部は縦のルーバー、高層部は深い青緑のガラス。南館の西面は白い水平のひさし、北館の北の棟は上半分がベージュの縦の材

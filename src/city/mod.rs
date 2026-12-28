@@ -31,6 +31,7 @@
 //!
 //! 元のデータはリポジトリに入れない。入手元と使い方は docs/verification-22.md にある。
 
+mod bridge;
 mod canopy;
 mod classic;
 mod common;
@@ -66,6 +67,7 @@ mod tower;
 mod train;
 mod umeda;
 mod urban_demo;
+mod viaduct;
 mod wheel;
 
 pub use kasumigaseki::command as kasumigaseki;

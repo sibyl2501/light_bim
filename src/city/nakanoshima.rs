@@ -4,6 +4,7 @@
 //! 橋と川は river.rs、中央公会堂、図書館、日銀旧館は classic.rs で作る。
 //! 窓割り、外壁の色、夜の照明は、実測ではなく、見た目が近くなるように選んだもの。
 
+use super::bridge::{self, Bridge, Form, Kind, Lamp, Mark, PLAIN, Rail, Works};
 use super::classic::{self, Classic};
 use super::common::{self, Area, Crowd, Gather, Set};
 use super::deck::{rings, within};
@@ -15,13 +16,14 @@ use super::landmark::{self, Carved, Parts};
 use super::night::{Glow, Night, floor_glow};
 use super::osm::Way;
 use super::program;
-use super::river::{self, Bridge, Form, Viaduct, drape};
+use super::river::{self, drape};
 use super::roads::{Net, steps};
 use super::source::Source;
 use super::shell::{self, FINS, GLAZED, GRID, Look, MASONRY, RIBBON, Style};
 use super::site::{self, Body3, METAL, Plan, SLAB, Skin, TILE, Yard, center, choose, mm, part, plain, skin, snap};
 use super::soup::Soup;
 use super::street::{self, Mood, Spot, Spread, Thing, pick};
+use super::viaduct::Viaduct;
 use super::{Frame, osm};
 use crate::doc::*;
 use crate::geometry::{BASE, GLASS, WINDOW};
@@ -151,22 +153,49 @@ const LIBRARY: [(f64, f64); 5] = [(-31.0, 17.0), (-28.0, 48.0), (-31.0, -14.0), 
 /// 青いりんごの彫刻の位置。写真の撮影位置から推定した。
 const APPLE: DVec2 = DVec2::new(258.0, -24.5);
 
-/// 橋ごとの形。径間の数と形は写真を見て決めた。大江橋は、両岸の歩道の下の短いアーチも数えている。
+/// 橋ごとの形。橋長、幅員、桁かアーチかの別、完成年は、大阪市「橋の紹介」と「橋梁施設一覧表」（2026年3月末）による。
+/// 径間の数は、同じ資料に書かれているもの（筑前橋、常安橋、玉江橋、天神橋、錦橋、葭屋橋）のほかは、写真を見て決めた。大江橋は、両岸の歩道の下の短いアーチも数えている。
 const FORMS: &[Form] = &[
-    Form { name: "淀屋橋", bays: &[0.35, 1.6, 0.35], arch: true, rise: 0.9, stone: true, tint: [176, 170, 158], lamps: 13.0, comb: false, arcade: true, glow: Glow::White },
-    Form { name: "大江橋", bays: &[0.7, 1.2, 1.2, 0.7], arch: true, rise: 0.8, stone: true, tint: [176, 170, 158], lamps: 18.0, comb: false, arcade: true, glow: Glow::White },
-    Form { name: "水晶橋", bays: &[1.0, 1.0, 1.0, 1.0], arch: true, rise: 1.5, stone: true, tint: [184, 176, 158], lamps: 18.0, comb: true, arcade: false, glow: Glow::White },
-    Form { name: "難波橋", bays: &[1.0, 1.4, 1.0], arch: true, rise: 0.6, stone: true, tint: [168, 164, 156], lamps: 14.0, comb: false, arcade: false, glow: Glow::White },
-    Form { name: "栴檀木橋", bays: &[1.0, 1.2, 1.0], arch: false, rise: 0.8, stone: false, tint: [150, 142, 130], lamps: 14.0, comb: false, arcade: false, glow: Glow::White },
-    Form { name: "鉾流橋", bays: &[1.0, 1.2, 1.0], arch: true, rise: 0.6, stone: true, tint: [172, 168, 158], lamps: 15.0, comb: false, arcade: false, glow: Glow::White },
-    Form { name: "ばらぞの橋", bays: &[1.0], arch: true, rise: 1.2, stone: true, tint: [184, 180, 170], lamps: 12.0, comb: false, arcade: false, glow: Glow::White },
-    Form { name: "中之島ガーデンブリッジ", bays: &[1.0, 1.2, 1.0], arch: false, rise: 0.8, stone: false, tint: [150, 164, 154], lamps: 16.0, comb: false, arcade: false, glow: Glow::Blue },
+    // 堂島川
+    Form { name: "玉江橋 上流側", at: Some((-1358.0, -80.0)), wide: 13.0, bays: GERBER, rail: Rail::Tube, glow: Some(Glow::White), ..PLAIN },
+    Form { name: "玉江橋 下流側", at: Some((-1372.0, -88.0)), wide: 12.25, bays: GERBER, rail: Rail::Tube, glow: Some(Glow::White), ..PLAIN },
+    Form { name: "田蓑橋", wide: 14.7, bays: DECK, steel: [120, 142, 150], rail: Rail::Picket, ..PLAIN },
+    Form { name: "渡辺橋", at: Some((-701.0, 110.0)), wide: 29.0, bays: DECK, steel: [176, 178, 172], rail: Rail::Tube, every: 20.0, ..PLAIN },
+    Form { name: "中之島ガーデンブリッジ", bays: DECK, rise: 0.8, steel: [150, 164, 154], rail: Rail::Picket, lamp: Lamp::Post, every: 16.0, glow: Some(Glow::Blue), foot: true, ..PLAIN },
+    Form { name: "大江橋", bays: &[(0.7, Kind::Stone), (1.2, Kind::Stone), (1.2, Kind::Stone), (0.7, Kind::Stone)], ..YODOYA },
+    Form { name: "水晶橋", bays: &[(1.0, Kind::Stone), (1.0, Kind::Stone), (1.0, Kind::Stone), (1.0, Kind::Stone)], tint: [184, 176, 158], comb: 9, ..WEIR },
+    Form { name: "鉾流橋", bays: GERBER, rise: 0.6, tint: [172, 168, 158], steel: [92, 112, 104], rail: Rail::Picket, lamp: Lamp::Post, every: 15.0, glow: Some(Glow::White), ..PLAIN },
+    Form { name: "難波橋 堂島川", at: Some((362.0, -30.0)), bays: GERBER, ..LIONS },
+    // 土佐堀川
+    Form { name: "難波橋 土佐堀川", at: Some((301.0, -146.0)), bays: &[(1.0, Kind::Stone), (1.4, Kind::Stone), (1.0, Kind::Stone)], ..LIONS },
+    Form { name: "筑前橋", wide: 14.6, bays: GERBER, steel: [104, 124, 128], rail: Rail::Picket, lamp: Lamp::Post, every: 17.0, ..PLAIN },
+    Form { name: "肥後橋", at: Some((-670.0, -94.0)), wide: 29.0, bays: &[(0.7, Kind::Girder(0.0)), (1.3, Kind::Girder(0.0)), (0.7, Kind::Girder(0.0))], steel: [168, 164, 150], rail: Rail::Tube, lamp: Lamp::Post, every: 11.0, ..PLAIN },
+    Form { name: "錦橋", ends: Some([(-610.8, -69.5), (-605.2, -124.3)]), wide: 10.55, bays: &[(0.85, Kind::Stone), (1.0, Kind::Stone), (1.0, Kind::Stone), (0.85, Kind::Stone)], comb: 6, ..WEIR },
+    YODOYA,
+    Form { name: "栴檀木橋", bays: DECK, rise: 0.8, tint: [158, 150, 138], steel: [138, 128, 114], lamp: Lamp::Post, every: 14.0, ..PLAIN },
+    Form { name: "ばらぞの橋", bays: &[(1.0, Kind::Stone)], rise: 1.2, tint: [184, 180, 170], rail: Rail::Baluster, lamp: Lamp::Post, every: 12.0, foot: true, ..PLAIN },
+    // 2つの川と、中之島の東の端をまたぐ
+    Form { name: "天神橋", wide: 22.0, bays: &[(0.45, Kind::Stone), (1.0, Kind::Rib), (1.0, Kind::Rib), (1.0, Kind::Rib), (0.45, Kind::Stone)], rise: 1.0, tint: [176, 170, 156], steel: [128, 150, 146], rail: Rail::Crest, lamp: Lamp::Globes, every: 19.0, glow: Some(Glow::White), ..PLAIN },
+    // 東横堀川
+    Form { name: "葭屋橋", bays: &[(1.0, Kind::Girder(0.0)), (1.0, Kind::Girder(0.0))], ..PLAIN },
+    Form { name: "今橋", bays: DECK, ..PLAIN },
+    Form { name: "高麗橋", at: Some((557.0, -462.0)), wide: 13.0, bays: &[(1.0, Kind::Stone), (1.0, Kind::Stone), (1.0, Kind::Stone)], tint: [178, 172, 158], rail: Rail::Baluster, lamp: Lamp::Onion, every: 7.0, ..PLAIN },
+    Form { name: "平野橋", at: Some((569.0, -663.0)), wide: 12.7, bays: &[(1.0, Kind::Rib)], steel: [122, 148, 158], rail: Rail::Picket, lamp: Lamp::Post, ..PLAIN },
+    Form { name: "大手橋", at: Some((574.0, -790.0)), wide: 10.0, bays: DECK, ..PLAIN },
 ];
+/// 桁の深さがほぼ一定の3径間と、橋脚の上で桁が深くなる3径間（ゲルバー桁など）
+const DECK: &[(f64, Kind)] = &[(1.0, Kind::Girder(0.1)), (1.2, Kind::Girder(0.1)), (1.0, Kind::Girder(0.1))];
+const GERBER: &[(f64, Kind)] = &[(1.0, Kind::Girder(0.55)), (1.25, Kind::Girder(0.55)), (1.0, Kind::Girder(0.55))];
+/// 淀屋橋と、同じ設計の大江橋
+const YODOYA: Form = Form { name: "淀屋橋", bays: &[(0.35, Kind::Stone), (1.6, Kind::Stone), (0.35, Kind::Stone)], rise: 0.85, tint: [176, 170, 158], rail: Rail::Arcade, lamp: Lamp::Post, every: 15.0, mark: Mark::Lantern, glow: Some(Glow::White), ..PLAIN };
+/// 川の堰として造られた、歩く人のための石張りの橋
+const WEIR: Form = Form { rise: 1.5, tint: [182, 172, 152], rail: Rail::Baluster, lamp: Lamp::Post, every: 18.0, glow: Some(Glow::White), foot: true, ..PLAIN };
+/// 難波橋。ライオンの像は、中之島から遠い方の端に置く。
+const LIONS: Form = Form { rise: 0.6, tint: [168, 164, 156], steel: [140, 152, 150], rail: Rail::Crest, lamp: Lamp::Globes, every: 14.0, mark: Mark::Lion(335.0, -90.0), glow: Some(Glow::White), ..PLAIN };
 /// 夜に青く照らされる、大江橋から西の橋脚と護岸の範囲
 fn blue(p: DVec2) -> bool {
     (-470.0..-248.0).contains(&p.x) && p.y > 60.0
 }
-const OTHER: Form = Form { name: "", bays: &[1.0, 1.0, 1.0], arch: false, rise: 0.5, stone: false, tint: [162, 160, 154], lamps: 16.0, comb: false, arcade: false, glow: Glow::White };
 
 /// 1回に組み立てる範囲。中之島のほかに、梅田との間の街でも使う（osaka.rs）。
 pub struct Place {
@@ -286,6 +315,14 @@ pub fn shore(source: &Source, reach: f64) -> Result<(Vec<Region>, Dem)> {
     Ok((water, d))
 }
 
+/// 川を渡る橋
+pub fn crossings(ways: &[Way], water: &[Region], dem: &Dem) -> Vec<Bridge> {
+    let mut list = bridge::bridges(ways, FORMS, PLAIN, dem);
+    // 梅田のデータも合わせて読むと、歩行者デッキや道路の高架が混じる
+    list.retain(|b| region::meet(&[Region { outline: mm(&b.ring), holes: vec![] }], water).iter().map(Region::area).sum::<f64>() > 60e6);
+    list
+}
+
 /// 点の上に道路の高架があれば、その下の空きの高さ（m）
 pub type Over<'a> = &'a dyn Fn(DVec2) -> Option<f64>;
 
@@ -293,9 +330,7 @@ pub type Over<'a> = &'a dyn Fn(DVec2) -> Option<f64>;
 pub fn raise(doc: &mut Doc, source: &Source, place: &Place, over: Over) -> Result<crate::build::Items> {
     let (water, dem) = shore(source, place.reach)?;
     let (city, mut map) = (&source.city, source.map.clone());
-    let mut bridges = if place.river { river::bridges(&map.ways, FORMS, OTHER, &dem) } else { vec![] };
-    // 梅田のデータも合わせて読むと、歩行者デッキが混じる
-    bridges.retain(|b| place.alone || !region::meet(&[Region { outline: mm(&b.ring), holes: vec![] }], &water).is_empty());
+    let bridges = if place.river { crossings(&map.ways, &water, &dem) } else { vec![] };
     // 橋の上の道は、地上の道と同じ扱いにし、高さだけを橋に合わせる
     for w in map.ways.iter_mut().filter(|w| !w.tag("highway").is_empty() && !w.tag("bridge").is_empty() && w.line.len() > 1) {
         let mid = w.line[w.line.len() / 2 - 1].midpoint(w.line[w.line.len() / 2]);
@@ -327,7 +362,7 @@ pub fn raise(doc: &mut Doc, source: &Source, place: &Place, over: Over) -> Resul
     lots.extend(bridges.iter().map(|b| vec![b.ring.iter().map(|p| p.extend(0.0)).collect()]));
     let paved = net.paved(&lots, &solid, place.lo, place.hi, false);
     let land = Land::bridged(bare.dem, paved, bridges.iter().map(|b| b.span.clone()).collect(), place.lo, place.hi);
-    let high = Viaduct::new(&map.ways, place.reach);
+    let high = Viaduct::new(&map.ways, place.reach, |p| land.dem.z(p));
     println!("{}  建物 {}  橋 {}  道路の面 {}", place.name, plans.len(), bridges.len(), land.roads.list.len());
     let area = Area { land: &land, net: &net, plans: &plans, map: &map, taken: &taken };
     let town = Town { place, area, water: &water, bridges: &bridges, high: &high, own: &own, over };
@@ -362,7 +397,7 @@ impl Town<'_> {
         self.life(&mut s, &mut night);
         common::lights(&mut s, &night);
         if self.place.alone {
-            Far { dem: &self.area.land.dem, water: self.water, areas: &[(LO, HI)], at: DVec2::ZERO, reach: FAR, tall: 40.0, skyline: SKYLINE }.build(&mut s, all, lots, &self.area.map.ways);
+            Far { dem: &self.area.land.dem, water: self.water, bridges: self.bridges, areas: &[(LO, HI)], at: DVec2::ZERO, reach: FAR, tall: 40.0, skyline: SKYLINE }.build(&mut s, all, lots, &self.area.map.ways);
         }
         if self.place.river {
             self.shots(&mut s);
@@ -398,19 +433,20 @@ impl Town<'_> {
         put(plain("護岸", Role::Site, RC, 31, [128, 122, 110], [900.0, 450.0]), &wall);
         put(plain("護岸の笠石", Role::Site, RC, 31, [176, 172, 162], SLAB), &cap);
         put(plain("川沿いの柵", Role::Railing, ST, 1, [96, 100, 100], METAL), &rail);
-        let mut iron = Soup::default();
-        let mut dark = Soup::default();
+        let mut rest = Works::default();
         for b in self.bridges {
-            let mut stone = b.body(&mut dark);
-            let here = self.place.inner(b.span.a.midpoint(b.span.b));
-            if here {
-                b.parapet(&mut stone, &mut iron, night);
-            }
-            let t = b.form.tint;
-            put(plain(&format!("橋 {:02x}{:02x}{:02x}", t[0], t[1], t[2]), Role::Beam, RC, 31, t, [1500.0, 750.0]), &stone);
+            let mut w = Works { iron: std::mem::take(&mut rest.iron), bright: std::mem::take(&mut rest.bright), dark: std::mem::take(&mut rest.dark), road: std::mem::take(&mut rest.road), ..Works::default() };
+            b.body(&mut w);
+            b.parapet(&mut w, night);
+            let named = |s: &str, t: [u8; 3]| format!("{s} {:02x}{:02x}{:02x}", t[0], t[1], t[2]);
+            put(plain(&named("橋", b.form.tint), Role::Beam, RC, 31, b.form.tint, [1500.0, 750.0]), &w.stone);
+            put(plain(&named("橋の鋼材", b.form.steel), Role::Beam, ST, 1, b.form.steel, METAL), &w.steel);
+            rest = w;
         }
-        put(plain("橋の灯具と鉄の高欄", Role::Railing, ST, 1, [52, 66, 58], METAL), &iron);
-        put(plain("橋の小アーチの奥", Role::Object, RC, 2, [58, 56, 54], METAL), &dark);
+        put(plain("橋の灯具と鉄の高欄", Role::Railing, ST, 1, [52, 66, 58], METAL), &rest.iron);
+        put(plain("橋の明るい金属の高欄", Role::Railing, ST, 1, [188, 192, 194], METAL), &rest.bright);
+        put(plain("遠景 道路", Role::Site, RC, 33, [72, 73, 76], METAL), &rest.road);
+        put(plain("橋の小アーチの奥", Role::Object, RC, 2, [58, 56, 54], METAL), &rest.dark);
         let blocked = self.area.blocked();
         let free = |p: DVec2| {
             let near = |r: f64| (0..8).map(move |i| p + DVec2::from_angle(i as f64 * TAU / 8.0) * r);

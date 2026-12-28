@@ -120,7 +120,8 @@ fn gap(p: DVec2, a: DVec2, b: DVec2) -> f64 {
     p.distance(a + d * ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0))
 }
 
-fn key(p: DVec2) -> (i64, i64) {
+/// 線の端がつながっているかを比べるための、5cm 単位の座標
+pub fn key(p: DVec2) -> (i64, i64) {
     ((p.x * 20.0).round() as i64, (p.y * 20.0).round() as i64)
 }
 
@@ -415,7 +416,7 @@ impl Net {
 }
 
 /// 穴のある多角形を、穴のない多角形に分ける
-fn fan(r: &Region) -> Vec<Ring> {
+pub fn fan(r: &Region) -> Vec<Ring> {
     if r.holes.is_empty() {
         return vec![r.outline.clone()];
     }

@@ -43,7 +43,8 @@ struct LayerPane: View {
             HStack {
                 Text("レイヤー").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 Spacer()
-                Button("すべて表示") { send(["do": "layers.all"]) }.controlSize(.small).buttonStyle(.borderless).font(.system(size: 11)).disabled(all)
+                // すべて表示しているときは、すべて隠すボタンに変わる
+                Button(all ? "すべて非表示" : "すべて表示") { send(["do": all ? "layers.none" : "layers.all"]) }.controlSize(.small).buttonStyle(.borderless).font(.system(size: 11)).disabled(layers.isEmpty)
             }.padding(.horizontal, 12).frame(height: 26)
             Divider()
             ScrollView {
@@ -84,7 +85,8 @@ struct LayerPane: View {
         .contextMenu {
             Button(l.on ? "隠す" : "表示する") { toggle(l, solo: false) }
             Button("これだけを表示") { toggle(l, solo: true) }
-            Button("すべて表示") { send(["do": "layers.all"]) }
+            Button("すべて表示") { send(["do": "layers.all"]) }.disabled(all)
+            Button("すべて非表示") { send(["do": "layers.none"]) }
             Divider()
             Button("この部材をすべて選択") { send(target(l, ["do": "pick"])) }.disabled(!l.on || !shown)
         }

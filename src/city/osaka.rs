@@ -261,7 +261,7 @@ pub fn command(umeda: &Path, island: &Path, more: Option<&Path>, out: &Path) -> 
     shift(&mut items, station(), "梅田");
     doc.commit("梅田の街並みを配置", items);
     let areas: Vec<(DVec2, DVec2)> = places.iter().map(|p| (p.lo, p.hi)).chain([(ISLAND.lo, ISLAND.hi), (lo, hi)]).collect();
-    let items = around(&mut doc, &source, &ramps, &walks, &Far { dem: &dem, water: &water, areas: &areas, at: MIDDLE, reach: FAR, tall: 14.0, skyline: SKYLINE });
+    let items = around(&mut doc, &source, &ramps, &walks, &Far { dem: &dem, water: &water, bridges: &nakanoshima::crossings(&source.map.ways, &water, &dem), areas: &areas, at: MIDDLE, reach: FAR, tall: 14.0, skyline: SKYLINE });
     doc.commit("高架の道路と、範囲の外の街を配置", items);
     common::finish(doc, out, time)
 }
