@@ -20,6 +20,8 @@ struct Item: Identifiable, Hashable {
 
 /// 別のスレッドで進めている読み込み。part は、分かるときだけ、終わった割合。
 struct Job: Equatable { let text: String; let part: Double? }
+/// 部材の動きの再生：表示している時刻と、終わりの時刻（秒）
+struct Motion: Equatable { let time, end: Double; let running: Bool }
 /// レンダリングの進み具合。button は押せるボタンの名前で、なければ空。
 struct Work: Equatable { let done: Double; let text, button: String; let busy: Bool }
 
@@ -60,6 +62,8 @@ final class Model {
     var xray = true
     var fine = false
     var shade = false
+    /// 部材の動き：表示している時刻、終わりの時刻（秒）、再生中か。動く部材がなければ nil。
+    var motion: Motion?
     var hand = ""
     var speed = ""
     var pace = ""
@@ -109,6 +113,7 @@ final class Model {
         set(\.undo, text("undo")); set(\.redo, text("redo"))
         set(\.hidden, j["hidden"] as? Int ?? 0); set(\.veiled, j["veiled"] as? [Int] ?? []); set(\.edits, j["edits"] as? Int ?? 0)
         set(\.xray, j["xray"] as? Bool ?? false); set(\.fine, j["fine"] as? Bool ?? false); set(\.shade, j["shade"] as? Bool ?? false)
+        set(\.motion, (j["motion"] as? [Any]).flatMap { m in m.count == 3 ? Motion(time: m[0] as? Double ?? 0, end: m[1] as? Double ?? 0, running: m[2] as? Bool ?? false) : nil })
         set(\.hand, text("hand")); set(\.speed, text("speed")); set(\.pace, text("pace"))
         set(\.form, text("form"))
         set(\.asks, j["asks"] as? [String] ?? [])

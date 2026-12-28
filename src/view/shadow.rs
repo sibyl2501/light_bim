@@ -386,9 +386,14 @@ impl Engine {
         self.cast(c, maps, k, &Frame { center, half, across, along, sun: light, side }, look, key, old)
     }
 
-    /// 太陽の影の画像を、細かいものから順に描き直す。建物全体が入る画像より粗いものは作らない。
+    /// 太陽の影の画像を、止まっているときは細かいものから順に描き直す。建物全体が入る画像より粗いものは作らない。
     pub(super) fn cast_sun(&mut self, c: &mut Caster, r: &mut Round, s: &mut Sun, sun: Vec3, look: &Look) {
-        for k in 0..MAPS {
+        let mut order: [usize; MAPS] = std::array::from_fn(|k| k);
+        if r.moving {
+            // 部材が動いている間は毎コマどれも古くなるので、描いてから時間のたったものを先にする
+            order.sort_by_key(|k| s.casts[*k].frame);
+        }
+        for k in order {
             let half = r.nearest * STEP.powi(k as i32);
             s.casts[k] = if sun.z <= 0.0 || k > 0 && half / STEP >= r.whole.1 { NO_CAST } else { self.recast(c, r, &s.maps, k, s.casts[k], sun, half, look) };
         }

@@ -18,6 +18,10 @@ struct RootView: View {
                         CanvasView()
                         if model.layout == "Tables" { TablePage(model: model) }
                     }
+                    if let m = model.motion, ["Space", "Render"].contains(model.layout) {
+                        Divider()
+                        MotionBar(motion: m, busy: model.layout == "Render" && model.work?.busy == true)
+                    }
                 }
                 if model.navigator {
                     Divider()
@@ -159,6 +163,24 @@ struct TabStrip: View {
         case "Render": Engine.shared.run("Render")
         default: Engine.shared.run("Layout(\(t))")
         }
+    }
+}
+
+/// 3Dの下の欄：部材の動きの再生と、時刻のつまみ
+struct MotionBar: View {
+    let motion: Motion
+    /// レンダリングの計算中は、時刻を変えられない
+    let busy: Bool
+    private func shown(_ t: Double) -> String { t.formatted(.number.precision(.fractionLength(1))) }
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(motion.running ? "停止" : "再生", systemImage: motion.running ? "pause.fill" : "play.fill") { Engine.shared.run("Play") }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).help("部材の動きを再生／停止　⌥⌘P")
+            Slider(value: Binding(get: { motion.time }, set: { Engine.shared.ask(["do": "seek", "to": $0]) }), in: 0...max(motion.end, 0.1)).accessibilityLabel("動きの時刻")
+            Text("\(shown(motion.time)) / \(shown(motion.end)) 秒").foregroundStyle(.secondary).fixedSize()
+            Button("部材の動き", systemImage: "slider.horizontal.3") { Engine.shared.run("Motions") }.labelStyle(.iconOnly).buttonStyle(.borderless).help("動かす部材、時刻、距離の設定")
+        }
+        .font(.system(size: 11)).monospacedDigit().controlSize(.small).disabled(busy).padding(.horizontal, 12).frame(height: 28)
     }
 }
 

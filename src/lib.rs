@@ -44,7 +44,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   waits      高画質の表示や図面などで、画面が止まる時間と、結果が出るまでの時間を測る  --file <ファイル>
   import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>  --edit（窓とドアを、編集できる建具に直す）
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
-  render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角（m と度）か --scene <視点の名前>  --samples 128  --hour 18  --dusk 1（夜を暗く写す）  --town 2（街の外側。0 なし、1 低い街並み、2 高い街並み）  --space（3Dのタブと同じ描き方で描き、1コマの時間も測る。--shadow で影、--real でリアルな表示）
+  render     画面を開かずにレンダリングする --file <ファイル>  --view x,y,z,方位,仰角（m と度）か --scene <視点の名前>  --samples 128  --hour 18  --dusk 1（夜を暗く写す）  --town 2（街の外側。0 なし、1 低い街並み、2 高い街並み）  --time 12（部材の動きの時刻、秒）  --space（3Dのタブと同じ描き方で描き、1コマの時間も測る。--shadow で影、--real でリアルな表示）
   ui-bench   高層ビルで編集の速さを測る
   sample     見本の建物を作る  --name 2階建ての住宅  --out target/sample.lbim
   catalog    部品をすべて並べた建物を作る  --out target/catalog.lbim

@@ -383,8 +383,10 @@ impl App {
         }
         // 視点を動かしている間は描く量を減らして、1コマの時間を短くする。止まったら元の細かさで描き直す。
         let left = p.moved.map_or(Duration::ZERO, |t| SETTLE.saturating_sub(t.elapsed()));
-        let stopped = p.view.moving() && left.is_zero();
-        p.view.set_moving(!left.is_zero());
+        let stopped = p.view.moving() && left.is_zero() && !self.play.running;
+        // 部材が動いている間も、視点を動かしている間と同じように描く
+        let playing = pane == 1 && self.play.running;
+        p.view.set_moving(playing || !left.is_zero());
         let Some((view, id, _)) = &p.target else { return };
         if p.pending || stopped || p.drawn != Some(key) {
             p.stats = self.engine.render(&mut p.view, &look, view, size[0], size[1]);

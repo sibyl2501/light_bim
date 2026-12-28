@@ -705,6 +705,39 @@ pub struct Scenery {
     pub shot: Option<crate::render::Settings>,
 }
 
+/// 部材の動き。members の部材を、時刻ごとに決めた距離だけ、まとめて平行移動する。
+/// ファイルには動く前の位置を保存し、図面、数量表、IFC もその位置で作る。動いた位置は、3Dとレンダリングだけに使う。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Motion {
+    pub name: String,
+    pub members: Vec<Id>,
+    /// 時刻の順
+    pub poses: Vec<Pose>,
+}
+
+/// ある時刻での、動く前の位置からのずれ（mm）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pose {
+    /// 動きの始まりからの時間（秒）
+    pub at: f64,
+    pub shift: [f64; 3],
+}
+
+impl Motion {
+    /// 時刻 t でのずれ（mm）。決めた時刻の間は、動き始めと止まる前がゆっくりになるようにつなぐ。
+    pub fn shift(&self, t: f64) -> DVec3 {
+        let Some(n) = self.poses.iter().position(|p| p.at > t) else { return self.poses.last().map_or(DVec3::ZERO, |p| p.shift.into()) };
+        let (a, b) = (&self.poses[n.saturating_sub(1)], &self.poses[n]);
+        let k = if b.at > a.at { ((t - a.at) / (b.at - a.at)).clamp(0.0, 1.0) } else { 0.0 };
+        DVec3::from(a.shift).lerp(b.shift.into(), k * k * (3.0 - 2.0 * k))
+    }
+
+    /// 動き終わる時刻（秒）
+    pub fn end(&self) -> f64 {
+        self.poses.last().map_or(0.0, |p| p.at)
+    }
+}
+
 /// 敷地の位置と向き、取り込んだ IFC の情報
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Site {
@@ -751,6 +784,7 @@ pub enum Item {
     Scenery(Scenery),
     Paint(Paint),
     Site(Site),
+    Motion(Motion),
 }
 
 impl Item {
@@ -781,6 +815,7 @@ pub struct Data {
     pub scenes: BTreeMap<Id, Scenery>,
     pub paints: BTreeMap<Id, Paint>,
     pub sites: BTreeMap<Id, Site>,
+    pub motions: BTreeMap<Id, Motion>,
 }
 
 impl Data {
@@ -798,6 +833,7 @@ impl Data {
             .or_else(|| self.scenes.get(&id).cloned().map(Item::Scenery))
             .or_else(|| self.paints.get(&id).cloned().map(Item::Paint))
             .or_else(|| self.sites.get(&id).cloned().map(Item::Site))
+            .or_else(|| self.motions.get(&id).cloned().map(Item::Motion))
     }
 
     /// 番号 id の項目を書き換える。item が None なら消す。
@@ -819,6 +855,7 @@ impl Data {
             Some(Item::Scenery(v)) => drop(self.scenes.insert(id, v)),
             Some(Item::Paint(v)) => drop(self.paints.insert(id, v)),
             Some(Item::Site(v)) => drop(self.sites.insert(id, v.updated())),
+            Some(Item::Motion(v)) => drop(self.motions.insert(id, v)),
             None => {
                 self.levels.remove(&id);
                 self.grids.remove(&id);
@@ -833,6 +870,7 @@ impl Data {
                 self.scenes.remove(&id);
                 self.paints.remove(&id);
                 self.sites.remove(&id);
+                self.motions.remove(&id);
             }
         }
     }

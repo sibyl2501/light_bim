@@ -21,6 +21,7 @@ impl App {
         }
         self.keys(ui);
         self.nudging();
+        self.animate(ui.ctx());
         let fill = ui.visuals().panel_fill;
         let side = |w: f32| Frame::new().fill(fill).inner_margin(Margin::symmetric(w as i8, 0));
         if !self.native {

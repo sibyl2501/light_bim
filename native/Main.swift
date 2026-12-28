@@ -222,7 +222,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
     }
     /// 補助の画面。Rust の側で開いた画面をウィンドウで出し、閉じたら Rust に知らせる。
     private func follow() {
-        let sizes: [String: NSSize] = ["new": NSSize(width: 470, height: 560), "checks": NSSize(width: 440, height: 460), "levels": NSSize(width: 340, height: 480), "model": NSSize(width: 380, height: 380), "report": NSSize(width: 440, height: 360)]
+        let sizes: [String: NSSize] = ["new": NSSize(width: 470, height: 560), "checks": NSSize(width: 440, height: 460), "levels": NSSize(width: 340, height: 480), "motions": NSSize(width: 380, height: 480), "model": NSSize(width: 380, height: 380), "report": NSSize(width: 440, height: 360)]
         let now = withObservationTracking { model.asks } onChange: { DispatchQueue.main.async { Launch.shared.follow() } }
         for id in now where panels[id]?.isVisible != true {
             let page = PageModel(id)
@@ -237,7 +237,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
             p.makeKeyAndOrderFront(nil)
             #endif
         }
-        for id in ["new", "grids", "copyup", "checks", "report", "model", "underlay", "levels"] where !now.contains(id) { panels[id]?.close() }
+        for id in ["new", "grids", "copyup", "checks", "report", "model", "underlay", "levels", "motions"] where !now.contains(id) { panels[id]?.close() }
     }
     func windowWillClose(_ n: Notification) {
         guard let id = (n.object as? NSPanel)?.identifier?.rawValue, model.asks.contains(id) else { return }
@@ -333,7 +333,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
             act("移動", "Tool(Move)", "d"), act("複写", "Tool(Copy)", "d", [.command, .option]), act("回転", "Tool(Turn)", "e"), act("反転", "Tool(Mirror)"),
             tool("Parallel"), tool("Trim"), tool("Split"), act("上の階へ複写…", "CopyUp"),
             sub("その場で向きを変える", [act("90度回転", "Rotate"), act("左右反転", "MirrorX"), act("上下反転", "MirrorY")]), line(),
-            act("グループにする", "Group", "g"), act("グループを解除", "Ungroup", "g", [.command, .shift]), line(),
+            act("グループにする", "Group", "g"), act("グループを解除", "Ungroup", "g", [.command, .shift]), act("部材の動き…", "Motions"), line(),
             app("材料と仕上げ…", #selector(finishes), "m", [.command, .shift], own: true), app("部材の設定…", #selector(openSettings), "t", own: true),
         ])
         add("表示", [
@@ -342,6 +342,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
             sub("3Dの範囲", [act("全体", "Range(All)"), act("この階で切断", "Range(Cut)", "y"), act("この階だけ", "Range(Only)")]),
             sub("分類ごとの表示", model.roles.map { r in let i = app(r.name, #selector(role(_:)), own: true); i.tag = r.bit; return i } + [line(), act("すべて表示", "ShowAll")]),
             flagged("平面で床を透かす", "xray"), flagged("3Dに影を付ける", "shade"), flagged("3Dをリアルに表示する", "fine"), act("見る画面", "Viewer"), line(),
+            act("動きを再生／停止", "Play", "p", [.command, .option]), line(),
             sub("外観", [("macOSに合わせる", "auto"), ("ライト", "light"), ("ダーク", "dark")].map { n, k in let i = app(n, #selector(look(item:)), own: true); i.representedObject = k; return i }),
             act("全体表示", "Fit", "0"), app("ナビゲータ", #selector(navigator), "0", [.command, .option], own: true), app("道具や機能を探す…", #selector(search), "k", own: true), line(),
             app("フルスクリーン", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),

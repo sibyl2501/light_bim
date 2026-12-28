@@ -15,6 +15,7 @@ mod groups;
 mod later;
 mod lines;
 mod models;
+mod motion;
 mod native;
 mod options;
 mod pace;
@@ -347,6 +348,8 @@ pub enum Action {
     OpenIfc,
     Viewer,
     SuggestViews,
+    Play,
+    Motions,
     LoadUnderlay,
     LoadModel,
     Check,
@@ -361,7 +364,7 @@ pub enum Action {
 
 impl Action {
     /// (操作, 名前, 別名, キーの表示)
-    const ALL: [(Action, &str, &str, &str); 54] = [
+    const ALL: [(Action, &str, &str, &str); 56] = [
         (Action::Undo, "元に戻す", "undo もどす", "⌘Z"),
         (Action::Redo, "やり直す", "redo やりなおす", "⇧⌘Z"),
         (Action::Delete, "削除", "delete さくじょ けす", "⌫"),
@@ -402,6 +405,8 @@ impl Action {
         (Action::LoadModel, "3Dモデル（glTF）を加える…", "gltf glb model もでる 人 家具 素材 import", ""),
         (Action::Viewer, "見る画面と編集の画面を切り替える", "viewer びゅーあ みる 高画質 鑑賞", ""),
         (Action::SuggestViews, "視点の候補を作る", "view camera してん 自動 外観 室内", ""),
+        (Action::Play, "動きを再生／停止", "play animation さいせい アニメーション うごき", ""),
+        (Action::Motions, "部材の動き…", "motion animation うごき アニメーション 昇降 開閉", ""),
         (Action::OpenIfc, "IFCを編集用に読み込む…", "ifc import よみこみ revit archicad", ""),
         (Action::LoadUnderlay, "下図を読み込む（PDF・画像・DXF）…", "underlay pdf dxf png したず よみこみ cad", ""),
         (Action::Tables, "面積表・建具表・仕上表・層構成表", "table めんせき たてぐ しあげ ひょう 断熱", "⌘4"),
@@ -431,6 +436,8 @@ pub struct Windows {
     pub studio: Option<render::Studio>,
     /// 階の一覧で、階高と名前を編集しているか
     levels: bool,
+    /// 部材の動きの設定
+    motions: bool,
     /// IFC を読み込んだ結果の説明
     pub report: Option<Vec<String>>,
     /// 加える前の3Dモデル
@@ -645,6 +652,7 @@ pub struct App {
     pub control: Control,
     notice: Notice,
     pub viewer: viewer::Viewer,
+    pub play: motion::Play,
     pub work: Work,
     /// Swift の画面から使っているか。メニューや道具は Swift が表示し、ここでは作図面だけを描く。
     native: bool,
@@ -699,6 +707,7 @@ impl App {
             control: Control { hand: Hand::default(), speed: Speed::default(), settings: None, pace: Pace::default(), slow: false, fingers: false, smart: false, touched: Instant::now() },
             notice: Notice { trouble: None, checked: 0, message: None },
             viewer: Default::default(),
+            play: Default::default(),
             work: Default::default(),
             native: false,
             dropped: None,
@@ -725,6 +734,7 @@ impl App {
         self.notice.message = None;
         (self.windows.drawings, self.windows.checks, self.windows.studio, self.windows.model) = (None, None, None, None);
         self.parked = None;
+        self.play = Default::default();
         (self.work.table, self.work.stage, self.work.views) = (None, None, None);
         // 素材の番号はファイルごとに違うので、前の建物の画像は捨てる
         self.under = Default::default();
@@ -1278,6 +1288,8 @@ impl App {
             Action::OpenIfc => self.pick_ifc(How::Edit),
             Action::Viewer => self.toggle_viewer(),
             Action::SuggestViews => self.suggest_views(),
+            Action::Play => self.play(),
+            Action::Motions => self.windows.motions = true,
             Action::LoadUnderlay => self.pick_underlay(),
             Action::LoadModel => self.pick_model(),
             Action::Drawings => self.go(Layout::Sheets),

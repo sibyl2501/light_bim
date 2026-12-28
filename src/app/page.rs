@@ -294,6 +294,7 @@ impl App {
             "report" => self.report_page(p),
             "model" => self.model_page(p),
             "underlay" => self.pdf_page(p),
+            "motions" => self.motions_page(p),
             _ => anyhow::bail!("画面 {name} がない"),
         }
         Ok(())
@@ -304,7 +305,7 @@ impl App {
         let w = &self.windows;
         let list = [
             ("new", w.new), ("grids", w.grids.is_some()), ("copyup", w.copy_up.is_some()), ("checks", w.checks.is_some()), ("report", w.report.is_some()),
-            ("model", w.model.is_some()), ("underlay", self.under.ask.is_some()), ("levels", w.levels),
+            ("model", w.model.is_some()), ("underlay", self.under.ask.is_some()), ("levels", w.levels), ("motions", w.motions),
         ];
         list.into_iter().filter(|l| l.1).map(|l| l.0).collect()
     }
@@ -321,6 +322,7 @@ impl App {
             "model" => w.model = None,
             "underlay" => self.under.ask = None,
             "levels" => w.levels = false,
+            "motions" => w.motions = false,
             _ => {}
         }
     }

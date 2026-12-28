@@ -99,6 +99,10 @@ pub struct Scene {
     pub version: u32,
     /// version のうち、部材を隠すか出しただけの回数
     pub veils: u32,
+    /// version のうち、時刻に合わせて部材を動かしただけの回数
+    pub shifts: u32,
+    /// 今の部材の位置が、何秒の時刻のものか（f32 のビット列）
+    pub moment: u32,
     /// 動かしたか消した部材が、前にあった範囲：(そのときの version, 最小, 最大)
     pub vacated: VecDeque<(u32, Vec3, Vec3)>,
     /// これより前の version については、vacated が残っていない
@@ -113,7 +117,7 @@ pub struct Scene {
 impl Default for Scene {
     fn default() -> Self {
         let looks = crate::palette::Skins::default().rows;
-        Scene { instances: vec![], ids: vec![], chunks: vec![], dirty: vec![], version: 0, veils: 0, vacated: VecDeque::new(), forgotten: 0, looks, looks_version: 1, images: vec![] }
+        Scene { instances: vec![], ids: vec![], chunks: vec![], dirty: vec![], version: 0, veils: 0, shifts: 0, moment: 0, vacated: VecDeque::new(), forgotten: 0, looks, looks_version: 1, images: vec![] }
     }
 }
 
@@ -182,6 +186,34 @@ impl Scene {
         }
     }
 
+    /// 建物の内容が変わった回数。隠したり、時刻に合わせて動かしたりしただけなら増えない。
+    pub fn edits(&self) -> u32 {
+        self.version - self.veils - self.shifts
+    }
+
+    /// 部材の並びと位置の状態。動かした後に元の時刻へ戻せば、前と同じ値になる。
+    pub fn state(&self) -> (u32, u32) {
+        (self.version - self.shifts, self.moment)
+    }
+
+    /// まとまり c の部材を、動く前の中心 base から shift だけずらした位置に置く。並びは変えない。戻り値は、前にあった範囲。
+    pub fn carry(&mut self, c: usize, base: &[Vec3], shift: Vec3) -> (Vec3, Vec3) {
+        let range = self.chunk_range(c);
+        debug_assert_eq!(range.len(), base.len());
+        for (i, b) in self.instances[range.clone()].iter_mut().zip(base) {
+            i.center = (*b + shift).into();
+        }
+        let chunk = &mut self.chunks[c];
+        let old = (chunk.min, chunk.max);
+        (chunk.min, chunk.max) = (Vec3::MAX, Vec3::MIN);
+        for g in &mut chunk.groups {
+            (g.min, g.max) = extent(&self.instances[g.first as usize..(g.first + g.count) as usize]);
+            (chunk.min, chunk.max) = (chunk.min.min(g.min), chunk.max.max(g.max));
+        }
+        self.dirty.push(range.start as u32..range.end as u32);
+        old
+    }
+
     /// 空きが半分を超えたら詰め直す
     fn compact(&mut self) {
         let (instances, ids) = (std::mem::take(&mut self.instances), std::mem::take(&mut self.ids));
@@ -224,19 +256,23 @@ impl Scene {
     }
 }
 
+/// 部材を囲む範囲
+fn extent(items: &[Instance]) -> (Vec3, Vec3) {
+    items.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), i| {
+        let (c, h) = (Vec3::from(i.center), i.world_half());
+        (lo.min(c - h), hi.max(c + h))
+    })
+}
+
 /// 並べ替えた部材を、同じ区画で最大32個の組に分ける。戻り値は (全体の範囲, 組)。
 fn group(items: &[Instance], first: u32) -> (Vec3, Vec3, Vec<Group>) {
     let (mut min, mut max, mut at) = (Vec3::MAX, Vec3::MIN, first);
     let mut groups = vec![];
     for same in items.chunk_by(|a, b| group_key(a) == group_key(b)) {
         for part in same.chunks(GROUP_MAX) {
-            let mut g = Group { min: Vec3::MAX, max: Vec3::MIN, radius: 0.0, first: at, count: part.len() as u32 };
-            for i in part {
-                let (c, h) = (Vec3::from(i.center), i.world_half());
-                g.min = g.min.min(c - h);
-                g.max = g.max.max(c + h);
-                g.radius = g.radius.max(h.length());
-            }
+            let (lo, hi) = extent(part);
+            let radius = part.iter().map(|i| i.world_half().length()).fold(0.0, f32::max);
+            let g = Group { min: lo, max: hi, radius, first: at, count: part.len() as u32 };
             min = min.min(g.min);
             max = max.max(g.max);
             at += part.len() as u32;

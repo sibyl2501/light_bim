@@ -131,7 +131,7 @@ impl App {
         let size = rect.size() * ctx.pixels_per_point();
         let k = (PIXELS / (size.x * size.y)).sqrt().min(1.0);
         let size = [(size.x * k).round() as u32, (size.y * k).round() as u32];
-        let shape = (self.engine.scene.version, look.hidden, look.clip, self.viewer.light.town);
+        let shape = (self.engine.scene.state(), look.hidden, look.clip, self.viewer.light.town);
         let lens = 12.0 / (FOV_Y / 2.0).tan();
         let light = Settings { width: size[0], height: size[1], samples: SAMPLES, lens, upright: false, blur: 0.0, ..self.viewer.light.clone() };
         let now: Key = (look.cam, size, light, shape);
@@ -245,7 +245,7 @@ impl App {
         }
         let Some((lo, hi)) = self.building() else { return };
         let ground = self.floor();
-        let key = (self.engine.scene.version, 0, NO_CLIP, town::NONE);
+        let key = (self.engine.scene.state(), 0, NO_CLIP, town::NONE);
         let stock = Stock::new(&self.engine.scene, &self.model, key.1, key.2, ground, key.3);
         let (data, gpu, base) = (self.doc.data.clone(), self.engine.gpu.clone(), base(self.doc.data.sites.values().next()));
         // 高画質の表示がまだ形状を持っていなければ、候補を選んだ後の形状を引き継ぐ

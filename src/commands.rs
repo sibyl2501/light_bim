@@ -171,7 +171,7 @@ pub fn shot(file: &Path, out: &Path, press: &str) -> Result<()> {
 /// 3Dと同じ描き方で、画像を1枚作る。形状と影がそろうまで描いてから、1コマの時間を測る。
 /// shadow なら影を付け、real ならリアルな表示にする。
 #[allow(clippy::too_many_arguments)]
-fn space(gpu: crate::engine::Gpu, (scene, model): (crate::scene::Scene, crate::derive::Model), cam: crate::camera::Camera, set: &crate::render::Settings, ground: f32, (shadow, real): (bool, bool), out: &Path) -> Result<()> {
+fn space(gpu: crate::engine::Gpu, (scene, mut model, data): (crate::scene::Scene, crate::derive::Model, &crate::doc::Data), cam: crate::camera::Camera, set: &crate::render::Settings, ground: f32, (shadow, real): (bool, bool), out: &Path) -> Result<()> {
     use crate::daylight::Daylight;
     // シェーダーは表示する色をそのまま書くので、変換を挟まない形式にする
     let format = wgpu::TextureFormat::Rgba8Unorm;
@@ -217,6 +217,31 @@ fn space(gpu: crate::engine::Gpu, (scene, model): (crate::scene::Scene, crate::d
         last.ahead = e.fetch(&mut v);
     }
     println!("画面の外の形状 {first}個を先に用意 {:.1}秒（残り {}）", from.elapsed().as_secs_f32(), last.ahead);
+    // 部材を動かしながら描いたときの時間
+    if let Some(end) = data.motions.values().map(crate::doc::Motion::end).reduce(f64::max) {
+        let now = f32::from_bits(e.scene.moment) as f64;
+        v.set_moving(true);
+        let (mut times, mut before) = (vec![], None);
+        for k in 0..240 {
+            let t = std::time::Instant::now();
+            model.advance(data, &mut e.scene, end * k as f64 / 240.0);
+            last = e.render(&mut v, &look, &to, set.width, set.height);
+            let sent = e.gpu.queue.submit([]);
+            if let Some(index) = before.replace(sent) {
+                e.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None })?;
+            }
+            times.push(t.elapsed().as_secs_f32() * 1e3);
+        }
+        times.sort_by(f32::total_cmp);
+        println!("部材を動かしている間 1コマ {:.1}ms（遅い方の5% {:.1}ms）  箱の代用 {}", times[120], times[228], last.boxed);
+        // 指定した時刻の位置に戻し、画像がそろうまで描く
+        model.advance(data, &mut e.scene, now);
+        v.set_moving(false);
+        for _ in 0..60 {
+            last = e.render(&mut v, &look, &to, set.width, set.height);
+            e.gpu.wait()?;
+        }
+    }
     // 見回しながら描いたときの時間。解像度は、1コマの時間に合わせて変わる。
     v.set_moving(true);
     let mut before = None;
@@ -244,7 +269,7 @@ fn space(gpu: crate::engine::Gpu, (scene, model): (crate::scene::Scene, crate::d
     crate::bench::save(&e.gpu, &target, out)
 }
 
-/// 画面を開かずにレンダリングする。--space を付けると、3Dのタブと同じ描き方にする（--shadow で影を付け、--real でリアルな表示にする）。--view は視点の位置（m）と、向き（+x を0とする反時計回りの度、仰角の度）。
+/// 画面を開かずにレンダリングする。--space を付けると、3Dのタブと同じ描き方にする（--shadow で影を付け、--real でリアルな表示にする）。--view は視点の位置（m）と、向き（+x を0とする反時計回りの度、仰角の度）。--time は、部材の動きの時刻（秒）。
 pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     use crate::render::{Render, Settings, Stock};
     let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(String::as_str);
@@ -252,6 +277,7 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     let doc = crate::doc::Doc::view(file)?;
     let (mut model, mut scene) = (crate::derive::Model::default(), crate::scene::Scene::default());
     model.rebuild(&doc.data, &mut scene);
+    model.advance(&doc.data, &mut scene, num("--time", 0.0));
     let saved = get("--scene").map(|n| doc.data.scenes.values().find(|s| s.name == n).ok_or_else(|| anyhow::anyhow!("「{n}」という視点はない"))).transpose()?;
     let v: Vec<f32> = get("--view").unwrap_or("-9,-13,2,55,2").split(',').filter_map(|v| v.parse().ok()).collect();
     ensure!(v.len() == 5, "--view は5つの数で指定する");
@@ -271,7 +297,7 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     let gpu = crate::engine::Gpu::headless()?;
     let on = |k: &str| args.iter().any(|a| a == k);
     if on("--space") {
-        return space(gpu, (scene, model), cam, &set, ground, (on("--shadow"), on("--real")), out);
+        return space(gpu, (scene, model, &doc.data), cam, &set, ground, (on("--shadow"), on("--real")), out);
     }
     let t = std::time::Instant::now();
     let hidden = num("--hidden", saved.map_or(0, |s| s.hidden) as f64) as u32;

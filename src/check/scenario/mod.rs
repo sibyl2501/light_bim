@@ -6,6 +6,7 @@ mod background;
 mod basics;
 mod grouping;
 mod models;
+mod motion;
 mod solids;
 mod tabs;
 mod trackpad;
@@ -24,6 +25,7 @@ use background::background;
 use basics::{curves, editing, frame, parts, sheets};
 use grouping::grouping;
 use models::models;
+use motion::motion;
 use solids::{cut_faces, leaning, solids};
 use tabs::{finishing, tabs};
 use trackpad::trackpad;
@@ -92,6 +94,7 @@ pub fn run(out: &Path) -> Result<()> {
     models(&dir, out)?;
     grouping(&mut ui, &dir, out)?;
     exchange(&mut ui, &dir, out)?;
+    motion(&mut ui, &dir, out)?;
     println!("操作の確認はすべて成功  画像: {}", out.display());
     Ok(())
 }
@@ -114,7 +117,8 @@ pub fn run_only(topic: &str, out: &Path) -> Result<()> {
         "group" => grouping(&mut start()?, &dir, out),
         "render" => background(&mut start()?, &dir, out),
         "trackpad" => trackpad(&mut start()?, &dir, out),
-        _ => bail!("--only には solid、lean、viewer、models、group、render、trackpad のどれかを指定する"),
+        "motion" => motion(&mut start()?, &dir, out),
+        _ => bail!("--only には solid、lean、viewer、models、group、render、trackpad、motion のどれかを指定する"),
     }
 }
 

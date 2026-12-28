@@ -324,6 +324,8 @@ impl Native {
             "xray": a.xray,
             "shade": a.viewer.shade,
             "fine": a.viewer.fine,
+            // 部材の動き：表示している時刻と終わりの時刻（0.1秒刻み）、再生中か
+            "motion": a.span().map(|end| json!([(a.play.time * 10.0).round() / 10.0, end, a.play.running])),
             "hand": format!("{:?}", a.control.hand),
             "speed": format!("{:?}", a.control.speed),
             "pace": format!("{:?}", a.control.pace),
@@ -400,6 +402,7 @@ impl Native {
             "xray" => a.xray = !a.xray,
             "shade" => a.toggle_shade(),
             "fine" => a.toggle_fine(),
+            "seek" => a.seek(v["to"].as_f64().unwrap_or(0.0)),
             // 設定を開く。道具を選んだときに外れた選択があれば戻す。
             "settings" => {
                 if let Some(t) = tool() {

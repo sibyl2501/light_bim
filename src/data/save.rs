@@ -21,16 +21,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// ファイルの形式のバージョン。前のバージョンで読めなくなる変更（項目の種類の追加など）をしたら増やす。
-pub const FORMAT: i64 = 13;
+pub const FORMAT: i64 = 14;
 /// 開いたファイルに付ける形式のバージョン。新しい形式で加えた内容（`version`）を書くまでは、前のバージョンの LightBIM でも開ける。
 const BASE: i64 = 9;
 
 /// 内容を読める最も古い形式。それより前のバージョンでは、読めないか、保存し直すと失われる。
 /// 形式10は道路や水辺の部品と敷地の出典や説明、形式11は平面に描く線、形式12は仕上げの「発光面」、
-/// 形式13は店舗や施設の部品と、道路、橋、植栽の区画を加えた。
+/// 形式13は店舗や施設の部品と、道路、橋、植栽の区画、形式14は部材の動きを加えた。
 fn version(i: &Item) -> i64 {
     const GLOW: u8 = 41;
     match i {
+        Item::Motion(_) => 14,
         Item::Type(t) if t.part.is_some_and(crate::parts::Part::newest) => 13,
         Item::Type(t) if t.finish == GLOW || t.inner == GLOW => 12,
         Item::Type(t) if t.role == crate::doc::Role::Line => 11,
@@ -615,6 +616,7 @@ mod tests {
         let line = crate::doc::Body::Line { a: at, b: at, bulge: 0.0, style: 1, width: 0.25 };
         assert_eq!(put(Item::Element(crate::doc::Element { ty: 0, body: line })), 11);
         assert_eq!(put(Item::Site(Site::default())), 11);
+        assert_eq!(put(Item::Motion(crate::doc::Motion::default())), 14);
     }
 
     #[test]

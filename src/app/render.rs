@@ -45,7 +45,7 @@ pub struct Studio {
 }
 
 /// 形状を作り直す必要があるかの判断に使う値：モデルの更新の回数、隠す分類、表示する高さの範囲、街の外側の種類
-pub(super) type WorldKey = (u32, u32, Vec2, u32);
+pub(super) type WorldKey = ((u32, u32), u32, Vec2, u32);
 /// 使っている形状と、その条件。作れなかったときは、その理由。
 pub(super) type Held = Option<(WorldKey, Result<Arc<World>, String>)>;
 
@@ -214,8 +214,8 @@ impl App {
             self.see(now);
             self.windows.studio = Some(s);
         }
-        // 部材を隠すか出しただけなら、できた画像は残す
-        let version = self.engine.scene.version - self.engine.scene.veils;
+        // 部材を隠すか出したり、時刻に合わせて動かしたりしただけなら、できた画像は残す
+        let version = self.engine.scene.edits();
         let Some(s) = self.windows.studio.as_mut() else { return };
         // 計算を始めずに離れたら、3Dの表示から引き継いだ形状を捨てる
         if s.render.is_none() && s.go.is_none() {
@@ -336,7 +336,7 @@ impl App {
     /// 計算を少し進める
     fn progress(&mut self, s: &mut Studio, ctx: &egui::Context, renderer: &mut egui_wgpu::Renderer) {
         let look = self.look(1);
-        let key: WorldKey = (self.engine.scene.version, look.hidden, look.clip, s.settings.town);
+        let key: WorldKey = (self.engine.scene.state(), look.hidden, look.clip, s.settings.town);
         // 明るさや鮮やかさだけの変更では計算し直さない
         let same = Settings { exposure: 0.0, glow: 0.0, vivid: 1.0, dusk: None, ..s.settings.clone() };
         let now = (look.cam, same.clone(), key);
@@ -357,7 +357,7 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(60));
                 return;
             }
-            s.base = self.engine.scene.version - self.engine.scene.veils;
+            s.base = self.engine.scene.edits();
             let world = match self.stage(key, &mut s.world) {
                 None => {
                     // 形状ができるまで、前の計算を止めておく

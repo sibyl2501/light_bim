@@ -15,7 +15,7 @@ use crate::roof::Cover;
 use crate::scene::{BOX, CATEGORY_SHIFT, HOVERED, Instance, SELECTED, Scene, TONED, VEILED, group_key};
 use glam::{DVec2, DVec3, Vec3};
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 /// 使わなくなった形状を、この数までは残しておく。元に戻す操作で、また使うことが多いため。
@@ -34,6 +34,18 @@ fn style(skins: &Skins, veiled: &HashSet<Id>, data: &Data, e: &Element) -> Optio
     let toned = matches!(&e.body, Body::Mesh { shape, cuts, .. } if cuts.is_empty() && matches!(data.assets.get(shape), Some(Asset { content: Content::Shape(s), .. }) if !s.tone.is_empty()));
     Some(skins.of(e.ty) | category << CATEGORY_SHIFT | if toned { TONED } else { 0 })
 }
+
+/// 時刻に合わせて動かす部材。1つの動きの部材は、位置によらず1つのまとまりに入れ、まとめて書き換える。
+struct Rider {
+    chunk: usize,
+    /// 今のずれ（m）
+    shift: Vec3,
+    /// 動く前の中心。まとまりの中の並びと同じ順。
+    base: Vec<Vec3>,
+}
+
+/// 動きの部材を入れるまとまりの、chunk_ids での x。位置から決まる番号とは重ならない。
+const RIDERS: i32 = i32::MIN;
 
 /// 建物全体の立体と、それを表示用の索引へ反映する処理
 #[derive(Default)]
@@ -56,6 +68,11 @@ pub struct Model {
     pub skins: Skins,
     /// 隠している符号
     pub veiled: HashSet<Id>,
+    /// 動く部材と、その動きの番号
+    rides: IdMap<Id>,
+    riders: BTreeMap<Id, Rider>,
+    /// 部材を動かした時刻（秒）
+    time: f64,
 }
 
 impl Model {
@@ -170,6 +187,7 @@ impl Model {
         }
         self.plan = plan.into();
         self.dress(data, scene);
+        self.board(data);
         let all: IdSet = data.elements.keys().chain(self.home.keys()).copied().collect();
         self.place(data, scene, &all);
     }
@@ -187,6 +205,32 @@ impl Model {
             scene.version += 1;
         }
         old
+    }
+
+    /// どの部材がどの動きに入っているかを、索引にまとめ直す。2つの動きに入っている部材は、番号の小さい方で動かす。
+    fn board(&mut self, data: &Data) {
+        self.rides.clear();
+        for (id, m) in data.motions.iter().rev() {
+            self.rides.extend(m.members.iter().map(|i| (*i, *id)));
+        }
+        self.riders.clear();
+    }
+
+    /// 部材を、時刻 t（秒）の位置に動かす。立体は求め直さず、表示用の索引の中心だけを書き換える。
+    pub fn advance(&mut self, data: &Data, scene: &mut Scene, t: f64) {
+        self.time = t;
+        let mut old = vec![];
+        for (id, r) in &mut self.riders {
+            let shift = data.motions.get(id).map_or(Vec3::ZERO, |m| (m.shift(t) / 1000.0).as_vec3());
+            if shift != r.shift {
+                r.shift = shift;
+                old.push(scene.carry(r.chunk, &r.base, shift));
+            }
+        }
+        if !old.is_empty() {
+            (scene.shifts, scene.moment) = (scene.shifts + 1, (t as f32).to_bits());
+            scene.vacate(old);
+        }
     }
 
     /// 変更した部材と、その影響を受ける部材だけを求め直す
@@ -297,6 +341,12 @@ impl Model {
                 })
             }));
         }
+        if changes.iter().any(|c| matches!((&c.before, &c.after), (Some(Item::Motion(_)), _) | (_, Some(Item::Motion(_))))) {
+            // 動きに入れた部材と外した部材を、まとまりに入れ直す
+            touched.extend(self.rides.keys());
+            self.board(data);
+            touched.extend(self.rides.keys());
+        }
         // 視点、寸法、部屋などの変更では立体が変わらないので、図やレンダリングを作り直させない
         if !touched.is_empty() {
             self.place(data, scene, &touched);
@@ -325,6 +375,15 @@ impl Model {
     /// ids の部材の立体を求め直し、表示用の索引（Scene）に反映する。
     /// 求める → 形状に番号を付ける → 24×24×8m のまとまりに分ける → 変わったまとまりだけ差し替える、の順に進む。
     fn place(&mut self, data: &Data, scene: &mut Scene, ids: &IdSet) {
+        // 動く部材が変わったら、同じ動きの部材もまとめて置き直す。動く前の中心を、いつも正確に求めるため。
+        let hit: HashSet<Id> = if self.rides.is_empty() { HashSet::new() } else { ids.iter().filter_map(|i| self.rides.get(i)).copied().collect() };
+        let whole: IdSet;
+        let ids = if hit.is_empty() { ids } else {
+            whole = ids.iter().copied().chain(self.rides.iter().filter(|r| hit.contains(r.1)).map(|r| *r.0)).collect();
+            &whole
+        };
+        let shifts: HashMap<Id, Vec3> = hit.iter().filter_map(|m| Some((*m, (data.motions.get(m)?.shift(self.time) / 1000.0).as_vec3()))).collect();
+        let mut bases: IdMap<Vec3> = IdMap::default();
         // ごく一部だけなら、必要な線材をその都度求める方が速い。境目は `light-bim work` で測って決めた。
         let joiner = if ids.len() * 50 > data.elements.len() { Joiner::prepared(data, &self.plan) } else { Joiner::new(data, &self.plan) };
         let mut list: Vec<Id> = ids.iter().copied().collect();
@@ -360,14 +419,20 @@ impl Model {
                     list.push(Arc::new(Shape { kind, params }));
                     n
                 });
+                // 床と梁の上面が同じ高さだと、面が重なってちらつくので、表示だけ床を2mm上げる
+                let mut center = (s.center + DVec3::Z * if style >> CATEGORY_SHIFT == Role::Floor as u32 { 0.002 } else { 0.0 }).as_vec3();
                 let k = (s.center / DVec3::new(24.0, 24.0, 8.0)).floor().as_ivec3();
+                let ride = self.rides.get(&id).and_then(|m| Some((*m, *shifts.get(m)?)));
+                if let Some((_, shift)) = ride {
+                    bases.insert(id, center);
+                    center += shift;
+                }
                 let next = self.chunk_ids.len();
-                let c = *self.chunk_ids.entry((k.x, k.y, k.z)).or_insert(next);
+                let c = *self.chunk_ids.entry(ride.map_or((k.x, k.y, k.z), |(m, _)| (RIDERS, m as i32, 0))).or_insert(next);
                 let hovered = if self.hovered == Some(id) { HOVERED } else { 0 };
                 let flags = self.flags.get(&id).copied().unwrap_or(0) | hovered;
                 let i = Instance {
-                    // 床と梁の上面が同じ高さだと、面が重なってちらつくので、表示だけ床を2mm上げる
-                    center: (s.center + DVec3::Z * if style >> CATEGORY_SHIFT == Role::Floor as u32 { 0.002 } else { 0.0 }).as_vec3().into(),
+                    center: center.into(),
                     shape,
                     half: s.half.into(),
                     style: style | flags | if boxed { BOX } else { 0 },
@@ -408,6 +473,12 @@ impl Model {
             .collect();
         for (c, items) in ready {
             scene.set_chunk(c, items);
+        }
+        for (m, shift) in shifts {
+            if let Some(&chunk) = self.chunk_ids.get(&(RIDERS, m as i32, 0)) {
+                let base = scene.chunk_range(chunk).map(|k| bases[&scene.ids[k]]).collect();
+                self.riders.insert(m, Rider { chunk, shift, base });
+            }
         }
         if ids.len() > 4096 {
             // 一度に大きく変わったときは、隠れた部材の判定を初めからやり直す
@@ -548,7 +619,7 @@ pub fn shift_level(data: &Data, p: &mut Point, n: i32) -> bool {
 mod tests {
     use super::*;
     use crate::build::{Template, create};
-    use crate::doc::{Doc, Fill, Level, Material, Opening, Section};
+    use crate::doc::{Motion, Pose, Doc, Fill, Level, Material, Opening, Section};
     use crate::geometry;
 
     struct Fixture {
@@ -803,6 +874,59 @@ mod tests {
         assert_eq!(styles(&scene)[1], (two, VEILED));
         model.veil(&f.data, &mut scene, HashSet::new());
         assert_eq!(styles(&scene), first);
+    }
+
+    /// 時刻に合わせて動かした位置、編集した後の位置、作り直したときの位置が一致し、元の時刻に戻すと元の位置に戻る
+    #[test]
+    fn motions_move_members_and_survive_edits() {
+        let mut f = Fixture::new();
+        let c = f.ty(Role::Column, WOOD, Section::Rect { b: 120.0, h: 120.0 });
+        let ids: Vec<Id> = (0..40).map(|i| f.bar(c, [i as f64 * 3000.0, 0.0, 0.0], [i as f64 * 3000.0, 0.0, 3000.0])).collect();
+        let still = |t: f64, z: f64| Pose { at: t, shift: [0.0, 0.0, z] };
+        f.data.motions.insert(9001, Motion { name: "昇降".into(), members: ids[..20].to_vec(), poses: vec![still(1.0, 0.0), still(3.0, -8000.0), still(5.0, -8000.0)] });
+        f.data.motions.insert(9002, Motion { name: "横".into(), members: ids[20..30].to_vec(), poses: vec![still(0.0, 0.0), Pose { at: 4.0, shift: [2000.0, 0.0, 0.0] }] });
+        let (mut model, mut scene) = (Model::default(), Scene::default());
+        model.rebuild(&f.data, &mut scene);
+        let places = |s: &Scene| {
+            s.check();
+            let mut v: Vec<_> = (0..s.chunks.len()).flat_map(|c| s.chunk_range(c)).map(|k| (s.ids[k], s.instances[k].center.map(f32::to_bits), s.instances[k].style)).collect();
+            v.sort();
+            v
+        };
+        let z = |s: &Scene, id: Id| (0..s.chunks.len()).flat_map(|c| s.chunk_range(c)).find(|k| s.ids[*k] == id).map(|k| s.instances[k].center[2]).unwrap();
+        let (first, edits, state) = (places(&scene), scene.edits(), scene.state());
+        model.advance(&f.data, &mut scene, 2.0);
+        assert!((z(&scene, ids[0]) - (1.5 - 4.0)).abs() < 1e-4, "半分の時刻では、半分の距離だけ動く");
+        assert_eq!(z(&scene, ids[35]), 1.5, "動きのない部材は動かない");
+        assert_eq!(scene.edits(), edits, "動かしただけでは、建物の内容は変わらない");
+        // 動かしたまま、動く部材を消し、動かない部材を動きに加える
+        let mut change = |f: &mut Fixture, scene: &mut Scene, id: Id, after: Option<Item>| {
+            let before = f.data.motions.get(&id).cloned().map(Item::Motion).or_else(|| f.data.elements.get(&id).cloned().map(Item::Element));
+            match &after {
+                Some(Item::Motion(m)) => drop(f.data.motions.insert(id, m.clone())),
+                Some(Item::Element(e)) => drop(f.data.elements.insert(id, e.clone())),
+                _ => drop((f.data.elements.remove(&id), f.data.motions.remove(&id))),
+            }
+            model.update(&f.data, scene, &[Change { id, before, after }]);
+            let (mut fresh, mut whole) = (Model::default(), Scene::default());
+            fresh.rebuild(&f.data, &mut whole);
+            fresh.advance(&f.data, &mut whole, 2.0);
+            assert_eq!(places(scene), places(&whole));
+        };
+        let gone = f.data.elements[&ids[3]].clone();
+        change(&mut f, &mut scene, ids[3], None);
+        change(&mut f, &mut scene, ids[3], Some(Item::Element(gone)));
+        let old = f.data.motions[&9001].clone();
+        let mut more = old.clone();
+        more.members.push(ids[35]);
+        change(&mut f, &mut scene, 9001, Some(Item::Motion(more)));
+        assert!((z(&scene, ids[35]) - (1.5 - 4.0)).abs() < 1e-4);
+        change(&mut f, &mut scene, 9001, None);
+        assert_eq!(z(&scene, ids[0]), 1.5, "動きを消すと、元の位置に戻る");
+        change(&mut f, &mut scene, 9001, Some(Item::Motion(old)));
+        model.advance(&f.data, &mut scene, 0.0);
+        assert_eq!(places(&scene), first);
+        assert_eq!(scene.moment, state.1);
     }
 
     #[test]
