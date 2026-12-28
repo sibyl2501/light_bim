@@ -2,6 +2,9 @@
 //!
 //! 書けなかった変更は捨てず、書けるまで順番を保って待たせる。その間に終了しても失わないように、
 //! 待っている変更は「建物.lbim.pending」に控えておき、次に開いたときに書き込む。
+//!
+//! SQLite は、変更をまず隣の「建物.lbim-wal」に書き、後で本体にまとめる。まとめる前に本体だけを写すと、
+//! 写しには変更が入らない。そのため、編集が止まるたびに本体へまとめ、本体だけでも中身がそろうようにする。
 
 use crate::doc::{Change, Id, Item};
 use anyhow::{Context, Result, anyhow, bail};
@@ -52,6 +55,8 @@ const PART: usize = 2048;
 
 /// 書けないときに、やり直すまでの間隔
 const RETRY: Duration = Duration::from_millis(400);
+/// 編集が止まってから、変更を本体のファイルへまとめるまでの時間
+const SETTLE: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 5000 });
 /// 終了するときに、書けるのを待つ時間の上限
 const LAST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 8 });
 
@@ -183,6 +188,12 @@ pub fn connect(path: &Path) -> Result<Connection> {
     if tables > 0 && ours < 3 {
         bail!(strange());
     }
+    // 作ったばかりのファイルは0バイト。表がないのに大きさがあれば、中身が隣の -wal にあるまま、本体だけを写したもの。
+    // 開くと空の建物になり、元のデータが失われたように見えるので、開かずに理由を伝える。
+    if tables == 0 && db.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))? > 0 {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        bail!("「{name}」には建物のデータが入っていません。古い版で編集した建物を、付属の「-wal」のファイルなしでコピーした可能性があります。元のファイルを開き、「ファイル」の「写しを保存」でコピーし直してください");
+    }
     if version > FORMAT {
         bail!("このファイルは、新しいバージョンの LightBIM で作られています（形式 {version}、このバージョンで読めるのは {FORMAT} まで）。「LightBIM_内部」フォルダを新しいものに差し替えてください");
     }
@@ -210,17 +221,26 @@ fn recover(db: &mut Connection, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 隣の -wal にある変更を、すべて本体のファイルへまとめる。ほかの処理が読んでいて終わらなければ false。
+fn settle(db: &Connection) -> bool {
+    db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)).is_ok_and(|busy| busy == 0)
+}
+
 /// 保存のスレッドの本体。書けない間は控えに残し、書けるまでやり直す。
 pub fn write_loop(mut db: Connection, path: PathBuf, rx: Receiver<Message>, status: &Status) {
     let mut queue: VecDeque<Message> = VecDeque::new();
     let mut closing: Option<Instant> = None;
     // 控えに入っている変更の数
     let mut noted = 0;
+    // 本体へまとめていない変更があるかもしれないか。前回の異常終了で残った分もあるので、開いた後にも1度まとめる。
+    let mut loose = true;
     loop {
         // 送られてきた分を受け取る。書けていない間は、次に試すまで待ちながら受け取る。
         let stuck = status.lock().unwrap().is_some();
         if closing.is_none() {
-            let first = if queue.is_empty() {
+            let first = if queue.is_empty() && loose {
+                rx.recv_timeout(SETTLE)
+            } else if queue.is_empty() {
                 rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else if stuck {
                 rx.recv_timeout(RETRY)
@@ -229,6 +249,7 @@ pub fn write_loop(mut db: Connection, path: PathBuf, rx: Receiver<Message>, stat
             };
             match first {
                 Ok(m) => queue.push_back(m),
+                Err(RecvTimeoutError::Timeout) if queue.is_empty() => loose = !settle(&db),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => closing = Some(Instant::now()),
             }
@@ -246,6 +267,7 @@ pub fn write_loop(mut db: Connection, path: PathBuf, rx: Receiver<Message>, stat
             std::thread::sleep(RETRY);
         }
         while let Some(m) = queue.pop_front() {
+            loose |= matches!(m, Message::Apply(_) | Message::Hide(..));
             match m {
                 Message::Apply(r) => match write(&mut db, &r) {
                     Ok(()) => {
@@ -580,6 +602,46 @@ mod tests {
         let two = Record { changes: Default::default(), label: Some("続き".into()), cursor: 3, next: 9 };
         std::fs::write(pending_path(&p), serde_json::to_vec(&Pending { writes: 1, records: vec![r, two] }).unwrap()).unwrap();
         assert_eq!(Doc::open(&p).unwrap().undo_label(), Some("続き"));
+    }
+
+    #[test]
+    fn the_main_file_alone_holds_everything_once_editing_stops() {
+        let p = crate::doc::tests::temp("save-settle");
+        let alone = crate::doc::tests::temp("save-settle-copy");
+        let wal = |p: &Path| std::fs::metadata(format!("{}-wal", p.display())).map_or(0, |m| m.len());
+        let mut d = Doc::open(&p).unwrap();
+        for name in ["A", "B"] {
+            add(&mut d, name);
+            d.sync();
+            // 開いたまま待つと、本体だけの写しにも、ここまでの変更が入る
+            let t = Instant::now();
+            while wal(&p) > 0 && t.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(wal(&p), 0);
+            std::fs::copy(&p, &alone).unwrap();
+            assert_eq!(names(&Doc::view(&alone).unwrap()), names(&d));
+        }
+        // まとめた後も、元に戻せる
+        d.travel(false).unwrap();
+        assert_eq!(names(&d), ["A"]);
+    }
+
+    #[test]
+    fn a_copy_without_its_contents_is_refused() {
+        let (p, alone) = (crate::doc::tests::temp("save-hollow"), crate::doc::tests::temp("save-hollow-copy"));
+        // 本体へまとめる前に本体だけを写した状態を作る
+        let db = open(&p).unwrap();
+        std::fs::copy(&p, &alone).unwrap();
+        assert!(std::fs::metadata(&alone).unwrap().len() > 0);
+        let e = Doc::open(&alone).err().unwrap().to_string();
+        assert!(e.contains("建物のデータが入っていません"), "{e}");
+        drop(db);
+        // 元のファイルと、作ったばかりの0バイトのファイルは開ける
+        Doc::open(&p).unwrap();
+        std::fs::remove_file(&alone).unwrap();
+        std::fs::write(&alone, b"").unwrap();
+        Doc::open(&alone).unwrap();
     }
 
     #[test]
