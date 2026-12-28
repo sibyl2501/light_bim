@@ -36,7 +36,7 @@ use std::path::Path;
 
 /// 原点。中之島の、市役所と中央公会堂の南の辺り。
 pub const HERE: Frame = Frame { lat: 34.6935, lon: 135.5035 };
-const SOURCE: &str = "3D都市モデル（Project PLATEAU）大阪市（2025年度）、地理院タイル（標高タイル）、© OpenStreetMap contributors（ODbL）を加工して作成。窓割り、外壁の色、橋の寸法、歴史的建築の細部などは推定";
+const SOURCE: &str = "3D都市モデル（Project PLATEAU）大阪市（2025年度）、地理院タイル（標高タイル）、© OpenStreetMap contributors（ODbL）を加工して作成。橋の長さと幅は大阪市の公開資料（橋の紹介、施設一覧表）による。窓割り、外壁の色、橋の高欄や灯具、歴史的建築の細部などは推定";
 /// 細かく作る範囲（m）。西は日本銀行、東は難波橋とばら園まで。
 const LO: DVec2 = DVec2::new(-480.0, -330.0);
 const HI: DVec2 = DVec2::new(530.0, 300.0);

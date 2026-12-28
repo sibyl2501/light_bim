@@ -337,7 +337,7 @@ impl App {
         // すべて表示しているときは、すべて隠すボタンに変わる
         let shown = self.hidden == 0 && self.model.veiled.is_empty();
         if ui.add(act(if shown { "すべて非表示" } else { "すべて表示" })).clicked() {
-            if shown { self.set_layers(Role::ALL.iter().map(|r| 1 << *r as u32).sum(), Default::default()) } else { *run = Some(Action::ShowAll) }
+            if shown { self.every_layer(false) } else { *run = Some(Action::ShowAll) }
         }
         heading(ui, "視点と部材の動かし方");
         ui.horizontal(|ui| {

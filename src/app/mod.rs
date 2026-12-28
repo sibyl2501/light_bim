@@ -812,6 +812,11 @@ impl App {
         self.doc.keep_hidden(self.hidden, self.model.veiled.iter().copied().collect());
     }
 
+    /// すべての分類をまとめて、表示するか隠す
+    pub(crate) fn every_layer(&mut self, on: bool) {
+        self.set_layers(if on { 0 } else { Role::ALL.iter().map(|r| 1 << *r as u32).sum() }, HashSet::new());
+    }
+
     /// 前に開いていたときのレイヤーの表示に戻す
     fn restore_layers(&mut self) {
         let (roles, types) = std::mem::take(&mut self.doc.veil);

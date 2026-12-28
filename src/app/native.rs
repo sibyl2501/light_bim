@@ -390,8 +390,8 @@ impl Native {
             "role" => a.set_layers(a.hidden ^ 1 << id("n").min(20), a.model.veiled.clone()),
             "layers" => return Ok(a.layers()),
             "layer" => a.set_layer(v["role"].as_u64(), v["type"].as_u64().map(|t| t as Id), v["on"].as_bool().unwrap_or(true), v["solo"].as_bool().unwrap_or(false)),
-            "layers.all" => a.set_layers(0, Default::default()),
-            "layers.none" => a.set_layers(Role::ALL.iter().map(|r| 1 << *r as u32).sum(), Default::default()),
+            "layers.all" => a.every_layer(true),
+            "layers.none" => a.every_layer(false),
             // レイヤーの部材をすべて選ぶ
             "pick" => {
                 let (role, ty) = (v["role"].as_u64(), v["type"].as_u64());
