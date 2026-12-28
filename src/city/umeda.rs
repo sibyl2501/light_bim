@@ -63,7 +63,7 @@ const KNOWN: &[(&str, Skin)] = &[
     ("ノースゲート", skin(6, [184, 190, 194], METAL, Style { floor: 4.3, bay: 3.2, pier: 0.3, band: 1.1, deep: 0.4, lift: 0.25, ..GLAZED })),
     ("サウスゲート", skin(31, [214, 213, 208], SLAB, Style { floor: 3.7, band: 1.7, lift: 0.4, gable: 46.0, ..RIBBON })),
     ("ツインタワーズ・ノース", skin(31, [200, 192, 178], SLAB, Style { floor: 4.3, bay: 3.2, pier: 0.7, band: 1.0, deep: 0.5, lift: 0.15, ..FINS })),
-    ("ツインタワーズ・サウス", skin(6, [214, 217, 218], METAL, Style { floor: 4.4, bay: 3.0, pier: 0.8, band: 0.8, deep: 0.6, lift: 0.15, ..GLAZED })),
+    ("ツインタワーズ・サウス", skin(6, [186, 198, 208], METAL, Style { floor: 4.4, bay: 1.8, pier: 0.32, band: 0.9, deep: 0.45, lift: 0.1, ..GLAZED })),
     ("阪急グランドビル", skin(31, [190, 182, 170], SLAB, Style { bay: 3.0, pier: 1.0, band: 1.4, ..GRID })),
     ("HEP FIVE", skin(22, [206, 202, 194], METAL, Style { floor: 4.6, ground: 6.0, band: 3.7, lift: 0.22, ..RIBBON })),
     ("HEP NAVIO", skin(22, [150, 151, 154], METAL, Style { floor: 4.6, ground: 6.0, band: 3.5, lift: 0.25, ..RIBBON })),
