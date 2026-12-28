@@ -453,13 +453,7 @@ impl Town<'_> {
             !blocked(p) && !near(3.0).any(|q| self.aloft(q) || blocked(q)) && !near(2.4).any(|q| matches!(self.area.land.roads.of(q), Some(Use::Carriage | Use::Crossing)))
         };
         let foot = |p: DVec2| if within(p, self.water) { river::LEVEL - 1.5 } else { self.area.land.z(p) - 0.5 };
-        let h = self.high.build(foot, free, blue, night);
-        put(plain("高速道路の路面", Role::Floor, RC, 33, [82, 83, 86], METAL), &h.top);
-        put(plain("高速道路の鋼の桁", Role::Beam, ST, 1, [206, 200, 166], METAL), &h.beam);
-        put(plain("高速道路の橋脚", Role::Beam, RC, 2, [188, 184, 170], METAL), &h.body);
-        put(plain("高速道路の遮音壁", Role::Railing, PN, 1, [214, 217, 212], METAL), &h.wall);
-        put(plain("高速道路の遮音壁の線", Role::Railing, PN, 1, [96, 152, 118], METAL), &h.stripe);
-        put(plain("道路 白線", Role::Site, PN, 1, [222, 222, 218], METAL), &h.line);
+        let high = self.high.build(foot, free, blue, night);
         // 大江橋から西の、中之島の側の護岸を照らす青い光
         for r in self.water.iter().flat_map(rings) {
             for i in 0..r.len() {
@@ -492,6 +486,7 @@ impl Town<'_> {
         put(plain("船 船体", Role::Object, ST, 1, [226, 226, 222], METAL), &hull);
         put(plain("船 ガラス", Role::Object, PN, 1, [190, 206, 210], METAL), &glass);
         put(plain("船 帯", Role::Object, ST, 1, [28, 72, 120], METAL), &trim);
+        high.put(s);
     }
 
     /// 芝生、花壇、植え込み、公園の木

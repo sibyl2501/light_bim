@@ -31,6 +31,7 @@
 //!
 //! 元のデータはリポジトリに入れない。入手元と使い方は docs/verification-22.md にある。
 
+mod blocks;
 mod bridge;
 mod canopy;
 mod classic;
@@ -40,11 +41,13 @@ mod far;
 mod frame;
 mod geofront;
 mod gml;
+mod hills;
 mod interior;
 mod kasumigaseki;
 mod land;
 mod landmark;
 mod lift;
+mod mono;
 mod nakanoshima;
 mod night;
 mod osaka;
@@ -59,8 +62,10 @@ mod shell;
 mod site;
 mod soup;
 mod source;
+mod spire;
 mod station;
 mod street;
+mod suburb;
 mod terrain;
 mod tokyo3;
 mod tower;
@@ -69,6 +74,7 @@ mod umeda;
 mod urban_demo;
 mod viaduct;
 mod wheel;
+mod wires;
 
 pub use kasumigaseki::command as kasumigaseki;
 pub use nakanoshima::command as nakanoshima;

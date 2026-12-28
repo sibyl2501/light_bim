@@ -6,8 +6,10 @@ use super::night::{Glow, Night};
 use super::osm::Way;
 use super::river::LEVEL;
 use super::roads::{key, steps, widen};
+use super::site::{METAL, Yard, plain};
 use super::soup::Soup;
 use super::street::{Spot, Spread, Thing, heading, pick};
+use crate::doc::{Material, Role};
 use crate::geometry::BASE;
 use crate::region::{self, Region};
 use glam::{DVec2, DVec3, dvec2, dvec3};
@@ -43,6 +45,23 @@ pub struct Elevated {
     pub line: Soup,
 }
 
+impl Elevated {
+    pub fn put(&self, s: &mut Yard) {
+        use Material::{Concrete as RC, Panel as PN, Steel as ST};
+        for (t, m) in [
+            (plain("高速道路の路面", Role::Floor, RC, 33, [82, 83, 86], METAL), &self.top),
+            (plain("高速道路の鋼の桁", Role::Beam, ST, 1, [206, 200, 166], METAL), &self.beam),
+            (plain("高速道路の橋脚", Role::Beam, RC, 2, [188, 184, 170], METAL), &self.body),
+            (plain("高速道路の遮音壁", Role::Railing, PN, 1, [214, 217, 212], METAL), &self.wall),
+            (plain("高速道路の遮音壁の線", Role::Railing, PN, 1, [96, 152, 118], METAL), &self.stripe),
+            (plain("道路 白線", Role::Site, PN, 1, [222, 222, 218], METAL), &self.line),
+        ] {
+            let id = s.ty(t);
+            s.spread(id, m);
+        }
+    }
+}
+
 /// 1本の道：高さの入った中心線、車線の数、幅の半分
 struct Lane {
     at: Vec<DVec3>,
@@ -51,6 +70,10 @@ struct Lane {
 }
 
 impl Lane {
+    fn new(at: Vec<DVec3>, lanes: usize) -> Lane {
+        Lane { at, lanes, half: lanes as f64 * LANE / 2.0 + 1.1 }
+    }
+
     /// i 番目の点の、左へ y、上へ z の位置。折れ目で縁がずれないように、前後の向きの平均を使う。
     fn edge(&self, i: usize, y: f64, z: f64) -> DVec3 {
         let d = (self.at[(i + 1).min(self.at.len() - 1)] - self.at[i.saturating_sub(1)]).truncate().normalize_or_zero();
@@ -78,6 +101,8 @@ pub struct Viaduct {
     lanes: Vec<Lane>,
     /// 升目ごとの、道の番号と区間の番号
     cells: HashMap<(i32, i32), Vec<(usize, usize)>>,
+    /// 足元がこれより低い所は水面とみなし、地面まで下ろす壁を作らない
+    sea: f64,
 }
 
 /// 地図の線を分けた点と、そのつながり
@@ -210,10 +235,15 @@ impl Viaduct {
         for (w, run) in high.iter().zip(&runs) {
             let n = w.num("lanes").unwrap_or(2.0) as usize;
             for part in run.split(|i| web.at[*i].abs().max_element() > reach).filter(|r| r.len() > 1) {
-                lanes.push(Lane { at: part.iter().map(|i| web.at[*i].extend(z[*i])).collect(), lanes: n, half: n as f64 * LANE / 2.0 + 1.1 });
+                lanes.push(Lane::new(part.iter().map(|i| web.at[*i].extend(z[*i])).collect(), n));
             }
         }
         Viaduct::of(lanes)
+    }
+
+    /// 高さの決まっている中心線と、車線の数から作る
+    pub fn along(lines: impl Iterator<Item = (Vec<DVec3>, usize)>) -> Viaduct {
+        Viaduct { sea: f64::NEG_INFINITY, ..Viaduct::of(lines.map(|(l, n)| Lane::new(l, n)).collect()) }
     }
 
     fn of(lanes: Vec<Lane>) -> Viaduct {
@@ -230,7 +260,7 @@ impl Viaduct {
                 }
             }
         }
-        Viaduct { list, lanes, cells }
+        Viaduct { list, lanes, cells, sea: LEVEL }
     }
 
     /// 点の上にある、of 以外の道の路面の高さ
@@ -297,7 +327,7 @@ impl Viaduct {
             quad(&mut out.top, (-h, 0.0), (h, 0.0));
             let mid = l.at[k].midpoint(l.at[k + 1]);
             let tall = mid.z - foot(mid.truncate());
-            let solid = tall < LOW && foot(mid.truncate()) > LEVEL;
+            let solid = tall < LOW && foot(mid.truncate()) > self.sea;
             if !solid {
                 quad(&mut out.body, (h, -SLAB), (-h, -SLAB));
                 // 広い道では、箱の形の桁を2本並べる
