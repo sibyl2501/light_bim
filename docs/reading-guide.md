@@ -100,7 +100,7 @@ flowchart LR
     scene["Scene と Model"]
     town["街の外側の建物を加える<br/>render/town.rs"]
     fine["細かい形に差し替える<br/>foliage.rs、parts/figure.rs"]
-    world["World<br/>光線との交差を速く求める階層<br/>render/mod.rs、render/bvh.rs"]
+    world["World<br/>光線との交差を速く求める階層<br/>render/mod.rs、render/rays.rs"]
     worker["Worker<br/>専用のスレッドで計算を送る<br/>render/worker.rs"]
     trace["光の経路を計算する<br/>render/trace.wgsl"]
     finish["ノイズを除き、画像にする<br/>render/finish.wgsl"]
@@ -184,7 +184,7 @@ flowchart LR
 | 設定の項目 | `app/` の `page.rs` 項目を並べる部品、`pages.rs` 道具と部材、`asks.rs` 小さなウィンドウ、`drawings.rs` 図面、`tables.rs` 表、`render.rs` レンダリング、`viewer.rs` 見る画面、`models.rs` 3Dモデル |
 | コマンド | `lib.rs` 引数の受け付け、`commands.rs` 画面を開かずに行う読み込みや画像の作成 |
 | egui の画面 | `app/` の `shell.rs` ウィンドウ、`panels.rs` 上下と左の欄、`editor.rs` 選んだ部材と符号、`options.rs` 道具の設定、`theme.rs` 見た目（作図面の色は Swift の画面でも使う） |
-| レンダリング | `render/` 以下。`mod.rs` 計算の準備と設定、`bvh.rs` 交差計算の階層、`sun.rs` 太陽と空、`town.rs` 街の外側の建物、`trace.wgsl` 光の計算、`finish.wgsl` 仕上げ、`worker.rs` 専用のスレッド。`sights.rs` は視点の候補を選ぶ |
+| レンダリング | `render/` 以下。`mod.rs` 計算の準備と設定、`rays.rs` と `rays.wgsl` Metal の光線追跡による当たり判定、`bvh.rs` と `search.wgsl` それに対応しない環境での当たり判定、`sun.rs` 太陽と空、`town.rs` 街の外側の建物、`trace.wgsl` 光の計算、`finish.wgsl` 仕上げ、`worker.rs` 専用のスレッド。`sights.rs` は視点の候補を選ぶ |
 | 幾何カーネル | `crates/kernel` 以下。ファイルの分担は [kernel-plan.md](kernel-plan.md#構成) にある |
 | 図面と表 | `paper/` 以下。`sheet.rs` 紙への割り付け、`drawing.rs` 切り口と見える線、`symbols.rs` 建具の記号、`tables.rs` 表 |
 | ファイルの受け渡し | `exchange/` 以下。`text.rs` 数の書き方と日本語フォント、`export.rs`、`pdf.rs`、`dxf.rs`、`ifc.rs` 書き出し、`step.rs`・`ifc_geom.rs`・`ifc_info.rs`・`ifc_read.rs` 読み込み、`gltf.rs` glTF の3Dモデルの読み込み |

@@ -633,7 +633,7 @@ impl Engine {
             pass.draw(0..3, 0..1);
         }
         let timed = view.clock.as_ref().and_then(|c| c.encode(&mut encoder));
-        queue.submit([encoder.finish()]);
+        gpu.submit(encoder.finish());
         if let (Some(c), Some(k)) = (&view.clock, timed) {
             c.map(k);
         }

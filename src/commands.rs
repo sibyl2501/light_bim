@@ -226,7 +226,7 @@ fn space(gpu: crate::engine::Gpu, (scene, mut model, data): (crate::scene::Scene
             let t = std::time::Instant::now();
             model.advance(data, &mut e.scene, end * k as f64 / 240.0);
             last = e.render(&mut v, &look, &to, set.width, set.height);
-            let sent = e.gpu.queue.submit([]);
+            let sent = e.gpu.send([]);
             if let Some(index) = before.replace(sent) {
                 e.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None })?;
             }
@@ -252,7 +252,7 @@ fn space(gpu: crate::engine::Gpu, (scene, mut model, data): (crate::scene::Scene
         let cam = crate::camera::Camera { yaw: cam.yaw + turn.0, eye: cam.eye + cam.axes().1 * turn.1, ..cam };
         last = e.render(&mut v, &crate::engine::Look { cam, ..look }, &to, set.width, set.height);
         // アプリと同じように、GPU が前のコマを描いている間に次のコマを用意する
-        let sent = e.gpu.queue.submit([]);
+        let sent = e.gpu.send([]);
         if let Some(index) = before.replace(sent) {
             e.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None })?;
         }
@@ -295,13 +295,16 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     }
     let ground = doc.data.sorted_levels().first().map_or(0.0, |l| l.1.z / 1000.0) as f32 - 0.02;
     let hidden = num("--hidden", saved.map_or(0, |s| s.hidden) as f64) as u32;
-    let gpu = crate::engine::Gpu::headless()?;
+    let mut gpu = crate::engine::Gpu::headless()?;
+    // 今の方式と比べるときは、--rays soft で、自前の階層による当たり判定に替える
+    gpu.rays &= get("--rays") != Some("soft");
     let on = |k: &str| args.iter().any(|a| a == k);
     if on("--space") {
         return space(gpu, (scene, model, &doc.data), cam, &set, (ground, hidden), (on("--shadow"), on("--real")), out);
     }
     let t = std::time::Instant::now();
     let world = Stock::new(&scene, &model, hidden, crate::engine::NO_CLIP, ground, set.town).send(&gpu, None)?;
+    println!("当たり判定 {}", if gpu.rays { "専用の回路" } else { "自前の階層" });
     println!("形状の準備 {:.2}秒  三角形 {}  {:.1}MB", t.elapsed().as_secs_f32(), world.triangles(), world.bytes() as f64 / 1e6);
     let mut r = Render::new(&gpu, &world, &cam, &set);
     r.run(&gpu)?;

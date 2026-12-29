@@ -255,7 +255,7 @@ impl App {
             let mut list = sights::outside(&world, lo.with_z(lo.z.max(ground)), hi, ground, &base);
             list.extend(sights::inside(&world, &data, lo, hi, &base));
             if keep {
-                world.load(&gpu);
+                world.load(&gpu)?;
                 return Ok((list, Some(world)));
             }
             drop(world);

@@ -152,6 +152,8 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     /// レンダリングの計算の手順。初めて使うときに作る。
     pub programs: std::sync::Arc<std::sync::OnceLock<crate::render::Programs>>,
+    /// レンダリングの当たり判定に、GPU の専用の回路（Metal の光線追跡）を使うか
+    pub rays: bool,
     /// 計算を送る間と、描画面を設定し直す間に取るロック
     gate: std::sync::Arc<std::sync::Mutex<()>>,
 }
@@ -164,14 +166,17 @@ impl Gpu {
         }))?;
         // CPU と GPU が同じメモリを使う機種では、GPU が読むバッファに直接書き込む
         let shared = adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu;
-        let direct = if shared { wgpu::Features::MAPPABLE_PRIMARY_BUFFERS } else { wgpu::Features::empty() } | wgpu::Features::TIMESTAMP_QUERY;
+        let direct = if shared { wgpu::Features::MAPPABLE_PRIMARY_BUFFERS } else { wgpu::Features::empty() } | wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::EXPERIMENTAL_RAY_QUERY;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_features: adapter.features() & direct,
             required_limits: adapter.limits(),
+            // 光線追跡は、wgpu ではまだ試験段階の機能として扱われている
+            experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))?;
-        Ok(Gpu { adapter, device, queue, programs: Default::default(), gate: Default::default() })
+        let rays = device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        Ok(Gpu { rays, adapter, device, queue, programs: Default::default(), gate: Default::default() })
     }
 
     /// GPU が読むバッファに、転送用のメモリを使わず直接書き込めるか
@@ -181,16 +186,25 @@ impl Gpu {
 
     /// 計算を送る。別のスレッドから送るときに使う。
     pub fn submit(&self, commands: wgpu::CommandBuffer) {
+        self.send([commands]);
+    }
+
+    /// いくつかの計算をまとめて送る。queue.submit は、ロックを取らないので直接使わない。
+    pub fn send(&self, commands: impl IntoIterator<Item = wgpu::CommandBuffer>) -> wgpu::SubmissionIndex {
         let _gate = self.gate.lock().unwrap();
-        self.queue.submit([commands]);
+        self.queue.submit(commands)
+    }
+
+    /// 光線追跡の構造を、詰め直して小さくする。
+    /// wgpu 30 では、詰め直しと送信が、中の2つのロックを逆の順に取る。別のスレッドの送信と重なると互いに待ち続けるので、ここで分ける。
+    pub fn compact(&self, blas: &wgpu::Blas) -> wgpu::Blas {
+        let _gate = self.gate.lock().unwrap();
+        self.queue.compact_blas(blas)
     }
 
     /// たまっている転送を GPU に送り、終わるまで待つ。転送用のメモリを空けるために使う。
     pub fn flush(&self) {
-        {
-            let _gate = self.gate.lock().unwrap();
-            self.queue.submit([]);
-        }
+        self.send([]);
         let _ = self.wait();
     }
 
@@ -587,7 +601,7 @@ impl Engine {
                 let last = part.end as u32 == r.end;
                 self.gpu.queue.write_buffer(&self.instances, start as u64 * size, bytemuck::cast_slice(&self.scene.instances[part]));
                 if !last {
-                    self.gpu.queue.submit([]);
+                    self.gpu.send([]);
                     let _ = self.gpu.wait();
                 }
             }
@@ -929,7 +943,7 @@ impl Engine {
         let to = self.gpu.buffer("geometry", new as u64 * CLUSTER_BYTES as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(&self.geometry, 0, &to, 0, self.geometry.size());
-        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.send([encoder.finish()]);
         self.geometry = to;
         self.generation += 1;
         self.pool.widen(new);
@@ -988,7 +1002,7 @@ impl Engine {
         for (k, s) in places.iter().enumerate() {
             encoder.copy_buffer_to_buffer(&from, k as u64 * SIZE, &self.geometry, *s as u64 * SIZE, SIZE);
         }
-        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.send([encoder.finish()]);
         places.clear();
         bytes.clear();
     }
@@ -1044,7 +1058,7 @@ impl Engine {
         let Some(Attachments { readback, .. }) = &mut view.attachments else { return late };
         let slot = key.and_then(|k| readback.encode(&mut encoder, k, seen));
         let timed = view.clock.as_ref().filter(|_| look.solid() && look.light.is_none()).and_then(|c| c.encode(&mut encoder));
-        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.send([encoder.finish()]);
         if let Some(i) = slot {
             readback.map(i);
         }

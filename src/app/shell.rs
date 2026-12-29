@@ -79,7 +79,7 @@ impl Shell {
             });
             self.renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
         }
-        gpu.queue.submit(extra.into_iter().chain([encoder.finish()]));
+        gpu.send(extra.into_iter().chain([encoder.finish()]));
         for id in &out.textures_delta.free {
             self.renderer.free_texture(id);
         }

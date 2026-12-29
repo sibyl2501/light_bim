@@ -177,7 +177,7 @@ pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<Vec<u8>> {
         },
         texture.size(),
     );
-    gpu.queue.submit([encoder.finish()]);
+    gpu.send([encoder.finish()]);
     buffer.map_async(wgpu::MapMode::Read, .., |_| {});
     gpu.wait()?;
     let data = buffer.get_mapped_range(..).context("画像を読み出せない")?;

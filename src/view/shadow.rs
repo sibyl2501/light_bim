@@ -336,7 +336,7 @@ impl Engine {
             pass.set_pipeline(solid);
             pass.draw(0..14, 0..boxes.len() as u32);
         }
-        gpu.queue.submit([encoder.finish()]);
+        gpu.send([encoder.finish()]);
         Cast { center: f.center, half: f.half, key, missing, tries, made: self.pool.made, frame: self.frame }
     }
 

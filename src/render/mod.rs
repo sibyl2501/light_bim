@@ -2,6 +2,7 @@
 //! 計算はGPUで少しずつ進め、その間も画面の操作を続けられる。
 
 pub mod bvh;
+mod rays;
 pub mod sights;
 pub mod sun;
 pub mod town;
@@ -142,11 +143,22 @@ pub struct World {
     places: Vec<[f32; 2]>,
     base: Arc<Base>,
     /// GPUに送った nodes、items、triangles、places、画像の一覧、画素。送った後は、元の並びを空にする。
-    sent: Option<[wgpu::Buffer; 6]>,
+    sent: Option<Sent>,
     /// 街の外側に想像の建物を並べたか
     town: bool,
     /// 建物の範囲の中心と、角までの長さ
     core: [f32; 4],
+}
+
+/// GPU に送ったもの
+#[derive(Clone)]
+struct Sent {
+    /// nodes、items、triangles、places、画像の一覧、画素
+    buffers: [wgpu::Buffer; 6],
+    /// 専用の回路で当たり判定をするときの、部材を並べた構造。このとき nodes には、芝の階層だけが入る。
+    tlas: Option<wgpu::Tlas>,
+    /// 芝の1区画の階層の先頭。なければ BOX。
+    lawn: u32,
 }
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -199,6 +211,10 @@ struct Base {
     /// 貼る画像と、画像を貼る三角形の数
     images: Vec<Arc<crate::asset::Texture>>,
     mapped: u32,
+    /// 形の階層の先頭から、三角形の範囲と素材を引く表
+    marks: HashMap<u32, rays::Mark>,
+    /// 専用の回路で当たり判定をするときの、形ごとの構造
+    shapes: Option<rays::Shapes>,
 }
 
 /// World を作る材料。すぐに写し取れるので、作る処理は別のスレッドに任せられる。
@@ -250,7 +266,7 @@ impl Stock {
         };
         // 計算の手順の準備にも時間がかかるので、ここで済ませておく
         give_back();
-        gpu.programs.get_or_init(|| Programs::new(&gpu.device)).trace(&gpu.device, world.base.mapped > 0, world.town);
+        gpu.programs.get_or_init(|| Programs::new(gpu)).trace(gpu, world.base.mapped > 0, world.town);
         Ok(world)
     }
 
@@ -279,10 +295,18 @@ impl Stock {
     fn rearrange(&mut self, gpu: &Gpu, old: &World) -> Option<World> {
         let sent = old.sent.as_ref()?;
         let mut p = self.place(&old.base.roots)?;
-        if p.tree.len() > old.base.room as usize || old.base.lawn == BOX && self.lawned(&p) {
+        if p.tree.len() > old.base.room as usize || old.base.lawn == BOX && self.lawned(&p) || sent.tlas.is_some() != gpu.rays {
             return None;
         }
         p.items.iter_mut().filter(|i| i.root != BOX).for_each(|i| i.root += old.base.room);
+        if let Some(shapes) = &old.base.shapes {
+            let tlas = shapes.place(gpu, &old.base.marks, &mut p.items, &self.looks)?;
+            let mut buffers = sent.buffers.clone();
+            buffers[1] = filled(gpu, "items", bytemuck::cast_slice(&std::mem::take(&mut p.items)));
+            return Some(self.world(p, old.base.clone(), Some(Sent { buffers, tlas: Some(tlas), lawn: sent.lawn })));
+        }
+        let lawn = sent.lawn;
+        let sent = &sent.buffers;
         // 前の World は、まだ計算に使われていることがあるので、書き換えずに複製する
         let nodes = gpu.buffer("nodes", sent[0].size(), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let from = old.base.room as u64 * size_of::<Node>() as u64;
@@ -293,7 +317,7 @@ impl Stock {
         let items = filled(gpu, "items", bytemuck::cast_slice(&p.items));
         let [_, _, triangles, places, maps, texels] = sent.clone();
         p.items = vec![];
-        Some(self.world(p, old.base.clone(), Some([nodes, items, triangles, places, maps, texels])))
+        Some(self.world(p, old.base.clone(), Some(Sent { buffers: [nodes, items, triangles, places, maps, texels], tlas: None, lawn })))
     }
 
     /// 形ごとの階層と三角形から、すべて作る。gpu があれば、作ったものから GPU へ送り、手元には残さない。
@@ -313,7 +337,27 @@ impl Stock {
         // 部材の階層の節は、部材の数の2倍より少ない。隠した部材を後で出しても入るように、全部材の分を空けておく。
         let room = p.tree.len().max(self.all * 2) as u32;
         p.items.iter_mut().filter(|i| i.root != BOX).for_each(|i| i.root += room);
+        let mut first = 0;
+        let marks: HashMap<u32, rays::Mark> = meshes.iter().filter_map(|(id, _, (_, tris, _))| {
+            let mark = roots[id].1.map(|r| (r + room, rays::Mark::new(first, tris)));
+            first += tris.len() as u32;
+            mark
+        }).collect();
+        // 専用の回路を使うなら、形ごとの構造と、部材を並べた構造を作る。自前の階層は、芝の分だけを送る。
+        let hard = gpu.filter(|g| g.rays);
+        let shapes = hard.map(|g| {
+            let tris = meshes.iter().filter_map(|(id, _, m)| Some((roots[id].1? + room, &m.1[..])));
+            rays::Shapes::new(g, &marks, &p.items, &self.looks, tris)
+        }).transpose()?;
+        let tlas = match (hard, &shapes) {
+            (Some(g), Some(s)) => Some(s.place(g, &marks, &mut p.items, &self.looks).context("部材を並べられない")?),
+            _ => None,
+        };
         let mut meshes: Vec<Mesh> = meshes.into_iter().map(|m| m.2).collect();
+        if tlas.is_some() {
+            meshes.iter_mut().for_each(|m| m.0 = vec![]);
+            p.tree = vec![];
+        }
         // 芝のある敷地では、近くの地面に敷く芝を1区画だけ持つ
         let lawn = if self.lawned(&p) { room + n } else { BOX };
         if lawn != BOX {
@@ -321,10 +365,11 @@ impl Stock {
         }
         // 大きさは先に分かるので、1度で確保する
         let sum = |len: fn(&Mesh) -> usize| meshes.iter().map(len).sum::<usize>();
-        let mut nodes = Joined::new(gpu, "nodes", room as usize + sum(|m| m.0.len()));
+        let space = if tlas.is_some() { 0 } else { room as usize };
+        let mut nodes = Joined::new(gpu, "nodes", space + sum(|m| m.0.len()));
         let (mut triangles, mut places) = (Joined::new(gpu, "triangles", sum(|m| m.1.len()).max(1)), Joined::new(gpu, "places", sum(|m| m.2.len())));
         nodes.extend(std::mem::take(&mut p.tree));
-        nodes.extend((nodes.len()..room as usize).map(|_| bytemuck::Zeroable::zeroed()));
+        nodes.extend((nodes.len()..space).map(|_| bytemuck::Zeroable::zeroed()));
         for (tree, tris, uv) in meshes {
             let (n, t) = (nodes.len() as u32, triangles.len() as u32);
             nodes.extend(tree.into_iter().map(|mut k| {
@@ -337,21 +382,23 @@ impl Stock {
         if triangles.len() == 0 {
             triangles.extend([bytemuck::Zeroable::zeroed()]);
         }
-        let base = Base { room, roots, lawn, images: std::mem::take(&mut self.images), mapped: places.len() as u32 / 3 };
+        let base = Base { room, roots, lawn, images: std::mem::take(&mut self.images), mapped: places.len() as u32 / 3, marks, shapes };
         let mut world = self.world(p, base.into(), None);
         let (nodes, triangles, places) = (nodes.finish(), triangles.finish(), places.finish());
         match gpu {
             Some(gpu) => {
                 let [maps, texels] = world.pictures(gpu);
                 let items = filled(gpu, "items", bytemuck::cast_slice(&std::mem::take(&mut world.items)));
-                world.sent = Some([nodes.1, Some(items), triangles.1, places.1, Some(maps), Some(texels)].map(|b| b.expect("GPU へ送っている")));
+                let buffers = [nodes.1, Some(items), triangles.1, places.1, Some(maps), Some(texels)].map(|b| b.expect("GPU へ送っている"));
+                let lawn = if tlas.is_some() && lawn != BOX { 0 } else { lawn };
+                world.sent = Some(Sent { buffers, tlas, lawn });
             }
             None => (world.nodes, world.triangles, world.places) = (nodes.0, triangles.0, places.0),
         }
         Ok(world)
     }
 
-    fn world(&mut self, p: Placed, base: Arc<Base>, sent: Option<[wgpu::Buffer; 6]>) -> World {
+    fn world(&mut self, p: Placed, base: Arc<Base>, sent: Option<Sent>) -> World {
         World {
             nodes: vec![], items: p.items, triangles: vec![], places: vec![], near: nearby(&p.lights), lights: p.lights, looks: std::mem::take(&mut self.looks),
             ground: p.ground, ground_look: p.ground_look, clip: self.clip, town: p.town, core: p.core, base, sent,
@@ -417,30 +464,41 @@ impl World {
     }
 
     /// 形状をGPUに送り、手元の並びを捨てる。視点を変えて何度も計算するとき、メモリの使用量が半分になり、送り直しも要らない。
-    pub fn load(&mut self, gpu: &Gpu) {
-        if self.sent.is_some() {
-            return;
+    pub fn load(&mut self, gpu: &Gpu) -> Result<()> {
+        if self.sent.is_none() {
+            self.sent = Some(self.upload(gpu)?);
+            (self.nodes, self.items, self.triangles, self.places) = (vec![], vec![], vec![], vec![]);
+            give_back();
         }
-        // 1つ送るごとに手元の並びを捨て、同時に使うメモリを減らす
-        let [maps, texels] = self.pictures(gpu);
-        let triangles = filled(gpu, "triangles", bytemuck::cast_slice(&self.triangles));
-        self.triangles = vec![];
-        let nodes = filled(gpu, "nodes", bytemuck::cast_slice(&self.nodes));
-        self.nodes = vec![];
-        let (items, places) = (filled(gpu, "items", bytemuck::cast_slice(&self.items)), filled(gpu, "places", bytemuck::cast_slice(&self.places)));
-        (self.items, self.places) = (vec![], vec![]);
-        self.sent = Some([nodes, items, triangles, places, maps, texels]);
-        give_back();
+        Ok(())
     }
 
-    /// 計算で読むデータ。順に、階層、部材、三角形、画像の上での位置、画像の一覧、画像の画素。まだ送っていなければ、ここで GPU へ送る。
-    fn buffers(&self, gpu: &Gpu) -> [wgpu::Buffer; 6] {
-        self.sent.clone().unwrap_or_else(|| {
-            let [maps, texels] = self.pictures(gpu);
-            let list: [(&str, &[u8]); 4] = [("nodes", bytemuck::cast_slice(&self.nodes)), ("items", bytemuck::cast_slice(&self.items)), ("triangles", bytemuck::cast_slice(&self.triangles)), ("places", bytemuck::cast_slice(&self.places))];
-            let [nodes, items, triangles, places] = list.map(|(label, data)| filled(gpu, label, data));
-            [nodes, items, triangles, places, maps, texels]
-        })
+    /// 手元の並びを GPU へ送る
+    fn upload(&self, gpu: &Gpu) -> Result<Sent> {
+        let [maps, texels] = self.pictures(gpu);
+        let (mut items, mut nodes, mut lawn) = (std::borrow::Cow::from(&self.items), std::borrow::Cow::from(&self.nodes), self.base.lawn);
+        let mut tlas = None;
+        if gpu.rays {
+            // 形は、三角形の並びの中で、先頭の番号の順に並んでいる
+            let mut order: Vec<_> = self.base.marks.iter().map(|m| (m.1.first as usize, *m.0)).collect();
+            order.sort_unstable();
+            let end = if lawn == BOX { self.triangles.len() } else { self.triangles.len() - lawn_size() };
+            let tris = order.iter().enumerate().map(|(k, (a, root))| (*root, &self.triangles[*a..order.get(k + 1).map_or(end, |n| n.0)]));
+            let shapes = rays::Shapes::new(gpu, &self.base.marks, &self.items, &self.looks, tris)?;
+            tlas = Some(shapes.place(gpu, &self.base.marks, items.to_mut(), &self.looks).context("部材を並べられない")?);
+            nodes = if lawn == BOX { vec![] } else {
+                self.nodes[lawn as usize..].iter().map(|n| Node { first: if n.count == 0 { n.first - lawn } else { n.first }, ..*n }).collect()
+            }.into();
+            lawn = if lawn == BOX { BOX } else { 0 };
+        }
+        let list: [(&str, &[u8]); 4] = [("nodes", bytemuck::cast_slice(&nodes)), ("items", bytemuck::cast_slice(&items)), ("triangles", bytemuck::cast_slice(&self.triangles)), ("places", bytemuck::cast_slice(&self.places))];
+        let [nodes, items, triangles, places] = list.map(|(label, data)| filled(gpu, label, data));
+        Ok(Sent { buffers: [nodes, items, triangles, places, maps, texels], tlas, lawn })
+    }
+
+    /// 計算で読むデータ。まだ送っていなければ、ここで GPU へ送る。
+    fn buffers(&self, gpu: &Gpu) -> Sent {
+        self.sent.clone().unwrap_or_else(|| self.upload(gpu).expect("形状を GPU へ送れない"))
     }
 
     /// 貼る画像の一覧と画素を GPU へ送る。画像は、送るときだけ画素に戻す。読めないものは白い1画素にする。
@@ -461,7 +519,7 @@ impl World {
 
     /// 階層、部材、三角形の大きさの合計（バイト）
     pub fn bytes(&self) -> usize {
-        self.sent.as_ref().map_or(size_of_val(&self.nodes[..]) + size_of_val(&self.items[..]) + size_of_val(&self.triangles[..]), |s| s[..3].iter().map(|b| b.size() as usize).sum())
+        self.sent.as_ref().map_or(size_of_val(&self.nodes[..]) + size_of_val(&self.items[..]) + size_of_val(&self.triangles[..]), |s| s.buffers[..3].iter().map(|b| b.size() as usize).sum())
     }
 
     /// 点 o から d の向きに進む光線が、最初に当たるまでの距離。far より遠ければ None。視点を選ぶときに使う。
@@ -529,7 +587,7 @@ impl World {
     }
 
     pub fn triangles(&self) -> usize {
-        self.sent.as_ref().map_or(self.triangles.len(), |s| s[2].size() as usize / size_of::<Triangle>())
+        self.sent.as_ref().map_or(self.triangles.len(), |s| s.buffers[2].size() as usize / size_of::<Triangle>())
     }
 }
 
@@ -580,6 +638,12 @@ fn side(category: u32) -> u32 {
         c if [Role::Floor, Role::Roof, Role::Ceiling].iter().any(|r| *r as u32 == c) => 2,
         _ => 0,
     }
+}
+
+/// 芝の1区画の三角形の数
+fn lawn_size() -> usize {
+    static SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| pack(&crate::foliage::lawn()).1.len())
 }
 
 fn mesh(s: &Shape) -> Mesh {
@@ -947,9 +1011,10 @@ fn module(device: &wgpu::Device, label: &str, source: String) -> wgpu::ShaderMod
 
 impl Programs {
     /// 光を追う計算と、画像に仕上げる計算の、バッファの割り当てを決める。writes は、計算が書き込むバッファの番号。
-    fn new(device: &wgpu::Device) -> Programs {
+    fn new(gpu: &Gpu) -> Programs {
+        let device = &gpu.device;
         let layout = |n: u32, writes: &[u32], image: bool| {
-            let entries: Vec<_> = (0..n)
+            let mut entries: Vec<_> = (0..n)
                 .map(|binding| wgpu::BindGroupLayoutEntry {
                     binding,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -973,6 +1038,9 @@ impl Programs {
                     count: None,
                 })
                 .collect();
+            if !image && gpu.rays {
+                entries.push(wgpu::BindGroupLayoutEntry { binding: n, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::AccelerationStructure { vertex_return: false }, count: None });
+            }
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries })
         };
         let first = layout(13, &[7, 8], false);
@@ -983,9 +1051,11 @@ impl Programs {
     }
 
     /// 光を追う手順。初めて使うときに作る。
-    fn trace(&self, device: &wgpu::Device, mapped: bool, town: bool) -> wgpu::ComputePipeline {
+    fn trace(&self, gpu: &Gpu, mapped: bool, town: bool) -> wgpu::ComputePipeline {
         let make = || {
-            let source = crate::palette::shared() + &format!("const MAPPED = {mapped};\nconst TOWN = {town};\n") + crate::palette::SURFACE + crate::palette::SKY + include_str!("trace.wgsl");
+            let device = &gpu.device;
+            let (head, search) = if gpu.rays { ("enable wgpu_ray_query;\n", include_str!("rays.wgsl")) } else { ("", include_str!("search.wgsl")) };
+            let source = head.to_string() + &crate::palette::shared() + &format!("const MAPPED = {mapped};\nconst TOWN = {town};\n") + crate::palette::SURFACE + crate::palette::SKY + include_str!("trace.wgsl") + search;
             pipeline(device, &module(device, "trace", source), &self.first, "main")
         };
         self.trace[mapped as usize + 2 * town as usize].get_or_init(make).clone()
@@ -1104,6 +1174,7 @@ impl Render {
         let (dir, right, up) = cam.axes();
         let t = 12.0 / s.lens.max(5.0);
         let aspect = s.width as f32 / s.height as f32;
+        let Sent { buffers: [nodes, items, triangles, places, maps, texels], tlas, lawn } = world.buffers(gpu);
         let setup = Setup {
             eye: cam.eye.into(),
             frame: 0,
@@ -1127,7 +1198,7 @@ impl Render {
             denoise: s.denoise as u32,
             passes: SMOOTH as u32,
             clouds: s.clouds,
-            lawn: world.base.lawn,
+            lawn,
             lens: s.blur * 0.08,
             focus: if s.focus > 0.0 { s.focus } else { 8.0 },
             glow: s.glow,
@@ -1140,7 +1211,6 @@ impl Render {
         let lights = if world.lights.is_empty() { vec![bytemuck::Zeroable::zeroed()] } else { world.lights.clone() };
         let pixels = s.width as u64 * s.height as u64;
         let uniform = gpu.buffer("setup", size_of::<Setup>() as u64, U::UNIFORM);
-        let [nodes, items, triangles, places, maps, texels] = world.buffers(gpu);
         let inputs = [
             nodes, items, triangles,
             filled(gpu, "looks", bytemuck::cast_slice(&world.looks)),
@@ -1153,7 +1223,7 @@ impl Render {
         // ノイズ除去をしないときは、作業用の領域を最小にする
         let work = [0, 1].map(|_| gpu.buffer("work", if s.denoise { pixels * 8 } else { (s.width.div_ceil(8) * s.height.div_ceil(8)) as u64 * 16 }, U::STORAGE));
         let meter = gpu.buffer("meter", 16, U::STORAGE);
-        let programs = gpu.programs.get_or_init(|| Programs::new(device));
+        let programs = gpu.programs.get_or_init(|| Programs::new(gpu));
         let (first, second) = (&programs.first, &programs.second);
         let group = |layout: &wgpu::BindGroupLayout, list: Vec<wgpu::BindingResource>| {
             let entries: Vec<_> = list.into_iter().enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource }).collect();
@@ -1162,6 +1232,7 @@ impl Render {
         let mut list = vec![uniform.as_entire_binding()];
         list.extend(inputs.iter().map(|b| b.as_entire_binding()));
         list.extend([&total, &guide, &places, &maps, &texels, &near].map(|b| b.as_entire_binding()));
+        list.extend(tlas.as_ref().map(|t| t.as_binding()));
         let trace_bind = group(first, list);
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1198,7 +1269,7 @@ impl Render {
             total,
             #[cfg(test)]
             guide,
-            settings: s.clone(), tone: s.tone(), setup, uniform, trace: programs.trace(device, world.base.mapped > 0, world.town), trace_bind, finish: programs.finish.clone(), finish_bind, steps, texture, view,
+            settings: s.clone(), tone: s.tone(), setup, uniform, trace: programs.trace(gpu, world.base.mapped > 0, world.town), trace_bind, finish: programs.finish.clone(), finish_bind, steps, texture, view,
             done: 0, row: 0, rows: 32.min(s.height), started: Instant::now(), seconds: 0.0,
         }
     }
@@ -1387,6 +1458,79 @@ mod tests {
         m.update(&d.data, &mut s, &changes);
         let made = Stock::new(&s, &m, 0, NO_CLIP, 0.0, town::NONE).send(&gpu, last).unwrap();
         assert!(shot(&made, &set) == shot(&World::new(&s, &m, 0, NO_CLIP, 0.0).unwrap(), &set), "編集した後の画像が違う");
+    }
+
+    /// 専用の回路で当たり判定をしても、自前の階層と同じ明るさになる。ガラス、切断、街の外側の建物、葉、芝のそれぞれで確かめる。
+    #[test]
+    fn hardware_rays_match_the_own_search() {
+        let mut d = Doc::open(&crate::doc::tests::temp("render-rays")).unwrap();
+        create(&mut d, Template::Home);
+        let (mut m, mut s) = (Model::default(), Scene::default());
+        m.rebuild(&d.data, &mut s);
+        let hard = Gpu::headless().unwrap();
+        if !hard.rays {
+            return println!("専用の回路がない機種なので省く");
+        }
+        // 計算の手順は当たり判定ごとに違うので、別に用意する
+        let mut soft = Gpu::headless().unwrap();
+        soft.rays = false;
+        let out = Camera::look(Vec3::new(-9.0, -12.0, 7.0), Vec3::new(5.0, 3.6, 2.0));
+        let room = Camera::look(Vec3::new(2.5, 1.5, 1.5), Vec3::new(6.0, 5.0, 1.2));
+        let cases = [("外", NO_CLIP, town::NONE, out), ("室内", NO_CLIP, town::NONE, room), ("切断", Vec2::new(f32::MIN, 2.0), town::NONE, out), ("街", NO_CLIP, town::HIGH, out)];
+        for (name, clip, town, cam) in cases {
+            let set = Settings { samples: 24, bounces: 4, lamps: true, ..settings() };
+            let [a, b] = [&soft, &hard].map(|gpu| {
+                let world = Stock::new(&s, &m, 0, clip, 0.0, town).send(gpu, None).unwrap();
+                let mut r = Render::new(gpu, &world, &cam, &set);
+                r.run(gpu).unwrap();
+                (read(gpu, &r, true), bytemuck::cast_vec::<_, [u32; 4]>(read(gpu, &r, false)))
+            });
+            // guide の後ろ2つに、向きの x、y、z と標本の数が半精度で入っている
+            let half = |v: u32| {
+                let (e, m) = ((v >> 10 & 31) as i32, (v & 1023) as f32);
+                let k = if e == 0 { m * 2f32.powi(-24) } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) };
+                if v >> 15 & 1 == 1 { -k } else { k }
+            };
+            let facing = |g: &[u32; 4]| Vec3::new(half(g[2] & 0xffff), half(g[2] >> 16), half(g[3] & 0xffff));
+            let mean = |v: &[[f32; 4]]| v.iter().map(|p| (p[0] + p[1] + p[2]).min(300.0) as f64).sum::<f64>();
+            let ratio = mean(&b.0) / mean(&a.0);
+            // 乱数の列が同じなので、当たる面が同じ画素は、ほとんど同じ明るさになる
+            let near = a.0.iter().zip(&b.0).filter(|(a, b)| (a[1] - b[1]).abs() <= 0.02 * a[1].max(b[1]) + 1e-3).count() as f32 / a.0.len() as f32;
+            let face = a.1.iter().zip(&b.1).filter(|(a, b)| facing(a).distance(facing(b)) < 0.01).count() as f32 / a.1.len() as f32;
+            println!("{name}  明るさの比 {ratio:.4}  明るさが同じ画素 {near:.3}  最初の面の向きが同じ画素 {face:.3}");
+            assert!((ratio - 1.0).abs() < 0.01 && near > 0.5 && face > 0.85, "{name}：{ratio} {near} {face}");
+        }
+    }
+
+    /// 形状を作るスレッドと、画面を描くスレッドが、同時に GPU を使っても止まらない
+    #[test]
+    fn building_shapes_and_drawing_do_not_block_each_other() {
+        let mut d = Doc::open(&crate::doc::tests::temp("render-gate")).unwrap();
+        create(&mut d, Template::Home);
+        let (mut m, mut s) = (Model::default(), Scene::default());
+        m.rebuild(&d.data, &mut s);
+        let gpu = Gpu::headless().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let gpu = gpu.clone();
+            move || {
+                for _ in 0..25 {
+                    Stock::new(&s, &m, 0, NO_CLIP, 0.0, town::NONE).send(&gpu, None).unwrap();
+                }
+                tx.send(()).unwrap();
+            }
+        });
+        // 止まったときに、試験も終わらなくなるのを防ぐため、送る側も別のスレッドにする
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        std::thread::spawn({
+            let stop = stop.clone();
+            move || while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                gpu.send([gpu.device.create_command_encoder(&Default::default()).finish()]);
+            }
+        });
+        let ended = rx.recv_timeout(std::time::Duration::from_secs(60));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        ended.expect("GPU の処理が互いに待って止まった");
     }
 
     /// 前のバージョンで保存した視点は、選んでいない設定（鮮やかさ、縦の線の補正など）を今の値に保つ
