@@ -80,33 +80,44 @@ let TOOLS: [(String, [String])] = [
 
 struct ToolPalette: View {
     let model: Model
+    private let columns = Array(repeating: GridItem(.fixed(ToolTile.size.width), spacing: 4), count: 2)
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(TOOLS, id: \.0) { group in
-                    if !group.0.isEmpty { Text(group.0).font(.system(size: 10)).foregroundStyle(.secondary).padding(.top, 8).padding(.leading, 3) }
-                    LazyVGrid(columns: [GridItem(.fixed(50), spacing: 2), GridItem(.fixed(50), spacing: 2)], alignment: .leading, spacing: 2) {
-                        ForEach(group.1, id: \.self) { tile($0) }
+                    if !group.0.isEmpty { Text(group.0).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 10).padding(.leading, 6) }
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
+                        ForEach(group.1, id: \.self) { id in ToolTile(id: id, item: model.tools.first { $0.id == id }, on: model.tool == id) }
                     }
                 }
-            }.padding(6)
-        }.scrollIndicators(.never).frame(width: 114).background(.background.secondary)
+            }.padding(.horizontal, 7).padding(.vertical, 8)
+        }.scrollIndicators(.never).frame(width: ToolTile.size.width * 2 + 18).background(.background.secondary)
     }
-    private func tile(_ id: String) -> some View {
-        let on = model.tool == id
-        let item = model.tools.first { $0.id == id }
-        return VStack(spacing: 3) {
+}
+
+/// 道具1つ。選んでいる道具はアクセントカラー、マウスを重ねた道具は薄い灰色の、角の丸い背景で示す。
+struct ToolTile: View {
+    static let size = CGSize(width: 51, height: 46)
+    let id: String
+    let item: Item?
+    let on: Bool
+    @State private var over = false
+    var body: some View {
+        VStack(spacing: 3) {
             ToolIcon(id: id).stroke(style: StrokeStyle(lineWidth: 1.1, lineCap: .round, lineJoin: .round)).frame(width: 21, height: 21)
-            Text(item?.name ?? id).font(.system(size: 10.5)).lineLimit(1).minimumScaleFactor(0.8)
+            Text(item?.name ?? id).font(.system(size: 10.5, weight: on ? .medium : .regular)).lineLimit(1).minimumScaleFactor(0.8)
         }
-            .frame(width: 50, height: 43)
-            .foregroundStyle(on ? Color(nsColor: .alternateSelectedControlTextColor) : .primary)
-            .background(on ? Color.accentColor : Color.clear)
-            .overlay(ToolClick(id: id))
-            .help("\(item?.name ?? "")　\(item?.key ?? "")\n\(id == "Select" ? "" : "ダブルクリックで設定、2本指のクリックで符号の一覧")")
-            .accessibilityElement().accessibilityLabel(item?.name ?? id).accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction { Engine.shared.run("Tool(\(id))") }
-            .accessibilityAction(named: "設定を開く") { Launch.shared.settings(id) }
+        .padding(.horizontal, 2)
+        .frame(width: Self.size.width, height: Self.size.height)
+        .foregroundStyle(on ? Color(nsColor: .alternateSelectedControlTextColor) : .primary)
+        .background(on ? Color.accentColor : .primary.opacity(over ? 0.08 : 0), in: .rect(cornerRadius: 10, style: .continuous))
+        .overlay(ToolClick(id: id))
+        .onHover { over = $0 }
+        .animation(.easeOut(duration: 0.12), value: over)
+        .help("\(item?.name ?? "")　\(item?.key ?? "")\n\(id == "Select" ? "" : "ダブルクリックで設定、2本指のクリックで符号の一覧")")
+        .accessibilityElement().accessibilityLabel(item?.name ?? id).accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { Engine.shared.run("Tool(\(id))") }
+        .accessibilityAction(named: "設定を開く") { Launch.shared.settings(id) }
     }
 }
 
