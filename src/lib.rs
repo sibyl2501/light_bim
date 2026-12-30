@@ -42,6 +42,7 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   tokyo3        箱根の地形の上に、ビルが地下へ下がる架空の街（第3新東京市）を作る  --dir <標高タイルのフォルダ>  --out target/tokyo3.lbim
   urban-demo    道路と水辺の部品を並べた架空の街区を作る  --out target/urban.lbim
   navigate   3Dの視点を動かしたときの、1コマの時間を測る  --file <ファイル>
+  motion     3Dの視点を動かし続け、1コマの時間を CPU と GPU に分けて測る  --file <ファイル>
   waits      高画質の表示や図面などで、画面が止まる時間と、結果が出るまでの時間を測る  --file <ファイル>
   import     IFCを建物のファイルに直す  --file <IFC>  --out <ファイル>  --edit（窓とドアを、編集できる建具に直す）
   shot       建物を開いた画面を画像にする  --file <ファイル>  --out target/shot.png
@@ -136,6 +137,7 @@ pub fn main() -> Result<()> {
         Some("window-test") => app::run(file()?, true),
         Some("ui-bench") => measure::bench(&out("target/ui"), args.number("--skip", 0)?, args.number("--limit", 3)?),
         Some("navigate") => measure::navigate(&file()?),
+        Some("motion") => measure::motion(&file()?),
         Some("waits") => measure::waits(&file()?),
         Some("work") => bench::work(&PathBuf::from(args.text("--file").unwrap_or("docs/work.tsv")), on("--save")),
         Some("naive") => bench::naive(&db, args.number("--sample", 50_000)?),

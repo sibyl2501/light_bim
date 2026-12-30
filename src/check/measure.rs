@@ -185,6 +185,58 @@ pub fn navigate(file: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 2408×1506画素の画面に3Dだけを表示して視点を動かし続け、1コマの時間を CPU と GPU に分けて測る。
+/// CPU の処理と GPU の完了を順に待つので、2つを重ねて進められる実際の画面より、合計は長くなる。
+pub fn motion(file: &Path) -> Result<()> {
+    let wheel = |phase, x: f32, y: f32| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point, delta: egui::vec2(x, y), phase, source: egui::MouseWheelSource::Trackpad, modifiers: Default::default(),
+    };
+    println!("| 表示 | 動かし方 | CPU 中央値 ms | CPU 95% | うち3Dの準備 | うち視野判定 | GPU 中央値 ms | GPU 95% | 解像度 % | 16.7ms を超えたコマ % |");
+    println!("|---|---|---|---|---|---|---|---|---|---|");
+    for (mode, shade, fine) in [("ふだん", false, false), ("影あり", true, false), ("リアル", false, true)] {
+        let mut ui = Headless::new(file, 1204.0, 753.0, 2.0)?;
+        (ui.app().viewer.shade, ui.app().viewer.fine) = (shade, fine);
+        ui.app().run(Action::Layout(Layout::Space));
+        ui.settle()?;
+        ui.app().run(Action::Fit);
+        ui.settle()?;
+        let c = ui.app().screen(1).rect.center();
+        ui.hover(c.x, c.y)?;
+        for name in ["回転", "近づく", "近くで回転", "止めて再開"] {
+            if name == "止めて再開" {
+                // 高画質の計算が進んでいるところで動かし始める
+                let from = std::time::Instant::now();
+                while from.elapsed().as_secs_f32() < 2.5 {
+                    ui.step(vec![])?;
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                }
+            }
+            let frames = if name == "止めて再開" { 12 } else { 150 };
+            let mut v: [Vec<f32>; 6] = Default::default();
+            let spin = name != "近づく";
+            if spin {
+                ui.step(vec![wheel(egui::TouchPhase::Start, 0.0, 0.0)])?;
+            }
+            for _ in 0..frames {
+                ui.step(vec![if spin { wheel(egui::TouchPhase::Move, 8.0, 0.0) } else { egui::Event::Zoom(1.012) }])?;
+                let st = ui.app().panes[1].stats;
+                for (list, x) in v.iter_mut().zip([ui.spent[0], st.cpu_ms, st.cull_ms, st.gpu_ms, st.scale * 100.0, ui.spent[1]]) {
+                    list.push(x);
+                }
+            }
+            if spin {
+                ui.step(vec![wheel(egui::TouchPhase::End, 0.0, 0.0)])?;
+            }
+            let late = v[5].iter().filter(|x| **x > 1e3 / 60.0).count() * 100 / frames;
+            v.iter_mut().for_each(|x| x.sort_by(f32::total_cmp));
+            let at = |k: usize, p: usize| v[k][(frames - 1) * p / 100];
+            println!("| {mode} | {name} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.0} | {late} |",
+                at(0, 50), at(0, 95), at(1, 50), at(2, 50), at(3, 50), at(3, 95), at(4, 50));
+        }
+    }
+    Ok(())
+}
+
 /// 時間のかかる操作を1つずつ行い、画面の処理が止まった時間の最長と、結果が出るまでの時間を測る
 pub fn waits(file: &Path) -> Result<()> {
     use std::time::Instant;

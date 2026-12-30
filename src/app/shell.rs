@@ -99,6 +99,8 @@ pub struct Headless {
     time: f64,
     pub modifiers: egui::Modifiers,
     pointer: egui::Pos2,
+    /// 直前のコマで、GPU に命令を送り終えるまでと、GPU の完了までの時間（ミリ秒）
+    pub spent: [f32; 2],
 }
 
 impl Headless {
@@ -109,7 +111,7 @@ impl Headless {
         let view = texture.create_view(&Default::default());
         let mut shell = Shell::new(gpu, format, path)?;
         shell.texts = Some(vec![]);
-        Ok(Headless { shell, texture, view, size: egui::vec2(w, h), scale, time: 0.0, modifiers: Default::default(), pointer: Default::default() })
+        Ok(Headless { shell, texture, view, size: egui::vec2(w, h), scale, time: 0.0, modifiers: Default::default(), pointer: Default::default(), spent: [0.0; 2] })
     }
 
     pub fn app(&mut self) -> &mut App {
@@ -127,8 +129,12 @@ impl Headless {
             ..Default::default()
         };
         input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.scale);
+        let from = Instant::now();
         self.shell.frame(input, &self.view, [self.texture.width(), self.texture.height()]);
-        self.shell.app.engine.gpu.wait()
+        self.spent[0] = from.elapsed().as_secs_f32() * 1e3;
+        let done = self.shell.app.engine.gpu.wait();
+        self.spent[1] = from.elapsed().as_secs_f32() * 1e3;
+        done
     }
 
     /// 読み込みなどが終わるまで進める
