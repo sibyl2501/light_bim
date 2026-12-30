@@ -32,6 +32,8 @@ struct LayerPane: View {
     let model: Model
     @State private var layers: [Layer] = []
     @State private var open: Set<String> = []
+    /// マウスを重ねている行
+    @State private var over: String?
 
     /// 一覧を作り直す目印
     private struct Key: Equatable { let edits, hidden: Int; let veiled: [Int]; let path: String }
@@ -41,10 +43,10 @@ struct LayerPane: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("レイヤー").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                Text("レイヤー").fontWeight(.semibold).foregroundStyle(.secondary)
                 Spacer()
                 // すべて表示しているときは、すべて隠すボタンに変わる
-                Button(all ? "すべて非表示" : "すべて表示") { send(["do": all ? "layers.none" : "layers.all"]) }.controlSize(.small).buttonStyle(.borderless).font(.system(size: 11)).disabled(layers.isEmpty)
+                Button(all ? "すべて非表示" : "すべて表示") { send(["do": all ? "layers.none" : "layers.all"]) }.controlSize(.small).buttonStyle(.borderless).disabled(layers.isEmpty)
             }.padding(.horizontal, 12).frame(height: 26)
             Divider()
             ScrollView {
@@ -71,17 +73,20 @@ struct LayerPane: View {
             } else {
                 Color.clear.frame(width: 26, height: 22)
             }
-            Text(l.name).font(.system(size: 11.5)).lineLimit(1).truncationMode(.middle).foregroundStyle(l.on && shown ? .primary : .tertiary)
+            Text(l.name).lineLimit(1).truncationMode(.middle).foregroundStyle(l.on && shown ? .primary : .tertiary)
             Spacer(minLength: 2)
-            Text("\(l.count)").font(.system(size: 10)).monospacedDigit().foregroundStyle(.tertiary)
+            Text("\(l.count)").monospacedDigit().foregroundStyle(.tertiary)
             Button { toggle(l, solo: NSEvent.modifierFlags.contains(.option)) } label: {
-                Image(systemName: l.on ? "eye" : "eye.slash").font(.system(size: 11)).frame(width: 24, height: 22).contentShape(.rect)
+                Image(systemName: l.on ? "eye" : "eye.slash").frame(width: 24, height: 22).contentShape(.rect)
             }
             .buttonStyle(.plain).foregroundStyle(l.on && shown && !l.partly ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
             .help("\(l.on ? "隠す" : "表示する")　⌥を押しながらクリックすると、これだけを表示")
             .accessibilityLabel("\(l.name)の表示").accessibilityValue(l.on ? (l.partly ? "一部を表示" : "表示") : "非表示")
         }
-        .padding(.leading, 6).padding(.trailing, 6).contentShape(.rect)
+        .padding(.horizontal, 2)
+        .background(over == l.id ? Color.hover : .clear, in: .rect(cornerRadius: 6, style: .continuous))
+        .padding(.horizontal, 4).contentShape(.rect)
+        .onHover { on in if on { over = l.id } else if over == l.id { over = nil } }
         .contextMenu {
             Button(l.on ? "隠す" : "表示する") { toggle(l, solo: false) }
             Button("これだけを表示") { toggle(l, solo: true) }

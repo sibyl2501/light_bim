@@ -82,7 +82,7 @@ struct PageView: View {
     var body: some View {
         Form {
             ForEach(page.sections, id: \.id) { s in
-                if s.title.isEmpty { Section { rows(s.rows) } } else { Section(s.title) { rows(s.rows) } }
+                if s.title.isEmpty { Section { rows(s.rows) } } else { Section { rows(s.rows) } header: { Text(s.title).font(.base.weight(.semibold)) } }
             }
         }
         .formStyle(.grouped).controlSize(.small)
@@ -109,7 +109,7 @@ struct RowView: View {
 
     @ViewBuilder private var content: some View {
         switch row.kind {
-        case "note": Text(row.label).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        case "note": Text(row.label).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         case "warn": Label(row.label, systemImage: "exclamationmark.triangle").foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
         case "info": LabeledContent(row.label) { Text(row.value as? String ?? "").textSelection(.enabled).multilineTextAlignment(.trailing) }
         case "progress": ProgressView(row.label, value: row.value as? Double ?? 0)
@@ -172,7 +172,7 @@ struct RowView: View {
             Button { send([i, NSNull()]) } label: {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(l.text)
-                    if !l.detail.isEmpty { Text(l.detail).font(.caption).foregroundStyle(.secondary) }
+                    if !l.detail.isEmpty { Text(l.detail).foregroundStyle(.secondary) }
                 }.padding(.vertical, 1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityAddTraits(l.on ? .isSelected : [])
         }.listRowBackground(l.on ? Color.accentColor.opacity(0.2) : nil)
@@ -232,7 +232,7 @@ struct SidePage: View {
         VStack(spacing: 0) {
             if page.name == "render", let w = model.work {
                 VStack(alignment: .leading, spacing: 8) {
-                    ProgressView(value: w.done) { Text(w.text).font(.caption).fixedSize(horizontal: false, vertical: true) }
+                    ProgressView(value: w.done) { Text(w.text).fixedSize(horizontal: false, vertical: true) }
                     if !w.button.isEmpty {
                         Button(w.button) { Engine.shared.ask(["do": "start"]) }
                             .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.return, modifiers: .command).help("⌘Return")

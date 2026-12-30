@@ -3,6 +3,16 @@
 import AppKit
 import SwiftUI
 
+/// 画面の文字の大きさ。見出しも同じ大きさにし、太さと濃さで区別する。別の大きさにするのは検索の欄だけ。
+let TEXT: CGFloat = 11
+extension Font {
+    static let base = Font.system(size: TEXT)
+}
+extension Color {
+    /// マウスを重ねた項目の背景
+    static let hover = Color.primary.opacity(0.08)
+}
+
 /// ウィンドウの全体：左に道具か設定、中央にタブと作図面、右にナビゲータとレイヤー、下に帯
 struct RootView: View {
     let model: Model
@@ -35,6 +45,7 @@ struct RootView: View {
             Divider()
             StatusBar(model: model)
         }
+        .font(.base)
         .toolbar { bar }
     }
 
@@ -85,7 +96,7 @@ struct ToolPalette: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(TOOLS, id: \.0) { group in
-                    if !group.0.isEmpty { Text(group.0).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 10).padding(.leading, 6) }
+                    if !group.0.isEmpty { Text(group.0).fontWeight(.semibold).foregroundStyle(.secondary).padding(.top, 10).padding(.leading, 6) }
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
                         ForEach(group.1, id: \.self) { id in ToolTile(id: id, item: model.tools.first { $0.id == id }, on: model.tool == id) }
                     }
@@ -105,12 +116,12 @@ struct ToolTile: View {
     var body: some View {
         VStack(spacing: 3) {
             ToolIcon(id: id).stroke(style: StrokeStyle(lineWidth: 1.1, lineCap: .round, lineJoin: .round)).frame(width: 21, height: 21)
-            Text(item?.name ?? id).font(.system(size: 10.5, weight: on ? .medium : .regular)).lineLimit(1).minimumScaleFactor(0.8)
+            Text(item?.name ?? id).fontWeight(on ? .medium : .regular).lineLimit(1).minimumScaleFactor(0.8)
         }
         .padding(.horizontal, 2)
         .frame(width: Self.size.width, height: Self.size.height)
         .foregroundStyle(on ? Color(nsColor: .alternateSelectedControlTextColor) : .primary)
-        .background(on ? Color.accentColor : .primary.opacity(over ? 0.08 : 0), in: .rect(cornerRadius: 10, style: .continuous))
+        .background(on ? Color.accentColor : over ? .hover : .clear, in: .rect(cornerRadius: 10, style: .continuous))
         .overlay(ToolClick(id: id))
         .onHover { over = $0 }
         .animation(.easeOut(duration: 0.12), value: over)
@@ -191,7 +202,7 @@ struct MotionBar: View {
             Text("\(shown(motion.time)) / \(shown(motion.end)) 秒").foregroundStyle(.secondary).fixedSize()
             Button("部材の動き", systemImage: "slider.horizontal.3") { Engine.shared.run("Motions") }.labelStyle(.iconOnly).buttonStyle(.borderless).help("動かす部材、時刻、距離の設定")
         }
-        .font(.system(size: 11)).monospacedDigit().controlSize(.small).disabled(busy).padding(.horizontal, 12).frame(height: 28)
+        .monospacedDigit().controlSize(.small).disabled(busy).padding(.horizontal, 12).frame(height: 28)
     }
 }
 
@@ -221,7 +232,7 @@ struct Navigator: View {
                     HStack {
                         Text(l.name)
                         Spacer(minLength: 4)
-                        Text(l.key).font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary).help("階高（上の階の床までの高さ）")
+                        Text(l.key).monospacedDigit().foregroundStyle(.secondary).help("階高（上の階の床までの高さ）")
                     }.tag("level \(l.id)").contextMenu { Button("階の高さと名前…") { Launch.shared.levels() } }
                 }
             } header: {
@@ -271,6 +282,6 @@ struct StatusBar: View {
             if !model.rendering.isEmpty, model.layout != "Render" { Text(model.rendering + model.left).fixedSize() }
             Text("\(model.levelName)　\(model.parts)　\(model.meter)").foregroundStyle(.secondary).fixedSize()
         }
-        .font(.system(size: 11)).monospacedDigit().controlSize(.small).padding(.horizontal, 12).frame(height: 24)
+        .monospacedDigit().controlSize(.small).padding(.horizontal, 12).frame(height: 24)
     }
 }

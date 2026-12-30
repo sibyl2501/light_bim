@@ -195,7 +195,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
     private func panel(_ id: String, _ title: String, _ size: NSSize, resizable: Bool = true, _ view: () -> some View) -> NSPanel {
         if let p = panels[id] { p.title = title; return p }
         let p = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: resizable ? [.titled, .closable, .resizable, .utilityWindow] : [.titled, .closable, .utilityWindow], backing: .buffered, defer: true)
-        p.contentViewController = NSHostingController(rootView: view())
+        p.contentViewController = NSHostingController(rootView: view().font(.base))
         p.setContentSize(size)
         // 値を打つ欄を使うときだけキー入力を受け取り、開いたまま作図を続けられるようにする
         p.becomesKeyOnlyIfNeeded = true

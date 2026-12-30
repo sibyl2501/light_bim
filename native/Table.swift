@@ -36,7 +36,7 @@ struct TablePage: View {
                 }
                 Spacer()
                 Button("CSVに書き出す…") { Engine.shared.ask(["do": "csv"]) }
-            }.font(.callout).padding(.horizontal, 12).padding(.vertical, 6)
+            }.padding(.horizontal, 12).padding(.vertical, 6)
             Divider()
             Grid2(data: data)
         }
@@ -83,7 +83,7 @@ struct Grid2: NSViewRepresentable {
         private func cell(_ id: NSUserInterfaceItemIdentifier, _ k: Int) -> NSTableCellView {
             let v = NSTableCellView(), f = NSTextField(labelWithString: "")
             v.identifier = id
-            f.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            f.font = .monospacedDigitSystemFont(ofSize: TEXT, weight: .regular)
             f.alignment = right[k] ? .right : .left
             f.lineBreakMode = .byTruncatingTail
             f.translatesAutoresizingMaskIntoConstraints = false
@@ -136,7 +136,7 @@ struct Grid2: NSViewRepresentable {
                 let col = NSTableColumn(identifier: .init("\(k)"))
                 col.title = h
                 // 中身が切れない幅にする。長い説明の列は途中までにする。
-                let font = [NSAttributedString.Key.font: NSFont.systemFont(ofSize: 12)]
+                let font = [NSAttributedString.Key.font: NSFont.systemFont(ofSize: TEXT)]
                 let widest = data.rows.prefix(300).map { k < $0.count ? ($0[k] as NSString).size(withAttributes: font).width : 0 }.max() ?? 0
                 col.width = min(max(widest + 14, (h as NSString).size(withAttributes: font).width + 34, 50), 420)
                 col.headerCell.alignment = c.right[k] ? .right : .left

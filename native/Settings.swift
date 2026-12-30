@@ -49,7 +49,7 @@ struct Entry: NSViewRepresentable {
         f.numeric = numeric
         f.delegate = context.coordinator
         f.alignment = numeric ? .right : .left
-        f.font = numeric ? .monospacedDigitSystemFont(ofSize: 13, weight: .regular) : .systemFont(ofSize: 13)
+        f.font = numeric ? .monospacedDigitSystemFont(ofSize: TEXT, weight: .regular) : .systemFont(ofSize: TEXT)
         f.lineBreakMode = .byTruncatingTail
         f.cell?.sendsActionOnEndEditing = false
         return f
@@ -77,7 +77,7 @@ struct FinishView: View {
             List(rows, selection: $row) { r in
                 VStack(alignment: .leading, spacing: 1) {
                     Text(r.name)
-                    Text("\(r.role)　\(name(r.outer))\(r.two && r.inner > 0 ? "／\(name(r.inner))" : "")").font(.caption).foregroundStyle(.secondary)
+                    Text("\(r.role)　\(name(r.outer))\(r.two && r.inner > 0 ? "／\(name(r.inner))" : "")").foregroundStyle(.secondary)
                 }.tag(r.id)
             }.frame(minWidth: 170, idealWidth: 190)
             VStack(alignment: .leading, spacing: 8) {
