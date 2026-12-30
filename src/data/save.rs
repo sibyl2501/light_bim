@@ -6,7 +6,7 @@
 //! SQLite は、変更をまず隣の「建物.lbim-wal」に書き、後で本体にまとめる。まとめる前に本体だけを写すと、
 //! 写しには変更が入らない。そのため、編集が止まるたびに本体へまとめ、本体だけでも中身がそろうようにする。
 
-use crate::doc::{Change, Id, Item};
+use crate::doc::{Body, Change, Element, Id, Item};
 use anyhow::{Context, Result, anyhow, bail};
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
@@ -24,16 +24,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// ファイルの形式のバージョン。前のバージョンで読めなくなる変更（項目の種類の追加など）をしたら増やす。
-pub const FORMAT: i64 = 14;
+pub const FORMAT: i64 = 15;
 /// 開いたファイルに付ける形式のバージョン。新しい形式で加えた内容（`version`）を書くまでは、前のバージョンの LightBIM でも開ける。
 const BASE: i64 = 9;
 
 /// 内容を読める最も古い形式。それより前のバージョンでは、読めないか、保存し直すと失われる。
 /// 形式10は道路や水辺の部品と敷地の出典や説明、形式11は平面に描く線、形式12は仕上げの「発光面」、
-/// 形式13は店舗や施設の部品と、道路、橋、植栽の区画、形式14は部材の動きと昼白色の照明を加えた。
+/// 形式13は店舗や施設の部品と、道路、橋、植栽の区画、形式14は部材の動きと昼白色の照明、
+/// 形式15は階段の段数の指定を加えた。
 fn version(i: &Item) -> i64 {
     const GLOW: u8 = 41;
     match i {
+        Item::Element(Element { body: Body::Stair { steps: 1.., .. } | Body::Spiral { steps: 1.., .. }, .. }) => 15,
         Item::Motion(_) => 14,
         Item::Type(t) if t.part.is_some_and(crate::parts::Part::latest) => 14,
         Item::Type(t) if t.part.is_some_and(crate::parts::Part::newest) => 13,
@@ -680,6 +682,10 @@ mod tests {
         assert_eq!(put(Item::Element(crate::doc::Element { ty: 0, body: line })), 11);
         assert_eq!(put(Item::Site(Site::default())), 11);
         assert_eq!(put(Item::Motion(crate::doc::Motion::default())), 14);
+        // 階段は、段数を指定したときだけ新しい形式になる
+        let stair = |steps| Item::Element(crate::doc::Element { ty: 0, body: crate::doc::Body::Stair { a: at, b: at, width: 900.0, steps } });
+        assert_eq!([version(&stair(0)), version(&stair(18))], [BASE, 15]);
+        assert!(!serde_json::to_string(&stair(0)).unwrap().contains("steps"), "自動の階段の書き方が変わった");
         // 部品の種類も、加えたときの形式になる
         let of = |p: crate::parts::Part| version(&Item::Type(crate::build::part_type(p.info())));
         use crate::parts::Part;

@@ -16,7 +16,7 @@
 //! - WallLine::under：上端を屋根の下面に合わせた壁
 
 use crate::asset::{Content, split_key};
-use crate::doc::{Align, Body, Data, Element, Fill, Id, Material, Opening, Role, Section, Type};
+use crate::doc::{Align, Body, Data, Element, Fill, Id, Material, Opening, Role, Section, Type, risers};
 use crate::geometry::{self, Hole, Kind, P2, PanelBody, Station, solid};
 use crate::ids::{Build, CellMap, IdMap};
 use crate::path::Path;
@@ -769,13 +769,13 @@ impl<'a> Joiner<'a> {
 
     /// らせん階段
     fn spiral(&self, e: &Element) -> Option<Solid> {
-        let Body::Spiral { at, top, radius, start, turn } = &e.body else { return None };
+        let Body::Spiral { at, top, radius, start, turn, steps } = &e.body else { return None };
         let (z0, z1) = (self.data.z(at), self.data.z(top));
         let (h, r) = ((z1 - z0) / 1000.0, radius / 1000.0);
         if h < 0.1 || r < 0.3 {
             return None;
         }
-        let n = (h / 0.2).ceil();
+        let n = risers(z1 - z0, *steps) as f64;
         // 手すりは最上段より上に出るので、範囲を上下に広げておく
         let size = [r * 2.0, r * 2.0, h + 1.9];
         let p = [r, 0.08, h, n, start.to_radians(), turn.to_radians()];
@@ -843,14 +843,13 @@ impl<'a> Joiner<'a> {
 
     /// 直線の階段
     fn stair(&self, e: &Element, ty: &Type) -> Option<Solid> {
-        let Body::Stair { a, b, width } = &e.body else { return None };
+        let Body::Stair { a, b, width, steps } = &e.body else { return None };
         let (pa, pb) = (self.data.at(a), self.data.at(b));
         let (run, rise) = ((pb - pa).truncate().length(), pb.z - pa.z);
         if run < EPS || rise < EPS {
             return None;
         }
-        // 蹴上げは200mm以下にする
-        let n = (rise / 200.0).ceil().max(1.0);
+        let n = risers(rise, *steps) as f64;
         let (tread, riser) = (run / n, rise / n);
         // 段裏の厚さは勾配に直角に測る。ここでは鉛直に測った長さが要るので、cos で割る。
         let waist = ty.section.size().0 / (tread / (tread * tread + riser * riser).sqrt());

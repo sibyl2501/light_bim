@@ -1,8 +1,8 @@
 //! egui の画面の右の欄のうち、道具の設定。Swift の画面の項目は pages.rs が並べる。
 
 use super::{Action, App, Options, Shape, Tool};
-use super::choices::{ARC_HINT, FITTINGS, RAILS, ROOFS};
-use super::editor::fitting_rows;
+use super::choices::{ARC_HINT, FITTINGS, RAILS, ROOFS, step_note};
+use super::editor::{fitting_rows, step_field};
 use super::theme::{self, INK, MUTED, RED, act, choice, heading, item, line_edit, muted, option, row, strong, text_field};
 use crate::build::{RoofKind, StairShape};
 use crate::doc::*;
@@ -35,6 +35,7 @@ impl App {
                 Err(t) => ui.label(RichText::new(t).color(RED)),
             };
         }
+        let climb = self.climb();
         let o = &mut self.opt;
         match self.tool {
             Tool::Beam => {
@@ -72,7 +73,7 @@ impl App {
                 }
             }
             Tool::Footing => amount(ui, "せい・杭の長さ", &mut o.depth, " mm", 100.0..=80_000.0),
-            Tool::Stair => stair_options(ui, o),
+            Tool::Stair => stair_options(ui, o, climb),
             Tool::Railing => {
                 ui.checkbox(&mut o.arc, "円弧にする");
                 ui.horizontal(|ui| {
@@ -288,7 +289,7 @@ fn line_wall_options(ui: &mut Ui, tool: Tool, o: &mut Options) {
 }
 
 /// 階段
-fn stair_options(ui: &mut Ui, o: &mut Options) {
+fn stair_options(ui: &mut Ui, o: &mut Options, climb: f64) {
     ui.horizontal(|ui| {
         for (v, n) in [(StairShape::Straight, "直進"), (StairShape::Bend, "L字"), (StairShape::Turn, "折返し"), (StairShape::Spiral, "らせん")] {
             choice(ui, &mut o.stair_shape, v, n);
@@ -302,6 +303,8 @@ fn stair_options(ui: &mut Ui, o: &mut Options) {
         amount(ui, "幅", &mut o.stair, " mm", 300.0..=10_000.0);
         ui.checkbox(&mut o.stair_rail, "手すりを付ける");
     }
+    step_field(ui, &mut o.stair_steps, o.stair_shape, climb);
+    ui.label(muted(step_note(o.stair_shape.total(climb, o.stair_steps), climb, None)));
     ui.checkbox(&mut o.stair_void, "上の階の床に穴をあける");
     if o.stair_shape != StairShape::Straight {
         ui.horizontal(|ui| {

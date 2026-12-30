@@ -374,6 +374,7 @@ impl<'a> Builder<'a> {
     }
 
     /// 階段。a が上り始め、b が最初の段の並びの終わり。top まで上る。
+    /// L字と折り返しでは、段数を踊り場の前後に分け、蹴上げと踏面をそろえる。
     pub fn stairs(&mut self, s: &Stairs, a: DVec3, b: DVec2, top: f64) {
         let run = a.truncate().distance(b);
         let d = (b - a.truncate()).normalize_or_zero();
@@ -383,9 +384,9 @@ impl<'a> Builder<'a> {
             return;
         }
         let half = s.width / 2.0;
-        let flight = |me: &mut Self, p: DVec3, q: DVec3| {
+        let flight = |me: &mut Self, p: DVec3, q: DVec3, steps: u32| {
             let (pa, pb) = (me.point(p), me.point(q));
-            me.add(s.ty, Body::Stair { a: pa, b: pb, width: s.width });
+            me.add(s.ty, Body::Stair { a: pa, b: pb, width: s.width, steps });
             if let Some(rail) = s.rail {
                 let n = (q - p).truncate().normalize_or_zero().perp() * (half - 40.0);
                 for k in [-1.0, 1.0] {
@@ -396,12 +397,17 @@ impl<'a> Builder<'a> {
             }
         };
         if s.shape == StairShape::Straight {
-            return flight(self, a, b.extend(top));
+            return flight(self, a, b.extend(top), s.steps);
         }
-        // 踊り場は全体の段数を半分に分ける高さに置く
-        let steps = (rise / 200.0 / 2.0).ceil() * 2.0;
-        let mid = a.z + rise / steps * (steps / 2.0);
-        flight(self, a, b.extend(mid));
+        // 踊り場は全体の段数を半分に分ける高さに置く。指定した段数が奇数なら、下の並びを1段多くする。
+        let total = s.shape.total(rise, s.steps);
+        let lower = total.div_ceil(2);
+        let upper = total - lower;
+        let mid = a.z + rise / total as f64 * lower as f64;
+        // 上の並びは、踏面が下と同じになる長さにする
+        let run2 = run / lower as f64 * upper as f64;
+        let fixed = |n: u32| if s.steps > 0 { n } else { 0 };
+        flight(self, a, b.extend(mid), fixed(lower));
         let turn = s.shape == StairShape::Turn;
         // 踊り場：折り返しでは2列分、L字では1列分の幅
         let far = if turn { side * (half + s.width + 100.0) } else { side * half };
@@ -410,10 +416,10 @@ impl<'a> Builder<'a> {
         self.slab(s.ty, b.extend(mid), ring.clone(), DVec2::ZERO);
         if turn {
             let start = b + side * (s.width + 100.0);
-            flight(self, start.extend(mid), (start - d * run).extend(top));
+            flight(self, start.extend(mid), (start - d * run2).extend(top), fixed(upper));
         } else {
             let start = b + d * half + side * half;
-            flight(self, start.extend(mid), (start + side * run).extend(top));
+            flight(self, start.extend(mid), (start + side * run2).extend(top), fixed(upper));
         }
         if let Some(rail) = s.rail {
             let inset = |p: DVec2| p + ((ring[0] + ring[2]) / 2.0 - p).normalize_or_zero() * 50.0;
@@ -761,7 +767,7 @@ pub fn stair_void(data: &Data, items: &Items, top: f64) -> Vec<Ring> {
     for (_, i) in items {
         let Some(Item::Element(e)) = i else { continue };
         match &e.body {
-            Body::Stair { a, b, width } => {
+            Body::Stair { a, b, width, .. } => {
                 let (p, q) = (data.at(a), data.at(b));
                 let t = ((top - HEAD - p.z) / (q.z - p.z)).clamp(0.0, 1.0);
                 if t < 1.0 {
@@ -830,6 +836,20 @@ pub struct Stairs {
     pub left: bool,
     /// 手すりの符号
     pub rail: Option<Id>,
+    /// 全体の段数。0 なら自動で決める。
+    pub steps: u32,
+}
+
+impl StairShape {
+    /// 高さ rise を上るときの、全体の段数。steps は指定した段数で、0 なら自動で決める。
+    pub fn total(self, rise: f64, steps: u32) -> u32 {
+        match self {
+            StairShape::Straight | StairShape::Spiral => risers(rise, steps),
+            // 踊り場の前後に1段ずつは要る。自動なら、同じ段数に分けられるように偶数にする。
+            _ if steps > 0 => risers(rise, steps).max(2),
+            _ => (rise / 200.0 / 2.0).ceil().max(1.0) as u32 * 2,
+        }
+    }
 }
 
 pub fn corners(a: DVec2, b: DVec2) -> Vec<DVec2> {
@@ -1378,7 +1398,7 @@ mod tests {
                 let mut d = sample(Template::Empty);
                 let ty = type_ids(&d.data);
                 let mut b = Builder::new(&mut d);
-                let s = Stairs { ty: ty["ST15"], shape, width: 1200.0, left, rail: Some(ty["手すり"]) };
+                let s = Stairs { ty: ty["ST15"], shape, width: 1200.0, left, rail: Some(ty["手すり"]), steps: 0 };
                 b.stairs(&s, DVec3::ZERO, DVec2::new(2400.0, 0.0), 3500.0);
                 let flights: Vec<(DVec3, DVec3)> = b.items.iter().filter_map(|(_, i)| match i {
                     Some(Item::Element(Element { body: Body::Stair { a, b: e, .. }, .. })) => Some((b.doc.data.at(a), b.doc.data.at(e))),
@@ -1391,6 +1411,32 @@ mod tests {
                 assert_eq!(end.y > 100.0, left && shape != StairShape::Straight, "{shape:?} 曲がる向き");
             }
         }
+    }
+
+    /// 段数を指定した階段は、全体でその段数になり、どの段も蹴上げと踏面がそろう
+    #[test]
+    fn stairs_have_the_given_number_of_steps() {
+        for shape in [StairShape::Straight, StairShape::Bend, StairShape::Turn] {
+            for steps in [1, 2, 17, 20] {
+                let mut d = sample(Template::Empty);
+                let ty = type_ids(&d.data);
+                let mut b = Builder::new(&mut d);
+                let s = Stairs { ty: ty["ST15"], shape, width: 1200.0, left: true, rail: None, steps };
+                b.stairs(&s, DVec3::ZERO, DVec2::new(2400.0, 0.0), 3500.0);
+                let list: Vec<(f64, f64, u32)> = b.items.iter().filter_map(|(_, i)| match i {
+                    Some(Item::Element(Element { body: Body::Stair { a, b: e, steps, .. }, .. })) => Some((a.xy().distance(e.xy()), b.doc.data.z(e) - b.doc.data.z(a), *steps)),
+                    _ => None,
+                }).collect();
+                let total = if shape == StairShape::Straight { steps } else { steps.max(2) };
+                assert_eq!(list.iter().map(|l| l.2).sum::<u32>(), total, "{shape:?} {steps}段");
+                for (run, rise, n) in &list {
+                    assert!((rise / *n as f64 - 3500.0 / total as f64).abs() < 1e-6, "{shape:?} {steps}段 蹴上げ");
+                    assert!((run / *n as f64 - 2400.0 / list[0].2 as f64).abs() < 1e-6, "{shape:?} {steps}段 踏面");
+                }
+            }
+        }
+        // 自動なら、蹴上げが200mm以下になる最も少ない段数。踊り場があれば偶数にする。
+        assert_eq!([StairShape::Straight, StairShape::Turn, StairShape::Spiral].map(|s| s.total(3300.0, 0)), [17, 18, 17]);
     }
 
     #[test]
@@ -1502,7 +1548,7 @@ mod tests {
         d.commit("床", items);
         for (shape, expect) in [(StairShape::Straight, 3.6 * 0.9 * 2200.0 / 3000.0), (StairShape::Turn, 0.0)] {
             let mut b = Builder::new(&mut d);
-            let s = Stairs { ty: ty["ST15"], shape, width: 900.0, left: true, rail: None };
+            let s = Stairs { ty: ty["ST15"], shape, width: 900.0, left: true, rail: None, steps: 0 };
             b.stairs(&s, DVec3::new(2000.0, 2000.0, 0.0), DVec2::new(5600.0, 2000.0), 3000.0);
             let items = b.items;
             let rings = stair_void(&d.data, &items, 3000.0);

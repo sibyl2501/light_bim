@@ -148,3 +148,10 @@ impl App {
         self.say(if n == 0 { "複写先の階がありません。先に階を追加してください".into() } else { format!("{n}個を複写しました") });
     }
 }
+
+/// 階段の段数と、1段の寸法
+pub(super) fn step_note(n: u32, rise: f64, run: Option<f64>) -> String {
+    let each = |v: f64| format!("{:.1}", v / n as f64).trim_end_matches(".0").to_owned();
+    let tread = run.map_or(String::new(), |r| format!("　踏面 {}", each(r)));
+    format!("{n}段　蹴上げ {}{tread}", each(rise))
+}

@@ -266,7 +266,7 @@ impl Page {
 
 impl App {
     /// 画面の項目を返す。event があれば、先にその変更を済ませる。
-    pub(super) fn page(&mut self, name: &str, tool: Option<Tool>, event: Option<(String, Value)>) -> Result<Value> {
+    pub(crate) fn page(&mut self, name: &str, tool: Option<Tool>, event: Option<(String, Value)>) -> Result<Value> {
         if event.is_some() {
             let mut p = Page::new(event);
             self.fill(name, tool, &mut p)?;

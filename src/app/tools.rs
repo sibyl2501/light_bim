@@ -200,6 +200,12 @@ impl App {
         Ok(format!("{} mm（{} 〜 {}）", number(d.z(&b) - d.z(&a)), at(&a), at(&b)))
     }
 
+    /// 作業中の階から次の階までの、階段で上る高さ
+    pub(super) fn climb(&self) -> f64 {
+        let z = self.work_z();
+        self.next_z(z) - z
+    }
+
     pub fn snap(&self, pane: usize, screen: &Screen, cursor: Pos2, free: bool, lock: bool) -> Option<Snap> {
         self.snap_from(pane, screen, cursor, free, lock, self.input.points.last().copied(), false)
     }
@@ -595,10 +601,10 @@ impl App {
                     let d = p.truncate() - a.truncate();
                     let (at, top) = (b.point(a), b.point(a.truncate().extend(z)));
                     let turn = opt.turn * if opt.stair_left { 1.0 } else { -1.0 };
-                    b.add(ty, Body::Spiral { at, top, radius: d.length().round(), start: d.to_angle().to_degrees(), turn });
+                    b.add(ty, Body::Spiral { at, top, radius: d.length().round(), start: d.to_angle().to_degrees(), turn, steps: opt.stair_steps });
                 } else {
                     let rail = names.get("手すり").copied().filter(|_| opt.stair_rail);
-                    b.stairs(&Stairs { ty, shape: opt.stair_shape, width: opt.stair, left: opt.stair_left, rail }, a, p.truncate(), z);
+                    b.stairs(&Stairs { ty, shape: opt.stair_shape, width: opt.stair, left: opt.stair_left, rail, steps: opt.stair_steps }, a, p.truncate(), z);
                 }
                 "階段を配置"
             }

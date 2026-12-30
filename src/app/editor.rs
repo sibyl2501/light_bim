@@ -1,11 +1,11 @@
 //! egui の画面の右の欄のうち、選んだ部材と符号の編集。道具の設定は options.rs にある。Swift の画面の項目は pages.rs が並べる。
 
 use super::{Action, App, Summary, Tool};
-use super::choices::{RAILS, ROOFS, core, grades, shapes, sizes};
+use super::choices::{RAILS, ROOFS, core, grades, shapes, sizes, step_note};
 use super::options::title;
 use super::theme::{MUTED, RED, act, choice, field, heading, item, muted, option, row, text_field};
 use crate::asset::Content;
-use crate::build::{self, RoofKind};
+use crate::build::{self, RoofKind, StairShape};
 use crate::doc::*;
 use crate::text::number;
 use egui::{ComboBox, RichText, Ui, vec2};
@@ -384,7 +384,7 @@ impl App {
             Body::Curtain { .. } => curtain_rows(ui, id, &levels, &mut next.body),
             Body::Railing { .. } => railing_rows(ui, id, &levels, &mut next.body),
             Body::Object { .. } | Body::Mesh { .. } => object_rows(ui, id, &levels, &self.doc.data, &mut next.body),
-            Body::Spiral { .. } => spiral_rows(ui, id, &levels, &mut next.body),
+            Body::Spiral { .. } => spiral_rows(ui, id, &levels, &self.doc.data, &mut next.body),
             Body::Shell { .. } => shell_rows(ui, id, &levels, &mut next.body),
             Body::Stair { .. } => stair_rows(ui, id, &levels, &self.doc.data, &mut next.body),
             Body::Line { a, b, bulge, style, .. } => {
@@ -715,8 +715,8 @@ fn object_rows(ui: &mut Ui, id: Id, levels: &[(Id, String)], data: &Data, body: 
 }
 
 /// らせん階段の中心、半径、回る角度
-fn spiral_rows(ui: &mut Ui, id: Id, levels: &[(Id, String)], body: &mut Body) {
-    let Body::Spiral { at, top, radius, start, turn } = body else { return };
+fn spiral_rows(ui: &mut Ui, id: Id, levels: &[(Id, String)], data: &Data, body: &mut Body) {
+    let Body::Spiral { at, top, radius, start, turn, steps } = body else { return };
     let old = *at;
     place(ui, id, "at", "中心", at);
     if *at != old {
@@ -728,6 +728,20 @@ fn spiral_rows(ui: &mut Ui, id: Id, levels: &[(Id, String)], body: &mut Body) {
         if let Some(n) = row(ui, l, |ui| field(ui, (l, id), *v, u, r)) {
             *v = n;
         }
+    }
+    let rise = data.z(top) - data.z(at);
+    step_field(ui, steps, StairShape::Spiral, rise);
+    ui.label(RichText::new(step_note(risers(rise, *steps), rise, None)).color(MUTED));
+}
+
+/// 階段の段数。0 なら自動で決める。
+pub(super) fn step_field(ui: &mut Ui, steps: &mut u32, shape: StairShape, rise: f64) {
+    let mut own = *steps > 0;
+    if ui.checkbox(&mut own, "段数を自分で決める").changed() {
+        *steps = if own { shape.total(rise, 0) } else { 0 };
+    }
+    if own {
+        row(ui, "段数", |ui| ui.add(egui::DragValue::new(steps).range(shape.total(rise, 1)..=STEPS).speed(0.1).suffix(" 段")));
     }
 }
 
@@ -746,7 +760,7 @@ fn shell_rows(ui: &mut Ui, id: Id, levels: &[(Id, String)], body: &mut Body) {
 
 /// 階段の位置と幅。段数、蹴上げ、踏面も示す。
 fn stair_rows(ui: &mut Ui, id: Id, levels: &[(Id, String)], data: &Data, body: &mut Body) {
-    let Body::Stair { a, b, width } = body else { return };
+    let Body::Stair { a, b, width, steps } = body else { return };
     place(ui, id, "a", "上り始め", a);
     height(ui, id, levels, "a", "下端", a);
     place(ui, id, "b", "上り終わり", b);
@@ -755,6 +769,6 @@ fn stair_rows(ui: &mut Ui, id: Id, levels: &[(Id, String)], data: &Data, body: &
         *width = v;
     }
     let (run, rise) = (a.xy().distance(b.xy()), data.z(b) - data.z(a));
-    let n = (rise / 200.0).ceil().max(1.0);
-    ui.label(RichText::new(format!("{n}段　蹴上げ {:.0}　踏面 {:.0}", rise / n, run / n)).color(MUTED));
+    step_field(ui, steps, StairShape::Straight, rise);
+    ui.label(RichText::new(step_note(risers(rise, *steps), rise, Some(run))).color(MUTED));
 }

@@ -572,7 +572,7 @@ fn core(s: &mut Yard, c: &Core, floors: &[f64], top: f64, (wall, floor, stair): 
                 let (near, far) = (LAND + t, LAND + t + RUN);
                 let (from, to) = if i % 2 == 0 { (near, far) } else { (far, near) };
                 let (a, b) = (s.b.point(p(from, lane(i)).extend(z0)), s.b.point(p(to, lane(i)).extend(z1)));
-                s.b.add(stair, crate::doc::Body::Stair { a, b, width: wide });
+                s.b.add(stair, crate::doc::Body::Stair { a, b, width: wide, steps: 0 });
                 n.stairs += 1;
                 // 途中の踊り場
                 if i + 1 < turns * 2 {

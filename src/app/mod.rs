@@ -204,6 +204,8 @@ pub struct Options {
     /// 壁の芯からのずれ
     pub offset: f64,
     pub stair: f64,
+    /// 階段の段数。0 なら自動で決める。
+    pub stair_steps: u32,
     pub stair_shape: StairShape,
     /// L字・折り返しで左へ曲がる。らせんでは左回り。
     pub stair_left: bool,
@@ -284,7 +286,7 @@ impl Options {
 impl Default for Options {
     fn default() -> Self {
         Options {
-            step: 10.0, upper: false, post: [0.0; 2], wall: [0.0; 2], glass: [0.0; 2], shape: Shape::Rect, arc: false, rise: 0.0, curtain: (1500.0, 1500.0), depth: 800.0, offset: 0.0, stair: 1200.0, stair_shape: StairShape::Straight, stair_left: true, stair_rail: true, turn: 300.0,
+            step: 10.0, upper: false, post: [0.0; 2], wall: [0.0; 2], glass: [0.0; 2], shape: Shape::Rect, arc: false, rise: 0.0, curtain: (1500.0, 1500.0), depth: 800.0, offset: 0.0, stair: 1200.0, stair_steps: 0, stair_shape: StairShape::Straight, stair_left: true, stair_rail: true, turn: 300.0,
             rail_style: 0, line: (0, 0.25), angle: 0.0, mirror: false, lift: 0.0, hug: true, slab_dz: 0.0,
             opening: (1600.0, 1200.0, 900.0), fill: Fill::Sliding, flip: 0, pitch: 455.0, ends: true, copies: 1, divide: false, rows: 1, row_gap: 5000.0, turn_angle: 90.0, turn_points: false, keep: false, circle: false,
             roof: RoofKind::Gable, roof_polygon: false, vault_rise: 2000.0, rib_pitch: 1820.0, ridge_x: true, slope: 4.0, eaves: 600.0, verge: 455.0,

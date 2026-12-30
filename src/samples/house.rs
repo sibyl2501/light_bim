@@ -272,7 +272,7 @@ pub fn villa(k: &mut Kit, z: &[f64]) {
     k.b.keep_roof(from, &roof, &ring, eave);
 
     // ---- 階段とバルコニー ----
-    let s = Stairs { ty: k.id("木の階段"), shape: StairShape::Turn, width: 780.0, left: false, rail: None };
+    let s = Stairs { ty: k.id("木の階段"), shape: StairShape::Turn, width: 780.0, left: false, rail: None, steps: 0 };
     k.b.stairs(&s, v(x1 + 65.0 + 400.0, y1 + 180.0, f1), p(x1 + 465.0, y1 + 180.0 + 1500.0), f2 + 39.0);
     k.rail(p(x1 + 110.0, y1 + 20.0), p(x1 + 900.0, y1 + 20.0), f2 + 39.0, 0);
     let (bx, by) = (4700.0, -1500.0);

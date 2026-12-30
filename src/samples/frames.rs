@@ -120,7 +120,7 @@ pub fn concrete(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
         b.wall(ty["W18"], v(xs[1], ys[1], w[0]), DVec2::new(xs[1], ys[2]), w[1], door);
         if i + 2 < z.len() {
             let (from, to) = (b.point(v(1500.0, ys[2] - 1600.0, w[0])), b.point(v(5900.0, ys[2] - 1600.0, w[1])));
-            b.add(ty["ST15"], Body::Stair { a: from, b: to, width: 1500.0 });
+            b.add(ty["ST15"], Body::Stair { a: from, b: to, width: 1500.0, steps: 0 });
         }
     }
 }
@@ -184,7 +184,7 @@ pub fn tower(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
         let x = if i % 2 == 0 { xs[3] + 1500.0 } else { xs[3] + 3200.0 };
         let (from, to) = if i % 2 == 0 { (y0, y1) } else { (y1, y0) };
         let (from, to) = (b.point(v(x, from, w[0])), b.point(v(x, to, w[1])));
-        b.add(ty["ST15"], Body::Stair { a: from, b: to, width: 1400.0 });
+        b.add(ty["ST15"], Body::Stair { a: from, b: to, width: 1400.0, steps: 0 });
         // 妻面は2層ごとに向きを変えるブレース
         for x in [xs[0], used[used.len() - 1]] {
             let (l, r) = (ys[1], ys[2]);
@@ -256,7 +256,7 @@ pub fn twisted(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
         let run = if n % 2 == 0 { 2800.0 } else { -2800.0 };
         let y = if n % 2 == 0 { 900.0 } else { -900.0 };
         let (a, c) = (b.point((center + DVec2::new(-run, y)).extend(w[0])), b.point((center + DVec2::new(run, y)).extend(w[1])));
-        b.add(ty["ST15"], Body::Stair { a, b: c, width: 1500.0 });
+        b.add(ty["ST15"], Body::Stair { a, b: c, width: 1500.0, steps: 0 });
     }
 }
 

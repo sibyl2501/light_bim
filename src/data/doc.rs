@@ -439,14 +439,28 @@ pub enum Body {
     Railing { a: Point, b: Point, bulge: f64, style: u8 },
     /// 部品。at は底面の中心、angle は度、flip なら左右を反転する。
     Object { at: Point, angle: f64, flip: bool },
-    /// らせん階段。at は芯の下端、top は上の階（高さだけを使う）。turn は上るまでに回る角度（度）。
-    Spiral { at: Point, top: Point, radius: f64, start: f64, turn: f64 },
+    /// らせん階段。at は芯の下端、top は上の階（高さだけを使う）。turn は上るまでに回る角度（度）。steps は Stair と同じ。
+    Spiral {
+        at: Point,
+        top: Point,
+        radius: f64,
+        start: f64,
+        turn: f64,
+        #[serde(default, skip_serializing_if = "automatic")]
+        steps: u32,
+    },
     /// a から b へ架かる、幅 width の板。arch が正なら上に反るヴォールトになる。
     Shell { a: Point, b: Point, width: f64, arch: f64 },
     /// 多角形の板。at は上面の高さと勾配の基準点、slope は x, y 方向の勾配。
     Slab { at: Point, outline: Vec<[f64; 2]>, holes: Vec<Vec<[f64; 2]>>, slope: [f64; 2] },
-    /// a（下）から b（上）へ上る直線の階段
-    Stair { a: Point, b: Point, width: f64 },
+    /// a（下）から b（上）へ上る直線の階段。steps は段数で、0 なら高さから自動で決める（risers を参照）。
+    Stair {
+        a: Point,
+        b: Point,
+        width: f64,
+        #[serde(default, skip_serializing_if = "automatic")]
+        steps: u32,
+    },
     /// 取り込んだ立体。shape は素材の番号、at は立体の中心、angle は度。
     /// cuts はあけた開口で、切った後の形は保存せず、使うときに計算する（carve.rs）。
     Mesh {
@@ -471,6 +485,19 @@ pub struct Element {
 /// 傾きが0なら、前のバージョンと同じ書き方で保存する
 fn upright(lean: &f64) -> bool {
     *lean == 0.0
+}
+
+/// 段数を自動で決めるなら、前のバージョンと同じ書き方で保存する
+fn automatic(steps: &u32) -> bool {
+    *steps == 0
+}
+
+/// 指定できる段数の上限
+pub const STEPS: u32 = 200;
+
+/// 高さ rise（mm）を上る階段の段数。steps が 0 なら、蹴上げが200mm以下になる最も少ない段数にする。
+pub fn risers(rise: f64, steps: u32) -> u32 {
+    if steps > 0 { steps.min(STEPS) } else { (rise / 200.0).ceil().max(1.0) as u32 }
 }
 
 /// 壁の傾きの上限（度）

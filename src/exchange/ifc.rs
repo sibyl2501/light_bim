@@ -5,7 +5,7 @@
 //! 壁の開口は「開口」として書き出し、窓とドアをそこに入れる。
 
 use crate::derive::Model;
-use crate::doc::{Body, Data, Element, FINISHES, Fill, Id, Role, Section, Type};
+use crate::doc::{Body, Data, Element, FINISHES, Fill, Id, Role, Section, Type, risers};
 use crate::geometry::{self, BASE, DOOR, GLASS, Kind, Mesh};
 use crate::joint::Solid;
 use crate::paint::Paint;
@@ -669,13 +669,17 @@ fn element(w: &mut Writer, data: &Data, id: Id, e: &Element, t: &Type, rgb: [f64
     let g = w.guid("element", id as u64);
     let head = format!("{g},$,{},$,{},#{place},#{shape},'{id}'", text(&t.name), text(&t.section.label()));
     let product = match (&e.body, class.0) {
-        (Body::Stair { a, b, .. }, _) => {
-            let rise = s.half.z as f64 * 2000.0;
-            let n = (rise / 200.0).ceil().max(1.0);
+        (Body::Stair { a, b, steps, .. }, _) => {
+            let rise = data.z(b) - data.z(a);
+            let n = risers(rise, *steps) as f64;
             let run = a.xy().distance(b.xy());
             w.add(format!("IFCSTAIRFLIGHT({head},{n:.0},{n:.0},{},{},.STRAIGHT.)", real(rise / n), real(run / n)))
         }
-        (Body::Spiral { .. }, _) => w.add(format!("IFCSTAIRFLIGHT({head},$,$,$,$,.SPIRAL.)")),
+        (Body::Spiral { at, top, steps, .. }, _) => {
+            let rise = data.z(top) - data.z(at);
+            let n = risers(rise, *steps);
+            w.add(format!("IFCSTAIRFLIGHT({head},{n},{n},{},$,.SPIRAL.)", real(rise / n as f64)))
+        }
         (_, c) => w.add(format!("{c}({head},{})", class.1)),
     };
     let fillings = wall.as_ref().map_or(vec![], |wall| openings(w, id, s, wall, body, place, product));

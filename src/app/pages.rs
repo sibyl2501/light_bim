@@ -1,6 +1,6 @@
 //! Swift の画面のうち、道具の設定と、選んだ部材・符号の設定。
 
-use super::choices::{FITTINGS, RAILS, ROOFS, core, grades, shapes, sizes};
+use super::choices::{FITTINGS, RAILS, ROOFS, core, grades, shapes, sizes, step_note};
 use super::lines::DASHES;
 use super::page::{Line, Page, Pick};
 use super::{Action, App, Options, Shape, Tool};
@@ -55,6 +55,22 @@ fn opening(p: &mut Page, fill: &mut Fill, flip: &mut u8) -> bool {
     }
     fitting(p, flip);
     hit == Some(2)
+}
+
+/// 階段の段数。rise は上る高さ。
+fn step_rows(p: &mut Page, steps: &mut u32, shape: StairShape, rise: f64) {
+    let mut own = *steps > 0;
+    if p.check("段数を自分で決める", &mut own) {
+        // 自動で決まっていた段数から変え始める
+        *steps = if own { shape.total(rise, 0) } else { 0 };
+    }
+    p.help("オフなら、蹴上げが200mm以下になる最も少ない段数にします");
+    let (now, least) = (shape.total(rise, *steps), shape.total(rise, 1));
+    if let Some(n) = p.whole("段数", now as i64, "段", least as i64..=STEPS as i64) {
+        *steps = n as u32;
+    }
+    p.help("建築基準法では、住宅の階段は蹴上げ230mm以下、踏面150mm以上です（共同住宅の共用の階段を除く）");
+    p.enabled(*steps > 0);
 }
 
 /// 部材の位置と形。many なら、複数の部材で共通にできる項目だけを出す。
@@ -185,7 +201,7 @@ fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool)
             }
             p.check("左右を反転", flip);
         }
-        Body::Spiral { at, top, radius, start, turn } => {
+        Body::Spiral { at, top, radius, start, turn, steps } => {
             if !many {
                 let old = *at;
                 place(p, "中心", at);
@@ -198,6 +214,11 @@ fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool)
             p.number("半径", radius, "mm", 400.0..=20_000.0);
             p.number("始まりの向き", start, "°", -360.0..=360.0);
             p.number("回る角度", turn, "°", -1080.0..=1080.0);
+            let rise = data.z(top) - data.z(at);
+            step_rows(p, steps, StairShape::Spiral, rise);
+            if !many {
+                p.info("段の寸法", &step_note(risers(rise, *steps), rise, None));
+            }
         }
         Body::Shell { a, b, width, arch } => {
             let chord = a.xy().distance(b.xy());
@@ -210,7 +231,7 @@ fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool)
             p.number("幅", width, "mm", 100.0..=200_000.0);
             curve(p, "矢高", arch, chord);
         }
-        Body::Stair { a, b, width } => {
+        Body::Stair { a, b, width, steps } => {
             if !many {
                 place(p, "上り始め", a);
                 place(p, "上り終わり", b);
@@ -218,10 +239,10 @@ fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool)
             height(p, levels, "下端", a);
             height(p, levels, "上端", b);
             p.number("幅", width, "mm", 300.0..=20_000.0);
+            let rise = data.z(b) - data.z(a);
+            step_rows(p, steps, StairShape::Straight, rise);
             if !many {
-                let (run, rise) = (a.xy().distance(b.xy()), data.z(b) - data.z(a));
-                let n = (rise / 200.0).ceil().max(1.0);
-                p.info("段", &format!("{n}段　蹴上げ {:.0}　踏面 {:.0}", rise / n, run / n));
+                p.info("段の寸法", &step_note(risers(rise, *steps), rise, Some(a.xy().distance(b.xy()))));
             }
         }
     }
@@ -318,7 +339,7 @@ fn opening_options(p: &mut Page, o: &mut Options) {
     p.note("ドアは、クリックした側へ開きます");
 }
 
-fn stair_options(p: &mut Page, o: &mut Options) {
+fn stair_options(p: &mut Page, o: &mut Options, climb: f64) {
     p.switch("形", &mut o.stair_shape, &[(StairShape::Straight, "直進"), (StairShape::Bend, "L字"), (StairShape::Turn, "折返し"), (StairShape::Spiral, "らせん")]);
     let spiral = o.stair_shape == StairShape::Spiral;
     if spiral {
@@ -328,6 +349,8 @@ fn stair_options(p: &mut Page, o: &mut Options) {
         p.number("幅", &mut o.stair, "mm", 300.0..=10_000.0);
         p.check("手すりを付ける", &mut o.stair_rail);
     }
+    step_rows(p, &mut o.stair_steps, o.stair_shape, climb);
+    p.info("段の寸法", &step_note(o.stair_shape.total(climb, o.stair_steps), climb, None));
     p.check("上の階の床に穴をあける", &mut o.stair_void);
     if o.stair_shape != StairShape::Straight {
         p.switch("向き", &mut o.stair_left, &if spiral { [(true, "左回り"), (false, "右回り")] } else { [(true, "左へ曲がる"), (false, "右へ曲がる")] });
@@ -522,6 +545,7 @@ impl App {
                 Err(t) => p.warn(t),
             }
         }
+        let climb = self.climb();
         let o = &mut self.opt;
         match tool {
             Tool::Beam => {
@@ -562,7 +586,7 @@ impl App {
                 }
             }
             Tool::Footing => drop(p.number("せい・杭の長さ", &mut o.depth, "mm", 100.0..=80_000.0)),
-            Tool::Stair => stair_options(p, o),
+            Tool::Stair => stair_options(p, o, climb),
             Tool::Railing => {
                 p.switch("種類", &mut o.rail_style, &RAILS);
                 p.check("円弧にする", &mut o.arc);

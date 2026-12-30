@@ -10,6 +10,7 @@ mod layers;
 mod models;
 mod motion;
 mod solids;
+mod stairs;
 mod tabs;
 mod trackpad;
 mod transfer;
@@ -31,6 +32,7 @@ use layers::layers;
 use models::models;
 use motion::motion;
 use solids::{cut_faces, leaning, solids};
+use stairs::stairs;
 use tabs::{finishing, tabs};
 use trackpad::trackpad;
 use transfer::exchange;
@@ -101,6 +103,7 @@ pub fn run(out: &Path) -> Result<()> {
     motion(&mut ui, &dir, out)?;
     layers(&mut ui, &dir, out)?;
     heights(&mut ui, &dir, out)?;
+    stairs(&mut ui, &dir, out)?;
     println!("操作の確認はすべて成功  画像: {}", out.display());
     Ok(())
 }
@@ -126,7 +129,8 @@ pub fn run_only(topic: &str, out: &Path) -> Result<()> {
         "motion" => motion(&mut start()?, &dir, out),
         "layers" => layers(&mut start()?, &dir, out),
         "heights" => heights(&mut start()?, &dir, out),
-        _ => bail!("--only には solid、lean、viewer、models、group、render、trackpad、motion、layers、heights のどれかを指定する"),
+        "stairs" => stairs(&mut start()?, &dir, out),
+        _ => bail!("--only には solid、lean、viewer、models、group、render、trackpad、motion、layers、heights、stairs のどれかを指定する"),
     }
 }
 
