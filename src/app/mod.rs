@@ -59,7 +59,7 @@ use std::time::{Duration, Instant};
 pub use gestures::{Hand, Speed};
 pub use models::{guess, standing};
 pub use pace::Pace;
-use tools::{FLOORS, Snap};
+use tools::{FLOORS, POST_UPSIDE_DOWN, Snap, set_post_ends};
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -187,6 +187,8 @@ pub struct Options {
     pub step: f64,
     /// 梁を上の階の高さに架ける
     pub upper: bool,
+    /// 柱の下端と上端を、作業中の階と次の階の高さからずらす量
+    pub post: [f64; 2],
     /// 床の描き方
     pub shape: Shape,
     /// 梁・壁・カーテンウォール・多角形の床の辺を、円弧で描く
@@ -268,7 +270,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Options {
-            step: 10.0, upper: false, shape: Shape::Rect, arc: false, rise: 0.0, curtain: (1500.0, 1500.0), depth: 800.0, offset: 0.0, stair: 1200.0, stair_shape: StairShape::Straight, stair_left: true, stair_rail: true, turn: 300.0,
+            step: 10.0, upper: false, post: [0.0; 2], shape: Shape::Rect, arc: false, rise: 0.0, curtain: (1500.0, 1500.0), depth: 800.0, offset: 0.0, stair: 1200.0, stair_shape: StairShape::Straight, stair_left: true, stair_rail: true, turn: 300.0,
             rail_style: 0, line: (0, 0.25), angle: 0.0, mirror: false, lift: 0.0, hug: true, slab_dz: 0.0,
             opening: (1600.0, 1200.0, 900.0), fill: Fill::Sliding, flip: 0, pitch: 455.0, ends: true, copies: 1, divide: false, rows: 1, row_gap: 5000.0, turn_angle: 90.0, turn_points: false, keep: false, circle: false,
             roof: RoofKind::Gable, roof_polygon: false, vault_rise: 2000.0, rib_pitch: 1820.0, ridge_x: true, slope: 4.0, eaves: 600.0, verge: 455.0,
@@ -1267,6 +1269,10 @@ impl App {
                 // すでに同じ位置にある部材とは重ねない
                 let exists: Vec<Body> = self.doc_bodies(tool);
                 let mut items = on_grid(&mut self.doc, ty, z, top, tool);
+                if tool == Tool::Column {
+                    let Some(ends) = self.post_ends(DVec3::new(0.0, 0.0, z)) else { return self.say(POST_UPSIDE_DOWN) };
+                    set_post_ends(&mut items, ends);
+                }
                 let all = items.len();
                 items.retain(|(_, i)| !matches!(i, Some(Item::Element(e)) if exists.iter().any(|b| same_place(b, &e.body))));
                 let (n, skipped) = (items.len(), all - items.len());
@@ -1423,6 +1429,8 @@ fn on_grid(doc: &mut Doc, ty: Id, z: f64, top: f64, tool: Tool) -> Items {
 
 fn same_place(a: &Body, b: &Body) -> bool {
     match (a, b) {
+        // 同じ階の間に立つ柱は、上下端のずれが違っても重なる
+        (Body::Member { a, b, .. }, Body::Member { a: c, b: d, .. }) if a.xy() == b.xy() && c.xy() == d.xy() => a.xy() == c.xy() && (a.level, b.level) == (c.level, d.level),
         (Body::Member { a, b, .. }, Body::Member { a: c, b: d, .. }) => a == c && b == d || a == d && b == c,
         (Body::Slab { at, outline, .. }, Body::Slab { at: p, outline: o, .. }) => at.level == p.level && at.dz == p.dz && outline == o,
         _ => false,

@@ -512,6 +512,16 @@ impl App {
         let mut turn = false;
         let o = &mut self.opt;
         match tool {
+            Tool::Column => {
+                for (n, v) in ["下端のずれ", "上端のずれ"].into_iter().zip(&mut o.post) {
+                    p.number(n, v, "mm", -20_000.0..=20_000.0);
+                    p.help("階の高さが基準です。正の値なら上へ、負の値なら下へずらします");
+                }
+                match self.post_note() {
+                    Ok(t) => p.info("柱の高さ", &t),
+                    Err(t) => p.warn(t),
+                }
+            }
             Tool::Beam => {
                 p.check("上の階の高さに架ける", &mut o.upper);
                 p.check("平面で円弧にする", &mut o.arc);

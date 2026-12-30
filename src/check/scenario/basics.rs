@@ -12,6 +12,31 @@ pub(super) fn frame(ui: &mut Headless, out: &Path) -> Result<usize> {
     let e = ui.app().doc.data.elements.values().next().unwrap().clone();
     ensure!(e.points()[0].xy() == glam::DVec2::ZERO, "通り芯に吸着しない: {:?}", e.points()[0]);
 
+    // 上下端のずれ：階を基準にしたまま、下端を50mm上げ、上端を200mm下げる
+    ui.app().opt.post = [50.0, -200.0];
+    let p = plan(ui, 3000.0, 3000.0);
+    click(ui, p)?;
+    let d = &ui.app().doc.data;
+    let post = d.elements.values().find(|e| e.points()[0].xy() == glam::DVec2::splat(3000.0)).cloned().context("ずれを付けた柱が置かれない")?;
+    let [a, b] = post.points()[..] else { bail!("柱に上下端がない") };
+    ensure!((a.dz, b.dz) == (50.0, -200.0) && Some(b.level) == d.level_above(a.level, 1), "柱の上下端: {a:?} {b:?}");
+    // 上端が下端より低くなるときは置かない
+    ui.app().opt.post = [0.0, -4000.0];
+    let p = plan(ui, 9000.0, 3000.0);
+    click(ui, p)?;
+    ensure!(count(ui, Role::Column) == 2, "上下が逆の柱が置かれた");
+    ui.app().run(Action::GridColumns);
+    ensure!(count(ui, Role::Column) == 2, "上下が逆の柱が一括で置かれた");
+    ui.app().run(Action::Undo);
+    ensure!(count(ui, Role::Column) == 1, "柱を元に戻せない");
+
+    // ずれを付けて一括で配置しても、すでにある柱とは重ならない
+    ui.app().opt.post = [0.0, 100.0];
+    ui.app().run(Action::GridColumns);
+    ensure!(count(ui, Role::Column) == 12, "ずれを付けた柱の一括配置: {}", count(ui, Role::Column));
+    ui.app().run(Action::Undo);
+    ui.app().opt.post = [0.0; 2];
+
     // 一括配置：すでにある1本は重ならない
     ui.app().run(Action::GridColumns);
     ensure!(count(ui, Role::Column) == 12, "柱の一括配置: {}", count(ui, Role::Column));

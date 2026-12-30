@@ -15,6 +15,7 @@ use crate::edit;
 use crate::path::{Path, bulge_through};
 use crate::region::{Region, Ring};
 use crate::scene::CATEGORY_SHIFT;
+use crate::text::number;
 use egui::{Pos2, Rect};
 use glam::{DVec2, DVec3, Vec2, Vec3};
 
@@ -107,6 +108,10 @@ pub fn expression(s: &str) -> Option<f64> {
                 *s = &s[1..];
                 Some(-atom(s)?)
             }
+            b'+' => {
+                *s = &s[1..];
+                atom(s)
+            }
             b'(' => {
                 *s = &s[1..];
                 let v = sum(s)?;
@@ -127,6 +132,19 @@ pub fn expression(s: &str) -> Option<f64> {
     rest.is_empty().then_some(v)
 }
 
+pub(super) const POST_UPSIDE_DOWN: &str = "柱の上端が下端より低くなります。上下端のずれを確かめてください";
+
+/// 柱の上下端の、基準の階とずれを ends にそろえる。平面の位置は変えない。
+pub(super) fn set_post_ends(items: &mut Items, ends: [Point; 2]) {
+    for (_, i) in items {
+        if let Some(Item::Element(Element { body: Body::Member { a, b, .. }, .. })) = i {
+            for (p, e) in [a, b].into_iter().zip(ends) {
+                (p.level, p.dz) = (e.level, e.dz);
+            }
+        }
+    }
+}
+
 struct Line {
     p: DVec2,
     d: DVec2,
@@ -145,6 +163,26 @@ impl App {
     /// z より上にある次の階の高さ。なければ3m上。
     pub fn next_z(&self, z: f64) -> f64 {
         self.doc.data.sorted_levels().iter().map(|l| l.1.z).find(|l| *l > z + 500.0).unwrap_or(z + 3000.0)
+    }
+
+    /// 高さ foot.z に立てる柱の下端と上端。階の高さが変わると追従するように、下端は foot の階、上端は次の階を基準にして、
+    /// 設定のずれ（opt.post）を加える。上端が下端より高くならなければ None。
+    pub(super) fn post_ends(&self, foot: DVec3) -> Option<[Point; 2]> {
+        let d = &self.doc.data;
+        let mut ends = [foot, foot.truncate().extend(self.next_z(foot.z))].map(|p| d.point_at(p));
+        ends.iter_mut().zip(self.opt.post).for_each(|(p, dz)| p.dz += dz);
+        (d.z(&ends[1]) - d.z(&ends[0]) >= 1.0).then_some(ends)
+    }
+
+    /// 柱の設定に添える、上下端の基準の階と、柱の高さ
+    pub(super) fn post_note(&self) -> std::result::Result<String, &'static str> {
+        let d = &self.doc.data;
+        let [a, b] = self.post_ends(DVec3::Z * self.work_z()).ok_or(POST_UPSIDE_DOWN)?;
+        let at = |p: &Point| {
+            let name = d.levels.get(&p.level).map_or("", |l| l.name.as_str());
+            if p.dz == 0.0 { name.to_owned() } else { format!("{name}{}{}", if p.dz > 0.0 { "＋" } else { "−" }, number(p.dz.abs())) }
+        };
+        Ok(format!("{} mm（{} 〜 {}）", number(d.z(&b) - d.z(&a)), at(&a), at(&b)))
     }
 
     pub fn snap(&self, pane: usize, screen: &Screen, cursor: Pos2, free: bool, lock: bool) -> Option<Snap> {
@@ -482,10 +520,12 @@ impl App {
         let names = type_ids(&self.doc.data);
         let place = (self.tool == Tool::Object).then(|| self.object_place(ty, p));
         let model = self.doc.data.types.get(&ty).and_then(|t| Some((t.model?, if let Section::Block { h, .. } = t.section { h } else { 0.0 })));
+        let post = self.post_ends(p);
         let mut b = Builder::new(&mut self.doc);
         let label = match self.tool {
             Tool::Column => {
                 b.member(ty, p, p.truncate().extend(above));
+                set_post_ends(&mut b.items, post?);
                 "柱を配置"
             }
             Tool::Footing => {
@@ -670,6 +710,7 @@ impl App {
                 Tool::Room => "壁に囲まれた範囲がありません。壁の端がつながっているか確かめてください",
                 Tool::Void if self.opt.skylight => "この位置の上に、天窓を入れられる屋根がありません。範囲が屋根の1つの面に収まるように描いてください",
                 Tool::Void => "この位置には、穴をあけられる床がありません",
+                Tool::Column => POST_UPSIDE_DOWN,
                 _ => "この位置には作れません。大きさや軒の出を確かめてください",
             });
         };
@@ -952,6 +993,7 @@ mod tests {
         assert_eq!(expression("910*4"), Some(3640.0));
         assert_eq!(expression("(1000 + 500)/2 - 50"), Some(700.0));
         assert_eq!(expression("-3*2"), Some(-6.0));
+        assert_eq!(expression("+200"), Some(200.0));
         assert_eq!(parse_input("3640, 910/2"), Some(vec![3640.0, 455.0]));
         for bad in ["", "12a", "3*", "(1", "1/0"] {
             assert_eq!(parse_input(bad), None, "{bad}");

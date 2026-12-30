@@ -26,8 +26,17 @@ impl App {
             ui.label(RichText::new(ARC_HINT).color(if arc { INK } else { MUTED }));
         }
         ui.add_space(4.0);
+        let post = self.post_note();
         let o = &mut self.opt;
         match self.tool {
+            Tool::Column => {
+                amount(ui, "下端のずれ", &mut o.post[0], " mm", -20_000.0..=20_000.0);
+                amount(ui, "上端のずれ", &mut o.post[1], " mm", -20_000.0..=20_000.0);
+                match post {
+                    Ok(t) => ui.label(muted(format!("柱の高さ　{t}"))),
+                    Err(t) => ui.label(RichText::new(t).color(RED)),
+                };
+            }
             Tool::Beam => {
                 ui.checkbox(&mut o.upper, "上の階の高さに架ける");
                 ui.checkbox(&mut o.arc, "平面で円弧にする");
