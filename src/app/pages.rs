@@ -310,6 +310,7 @@ fn opening_options(p: &mut Page, o: &mut Options) {
     p.number("幅", &mut o.opening.0, "mm", 50.0..=50_000.0);
     p.number("高さ", &mut o.opening.1, "mm", 50.0..=20_000.0);
     p.number("下端の高さ", &mut o.opening.2, "mm", 0.0..=20_000.0);
+    p.help("壁の下端から測ります。壁を階の高さからずらしているときは、床からの高さと違います");
     let mut end = o.flip & 1 == 1;
     p.check("吊元を壁の終点側にする", &mut end);
     o.flip = o.flip & !1 | end as u8;
@@ -510,18 +511,19 @@ impl App {
             return p.note("部材を選ぶと、ここで断面や位置を編集できます。ダブルクリックで同じ符号をまとめて選べます。");
         }
         let mut turn = false;
+        if let Some(ends) = self.opt.ends(tool) {
+            for (n, v) in ["下端のずれ", "上端のずれ"].into_iter().zip(ends.iter_mut()) {
+                p.number(n, v, "mm", -20_000.0..=20_000.0);
+                p.help("階の高さが基準です。正の値なら上へ、負の値なら下へずらします");
+            }
+            let shift = *ends;
+            match self.ends_note(shift) {
+                Ok(t) => p.info(&format!("{}の高さ", info.1), &t),
+                Err(t) => p.warn(t),
+            }
+        }
         let o = &mut self.opt;
         match tool {
-            Tool::Column => {
-                for (n, v) in ["下端のずれ", "上端のずれ"].into_iter().zip(&mut o.post) {
-                    p.number(n, v, "mm", -20_000.0..=20_000.0);
-                    p.help("階の高さが基準です。正の値なら上へ、負の値なら下へずらします");
-                }
-                match self.post_note() {
-                    Ok(t) => p.info("柱の高さ", &t),
-                    Err(t) => p.warn(t),
-                }
-            }
             Tool::Beam => {
                 p.check("上の階の高さに架ける", &mut o.upper);
                 p.check("平面で円弧にする", &mut o.arc);
@@ -535,6 +537,7 @@ impl App {
                     p.number("無目の間隔", &mut o.curtain.1, "mm", 100.0..=20_000.0);
                 } else {
                     p.check("上端を屋根に合わせる", &mut o.attach);
+                    p.help("屋根の下面まで壁を延ばすか切ります。屋根のない所は、「上端のずれ」で決まる高さになります");
                 }
                 p.check("円弧にする", &mut o.arc);
             }

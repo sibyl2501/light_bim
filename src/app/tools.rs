@@ -132,15 +132,24 @@ pub fn expression(s: &str) -> Option<f64> {
     rest.is_empty().then_some(v)
 }
 
-pub(super) const POST_UPSIDE_DOWN: &str = "柱の上端が下端より低くなります。上下端のずれを確かめてください";
+pub(super) const UPSIDE_DOWN: &str = "上端が下端より低くなります。上下端のずれを確かめてください";
 
-/// 柱の上下端の、基準の階とずれを ends にそろえる。平面の位置は変えない。
-pub(super) fn set_post_ends(items: &mut Items, ends: [Point; 2]) {
+/// 柱、壁、カーテンウォールの、下端と上端の基準の階とずれを ends にそろえる。平面の位置は変えない。
+pub(super) fn set_ends(items: &mut Items, [foot, head]: [Point; 2]) {
+    let set = |p: &mut Point, e: &Point| (p.level, p.dz) = (e.level, e.dz);
     for (_, i) in items {
-        if let Some(Item::Element(Element { body: Body::Member { a, b, .. }, .. })) = i {
-            for (p, e) in [a, b].into_iter().zip(ends) {
-                (p.level, p.dz) = (e.level, e.dz);
+        let Some(Item::Element(e)) = i else { continue };
+        match &mut e.body {
+            Body::Member { a, b, .. } => {
+                set(a, &foot);
+                set(b, &head);
             }
+            Body::Wall { a, b, top, .. } | Body::Curtain { a, b, top, .. } => {
+                set(a, &foot);
+                set(b, &foot);
+                set(top, &head);
+            }
+            _ => {}
         }
     }
 }
@@ -165,19 +174,25 @@ impl App {
         self.doc.data.sorted_levels().iter().map(|l| l.1.z).find(|l| *l > z + 500.0).unwrap_or(z + 3000.0)
     }
 
-    /// 高さ foot.z に立てる柱の下端と上端。階の高さが変わると追従するように、下端は foot の階、上端は次の階を基準にして、
-    /// 設定のずれ（opt.post）を加える。上端が下端より高くならなければ None。
-    pub(super) fn post_ends(&self, foot: DVec3) -> Option<[Point; 2]> {
+    /// 高さ foot.z に置く柱や壁の、下端と上端。階の高さが変わると追従するように、下端は foot の階、上端は次の階を基準にして、
+    /// ずれ shift を加える。上端が下端より高くならなければ None。
+    pub(super) fn ends(&self, shift: [f64; 2], mut foot: DVec3) -> Option<[Point; 2]> {
         let d = &self.doc.data;
+        // 3Dでは、すでにずらして置いた部材の端に点を合わせることがある。その高さには同じずれが含まれるので、階の高さに戻す。
+        // 階の高さそのものを指したときは、その階を基準にする。
+        let level = |z: f64| d.levels.values().map(|l| l.z).find(|l| (l - z).abs() < 0.5);
+        if let (None, Some(z)) = (level(foot.z), level(foot.z - shift[0])) {
+            foot.z = z;
+        }
         let mut ends = [foot, foot.truncate().extend(self.next_z(foot.z))].map(|p| d.point_at(p));
-        ends.iter_mut().zip(self.opt.post).for_each(|(p, dz)| p.dz += dz);
+        ends.iter_mut().zip(shift).for_each(|(p, dz)| p.dz += dz);
         (d.z(&ends[1]) - d.z(&ends[0]) >= 1.0).then_some(ends)
     }
 
-    /// 柱の設定に添える、上下端の基準の階と、柱の高さ
-    pub(super) fn post_note(&self) -> std::result::Result<String, &'static str> {
+    /// 柱や壁の設定に添える、部材の高さと、上下端の基準の階
+    pub(super) fn ends_note(&self, shift: [f64; 2]) -> std::result::Result<String, &'static str> {
         let d = &self.doc.data;
-        let [a, b] = self.post_ends(DVec3::Z * self.work_z()).ok_or(POST_UPSIDE_DOWN)?;
+        let [a, b] = self.ends(shift, DVec3::Z * self.work_z()).ok_or(UPSIDE_DOWN)?;
         let at = |p: &Point| {
             let name = d.levels.get(&p.level).map_or("", |l| l.name.as_str());
             if p.dz == 0.0 { name.to_owned() } else { format!("{name}{}{}", if p.dz > 0.0 { "＋" } else { "−" }, number(p.dz.abs())) }
@@ -516,16 +531,17 @@ impl App {
         let ty = self.current_type(self.tool)?;
         let first = self.input.points.first().copied();
         let last = self.input.points.last().copied();
-        let (above, opt) = (self.next_z(p.z), self.opt.clone());
+        let (above, mut opt) = (self.next_z(p.z), self.opt.clone());
         let names = type_ids(&self.doc.data);
         let place = (self.tool == Tool::Object).then(|| self.object_place(ty, p));
         let model = self.doc.data.types.get(&ty).and_then(|t| Some((t.model?, if let Section::Block { h, .. } = t.section { h } else { 0.0 })));
-        let post = self.post_ends(p);
+        // 柱は指した点、壁とカーテンウォールは始点の高さで、上下端が決まる
+        let ends = opt.ends(self.tool).and_then(|s| self.ends(*s, first.unwrap_or(p)));
         let mut b = Builder::new(&mut self.doc);
         let label = match self.tool {
             Tool::Column => {
                 b.member(ty, p, p.truncate().extend(above));
-                set_post_ends(&mut b.items, post?);
+                set_ends(&mut b.items, ends?);
                 "柱を配置"
             }
             Tool::Footing => {
@@ -550,19 +566,20 @@ impl App {
             }
             Tool::Wall | Tool::Curtain => {
                 let (a, p, bulge) = arc(&self.input.points, p)?;
-                let top = self.doc.data.sorted_levels().iter().map(|l| l.1.z).find(|l| *l > a.z + 500.0).unwrap_or(a.z + 3000.0);
                 let mut b2 = Builder::new(&mut self.doc);
                 if self.tool == Tool::Curtain {
-                    let (a, b, top) = (b2.point(a), b2.point(p.truncate().extend(a.z)), b2.point(a.truncate().extend(top)));
+                    let (a, b, top) = (b2.point(a), b2.point(p.truncate().extend(a.z)), b2.point(a.truncate().extend(above)));
                     let (u, v) = opt.curtain;
                     b2.add(ty, Body::Curtain { a, b, top, offset: opt.offset, bulge, u, v });
+                    set_ends(&mut b2.items, ends?);
                     return Some(("カーテンウォールを配置", b2.items));
                 }
-                let id = b2.wall(ty, a, p.truncate(), top, vec![]);
+                let id = b2.wall(ty, a, p.truncate(), above, vec![]);
                 set_curve(&mut b2.items, id, bulge, 0.0, opt.offset);
                 if let Some((_, Some(Item::Element(Element { body: Body::Wall { attach, .. }, .. })))) = b2.items.last_mut() {
                     *attach = opt.attach;
                 }
+                set_ends(&mut b2.items, ends?);
                 return Some(("壁を配置", b2.items));
             }
             Tool::Slab => {
@@ -710,7 +727,7 @@ impl App {
                 Tool::Room => "壁に囲まれた範囲がありません。壁の端がつながっているか確かめてください",
                 Tool::Void if self.opt.skylight => "この位置の上に、天窓を入れられる屋根がありません。範囲が屋根の1つの面に収まるように描いてください",
                 Tool::Void => "この位置には、穴をあけられる床がありません",
-                Tool::Column => POST_UPSIDE_DOWN,
+                Tool::Column | Tool::Wall | Tool::Curtain => UPSIDE_DOWN,
                 _ => "この位置には作れません。大きさや軒の出を確かめてください",
             });
         };

@@ -5,6 +5,7 @@
 mod background;
 mod basics;
 mod grouping;
+mod heights;
 mod layers;
 mod models;
 mod motion;
@@ -25,6 +26,7 @@ use std::path::Path;
 use background::background;
 use basics::{curves, editing, frame, parts, sheets};
 use grouping::grouping;
+use heights::heights;
 use layers::layers;
 use models::models;
 use motion::motion;
@@ -98,6 +100,7 @@ pub fn run(out: &Path) -> Result<()> {
     exchange(&mut ui, &dir, out)?;
     motion(&mut ui, &dir, out)?;
     layers(&mut ui, &dir, out)?;
+    heights(&mut ui, &dir, out)?;
     println!("操作の確認はすべて成功  画像: {}", out.display());
     Ok(())
 }
@@ -122,7 +125,8 @@ pub fn run_only(topic: &str, out: &Path) -> Result<()> {
         "trackpad" => trackpad(&mut start()?, &dir, out),
         "motion" => motion(&mut start()?, &dir, out),
         "layers" => layers(&mut start()?, &dir, out),
-        _ => bail!("--only には solid、lean、viewer、models、group、render、trackpad、motion、layers のどれかを指定する"),
+        "heights" => heights(&mut start()?, &dir, out),
+        _ => bail!("--only には solid、lean、viewer、models、group、render、trackpad、motion、layers、heights のどれかを指定する"),
     }
 }
 
