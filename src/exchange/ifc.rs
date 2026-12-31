@@ -258,6 +258,8 @@ fn class(t: &Type, body: &Body) -> (&'static str, &'static str, &'static str) {
             _ if t.role == Role::Object => ("IFCFURNITURE", ".NOTDEFINED.", ""),
             _ => ("IFCBUILDINGELEMENTPROXY", ".NOTDEFINED.", ""),
         },
+        // 立体で表した窓（名前が「窓」で始まる壁の部材）
+        (Body::Mesh { .. }, Role::Wall) if t.name.starts_with("窓 ") => ("IFCWINDOW", ".WINDOW.", ""),
         // 取り込んだ立体は断面や厚さが分からないので、数量を書かない
         (Body::Mesh { .. }, role) => match role {
             Role::Wall => ("IFCWALL", ".NOTDEFINED.", ""),
@@ -497,7 +499,8 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str, to: 
         let label = format!("{} {}", t.name, t.section.label());
         // 家具の型だけは、組み立て場所の項目が1つ多い
         let extra = if *class == "IFCFURNITURE" { ".NOTDEFINED.," } else { "" };
-        let r = w.add(format!("{class}TYPE({g},$,{},{},$,$,$,$,$,{extra}{kind})", text(&t.name), text(&label)));
+        let more = if *class == "IFCWINDOW" { ",.NOTDEFINED.,$,$" } else { "" };
+        let r = w.add(format!("{class}TYPE({g},$,{},{},$,$,$,$,$,{extra}{kind}{more})", text(&t.name), text(&label)));
         w.relate("IFCRELDEFINESBYTYPE", &format!("type{key}"), *id as u64, format!("{},#{r}", list(members)));
         let material = material(data, t);
         if t.layers.is_empty() {
@@ -679,6 +682,11 @@ fn element(w: &mut Writer, data: &Data, id: Id, e: &Element, t: &Type, rgb: [f64
             let rise = data.z(top) - data.z(at);
             let n = risers(rise, *steps);
             w.add(format!("IFCSTAIRFLIGHT({head},{n},{n},{},$,.SPIRAL.)", real(rise / n as f64)))
+        }
+        // 立体の窓は、部材の向きに沿った外形を、高さと幅にする
+        (_, "IFCWINDOW") => {
+            let size = s.half.as_dvec3() * 2000.0;
+            w.add(format!("IFCWINDOW({head},{},{},{},.NOTDEFINED.,$)", real(size.z.max(1.0)), real(size.x.max(1.0)), class.1))
         }
         (_, c) => w.add(format!("{c}({head},{})", class.1)),
     };
