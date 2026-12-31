@@ -7,6 +7,7 @@
 
 fn noise(p: vec3f) -> f32 { return noise_at(p); }
 
+// 向き d から来る光 c を、係数に足す。y は、向き d での9つの球面調和関数の値。
 fn add(at: u32, d: vec3f, c: vec3f) {
     let y = array<f32, 9>(0.282095, 0.488603 * d.y, 0.488603 * d.z, 0.488603 * d.x,
         1.092548 * d.x * d.y, 1.092548 * d.y * d.z, 0.315392 * (3.0 * d.z * d.z - 1.0), 1.092548 * d.x * d.z, 0.546274 * (d.x * d.x - d.y * d.y));

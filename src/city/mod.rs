@@ -1,109 +1,54 @@
 //! 街並みを、公開されている3D都市モデル、標高、地図のデータから組み立てる。架空の都市は、地形だけに標高データを使う。
 //!
-//! - deck.rs：歩行者デッキ、高架、階段、柱だけの屋根
-//! - gml.rs：CityGML（PLATEAU）の建物と道路
-//! - osm.rs：OpenStreetMap の建物、樹木、道路、線路
-//! - roads.rs：道路の中心線と車線の数から作る、車道、歩道、路面の線、車
-//! - frame.rs：建物の躯体（柱、梁、床、コア、吹き抜け、エスカレーターの位置）
-//! - plan.rs：階の用途と、1区画の中の家具、間仕切り、照明の設計
-//! - interior.rs：区画への割り付けと、内装の部材
-//! - plaza.rs：ガラス屋根の吹き抜け（ナレッジプラザ）
-//! - program.rs：建物ごとの階の用途
-//! - tower.rs：主要な建物の、1棟ずつのファイルと図面
-//! - night.rs：夜の照明
-//! - rooftop.rs：大きなビルの屋上の、塔屋、設備、目隠し、ゴンドラ、広場
-//! - garden.rs：屋上に広場のある建物の、広場
-//! - gear.rs：どの建物の屋上にも置く物。面積を基準に、種類と数を決める
-//! - photo.rs：空中写真から読み取った、屋上の設備とヘリポートの配置
-//! - small.rs：小さいビルの、用途に合わせた外壁、店先、バルコニー、看板、屋上の設備
-//! - window.rs：小さいビルの窓。枠、ガラス、ブラインド、奥の室内と照明を1組にした部材
-//! - land.rs：標高データと、地面、道路
-//! - landmark.rs：図面と写真を参照した建物の、部分ごとの外観と、箱では表せない形
-//! - shell.rs：建物の外形と窓割り
+//! ファイルは役割ごとのフォルダに分けてある。
+//! - load/：元のデータの読み込み。gml.rs 3D都市モデル、osm.rs OpenStreetMap、land.rs 標高と道路、source.rs 読み込みの手順
+//! - road/：道路、川、鉄道。roads.rs 車道と歩道、street.rs 街路樹、白線、人、車、deck.rs 歩行者デッキと高架、overpass.rs 歩道橋、
+//!   viaduct.rs 高速道路、bridge.rs 川を渡る橋、river.rs 水面と護岸、train.rs 電車
+//! - building/：建物の外観と躯体。shell.rs 外形と窓割り、frame.rs 躯体、landmark.rs 図面と写真を参照した建物、small.rs 小さいビル、
+//!   window.rs 小さいビルの窓、classic.rs 歴史的建築、station.rs 大阪駅、canopy.rs 公園の大屋根、wheel.rs 観覧車、
+//!   tower.rs 主要な建物の、1棟ずつのファイルと図面
+//! - roof/：屋上。rooftop.rs 主な建物の塔屋と設備、gear.rs どの建物の屋上にも置く物、garden.rs 屋上の広場、
+//!   photo.rs 空中写真から読み取った配置
+//! - inside/：建物の内部。program.rs 階ごとの用途、plan.rs 1区画の設計、interior.rs 割り付けと内装の部材、
+//!   plaza.rs ガラス屋根の吹き抜け（ナレッジプラザ）
+//! - town/：街ごとの組み立てと視点。common.rs どの街でも同じ処理、far.rs 細かく作る範囲の外の街、kasumigaseki.rs、umeda.rs、
+//!   nakanoshima.rs、osaka.rs 梅田、中之島、その間をつないだ街並み、tokyo3.rs 架空の都市、urban_demo.rs 部品を並べた街区
+//! - fiction/：架空の都市だけで使う物。terrain.rs と hills.rs 地形、suburb.rs 低層の街、blocks.rs 動かない建物、spire.rs 塔、
+//!   lift.rs 昇降する建物の縦穴、geofront.rs 地下の空洞、mono.rs モノレール、wires.rs 電柱と鉄塔
+//!
+//! どのフォルダからも使う処理は、ここに置いた3つのファイルにある。
 //! - site.rs：仕上げの指定、部材の配置、視点の共通の処理
 //! - soup.rs：面から三角形の立体を作る
-//! - station.rs：大阪駅の大屋根、時空の広場、ホームの上屋、大屋根に面した壁
-//! - street.rs：街路樹、街灯、白線、人、車
-//! - kasumigaseki.rs：霞が関の範囲、建物ごとの外観、視点
-//! - classic.rs：中之島の歴史的建築（中央公会堂、図書館、日本銀行旧館）
-//! - river.rs：川の水面、護岸、川沿いの地面
-//! - bridge.rs：川を渡る橋。橋の形式と寸法の表から、桁、アーチ、高欄、灯具を作る
-//! - viaduct.rs：高速道路の高架。地図の線のつながりから、出入口の坂と上下の交差を決める
-//! - nakanoshima.rs：淀屋橋と中之島の範囲、建物ごとの外観、公園、船、視点
-//! - osaka.rs：梅田、中之島、その間の街をつないだ街並み
-//! - far.rs：細かく作る範囲の外の街
-//! - source.rs：元のデータの読み込み
-//! - umeda.rs：梅田の範囲、建物ごとの外観、デッキと高架、視点
-//! - canopy.rs、train.rs、wheel.rs：梅田の、公園の大屋根、電車、観覧車
-//! - tokyo3.rs：架空の都市（第3新東京市）の道と街区、昇降するビル、視点
-//! - spire.rs：塔の外観
-//! - lift.rs：建物が下りる縦穴、扉、動きの時刻表
-//! - blocks.rs：動かない建物（中層の建物、住宅、避難所、集光ビル）
-//! - suburb.rs：平地に広がる、六角形の街区の低層の街
-//! - mono.rs、wires.rs：モノレール、電柱と送電線の鉄塔
-//! - hills.rs、terrain.rs：街の周りの山と湖、高架道路、上から見た画像を貼った広い地形
-//! - geofront.rs：地下の空洞
-//! - common.rs：どの街並みでも同じ処理（建物の照合と組分け、地面、歩道の人と照明）
+//! - night.rs：夜の照明
 //!
-//! 元のデータはリポジトリに入れない。大阪と箱根の分は scripts/sources.sh で取得する。入手元と利用条件は docs/verification-22.md と docs/verification-36.md にある。
+//! 元のデータはリポジトリに入れない。大阪と箱根の分は scripts/sources.sh で取得する。入手元と利用条件は docs/verification/22.md と docs/verification/36.md にある。
 
-mod blocks;
-mod bridge;
-mod canopy;
-mod classic;
-mod common;
-mod deck;
-mod far;
-mod frame;
-mod geofront;
-mod garden;
-mod gear;
-mod gml;
-mod hills;
-mod interior;
-mod kasumigaseki;
-mod land;
-mod landmark;
-mod lift;
-mod mono;
-mod nakanoshima;
+mod building;
+mod fiction;
+mod inside;
+mod load;
 mod night;
-mod osaka;
-mod osm;
-mod overpass;
-mod photo;
-mod plan;
-mod plaza;
-mod program;
-mod river;
-mod rooftop;
-mod roads;
-mod shell;
+mod road;
+mod roof;
 mod site;
-mod small;
 mod soup;
-mod source;
-mod spire;
-mod station;
-mod street;
-mod suburb;
-mod terrain;
-mod tokyo3;
-mod tower;
-mod train;
-mod umeda;
-mod urban_demo;
-mod viaduct;
-mod wheel;
-mod window;
-mod wires;
+mod town;
 
-pub use kasumigaseki::command as kasumigaseki;
-pub use nakanoshima::command as nakanoshima;
-pub use osaka::command as osaka;
-pub use tokyo3::command as tokyo3;
-pub use umeda::command as umeda;
-pub use urban_demo::create as urban_demo;
+// どのフォルダにあっても、crate::city::soup のように短く書けるようにする
+use load::{gml, land, osm, source};
+use road::{bridge, deck, overpass, river, roads, street, train, viaduct};
+use building::{canopy, classic, frame, landmark, shell, small, station, tower, wheel, window};
+use roof::{garden, gear, photo, rooftop};
+use inside::{interior, plan, plaza, program};
+use fiction::{blocks, geofront, hills, lift, mono, spire, suburb, terrain, wires};
+use town::{common, far, nakanoshima, tokyo3, umeda};
+
+pub use town::kasumigaseki::command as kasumigaseki;
+pub use town::nakanoshima::command as nakanoshima;
+pub use town::osaka::command as osaka;
+pub use town::tokyo3::command as tokyo3;
+pub use town::umeda::command as umeda;
+pub use town::urban_demo::create as urban_demo;
 
 use glam::DVec2;
 

@@ -4,6 +4,7 @@
 use crate::geometry::{CHROME, DOOR, FRAME_MATS, GLASS_MATS};
 
 /// 直方体を1つ加える処理：s の範囲、y の範囲、z の範囲、素材
+// Rust の文法：type は、長い型に付ける別の名前。dyn FnMut は、実際の型を実行の時に決める呼び出し可能なもので、&mut を付けた参照として受け渡す。
 type Put<'a> = &'a mut dyn FnMut([f32; 2], [f32; 2], [f32; 2], u8);
 
 /// 組み立てている建具
@@ -70,7 +71,10 @@ impl Sash<'_> {
 
     /// 框の付いたガラス戸1枚。e は框の幅、kick は下の框に足す高さ。
     fn sash(&mut self, s: [f32; 2], y: f32, e: f32, kick: f32) {
+        // Rust の文法：構造体を分解し、必要な項目だけを変数に写す。.. は残りの項目を無視する印。
+        // f32 や u8 は代入すると複製されるので、写した後は self を借りていない。そのため、続けて self.put(…) のように self を書き換える処理を呼べる。
         let &mut Sash { bottom, top, frame, glass, .. } = self;
+        // t は框の厚さの半分。ガラスは厚さ 8mm で、框の中央に入れる。
         let t = 0.016;
         self.put([s[0], s[0] + e], [y - t, y + t], [bottom, top], frame);
         self.put([s[1] - e, s[1]], [y - t, y + t], [bottom, top], frame);
@@ -94,6 +98,7 @@ impl Sash<'_> {
     fn sliding(&mut self) {
         let &mut Sash { a, b, .. } = self;
         let mid = (a + b) / 2.0;
+        // 2枚の障子を、前後に 18mm ずつずらし、中央で 4cm 重ねる
         self.sash([a, mid + 0.02], 0.018, 0.035, 0.0);
         self.sash([mid - 0.02, b], -0.018, 0.035, 0.0);
     }
@@ -145,6 +150,7 @@ impl Sash<'_> {
     /// ガラリ：重なり合う羽根
     fn louver(&mut self) {
         let &mut Sash { a, b, bottom, top, frame, .. } = self;
+        // 羽根の間隔は 6cm 以下。1枚を、段違いの2つの直方体で表す。
         let rows = ((top - bottom) / 0.06).ceil().max(1.0);
         for i in 0..rows as i32 {
             let z = bottom + (top - bottom) * i as f32 / rows;
@@ -180,6 +186,7 @@ impl Sash<'_> {
     /// シャッター：横に細長い板を並べる
     fn shutter(&mut self) {
         let &mut Sash { a, b, top, z0, frame, .. } = self;
+        // 1段は 9cm 以下。段の高さの 86% を板にして、残りを段の境の溝に見せる。
         let rows = ((top - z0) / 0.09).ceil().max(1.0);
         for i in 0..rows as i32 {
             let (p, q) = (z0 + (top - z0) * i as f32 / rows, z0 + (top - z0) * (i as f32 + 0.86) / rows);

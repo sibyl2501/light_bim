@@ -3,6 +3,7 @@
 import AppKit
 import SwiftUI
 
+/// レイヤーの1行：部材の分類か、その中の符号
 struct Layer: Identifiable, Equatable {
     let id: String
     let name: String
@@ -16,6 +17,7 @@ struct Layer: Identifiable, Equatable {
     /// 中の符号を一部だけ隠しているか
     var partly: Bool { on && parts.contains { !$0.on } }
 
+    /// Rust から受け取った一覧を、分類の中に符号を入れた形に直す
     static func list(_ j: Any?) -> [Layer] {
         (j as? [JSON] ?? []).map { r in
             let role = r["role"] as? Int ?? 0
@@ -28,6 +30,7 @@ struct Layer: Identifiable, Equatable {
     }
 }
 
+/// レイヤーの一覧
 struct LayerPane: View {
     let model: Model
     @State private var layers: [Layer] = []

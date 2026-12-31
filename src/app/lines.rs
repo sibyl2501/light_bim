@@ -94,6 +94,8 @@ impl App {
 }
 
 /// 長方形と線分が交わるか、線分が中に入るか
+// Rust の文法：trait は、型が持つ処理の約束。egui の Rect はこのプロジェクトの型ではないので、処理を直接は加えられない。
+// 自分で決めた trait を Rect に実装すると、rect.intersects_segment(…) のように呼べる。
 trait Cross {
     fn intersects_segment(&self, a: Pos2, b: Pos2) -> bool;
 }

@@ -4,8 +4,10 @@
 use anyhow::{Result, bail};
 use std::collections::HashMap;
 
+/// STEP の行の番号（#123 の 123）
 pub type Ref = u32;
 
+/// 引数1つの値。num や text などの関数は、型の付いた値なら中身を取り出し、種類が合わなければ None を返す。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Val {
     Ref(Ref),
@@ -57,6 +59,7 @@ pub struct Row {
 static NULL: Val = Val::Null;
 
 impl Row {
+    /// i 番目の引数（0 から数える）。足りなければ Null とみなし、古い版や省略のあるファイルも読めるようにする。
     pub fn at(&self, i: usize) -> &Val {
         self.args.get(i).unwrap_or(&NULL)
     }
@@ -71,6 +74,7 @@ impl Row {
     }
 }
 
+/// 読み込んだファイル。rows は、行の番号から、中身のバイトの範囲を引く表。
 pub struct File {
     bytes: Vec<u8>,
     rows: HashMap<Ref, (usize, usize)>,
@@ -93,6 +97,7 @@ impl File {
         let (mut rows, mut kinds) = (HashMap::new(), HashMap::<String, Vec<Ref>>::new());
         let n = bytes.len();
         let (mut i, mut next) = (0, 0);
+        // 1周で1行を処理する。前の空白とコメントを飛ばし、; までを切り出してから、「#番号=種類(」の部分だけを読む。
         // 文字列とコメントの中の記号を区切りと取り違えないように、; までを順にたどる
         while i < n {
             if i >= next {
@@ -148,6 +153,7 @@ impl File {
         Ok(File { bytes, rows, kinds })
     }
 
+    /// 番号の行を読み取る。なければ None。
     pub fn row(&self, id: Ref) -> Option<Row> {
         let (a, b) = *self.rows.get(&id)?;
         let mut p = Parser { s: &self.bytes[a..b], i: 0 };
@@ -162,11 +168,13 @@ impl File {
         self.kinds.keys().map(String::as_str)
     }
 
+    /// 種類の名前（大文字）が kind の行の番号。ファイルに出てきた順に並ぶ。
     pub fn of(&self, kind: &str) -> &[Ref] {
         self.kinds.get(kind).map_or(&[], Vec::as_slice)
     }
 }
 
+/// 1行の文字を先頭から読み取る。i は、次に読む位置。
 struct Parser<'a> {
     s: &'a [u8],
     i: usize,

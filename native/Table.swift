@@ -3,6 +3,7 @@
 import AppKit
 import SwiftUI
 
+/// 表1つ分の内容
 struct TableData: Equatable {
     var head: [String] = []
     var widths: [Double] = []
@@ -56,6 +57,7 @@ struct TablePage: View {
 struct Grid2: NSViewRepresentable {
     let data: TableData
 
+    /// ⌘C を受け取れるようにした表
     final class Sheet: NSTableView {
         /// 選んだ行を、表計算ソフトに貼れるタブ区切りの文字にする
         @objc func copy(_ sender: Any?) {
@@ -66,11 +68,13 @@ struct Grid2: NSViewRepresentable {
         }
     }
 
+    /// 行の表示と並べ替え。right は、右にそろえる数値の列か。
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         var data = TableData()
         var rows: [[String]] = []
         var right: [Bool] = []
 
+        /// 桁区切りのコンマを除いて数値にする
         static func number(_ s: String) -> Double? { Double(s.replacingOccurrences(of: ",", with: "")) }
 
         func numberOfRows(in t: NSTableView) -> Int { rows.count }
@@ -120,6 +124,7 @@ struct Grid2: NSViewRepresentable {
         s.hasHorizontalScroller = true
         return s
     }
+    /// 内容が変わったときだけ書き換える。見出しが同じなら、列の幅と並べ替えの指定を残す。
     func updateNSView(_ s: NSScrollView, context: Context) {
         let c = context.coordinator
         guard let t = s.documentView as? NSTableView, c.data != data else { return }

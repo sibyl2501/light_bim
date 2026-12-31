@@ -13,6 +13,7 @@ use egui::{DragValue, RichText, Ui};
 impl App {
     /// ツールの設定と、置く部材の符号
     pub(super) fn tool_panel(&mut self, ui: &mut Ui) {
+        // 1. 道具の名前と操作の手順。今の手順だけを濃く書く。
         let info = self.tool.info();
         title(ui, info.1, info.2.name());
         let arc = self.arc_ends().is_some();
@@ -26,6 +27,7 @@ impl App {
             ui.label(RichText::new(ARC_HINT).color(if arc { INK } else { MUTED }));
         }
         ui.add_space(4.0);
+        // 2. 上下端の高さ：柱、壁、カーテンウォールだけにある
         if let Some(ends) = self.opt.ends(self.tool) {
             amount(ui, "下端のずれ", &mut ends[0], " mm", -20_000.0..=20_000.0);
             amount(ui, "上端のずれ", &mut ends[1], " mm", -20_000.0..=20_000.0);
@@ -35,6 +37,7 @@ impl App {
                 Err(t) => ui.label(RichText::new(t).color(RED)),
             };
         }
+        // 3. 道具ごとの設定
         let climb = self.climb();
         let o = &mut self.opt;
         match self.tool {
@@ -116,6 +119,7 @@ impl App {
             amount(ui, "刻み", &mut o.step, " mm", 1.0..=10_000.0);
             ui.label(RichText::new("Shift：向きを固定　Alt：スナップなし").small().color(MUTED));
         }
+        // 4. 符号の一覧と、選んだ符号の編集。符号を使わない道具では、代わりに下図や部屋の一覧を出す。
         let picks = !matches!(self.tool, Tool::Select | Tool::Opening | Tool::Roof | Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror | Tool::Dim | Tool::Room | Tool::Void | Tool::Trim | Tool::Parallel | Tool::Split | Tool::Underlay | Tool::Line);
         if picks {
             heading(ui, "符号");

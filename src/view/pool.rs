@@ -292,6 +292,8 @@ impl Pool {
 // ---- 形状を別スレッドで作る ----
 
 /// 形状IDからパラメータを引く関数。スレッドごとに1つ渡す。
+// Rust の文法：Box<dyn FnMut(u32) -> …> は、種類の違うクロージャを同じ型として扱うための箱。
+// + Send は、別のスレッドへ渡してよいという条件。渡せないもの（スレッドの中だけで使える参照など）が入っていると、コンパイルエラーになる。
 pub type Source = Box<dyn FnMut(u32) -> Result<Shape> + Send>;
 
 /// 形状を作るスレッドから受け取る、1つの段
@@ -347,6 +349,8 @@ struct Queue {
 }
 
 pub struct Streamer {
+    // Rust の文法：Arc は、複数のスレッドで1つの値を共有する参照。使う側がすべてなくなると、中身も捨てられる。
+    // Mutex は、中身を使えるスレッドを1度に1つに限る。Condvar は、「中身が変わった」という通知があるまで、スレッドを待たせる。
     shared: Arc<(Mutex<Queue>, Condvar)>,
     results: Option<Receiver<Made>>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -363,12 +367,15 @@ impl Streamer {
             let (shared, tx) = (shared.clone(), tx.clone());
             threads.push(std::thread::spawn(move || {
                 // 画面を描くスレッドを待たせないように、優先度を下げる
+                // Rust の文法：#[cfg(…)] の付いた部分は、条件に合う環境（ここでは macOS）でだけコンパイルする。
+                // unsafe は、コンパイラーが安全を確かめられない処理（ここでは C の関数の呼び出し）を、書いた人の責任で行う印。
                 #[cfg(target_os = "macos")]
                 unsafe {
                     libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
                 }
                 loop {
                     let id = {
+                        // { } で囲んだ部分の最後の値が id になる。q（ロック）は } で捨てられて外れるので、形を作る間は、ほかのスレッドも要求を読める。
                         let (lock, cv) = &*shared;
                         let mut q = lock.lock().unwrap();
                         loop {
@@ -416,6 +423,7 @@ impl Streamer {
     }
 }
 
+// Rust の文法：Drop の drop は、値が捨てられる時に自動で呼ばれる。終了の処理を、呼び出す側で毎回書かなくて済む。
 impl Drop for Streamer {
     fn drop(&mut self) {
         self.shared.0.lock().unwrap().stop = true;

@@ -79,9 +79,13 @@ impl Kind {
     }
 }
 
+/// 三角形の集まりで表した立体。長さは m で、原点は外接直方体の中心。
+/// 画面（clusters で分けて GPU へ送る）、レンダリング、図面、IFC の書き出しが、同じ build の結果を使う。
 #[derive(Default, Clone)]
 pub struct Mesh {
+    /// 頂点の位置
     pub pos: Vec<[f32; 3]>,
+    /// 頂点の番号。3つで1つの三角形になり、外から見て反時計回りに並べる。
     pub idx: Vec<u32>,
     /// 頂点ごとの素材。空ならすべて BASE。
     pub mat: Vec<u8>,
@@ -92,6 +96,10 @@ pub struct Mesh {
 }
 
 /// 素材の番号を決める。同じ名前を、GPU側のコード（MAT_名前）にも渡す。
+// Rust の文法：macro_rules! は、書いた並びからコードを生成する仕組み。下の materials! { … } の中身を、コンパイルの時に定数の宣言へ書き換える。
+// $name:ident は「名前を1つ受け取り、$name と呼ぶ」、$n:literal は「数などの値を1つ受け取る」という意味。
+// $( … )* は、中に書いた並びの0回以上の繰り返しで、受け取る側と作る側の両方で使う。stringify!($name) は、名前を文字列にする。
+// 関数では定数の宣言を作れないので、番号と名前の一覧を1か所に書くためにマクロを使っている。
 macro_rules! materials {
     ($($(#[$note:meta])* $name:ident = $n:literal;)*) => {
         $($(#[$note])* pub const $name: u8 = $n;)*
@@ -172,6 +180,8 @@ pub fn is_open(mat: u8) -> bool {
 }
 
 /// 折れ目に輪郭線を引かない形か。葉の塊と人は、どこも曲面なので、線を引くと網のように見える。
+// Rust の文法：戻り値の impl Fn(u32) -> bool は「u32 を受け取り bool を返す、呼び出せるもの」。クロージャ（その場で書く関数）の型には名前がないので、こう書く。
+// '_ は、返すクロージャが mesh を借りたままであることを表す。mesh を捨てた後に呼ぶコードは、コンパイルエラーになる。
 pub fn is_soft(mesh: &Mesh) -> impl Fn(u32) -> bool + '_ {
     // 画像を貼った形は、画像の継ぎ目で頂点が分かれているので、そこに線が出てしまう
     let person = mesh.mat.contains(&HAIR) || !mesh.tone.is_empty();
@@ -187,8 +197,10 @@ pub fn is_clear(mat: u8) -> bool {
     matches!(mat, GLASS | TINT | LOWE) || mat >= crate::paint::CLEAR
 }
 
+/// 断面の上の点（m）
 pub type P2 = [f32; 2];
 
+/// 多角形の面積の2倍。反時計回りなら正。
 pub fn area2(p: &[P2]) -> f32 {
     (0..p.len())
         .map(|i| {
@@ -216,6 +228,8 @@ impl Mesh {
     }
 
     /// 穴のある2D断面を w0 から w1 まで押し出す。map は向きを保つ座標変換。
+    // Rust の文法：引数の map: impl Fn(…) には、関数やクロージャを渡せる。渡したものごとに専用のコードが作られるので、呼び出しの手間がほとんどかからない。
+    // Fn は何度でも呼べるもの、FnMut は呼んだときに外の変数を書き換えてもよいもの、FnOnce は1度だけ呼べるもの。下の with は、1度しか呼ばないので FnOnce で受け取る。
     pub fn extrude(
         &mut self,
         outer: &[P2],
@@ -409,6 +423,7 @@ impl Mesh {
     pub fn basin(&mut self, lo: [f32; 3], hi: [f32; 3], a: P2, b: P2, depth: f32) {
         let base = self.pos.len() as u32;
         let ring = |m: &mut Self, a: P2, b: P2, z: f32| m.pos.extend([[a[0], a[1], z], [b[0], a[1], z], [b[0], b[1], z], [a[0], b[1], z]]);
+        // i、j は、槽の底を縁より小さくする幅。4つの輪を、外形の下端、外形の上端、槽の縁、槽の底の順に置き、隣り合う輪の間に面を張る。
         let (i, j) = ((b[0] - a[0]) * 0.1, (b[1] - a[1]) * 0.12);
         ring(self, [lo[0], lo[1]], [hi[0], hi[1]], lo[2]);
         ring(self, [lo[0], lo[1]], [hi[0], hi[1]], hi[2]);
@@ -428,6 +443,7 @@ impl Mesh {
     /// 2点を結ぶ細い棒（6角形の断面）
     pub fn bar(&mut self, a: [f32; 3], b: [f32; 3], r: f32) {
         let (a, b) = (Vec3::from(a), Vec3::from(b));
+        // d は棒の軸の向き、u と v は、軸に垂直で互いに直交する2方向。u と v の面に6角形を描き、両端に置く。
         let d = (b - a).normalize_or_zero();
         let u = d.cross(if d.z.abs() < 0.9 { Vec3::Z } else { Vec3::X }).normalize_or_zero();
         let v = d.cross(u);
@@ -603,6 +619,7 @@ impl Mesh {
     /// 手すり。style は 0 縦格子、1 ガラス、2 横桟。
     #[allow(clippy::too_many_arguments)]
     fn railing(&mut self, at: &impl Fn(f32, f32, f32) -> [f32; 3], stops: &[f32], first: f32, last: f32, thick: f32, height: f32, style: u8) {
+        // y は笠木の幅の半分。支柱は 1.2m 以下の間隔で立て、上端に厚さ 35mm の笠木を載せる。
         let y = thick / 2.0;
         let len = last - first;
         let n = (len / 1.2).ceil().max(1.0);
@@ -614,6 +631,7 @@ impl Mesh {
         match style {
             1 => self.block(at, stops, [first + 0.03, last - 0.03], [-0.005, 0.005], [0.06, height - 0.06], GLASS),
             2 => {
+                // 横桟は、およそ 13cm おきに並べる
                 let rows = ((height - 0.15) / 0.13).floor().max(1.0) as i32;
                 for i in 0..rows {
                     let z = 0.09 + (height - 0.2) * i as f32 / rows as f32;
@@ -622,6 +640,7 @@ impl Mesh {
             }
             _ => {
                 self.block(at, stops, [first, last], [-0.01, 0.01], [0.07, 0.09], FRAME);
+                // 縦の格子は、人がすり抜けないように、11cm 以下の間隔で並べる
                 let m = (len / 0.11).ceil().max(1.0);
                 for i in 1..m as i32 {
                     let s = first + len * i as f32 / m;
@@ -804,6 +823,7 @@ pub struct Station {
     pub up: Vec3,
 }
 
+/// パラメータから輪郭を読む。並びは「輪郭の数、（点の数、x、y、x、y、…）の繰り返し」。
 fn read_rings(p: &[f32]) -> Vec<Vec<P2>> {
     let (mut rings, mut at) = (vec![], 1);
     for _ in 0..p[0] as usize {
@@ -856,6 +876,7 @@ pub struct Hole {
     pub flip: u8,
 }
 
+/// 板の種類ごとに違う寸法。壁、カーテンウォール、手すりは、芯の線に沿った板として同じ仕組みで作る。
 pub enum PanelBody {
     Wall(Vec<Hole>),
     /// 上端の高さが変わる壁：(始点からの長さ, 右の面の高さ, 左の面の高さ)
@@ -885,6 +906,9 @@ pub fn panel(line: &[([f32; 2], [f32; 2], f32)], height: f32, thick: f32, body: 
         })
     });
     centred(points, |c| {
+        // ここから並べる順は、読む側の panels とそろえる。
+        // 中心の高さ、高さ、厚さ、点の数、点ごとの5個（位置 x, y、左向き x, y、始点からの長さ）、板の種類、種類ごとの値。
+        // 開口は5個ずつで、始まり、下端、終わり、上端、建具の種類 + 向き × 16。
         let mut p = vec![c.z, height, thick, line.len() as f32];
         for (q, n, s) in line {
             p.extend([q[0] - c.x, q[1] - c.y, n[0], n[1], *s]);
@@ -935,17 +959,21 @@ pub fn solid(axis: u8, half: f32, s0: f32, s1: f32, rings: &[Vec<P2>]) -> Vec<f3
     p
 }
 
+/// 寸法の半分。形のパラメータの先頭3つは、どの種類でも外接直方体の寸法なので、形を作らなくても分かる。
 pub fn half_size(params: &[f32]) -> Vec3 {
     Vec3::new(params[0], params[1], params[2]) / 2.0
 }
 
 // ---- クラスタ ----
 
+/// クラスタ1つの大きさ（バイト）、三角形の数の上限、「三角形の少ないクラスタ」とみなす三角形の数
 pub const CLUSTER_BYTES: usize = 1024;
 pub const CLUSTER_TRIS: usize = 64;
 pub const SMALL_TRIS: usize = 16;
+/// 頂点の番号に使うバイト数。三角形1つに3つ、番号1つに1バイトを使う。
 const INDEX_BYTES: usize = CLUSTER_TRIS * 3;
 /// 1頂点は i16 が4つ（x, y, z, 素材）で8バイト。色を持つ形では、続けて色の4バイト。
+// Rust の文法：const fn は、コンパイルの時にも計算できる関数。定数や配列の長さを求める式の中でも呼べる。
 const fn cluster_verts(size: usize) -> usize {
     (CLUSTER_BYTES - INDEX_BYTES) / size
 }
@@ -954,6 +982,7 @@ const fn cluster_verts(size: usize) -> usize {
 /// 先頭192バイトが頂点番号（下位7bit）、残りが量子化した頂点。
 /// 頂点番号の最上位bitは、その頂点から次の頂点への辺を輪郭線として描く印。
 #[derive(Clone, Copy)]
+// Rust の文法：align(4) は、メモリの上で4の倍数の位置に置く指定。バイトの列を、f32 や u32 の列として GPU へ渡せるようにする。
 #[repr(C, align(4))]
 pub struct Cluster(pub [u8; CLUSTER_BYTES]);
 
@@ -1005,6 +1034,8 @@ impl Cluster {
     }
 }
 
+/// 位置を、部材の寸法の半分を 32767 とする16ビットの整数に直す。f32 の3つ（12バイト）が、素材の番号を入れる欄を含めて8バイトで済む。
+/// シェーダーでは、部材の寸法の半分を掛けて元の位置に戻す。
 pub fn quantize(p: [f32; 3], half: Vec3) -> [i16; 4] {
     let q = |v: f32, h: f32| (v / h * 32767.0).round().clamp(-32767.0, 32767.0) as i16;
     [q(p[0], half.x), q(p[1], half.y), q(p[2], half.z), 0]

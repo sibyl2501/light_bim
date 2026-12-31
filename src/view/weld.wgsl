@@ -15,9 +15,11 @@ struct Welded {
 
 @group(1) @binding(0) var<storage, read_write> welded: Welded;
 
+// 三角形の多いクラスタと少ないクラスタの、書き出す三角形の数。実際の数が少なくても、この数で固定する。
 const LARGE: u32 = 64u;
 const SMALL: u32 = 16u;
 
+// 三角形1つを、並列の処理1つで受け持つ。t は、書き出す並びの中での三角形の番号。
 @compute @workgroup_size(64)
 fn weld(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) local: u32) {
     let t = (group.x + group.y * 256u) * 64u + local;
@@ -29,6 +31,7 @@ fn weld(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lo
         n = welded.large + rest / SMALL;
         k = rest % SMALL;
     }
+    // n はクラスタの番号、k はその中での三角形の番号になった。頂点の番号と位置を読む。
     let e = entries[n];
     let base = base_of(n);
     let i = instances[e.x];

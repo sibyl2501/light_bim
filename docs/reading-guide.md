@@ -1,6 +1,6 @@
 # コードの読み方
 
-約7万7千行のコードを、どこからどの順に読めばよいかをまとめる。関数名はエディタの検索でそのまま探せる。
+約8万3千行のコードを、どこからどの順に読めばよいかをまとめる。関数名はエディタの検索でそのまま探せる。
 
 | 知りたいこと | 読む所 |
 |---|---|
@@ -113,6 +113,24 @@ flowchart LR
 
 「レンダリング」のタブは `app/render.rs`、3Dの視点を止めたときに表示を替える処理は `app/viewer.rs` の `live` にある。どちらも同じ `World` と `Worker` を使う。`World` の形状は `render/mod.rs` の `Stock` が別のスレッドで作り、部材を隠したときや戻したときは変わった分だけを直す。
 
+## 値の行き先
+
+主な構造体について、どこで作られ、どこへ渡り、画面や書き出しの何が変わるかをまとめる。ある値を変えると何に影響するかを知りたいときに使う。
+
+| 構造体 | 作る所 | 渡す先 | 変わるもの |
+|---|---|---|---|
+| `Change`（1つの項目の、変更前と変更後） | `Doc::commit` | `save.rs`、`Model::update` | 保存する内容、履歴、変わった部材とその隣の部材の立体 |
+| `Solid`（取り合いを済ませた立体） | `joint.rs` の `Joiner` | `derive.rs`、`drawing.rs`、`ifc.rs` | 画面、図面、IFC での部材の形 |
+| `Net`（仕口で切り詰めた後の数量） | `joint.rs` | `paper/tables.rs`、`ifc.rs` | 数量表と、IFC の数量の項目。形には影響しない |
+| `Instance`（部材1つの位置、寸法、素材の番号） | `derive.rs` | `engine.rs` から `shader.wgsl` と `real.wgsl` | 3Dと平面での位置、大きさ、色、選択中の表示 |
+| `Mesh`（三角形） | `geometry.rs` の `build` | `clusters`、`drawing.rs`、`ifc.rs`、レンダリング | 部材の細かい形 |
+| `Cluster`、`Bounds`（三角形64個までのまとまりと、その範囲） | `geometry.rs` の `clusters`、`Cluster::bounds` | `pool.rs`、`engine.rs` | 画面に描く三角形。`Bounds` は、画面の外や裏を向いたものを省くために使う |
+| `palette.rs` の `Look`、`Row`（色、粗さ、模様） | `palette.rs` の `LOOKS`、`Skins` | 各シェーダーの `Look` | 素材の見え方。`Instance::style` の番号で行を選ぶ |
+| `Camera`（視点） | `app/` の操作 | `CameraUniform`、`cull`、`pick.rs` | 見える範囲、描く部材の選び方、クリックした部材の判定 |
+| `render::Settings`（日時、天気、露出など） | 設定の欄 | 3Dは `Daylight` から `daylight.rs` の `Setup`、レンダリングは `render/mod.rs` の `Setup` | リアルな表示とレンダリングの、光、空、明るさ |
+| `Drawing`（切り口と見える線） | `drawing.rs` の `draw` | `sheet.rs` の `compose` | 図面の線と塗り |
+| `Page`（紙の上の図形） | `sheet.rs` の `compose` | `pdf.rs`、`dxf.rs`、画面の下見 | 書き出した図面 |
+
 ## 読む順番
 
 初めて読むときは、次の順に読むことをお勧めする。1〜3で、データがどのように立体になるかが分かる。
@@ -124,7 +142,7 @@ flowchart LR
 | 3 | `derive.rs` | `Model::update`、`Model::place` |
 | 4 | `geometry.rs` | `Kind`、`build`、`solid`（断面を押し出す）、`clusters` |
 | 5 | `scene.rs`、`engine.rs` | `Instance`、`Engine::cull`、`Engine::render` |
-| 6 | `app/mod.rs` | `App`、`Action`、`App::run`、`App::commit` |
+| 6 | `app/mod.rs`、`app/actions.rs` | `App`、`App::run`、`App::commit`、`Action` |
 | 7 | `app/viewport.rs`、`app/tools.rs` | `viewport`、`snap`、`draft` |
 | 8 | `app/native.rs`、`native/Engine.swift`、`native/Page.swift` | `command`、`page`、`PageModel` |
 
@@ -167,6 +185,40 @@ flowchart LR
 | `Arc<…>` | 複数の場所やスレッドから複製せずに共有する |
 | `&[T]` | 並びの一部を複製せずに参照する |
 
+ほかの言語であまり見ない書き方には、使っている所に「Rust の文法：」で始まるコメントを付けてある。エディタでこの言葉を検索すると、すべての解説を順に読める。同じ書き方が何度も出てくるときは、次の1か所だけで解説している。
+
+| 書き方 | 解説のある所 |
+|---|---|
+| 関数やクロージャを渡す `impl Fn`、`FnMut`、`FnOnce` | `solid/geometry.rs` の `Mesh::extrude` |
+| クロージャを返す `-> impl Fn(…) + '_` | `solid/geometry.rs` の `is_soft` |
+| 実行の時に型が決まる `Box<dyn FnMut(…) + Send>`、`&mut dyn FnMut` | `view/pool.rs` の `Source`、`solid/sash.rs` の `Put` |
+| 関数を指す型 `fn(&T) -> bool` | `city/roof/gear.rs` の `arrange` |
+| 参照の有効な範囲 `'a` | `solid/joint.rs` の `Joiner` |
+| 型に付ける条件 `T: Send + 'static` | `app/later.rs` の `Later` |
+| 型の一部になる数 `const N: usize` | `crates/kernel/src/int.rs` の `Int`、`data/ids.rs` の `Selection` |
+| 演算子の実装 `impl Add for …` | `crates/kernel/src/int.rs` の `Int` |
+| 自分で決める `trait` | `app/lines.rs` の `Cross` |
+| `Deref`、`Drop`、`Iterator` の実装 | `data/ids.rs` の `Selection`、`view/pool.rs` の `Streamer`、`check/model.rs` の `Generator` |
+| 順に出す `impl Iterator`、`iter::from_fn`、`scan`、`chunk_by` | `city/roof/gear.rs` の `Face::edges`、`exchange/dxf.rs` の `pairs`、`paper/sheet.rs` の `table`、`view/scene.rs` の `group` |
+| 失敗をまとめる `collect::<Result<Vec<_>>>()?` | `solid/carve.rs` の `body` |
+| 条件から値を作る `then`、`then_some` | `city/roof/gear.rs` の `Face::new` |
+| 表に入れるか直す `entry(…).and_modify(…).or_insert(…)` | `view/engine.rs` の `largest_first` |
+| 中身を取り出す `std::mem::take` | `view/scene.rs` の `Scene::compact` |
+| 分解して名前を付ける `if let [a, b] = …`、`名前 @ パターン`、`1..` | `make/build.rs` の `stair_void`、`lib.rs` の `town`、`data/save.rs` の `version` |
+| 構造体を分解して写す `let &mut Sash { a, b, .. } = self` | `solid/sash.rs` の `Sash::sash` |
+| `if let … && 条件` | `crates/kernel/src/tree.rs` の `join` |
+| 名前を付けた繰り返し `'find: for` | `city/building/shell.rs` |
+| コードを作る `macro_rules!` | `solid/geometry.rs` の `materials!` |
+| コンパイルの時に計算する `const fn`、`include_str!` | `solid/geometry.rs` の `cluster_verts`、`look/palette.rs` の `shared` |
+| 1度だけ作る `OnceLock`、`LazyLock`、`static` | `exchange/text.rs` の `japanese_font`、`solid/carve.rs` の `KEPT`、`parts/figure.rs` の `figure` |
+| スレッドで共有する `Arc`、`Mutex`、`Condvar`、`Atomic…` | `view/pool.rs` の `Streamer`、`view/engine.rs` の `count`、`render/worker.rs` の `Share` |
+| 並列の処理 `par_iter`、`thread::scope` | `view/engine.rs` の `Engine::cull`、`exchange/export.rs` の `drawings` |
+| 異常終了を受け止める `catch_unwind` | `app/later.rs` の `Later::start` |
+| 最後まで残す `Box::leak` | `exchange/text.rs` の `system_font` |
+| メモリの並びの指定 `#[repr(C)]`、`Pod`、`align` | `view/scene.rs` の `Instance`、`solid/geometry.rs` の `Cluster` |
+| 環境ごとに分ける `#[cfg(…)]` と、`unsafe` | `view/pool.rs` の `Streamer::new` |
+| Swift や C とつなぐ `extern "C"`、`no_mangle`、`Box::into_raw` | `app/native.rs` の `lb_open` |
+
 ## ファイルの地図
 
 場所は `src/` から書く。フォルダの中のファイルも、コードでは `crate::doc` のように短い名前で参照する（`lib.rs` の先頭でまとめて読み込んでいる）。
@@ -174,20 +226,28 @@ flowchart LR
 | 分担 | ファイル |
 |---|---|
 | 編集データ | `data/` 以下。`doc.rs` データと履歴、`save.rs` 保存、`ids.rs` 番号を鍵にする表、`asset.rs` 取り込んだ画像・線・立体と下図 |
-| 部材を作る、直す | `make/` 以下。`build.rs` 一括配置と小屋組、`edit.rs` 延長・切断・分割、`group.rs` グループ、`trim.rs` 端の納まり、`samples/` 見本の建物（`around.rs` は取り込んだ建物の周辺） |
-| 実在する街並み | `city/` 以下。`gml.rs` 3D都市モデル（CityGML）、`osm.rs` OpenStreetMap、`land.rs` 標高と道路、`shell.rs` 窓割り、`street.rs` 街路樹や白線、`roads.rs` 中心線から作る道路、`deck.rs` 歩行者デッキと高架、`frame.rs` 建物の躯体、`small.rs` 小さいビルの外壁、店先、看板、屋上の設備、`window.rs` 小さいビルの窓（枠、ガラス、ブラインド、室内、照明）、`rooftop.rs` 主な建物の屋上（防水の床、塔屋、設備、配管、ゴンドラ）、`gear.rs` どの建物の屋上にも置く物（面積から種類と数を決める）、`garden.rs` 大阪駅などの屋上の広場、`photo.rs` 空中写真から読み取った屋上の配置、`night.rs` 夜の照明、`program.rs` 階ごとの用途、`plan.rs` 1区画の設計、`interior.rs` 内装の割り付け、`plaza.rs` ガラス屋根の吹き抜け、`station.rs` 大阪駅、`tower.rs` 1棟ずつのファイルと図面、`common.rs` どの街並みでも同じ処理（建物の照合と組分け、地面、歩道の人と照明）、`kasumigaseki.rs` 霞が関の組み立て、`umeda.rs` 梅田の組み立て、`canopy.rs`・`train.rs`・`wheel.rs` 梅田の公園の大屋根、電車、観覧車、`river.rs` 川の水面と護岸、`bridge.rs` 川を渡る橋、`viaduct.rs` 高速道路、`classic.rs` 歴史的建築、`nakanoshima.rs` 中之島の組み立て、`osaka.rs` 梅田から中之島までをつないだ街並み、`landmark.rs` 図面と写真を参照した建物の部分ごとの外観、`overpass.rs` 歩道橋、`far.rs` 範囲の外の街、`source.rs` 元のデータの読み込み。架空の都市は、`tokyo3.rs` 第3新東京市の組み立て、`hills.rs` 周りの地形と高架道路、`suburb.rs` 六角形の街区の低層の街、`blocks.rs` 動かない建物、`spire.rs` 塔の外観、`lift.rs` 縦穴と扉、`mono.rs` モノレール、`wires.rs` 電柱と鉄塔、`geofront.rs` 地下の空洞、`terrain.rs` 広い地形 |
+| 部材を作る、直す | `make/` 以下。`presets.rs` 初めから入れておく符号、`template.rs` 新しい建物の作成、`build.rs` 一括配置と小屋組、`edit.rs` 延長・切断・分割、`group.rs` グループ、`trim.rs` 端の納まり |
+| 見本の建物 | `samples/` 以下。建物ごとのファイルと、`frames.rs` 躯体だけの見本、`around.rs` 取り込んだ建物の周辺 |
+| 街並み | `city/` 以下。`mod.rs` 緯度と経度の変換、`site.rs` 仕上げの指定と部材の配置、`soup.rs` 面から三角形の立体を作る処理、`night.rs` 夜の照明。ほかは次のフォルダに分けてある |
+| 　元のデータ | `city/load/`：`gml.rs` 3D都市モデル（CityGML）、`osm.rs` OpenStreetMap、`land.rs` 標高と道路、`source.rs` 読み込みの手順 |
+| 　道路、川、鉄道 | `city/road/`：`roads.rs` 中心線から作る道路、`street.rs` 街路樹、白線、人、車、`deck.rs` 歩行者デッキと高架、`overpass.rs` 歩道橋、`viaduct.rs` 高速道路、`bridge.rs` 川を渡る橋、`river.rs` 水面と護岸、`train.rs` 電車 |
+| 　建物の外観と躯体 | `city/building/`：`shell.rs` 外形と窓割り、`frame.rs` 躯体、`landmark.rs` 図面と写真を参照した建物、`small.rs` 小さいビルの外壁、店先、看板、`window.rs` 小さいビルの窓、`classic.rs` 歴史的建築、`station.rs` 大阪駅、`canopy.rs` 公園の大屋根、`wheel.rs` 観覧車、`tower.rs` 1棟ずつのファイルと図面 |
+| 　屋上 | `city/roof/`：`rooftop.rs` 主な建物の塔屋、設備、ゴンドラ、`gear.rs` どの建物の屋上にも置く物（面積から種類と数を決める）、`garden.rs` 屋上の広場、`photo.rs` 空中写真から読み取った配置 |
+| 　建物の内部 | `city/inside/`：`program.rs` 階ごとの用途、`plan.rs` 1区画の設計、`interior.rs` 割り付けと内装の部材、`plaza.rs` ガラス屋根の吹き抜け |
+| 　街ごとの組み立て | `city/town/`：`common.rs` どの街でも同じ処理、`far.rs` 範囲の外の街、`kasumigaseki.rs`、`umeda.rs`、`nakanoshima.rs`、`osaka.rs` 梅田から中之島までをつないだ街並み、`tokyo3.rs` 架空の第3新東京市、`urban_demo.rs` 道路と水辺の部品を並べた街区 |
+| 　架空の都市だけで使う物 | `city/fiction/`：`terrain.rs` 広い地形、`hills.rs` 周りの山と湖と高架道路、`suburb.rs` 六角形の街区の低層の街、`blocks.rs` 動かない建物、`spire.rs` 塔、`lift.rs` 縦穴と扉、`geofront.rs` 地下の空洞、`mono.rs` モノレール、`wires.rs` 電柱と鉄塔 |
 | 立体の計算 | `solid/` 以下。`joint.rs` 取り合い、`derive.rs` 変更の反映、`geometry.rs` 三角形、`sash.rs` 窓とドア、`reduce.rs` 遠くの部材の三角形を減らす、`path.rs` 円弧、`roof.rs` 屋根、`region.rs` 多角形と部屋、`carve.rs` 立体の足し引き |
 | 部品と材料 | `parts/` 部品の一覧（`mod.rs`）と、分類ごとの形（`figure.rs` は人、ほかは家具、水まわり、設備、外構、道路、店舗など）、`look/` の `foliage.rs` レンダリング用の植栽、`palette.rs` 色と質感、`paint.rs` 取り込んだ材料と仕上げの対応、`layers.rs` 層の材料、`shared.wgsl` すべてのシェーダーの共通部分、`surface.wgsl`、`sky.wgsl`、`tone.wgsl` 素材、空、階調の計算（レンダリングと3Dで共通） |
 | 画面に描く | `view/` 以下。`scene.rs` 索引、`engine.rs` 1コマの処理、`pool.rs` 形状の用意、`occlusion.rs` 隠れた部材の判定、`pick.rs` 選択、`camera.rs` 視点、`shader.wgsl` 画面のシェーダー、`shadow.rs` 影の画像と、ふだんの3Dに付ける影（`cast.wgsl` 影の画像、`sunlit.wgsl` 影の読み取り、`shade.wgsl` 影の付いた面）、`daylight.rs` レンダリングに近い見た目の3D（`real.wgsl` 素材と光、`weld.wgsl` 頂点の並び、`probe.wgsl` 空からの光、`develop.wgsl` 仕上げ）、`clock.rs` GPU の時間 |
 | 画面（Swift） | `native/` 以下。`Main.swift` 起動とメニュー、`Engine.swift` Rust の呼び出しと画面の状態、`Canvas.swift` 作図面、`Views.swift` 道具とタブとナビゲータ、`Layers.swift` レイヤー、`Page.swift` 設定の欄、`Settings.swift` 仕上げと検索、`Table.swift` 一覧表、`Icons.swift` 道具のアイコン、`light_bim.h` Rust の関数の一覧 |
-| 操作の処理 | `app/` 以下。`mod.rs` 状態と操作、`native.rs` Swift とのつなぎ、`viewport.rs` 平面と3D、`tools.rs` 作図とスナップ、`gestures.rs` 指の操作、`groups.rs` 移動・複写と保存した視点、`lines.rs` 平面の線、`underlay.rs` 下図と読み込み、`pace.rs` 描き直す頻度、`later.rs` 重い計算を別のスレッドで進める仕組み、`choices.rs` どちらの画面からも使う選択肢と操作 |
+| 操作の処理 | `app/` 以下。`mod.rs` 状態と操作の実行、`actions.rs` 道具と操作の一覧と作図の設定、`native.rs` Swift とのつなぎ、`viewport.rs` 平面と3D、`tools.rs` 作図とスナップ、`gestures.rs` 指の操作、`groups.rs` 移動・複写と保存した視点、`lines.rs` 平面の線、`underlay.rs` 下図と読み込み、`pace.rs` 描き直す頻度、`later.rs` 重い計算を別のスレッドで進める仕組み、`choices.rs` どちらの画面からも使う選択肢と操作 |
 | 設定の項目 | `app/` の `page.rs` 項目を並べる部品、`pages.rs` 道具と部材、`asks.rs` 小さなウィンドウ、`drawings.rs` 図面、`tables.rs` 表、`render.rs` レンダリング、`viewer.rs` 見る画面、`models.rs` 3Dモデル |
 | コマンド | `lib.rs` 引数の受け付け、`commands.rs` 画面を開かずに行う読み込みや画像の作成 |
 | egui の画面 | `app/` の `shell.rs` ウィンドウ、`panels.rs` 上下と左の欄、`editor.rs` 選んだ部材と符号、`options.rs` 道具の設定、`theme.rs` 見た目（作図面の色は Swift の画面でも使う） |
-| レンダリング | `render/` 以下。`mod.rs` 計算の準備と設定、`rays.rs` と `rays.wgsl` Metal の光線追跡による当たり判定、`bvh.rs` と `search.wgsl` それに対応しない環境での当たり判定、`sun.rs` 太陽と空、`town.rs` 街の外側の建物、`trace.wgsl` 光の計算、`finish.wgsl` 仕上げ、`worker.rs` 専用のスレッド。`sights.rs` は視点の候補を選ぶ |
+| レンダリング | `render/` 以下。`mod.rs` 計算の準備と設定、`mesh.rs` 形を計算用の三角形に直す処理、`lamps.rs` 照明の選び方、`upload.rs` GPU への転送、`rays.rs` と `rays.wgsl` Metal の光線追跡による当たり判定、`bvh.rs` と `search.wgsl` それに対応しない環境での当たり判定、`sun.rs` 太陽と空、`town.rs` 街の外側の建物、`trace.wgsl` 光の計算、`finish.wgsl` 仕上げ、`worker.rs` 専用のスレッド。`sights.rs` は視点の候補を選ぶ |
 | 幾何カーネル | `crates/kernel` 以下。ファイルの分担は [kernel-plan.md](kernel-plan.md#構成) にある |
 | 図面と表 | `paper/` 以下。`sheet.rs` 紙への割り付け、`drawing.rs` 切り口と見える線、`symbols.rs` 建具の記号、`tables.rs` 表 |
-| ファイルの受け渡し | `exchange/` 以下。`text.rs` 数の書き方と日本語フォント、`export.rs`、`pdf.rs`、`dxf.rs`、`ifc.rs` 書き出し、`step.rs`・`ifc_geom.rs`・`ifc_info.rs`・`ifc_read.rs` 読み込み、`gltf.rs` glTF の3Dモデルの読み込み |
+| ファイルの受け渡し | `exchange/` 以下。`text.rs` 数の書き方と日本語フォント、`export.rs`、`pdf.rs`、`dxf.rs`、`ifc.rs` 書き出し、`step.rs`・`ifc_geom.rs`・`ifc_info.rs`・`ifc_forms.rs`・`ifc_read.rs` 読み込み（`ifc_forms.rs` は、立体の形から壁、線材、板を読み取る）、`gltf.rs` glTF の3Dモデルの読み込み |
 | 確認と測定 | `check/` 以下。`scenario/` 操作の自動確認（題材ごとのファイル）、`measure.rs` 操作の速さと待ち時間、`bench.rs` 速さとメモリ、`model.rs` 100万部材の検証用モデル |
 
 ## 変えたいときに直す所
@@ -196,8 +256,8 @@ flowchart LR
 |---|---|
 | 部品を1つ増やす | `parts/mod.rs` の `Part`、`PARTS`、`shape` と、形を作る関数（`parts/` の、分類のファイル）。平面と3D、レンダリング、IFC には自動で反映される |
 | 仕上げを増やす | `palette.rs` の `LOOKS`。新しい模様なら `Pattern` と、`surface.wgsl`、`shader.wgsl`。番号は `PAT_名前`、`MAT_名前` としてシェーダーに自動で渡される |
-| メニューの項目を増やす | `app/mod.rs` の `Action`、`Action::ALL`（名前、検索の言葉、キー）、`App::run`。メニューバーの並びは `native/Main.swift` の `menu` |
-| 道具を増やす | `app/mod.rs` の `Tool`、`app/tools.rs` の `draft`、設定の項目は `app/pages.rs`。左に並べる順は `native/Views.swift` の `TOOLS`、アイコンは `native/Icons.swift`。egui の画面では `app/options.rs` と、`app/theme.rs` の `marks` |
+| メニューの項目を増やす | `app/actions.rs` の `Action`、`Action::ALL`（名前、検索の言葉、キー）、`app/mod.rs` の `App::run`。メニューバーの並びは `native/Main.swift` の `menu` |
+| 道具を増やす | `app/actions.rs` の `Tool`、`app/tools.rs` の `draft`、設定の項目は `app/pages.rs`。左に並べる順は `native/Views.swift` の `TOOLS`、アイコンは `native/Icons.swift`。egui の画面では `app/options.rs` と、`app/theme.rs` の `marks` |
 | 設定の項目を増やす | `app/pages.rs` か、その画面のファイルの末尾（`render_page` など）。Swift のコードは直さなくてよい |
 | レンダリングの設定を増やす | `render/mod.rs` の `Settings`。GPU で使う値は `Setup` にも加え、`trace.wgsl` と `finish.wgsl` にある同じ名前の構造体と、項目の順と大きさをそろえる |
 | 取り合いの決まりを変える | `joint.rs` の `Joiner`。変えたら `derive.rs` の試験で確かめる |
@@ -225,9 +285,9 @@ flowchart LR
 - レンダリング用の形状はGPUにだけ置く（`World::load`）：送り終えたら手元の並びを捨てる。視点を変えても送り直さない
 - 取り込んだ3Dモデルは形を2つ持つ（`Shape3::coarse`）：画面、選択、図面には、画像の色を頂点に写した粗い形（1万2千三角形まで）を使い、元の細かい形と画像はレンダリングだけで使う
 - レンダリングの計算は4通り用意する（`Programs::trace`）：画像を貼った形の有無と、街の外側の建物の有無の組み合わせごとに、使わない処理を含まないものを使う。1つにまとめると、画像を使わない建物でも約5%遅くなった
-- 重い判定の前に、簡単な判定で候補を減らす（`ifc_read.rs` の `six_faced`）：IFC の壁が傾いた壁かを調べるには、立体の角を誤差なしで求める必要があり、窓の多い外壁では1つに数秒かかる。先に面の数を数えて除くと、梅田の IFC の読み込みが約80秒から約4秒になった
+- 重い判定の前に、簡単な判定で候補を減らす（`ifc_forms.rs` の `six_faced`）：IFC の壁が傾いた壁かを調べるには、立体の角を誤差なしで求める必要があり、窓の多い外壁では1つに数秒かかる。先に面の数を数えて除くと、梅田の IFC の読み込みが約80秒から約4秒になった
 - 重い形は1度だけ作る（`parts/figure.rs` の `figure`）：人の形は計算が重いので姿勢ごとに保存しておき、大きさだけを合わせる。この計算の中で rayon を使うと、同じ形を待ち合って止まることがあるので、専用のスレッドに分けている
-- 近い照明を階層から選ぶ（`render/mod.rs` の `Lamps`）：照明を近いものどうしでまとめ、まとまりごとに明るさの上限を求める。すでに選んだ24個より暗いまとまりは、中を調べずに除く
+- 近い照明を階層から選ぶ（`render/lamps.rs` の `Lamps`）：照明を近いものどうしでまとめ、まとまりごとに明るさの上限を求める。すでに選んだ24個より暗いまとまりは、中を調べずに除く
 - 図面を1枚ずつ書き、メモリから除く（`export.rs` の `drawings`）：街並みの平面図では線が数百万本になる。全部の図面を計算してから書くと、その分のメモリが要る。1枚の中でも、同じ形の部材は三角形を共有する（`drawing.rs` の `Form`）
 - メモリを一度に確保する（`Vec::with_capacity`、`chunks`）：何万回も呼ばれる所では、確保のやり直しが計算より重い
 

@@ -159,6 +159,7 @@ impl App {
         self.keep("speed", key);
     }
 
+    /// 指の操作の割り当てを切り替え、設定に保存する
     pub fn set_hand(&mut self, hand: Hand) {
         self.control.hand = hand;
         self.say(match hand {
@@ -168,6 +169,7 @@ impl App {
         self.keep("hand", if hand == Hand::Mouse { "mouse" } else { "trackpad" });
     }
 
+    /// 描き直す頻度を切り替え、設定に保存する
     pub fn set_pace(&mut self, pace: Pace) {
         self.control.pace = pace;
         self.say(match pace {

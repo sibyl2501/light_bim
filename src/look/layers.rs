@@ -33,6 +33,7 @@ pub enum Stuff {
     Stone,
 }
 
+/// 層の材料の性質
 pub struct Info {
     pub stuff: Stuff,
     pub name: &'static str,

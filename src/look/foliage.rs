@@ -350,6 +350,7 @@ fn rock(m: &mut Mesh, g: &mut Rng, x: f32, y: f32, h: f32) {
 
 /// 曲がった幹から枝を張り、枝先ごとに葉の棚を作った松
 fn pine(m: &mut Mesh, g: &mut Rng, x: f32, y: f32, h: f32) {
+    // line は幹の曲がり、thick は幹の太さ。t は、幹に沿った位置（0 が根元、1 が先端）。
     let line = |t: f32| Vec3::new((t * 4.2).sin() * x * 0.16, (t * 3.1 + 0.8).sin() * y * 0.10 - y * 0.07, h * 0.90 * t);
     let thick = |t: f32| h * 0.026 * (1.0 - 0.82 * t);
     for i in 0..22 {
@@ -360,6 +361,7 @@ fn pine(m: &mut Mesh, g: &mut Rng, x: f32, y: f32, h: f32) {
     let mut pads: Vec<(Vec3, f32)> = vec![(line(1.0) + Vec3::Z * h * 0.02, 0.36)];
     for i in 0..13 {
         let t = 0.34 + 0.60 * i as f32 / 13.0;
+        // 2.399（黄金角、約137.5度）ずつ回すと、上から見て枝が重なりにくい。reach は枝の長さで、上の枝ほど短い。
         let a = i as f32 * 2.399 + 0.4;
         let reach = 0.80 * (1.0 - t).powf(0.55) + 0.14;
         let from = line(t);
@@ -389,12 +391,14 @@ fn pine(m: &mut Mesh, g: &mut Rng, x: f32, y: f32, h: f32) {
 
 /// 段になった枝に、細い葉を密に付けた針葉樹
 fn conifer(m: &mut Mesh, g: &mut Rng, x: f32, y: f32, h: f32) {
+    // 高さ z での幹の太さ。twigs には、小枝の付け根と、伸びる向きと長さを集める。
     let trunk = |z: f32| 0.017 * h * (1.0 - z / h).max(0.03);
     for i in 0..12 {
         let (a, b) = (h * i as f32 / 12.0, h * (i + 1) as f32 / 12.0);
         tube(m, Vec3::Z * a, trunk(a), Vec3::Z * b, trunk(b), 10);
     }
     let mut twigs: Vec<(Vec3, Vec3)> = vec![];
+    // whorls は枝の段の数、t は段の高さの割合、n はその段の枝の数。上の段ほど枝を短く、少なくする。
     let whorls = 26;
     for w in 0..whorls {
         let t = w as f32 / whorls as f32;
@@ -408,6 +412,7 @@ fn conifer(m: &mut Mesh, g: &mut Rng, x: f32, y: f32, h: f32) {
             tube(m, from, trunk(z) * 0.26, to, 0.0012 * h, 4);
             let d = to - from;
             let across = d.cross(Vec3::Z).normalize_or(Vec3::X);
+            // 枝の左右に付ける小枝の組の数。sag は、枝の中ほどを自重で下げる量。
             let sprays = (d.length() / (0.028 * h)).ceil().max(2.0) as i32;
             for s in 1..=sprays {
                 let u = s as f32 / sprays as f32;
@@ -420,6 +425,7 @@ fn conifer(m: &mut Mesh, g: &mut Rng, x: f32, y: f32, h: f32) {
             }
         }
     }
+    // 葉の総数が、枝の数によらず約2万6千枚になるように割り振る
     let each = (26_000 / twigs.len()).max(4);
     let len = 0.013 * h;
     for (at, d) in twigs {

@@ -194,6 +194,7 @@ pub enum Part {
 /// 部品の分類
 pub const GROUPS: [&str; 10] = ["家具", "水まわり", "設備・照明", "外構・植栽", "人・車", "窓まわり", "構造金物", "道路・交通", "橋・水辺", "店舗・施設"];
 
+/// 部品の一覧に出す情報と、初めの寸法
 pub struct Info {
     pub part: Part,
     pub name: &'static str,
@@ -210,6 +211,7 @@ const fn info(part: Part, name: &'static str, group: usize, size: [f64; 3], lift
     Info { part, name, group, size, lift, wall }
 }
 
+/// 部品の表。並びは Part と同じ（番号で引くので、順番がずれないことを試験で確かめている）。
 pub const PARTS: [Info; 161] = [
     info(Part::Desk, "机", 0, [1400.0, 700.0, 720.0], 0.0, true),
     info(Part::OfficeChair, "事務椅子", 0, [600.0, 600.0, 950.0], 0.0, false),
@@ -457,10 +459,12 @@ pub(crate) fn soft(m: &mut Mesh, lo: [f32; 3], hi: [f32; 3], r: f32, mat: u8) {
     m.loft(&[(ring(r), lo[2]), (ring(k), lo[2] + k), (ring(0.0), lo[2] + r), (ring(0.0), hi[2] - r), (ring(k), hi[2] - k), (ring(r), hi[2])], mat);
 }
 
+/// 2つの角 lo、hi で決まる直方体に、素材 mat を付けて加える
 pub(crate) fn cube(m: &mut Mesh, lo: [f32; 3], hi: [f32; 3], mat: u8) {
     m.with(mat, |m| m.cuboid(lo, hi));
 }
 
+/// 中心 (x, y)、半径 r の、z0 から z1 までの縦の円柱
 pub(crate) fn rod(m: &mut Mesh, x: f32, y: f32, r: f32, z0: f32, z1: f32, mat: u8) {
     m.with(mat, |m| m.cylinder(x, y, r, z0, z1, 16));
 }
@@ -468,6 +472,7 @@ pub(crate) fn rod(m: &mut Mesh, x: f32, y: f32, r: f32, z0: f32, z1: f32, mat: u
 /// でこぼこのある球。葉の塊に使う。
 pub(crate) fn blob(m: &mut Mesh, c: [f32; 3], r: [f32; 3], seed: u32, mat: u8) {
     let (rings, seg) = (11, 18);
+    // 半径に掛ける 0.86〜1.14 の値。番号だけから決まるので、同じ部品はいつも同じ形になる。
     let bump = |i: usize, j: usize| {
         let h = (i as u32 * 73_856_093) ^ ((j % seg) as u32 * 19_349_663) ^ (seed * 83_492_791);
         0.86 + (h.wrapping_mul(2_654_435_761) >> 24) as f32 / 255.0 * 0.28

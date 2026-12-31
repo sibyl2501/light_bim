@@ -88,7 +88,9 @@ fn lit(rel: vec3f, n: vec3f, flat_: vec3f, s: Surface, leaf: bool) -> vec4f {
 // mirror は、面に映る明るさ。soft_sun は、影の縁をぼかすか。
 fn shaded(rel: vec3f, n: vec3f, flat_: vec3f, s: Surface, leaf: bool, mirror: vec3f, soft_sun: bool) -> vec4f {
     let v = -normalize(rel);
+    // direct は太陽から直接届く光、soft は空と地面からの光と、面への映り込み
     var direct = vec3f(0.0);
+    // 葉の裏から当たった光が、葉を透けて出てくるときの色
     let through = s.rgb * select(vec3f(0.95, 0.95, 0.42), vec3f(0.92, 0.86, 0.90), s.rgb.b > 0.35);
     let facing = dot(flat_, setup.sun);
     if setup.sun.z > 0.0 && (facing > 0.0 || leaf) {
@@ -98,6 +100,7 @@ fn shaded(rel: vec3f, n: vec3f, flat_: vec3f, s: Surface, leaf: bool, mirror: ve
     let base = s.rgb * (1.0 - s.metal);
     var soft = base * (gathered(0u, n) + gathered(9u, n));
     if leaf { soft = soft * 0.7 + through * (gathered(0u, -n) + gathered(9u, -n)) * 0.3; }
+    // f は映り込みの割合。視線が面に沿うほど大きく、粗い面では小さくする。
     let f = fresnel(mix(vec3f(0.04), s.rgb, s.metal), max(dot(n, v), 0.0)) * (1.0 - 0.75 * s.rough * (1.0 - s.metal));
     soft = soft * (1.0 - f) + mirror * f;
     let c = direct + soft;
@@ -120,10 +123,12 @@ fn row_at(in: Varying, n: vec3f) -> u32 {
 // 細かい凹凸の分だけ傾けた向き。隣の画素との高さの差から求める。
 fn bumped(l: Look, uv: vec2f, p: vec3f, rel: vec3f, n: vec3f, px: f32) -> vec3f {
     if l.relief <= 0.0 || setup.white != 0u { return n; }
+    // k は凹凸を表す強さ。1画素に入る目地が増えるほど 0 に近づけ、ちらつきを防ぐ。
     let j = select(l.joint, l.joint.yx, l.joint.x <= 0.0);
     let k = 1.0 - smoothstep(0.1, 0.4, px / max(min(j.x, select(j.y, j.x, j.y <= 0.0)), 0.02));
     if k <= 0.0 { return n; }
     let h = height(l, uv, p) * l.relief * k;
+    // 右と下の画素との、位置の差（dx、dy）と高さの差から、面の傾き g を求める
     let dx = dpdx(rel);
     let dy = dpdy(rel);
     let a = cross(dy, n);
@@ -133,12 +138,14 @@ fn bumped(l: Look, uv: vec2f, p: vec3f, rel: vec3f, n: vec3f, px: f32) -> vec3f 
     return normalize(n - g * min(1.0, 1.2 / max(length(g), 1e-6)));
 }
 
+// 選んだ部材と、カーソルを重ねた部材の色を、赤に寄せる
 fn chosen(style: u32, c: vec3f) -> vec3f {
     if (style & 0x100u) != 0u { return mix(c, vec3f(0.80, 0.022, 0.008), 0.82); }
     if (style & 0x200u) != 0u { return mix(c, vec3f(1.0, 0.34, 0.20), 0.38); }
     return c;
 }
 
+// 面の色に光を当てた明るさ。w は、空と地面からの光が占める割合で、後で隅の暗がりを掛けるときに使う（develop.wgsl）。
 fn real(in: Varying, front: bool) -> vec4f {
     let v = -normalize(in.rel);
     var n = normalize(cross(dpdx(in.rel), dpdy(in.rel)));
@@ -148,6 +155,7 @@ fn real(in: Varying, front: bool) -> vec4f {
     let i = instances[id];
     let p = unturn(i.rot, in.rel + (camera.eye - i.center));
     let m = unturn(i.rot, n);
+    // 1. 素材の色。細かい模様が1画素より小さくなる所では、平均の色に近づけて、ちらつきを防ぐ。
     let row = row_at(in, n);
     let l = looks[row];
     let uv = on_face(p, m);
@@ -164,6 +172,7 @@ fn real(in: Varying, front: bool) -> vec4f {
         if (in.style & 0x100u) != 0u { return vec4f(s.rgb * luminance(gathered(0u, vec3f(0.0, 0.0, 1.0))), 0.0); }
         return vec4f(vec3f(0.018, 0.02, 0.024) * (luminance(setup.sunlight) * 0.3 + luminance(sky(vec3f(0.0, 0.0, 1.0))) * 3.0), 0.0);
     }
+    // 2. 光。照明の面は、当たる光によらず自分の明るさで描く。
     if l.pattern == PAT_LAMP { return vec4f(hazy(s.rgb * setup.lamp_gain * 1.2, in.rel), 0.0); }
     let bent = unturn(vec4f(-i.rot.xyz, i.rot.w), m);
     var c = lit(in.rel, bumped(l, uv, p, in.rel, bent, px), n, s, l.pattern == PAT_LEAF);
@@ -182,6 +191,7 @@ fn fs_real(in: Varying) -> @location(0) vec4f { return real(in, true); }
 // 遠くの葉と枝。三角形ごとに、最初の頂点で1回だけ光を計算し、中は同じ色で塗る。
 struct Leaf { @builtin(position) clip: vec4f, @location(0) @interpolate(flat, first) light: vec4f, @location(1) z: f32 }
 
+// 三角形の1つ目の頂点でだけ光を計算し、残りの2点では位置だけを返す
 @vertex
 fn vs_leaf(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> Leaf {
     let a = cluster_vertex(v, n);
@@ -222,11 +232,13 @@ fn fs_leaf_clip(in: Leaf) -> @location(0) vec4f {
     return in.light;
 }
 
+// 表示する高さの範囲の外か
 fn outside(rel: vec3f) -> bool {
     let z = rel.z + camera.eye.z;
     return z < camera.clip.x || z > camera.clip.y;
 }
 
+// 高さの範囲で切断するとき。裏面は切り口なので、深度も書き換える。
 @fragment
 fn fs_real_clip(in: Varying, @builtin(front_facing) front: bool) -> Cut {
     let color = real(in, front);
@@ -282,6 +294,7 @@ fn fs_real_glass_clip(in: Varying) -> @location(0) vec4f {
 
 // ---- 部材の外側：空、続きの地面、想像の街並み ----
 
+// 視点からの向きか、視点からの差（d）を持つ、大きな面の頂点
 struct Far { @builtin(position) clip: vec4f, @location(0) d: vec3f }
 
 // 画面全体を覆う三角形。深度は最も遠い 0 にし、何も描かれていない所だけに塗る。
@@ -323,6 +336,7 @@ fn fs_ground(in: Far) -> @location(0) vec4f {
     return vec4f(hazy(c.rgb, rel), c.a);
 }
 
+// 街の外側の想像の建物。視点をふさぐ建物は、画面の外へ出して描かない。
 @vertex
 fn vs_town(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> Varying {
     var out = box_corner(v, n);

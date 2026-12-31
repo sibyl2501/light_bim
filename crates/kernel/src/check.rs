@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 // ---- 共通の関数 ----
 
+/// 乱数（xorshift）。種が同じなら同じ並びになるので、失敗した例を再現できる。
 struct Dice(u64);
 
 impl Dice {
@@ -248,6 +249,7 @@ fn random_boxes_match_cell_count() {
     }
 }
 
+/// 試す立体の作り方。カーネルの立体と、正解を求めるための内外判定の両方を、ここから作る。
 #[derive(Clone, Debug)]
 enum Spec {
     Prism { axis: usize, rings: Vec<Vec<[i64; 2]>>, from: i64, to: [Point; 3] },
@@ -255,6 +257,7 @@ enum Spec {
     Brick([Point; 4]),
 }
 
+/// 格子の間隔。素数にして、割り切れる場合だけがたまたま正しくなるのを避ける。
 const STEP: i64 = 997;
 
 impl Spec {
@@ -726,6 +729,7 @@ fn aligning_keeps_or_refuses() {
 
 // ---- 不完全なメッシュ ----
 
+/// 点と三角形
 type Raw = (Vec<Point>, Vec<[u32; 3]>);
 
 fn both(a: &Raw, b: &Raw) -> Raw {

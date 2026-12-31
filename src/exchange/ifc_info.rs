@@ -19,6 +19,7 @@ pub struct Stuff {
     pub reversed: bool,
 }
 
+/// 材料の層か、断面を作る材料の1つ
 #[derive(Clone, Debug, Default)]
 pub struct Part {
     pub name: String,

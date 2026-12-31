@@ -19,6 +19,7 @@ use std::io;
 /// STEP の番号
 type Ref = u32;
 
+/// IFC の行を順に書く。行を1つ加えるたびに番号を付け、その番号（Ref）でほかの行から参照する。
 struct Writer<'a> {
     to: &'a mut dyn io::Write,
     /// まだ to へ書いていない行
@@ -67,12 +68,14 @@ fn text(s: &str) -> String {
     out
 }
 
+/// 番号の並びを (#1,#2,…) の形で書く
 fn list(refs: &[Ref]) -> String {
     let v: Vec<String> = refs.iter().map(|r| format!("#{r}")).collect();
     format!("({})", v.join(","))
 }
 
 impl Writer<'_> {
+    /// 行を1つ書き、付けた番号を返す
     fn add(&mut self, body: impl AsRef<str>) -> Ref {
         self.next += 1;
         let _ = writeln!(self.out, "#{}={};", self.next, body.as_ref());
@@ -90,6 +93,7 @@ impl Writer<'_> {
         self.out.clear();
     }
 
+    /// 同じ内容の行があれば、その番号を使い回す。なければ書く。
     fn share(&mut self, body: String) -> Ref {
         if let Some(r) = self.shared.get(&body) {
             return *r;
@@ -124,6 +128,7 @@ impl Writer<'_> {
     fn direction(&mut self, d: DVec3) -> Ref {
         self.share(format!("IFCDIRECTION(({},{},{}))", real(d.x), real(d.y), real(d.z)))
     }
+    /// 位置 at と、z 軸、x 軸の向き。向きが標準のままなら省いて書く。
     fn axes(&mut self, at: DVec3, z: DVec3, x: DVec3) -> Ref {
         let p = self.point(at);
         if z == DVec3::Z && x == DVec3::X {
@@ -132,18 +137,21 @@ impl Writer<'_> {
         let (z, x) = (self.direction(z), self.direction(x));
         self.share(format!("IFCAXIS2PLACEMENT3D(#{p},#{z},#{x})"))
     }
+    /// parent（なければ全体の座標）を基準にした配置
     fn placement(&mut self, parent: Option<Ref>, at: DVec3, z: DVec3, x: DVec3) -> Ref {
         let a = self.axes(at, z, x);
         let parent = parent.map_or("$".into(), |p| format!("#{p}"));
         self.add(format!("IFCLOCALPLACEMENT({parent},#{a})"))
     }
 
+    /// 閉じた折れ線。最後に始点へ戻る。
     fn polyline(&mut self, ring: &[DVec2]) -> Ref {
         let mut refs: Vec<Ref> = ring.iter().map(|p| self.point2(*p)).collect();
         refs.push(refs[0]);
         self.add(format!("IFCPOLYLINE({})", list(&refs)))
     }
 
+    /// 任意の形の断面。rings の先頭が外周で、残りは穴。
     fn profile(&mut self, rings: &[Vec<DVec2>]) -> Ref {
         let outer = self.polyline(&rings[0]);
         if rings.len() == 1 {
@@ -222,6 +230,7 @@ const LABELS: [&str; geometry::MATERIALS as usize] = [
     "紅葉", "花", "花びら", "草の穂", "庭石", "髪", "唇", "白く光る面",
 ];
 
+/// 建具の枠、ガラス、扉の色（0〜1）
 const FRAME_RGB: [f64; 3] = [0.30, 0.32, 0.34];
 const GLASS_RGB: [f64; 3] = [0.64, 0.79, 0.85];
 const DOOR_RGB: [f64; 3] = [0.62, 0.42, 0.25];
@@ -392,6 +401,7 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str, to: 
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');\nFILE_NAME({},'{time}',(''),(''),'light-bim','light-bim','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n",
         text(&format!("{name}.ifc"))
     );
+    // 座標系、単位、プロジェクト、敷地、建物
     let origin = w.axes(DVec3::ZERO, DVec3::Z, DVec3::X);
     let context = w.add(format!("IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#{origin},$)"));
     let body = w.add(format!("IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#{context},$,.MODEL_VIEW.,$)"));
@@ -444,6 +454,7 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str, to: 
         }
     }
 
+    // 部材。符号ごとにまとめて型と結び付けるため、書いた部材の番号を by_type に記録しておく。
     let mut by_type: BTreeMap<(Id, &str, &str), Vec<Ref>> = BTreeMap::new();
     let mut ids: Vec<Id> = data.elements.keys().copied().collect();
     ids.sort_unstable();
@@ -484,6 +495,7 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str, to: 
         let set = w.add(format!("IFCELEMENTQUANTITY({g},$,'Qto_SpaceBaseQuantities',$,$,(#{q}))"));
         w.relate("IFCRELDEFINESBYPROPERTIES", "room-define", *id as u64, format!("(#{r}),#{set}"));
     }
+    // 部材と部屋を、それぞれの階に入れる
     for (id, s) in &storeys {
         if !s.3.is_empty() {
             w.relate("IFCRELCONTAINEDINSPATIALSTRUCTURE", "contain", *id as u64, format!("{},#{}", list(&s.3), s.0));
@@ -522,6 +534,7 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str, to: 
     finish(w)
 }
 
+/// 終わりの行を書き、書き込みに失敗していれば、その理由を返す
 fn finish(mut w: Writer) -> io::Result<()> {
     w.out.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
     w.flush();
@@ -562,6 +575,7 @@ fn grid(w: &mut Writer, data: &Data, plan: Ref, parent: Ref) -> Option<Ref> {
     Some(w.add(format!("IFCGRID({g},$,{},$,$,#{at},#{r},{},{},$,.RECTANGULAR.)", text("通り芯"), list(&axes[0]), list(&axes[1]))))
 }
 
+/// 書いた部材1つの番号と、その開口に入れた建具の番号
 struct Made {
     product: Ref,
     fillings: Vec<Ref>,

@@ -102,6 +102,7 @@ fn plain(s: &str) -> String {
     out
 }
 
+/// DXF の要素をたどり、レイヤーごとの線と文字に直す
 struct Reader {
     blocks: HashMap<String, (DVec2, Vec<Entity>)>,
     layers: Vec<String>,
@@ -115,9 +116,11 @@ struct Reader {
     count: usize,
 }
 
+/// 読み込む点の数の上限
 const MOST: usize = 5_000_000;
 
 impl Reader {
+    /// レイヤーの番号。初めて出てきた名前には、新しい番号を付ける。
     fn layer(&mut self, name: &str) -> u16 {
         if let Some(i) = self.index.get(name) {
             return *i;
@@ -128,6 +131,7 @@ impl Reader {
         i
     }
 
+    /// 折れ線を to で動かして加える。上限を超えた分と、値の壊れた線は加えない。
     fn path(&mut self, layer: u16, to: &DAffine2, p: impl IntoIterator<Item = DVec2>) {
         let p: Vec<DVec2> = p.into_iter().map(|p| to.transform_point2(p)).collect();
         if p.len() > 1 && p.iter().all(|p| p.is_finite()) && self.count < MOST {
@@ -320,6 +324,7 @@ pub fn read(bytes: &[u8]) -> Result<(Lines, Vec<u16>)> {
     }
     let text = decode(bytes);
     let mut rows = text.lines();
+    // Rust の文法：iter::from_fn は、クロージャを繰り返し呼び、None が返るまでの値を順に出すイテレータを作る。中の ? は、行がなくなると None を返して終わらせる。
     let mut pairs = std::iter::from_fn(|| {
         let code = rows.next()?.trim().parse::<i32>().ok()?;
         Some((code, rows.next()?.to_owned()))
@@ -339,6 +344,7 @@ pub fn read(bytes: &[u8]) -> Result<(Lines, Vec<u16>)> {
     if !list.iter().any(|e| e.kind == "SECTION") {
         bail!("DXFとして読めない");
     }
+    // 次に、SECTION ごとに振り分ける。HEADER は単位、TABLES はレイヤー、BLOCKS は部品の定義、ENTITIES は図形。
     let mut unit = 1.0;
     let mut off = vec![];
     let mut section = String::new();
@@ -388,6 +394,7 @@ pub fn read(bytes: &[u8]) -> Result<(Lines, Vec<u16>)> {
             _ => {}
         }
     }
+    // 図形を線と文字に直す。座標は、f32 で精度が落ちないように、左下の角からの差で保存する。
     let to = DAffine2::from_scale(DVec2::splat(unit));
     for e in &model {
         r.put(e, &to, None, 0);
@@ -424,6 +431,7 @@ fn s(v: &str) -> Value<'_> {
 struct Rows(String);
 
 impl Rows {
+    /// DXF の決まりどおり、番号と値を1行ずつ交互に書く
     fn put(&mut self, rows: &[(i32, Value)]) {
         for (code, v) in rows {
             let _ = write!(self.0, "{code:>3}\r\n");
@@ -454,6 +462,7 @@ pub fn write(page: &Page, out: &mut impl Write) -> std::io::Result<()> {
     let mut names: Vec<&str> = page.layers.iter().map(|l| l.1).collect();
     names.sort_unstable();
     names.dedup();
+    // 1. HEADER と TABLES：線の種類、レイヤー、文字の種類
     let mut o = Rows(String::new());
     let n = |v: f64| Value::Number(if v.abs() < 5e-5 { 0.0 } else { v });
     o.put(&[(0, s("SECTION")), (2, s("HEADER")), (9, s("$ACADVER")), (1, s("AC1009")), (9, s("$DWGCODEPAGE")), (3, s("ansi_932")), (9, s("$INSUNITS")), (70, s("4")), (0, s("ENDSEC"))]);
@@ -472,6 +481,7 @@ pub fn write(page: &Page, out: &mut impl Write) -> std::io::Result<()> {
     }
     o.put(&[(0, s("ENDTAB")), (0, s("TABLE")), (2, s("STYLE")), (70, s("1")), (0, s("STYLE")), (2, s("STANDARD")), (70, s("0")), (40, s("0.0")), (41, s("1.0")), (50, s("0.0")), (71, s("0")), (42, s("2.5")), (3, s("txt")), (4, s("extfont2"))]);
     o.put(&[(0, s("ENDTAB")), (0, s("ENDSEC")), (0, s("SECTION")), (2, s("ENTITIES"))]);
+    // 2. ENTITIES：図形を1つずつ書く。番号10〜30は1つ目の点の x、y、z、11〜31は2つ目の点を表す。
     let xy = |c: i32, p: DVec2| [(c, n(p.x)), (c + 10, n(p.y)), (c + 20, s("0.0"))];
     let mut layer = "0";
     let mut marks = page.layers.iter().peekable();

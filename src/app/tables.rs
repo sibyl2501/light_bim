@@ -6,7 +6,7 @@ use super::theme::{self, act, fine, heading, line_edit, muted, option, row};
 use crate::derive::Model;
 use crate::doc::*;
 use crate::layers::{self, Layer, SETS, thickness, u_value};
-use crate::tables::{KINDS, Kind, Table, surface_resistance};
+use crate::tables::{KINDS, Kind, STEEL, Table, surface_resistance};
 use crate::text::number;
 use egui::{ComboBox, Frame, Margin, Ui};
 use std::collections::BTreeMap;
@@ -20,6 +20,7 @@ pub type Made = (Table, String);
 /// 表を計算している間に出す文
 pub(super) const COUNTING: &str = "表を計算しています…";
 
+/// 表と CSV の内容を作る。時間がかかるので、別のスレッドで呼ぶ。
 fn make(data: &Data, model: &Model, kind: Option<Kind>) -> Made {
     match kind {
         Some(k) => {
@@ -48,10 +49,10 @@ fn quantities(data: &Data, model: &Model) -> (Table, String) {
     for ((m, r, n), (c, l, net, s)) in &rows {
         let (v, a) = (net.volume, net.area);
         let steel = *m == Material::Steel;
-        let w = if steel { format!("{:.3}", v * 7.85) } else { String::new() };
+        let w = if steel { format!("{:.3}", v * STEEL) } else { String::new() };
         csv += &format!("{},{},{},{s},{c},{l:.3},{a:.3},{v:.4},{w}\n", m.label(), r.label(), n.replace(',', " "));
         let some = |v: f64, d: usize| if v > 0.0 { format!("{v:.d$}") } else { "-".into() };
-        out.push(vec![m.label().into(), r.label().into(), n.clone(), s.clone(), number(*c as f64), some(*l, 1), some(a, 1), format!("{v:.2}"), if steel { format!("{:.1}", v * 7.85) } else { "-".into() }]);
+        out.push(vec![m.label().into(), r.label().into(), n.clone(), s.clone(), number(*c as f64), some(*l, 1), some(a, 1), format!("{v:.2}"), if steel { format!("{:.1}", v * STEEL) } else { "-".into() }]);
     }
     let table = Table {
         head: vec!["材料", "役割", "符号", "断面", "個数", "長さ m", "面積 m²", "体積 m³", "鉄骨 t"],
@@ -132,6 +133,7 @@ impl App {
         self.cache.table.as_ref().map(|t| &t.1)
     }
 
+    /// 表を、保存する場所を尋ねてから CSV に書き出す
     pub(super) fn save_table(&mut self, kind: Option<Kind>) {
         let name = kind.map_or("数量表", Kind::title);
         let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(format!("{name}.csv")).save_file() else { return };
@@ -149,6 +151,7 @@ impl App {
     pub(super) fn layer_editor(&mut self, ui: &mut Ui, id: Id, t: &Type) -> Option<Vec<Layer>> {
         let wall = t.role == Role::Wall;
         heading(ui, "層構成");
+        // 層の並びの写しを変え、最後に元と比べる。変わっていれば、呼び出し元が建物のデータに反映する。
         let mut next = t.layers.clone();
         ComboBox::from_id_salt(("set", id)).selected_text("例から選ぶ").width(200.0).show_ui(ui, |ui| {
             for (n, s) in SETS.iter().enumerate() {
@@ -164,6 +167,7 @@ impl App {
             return (next != t.layers).then_some(next);
         }
         ui.label(muted(if wall { "上が外側（線を描いた向きの右）、下が内側" } else { "上から順" }));
+        // 並びをたどっている間は順番を変えられないので、押されたボタンを記録し、後で入れ替えと削除を行う
         let (mut remove, mut up) = (None, None);
         for (n, l) in next.iter_mut().enumerate() {
             ui.horizontal(|ui| {

@@ -30,6 +30,7 @@ pub struct Profile {
     pub place: DAffine2,
 }
 
+/// 読み取った形。押し出しなら断面と長さを残し、後で壁や柱の寸法に直せるようにする。長さは mm。
 #[derive(Clone)]
 pub enum Geo {
     /// 断面 profile を at の xy 平面に置き、dir（長さを含む、at を掛けた後の向き）へ押し出す
@@ -44,6 +45,7 @@ pub struct Tris {
     pub idx: Vec<u32>,
 }
 
+/// 部材の形のうちの1つ
 #[derive(Clone)]
 pub struct Piece {
     pub geo: Geo,
@@ -55,6 +57,7 @@ pub struct Piece {
     pub carved: bool,
 }
 
+/// IFC の形状を読む。単位の換算と、表面の色の対応を持つ。
 pub struct Reader<'a> {
     pub file: &'a File,
     /// ファイルの長さ1あたりの mm
@@ -195,6 +198,7 @@ impl Tris {
         out
     }
 
+    /// m で動かした三角形
     fn moved(&self, m: &DAffine3) -> Tris {
         let mut idx = self.idx.clone();
         // 鏡映では面が裏返るので、頂点の順を入れ替えて表に戻す
@@ -383,6 +387,7 @@ impl<'a> Reader<'a> {
         Some(DVec3::new(*v.first()?, *v.get(1)?, v.get(2).copied().unwrap_or(0.0)))
     }
 
+    /// 座標軸の行（IFCAXIS2PLACEMENT2D／3D）を、その座標から外側の座標への変換にする。省略された軸は標準の向きとみなす。
     pub fn axes(&self, id: Option<Ref>) -> DAffine3 {
         let Some(r) = id.and_then(|i| self.file.row(i)) else { return DAffine3::IDENTITY };
         let o = r.link(0).and_then(|p| self.point(p)).unwrap_or(DVec3::ZERO);
@@ -393,6 +398,7 @@ impl<'a> Reader<'a> {
         affine(o, self.direction(r.link(1)).unwrap_or(DVec3::Z), self.direction(r.link(2)).unwrap_or(DVec3::X))
     }
 
+    /// axes の、平面での変換
     fn axes2(&self, id: Option<Ref>) -> DAffine2 {
         let m = self.axes(id);
         DAffine2::from_cols(m.x_axis.truncate(), m.y_axis.truncate(), m.translation.truncate())
@@ -508,11 +514,13 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// 円か楕円の、x 軸と y 軸の向きの半径
     fn radii(&self, c: &Row) -> (f64, f64) {
         let a = c.num(1).unwrap_or(1.0) * self.unit;
         (a, if c.name == "IFCELLIPSE" { c.num(2).unwrap_or(1.0) * self.unit } else { a })
     }
 
+    /// 円か楕円の、角度 a から b までの折れ線。約7.5度ごとに分ける。
     fn round(&self, c: &Row, a: f64, b: f64) -> Vec<DVec3> {
         let (m, (ra, rb)) = (self.axes(c.link(0)), self.radii(c));
         let n = ((b - a).abs() / 7.5f64.to_radians()).ceil().clamp(2.0, 96.0) as usize;
@@ -522,6 +530,7 @@ impl<'a> Reader<'a> {
         }).collect()
     }
 
+    /// 点の一覧の行（IFCCARTESIANPOINTLIST）
     fn points(&self, id: Ref) -> Vec<DVec3> {
         let Some(r) = self.file.row(id) else { return vec![] };
         r.at(0).list().iter().map(|p| {
@@ -531,6 +540,7 @@ impl<'a> Reader<'a> {
         }).collect()
     }
 
+    /// 曲線を輪郭にする。重なった点と、始点に戻る最後の点を除く。
     fn ring(&self, id: Ref) -> Vec<DVec2> {
         let mut p: Vec<DVec2> = self.curve(id, 0).iter().map(|p| p.truncate()).collect();
         p.dedup_by(|a, b| a.distance(*b) < 0.01);

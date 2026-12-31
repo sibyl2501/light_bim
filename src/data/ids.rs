@@ -32,6 +32,7 @@ impl Hasher for IdHasher {
     }
 }
 
+// 番号や区画の位置をキーにする表。std の HashMap の、ハッシュの計算だけを替えたもの。
 pub type Build = BuildHasherDefault<IdHasher>;
 pub type IdMap<V> = HashMap<Id, V, Build>;
 pub type IdSet = HashSet<Id, Build>;
@@ -44,6 +45,7 @@ pub struct Selection {
     stamp: u64,
 }
 
+/// 呼ぶたびに1つ増える番号
 fn stamp() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -55,7 +57,10 @@ impl Selection {
     }
 }
 
+// Rust の文法：Deref を実装すると、Selection を IdSet のように使える。selection.contains(…) と書くと、deref が自動で呼ばれる。
+// 書き換えるメソッドを呼んだときは deref_mut が呼ばれるので、そこで番号を変えれば、変更を漏れなく見つけられる。
 impl std::ops::Deref for Selection {
+    // 読むときは番号を変えず、書き換えのために借りたとき（deref_mut）に新しい番号にする
     type Target = IdSet;
     fn deref(&self) -> &IdSet {
         &self.set
@@ -75,6 +80,7 @@ impl FromIterator<Id> for Selection {
     }
 }
 
+// Rust の文法：const N: usize は、型の一部になる数。配列は長さごとに別の型なので、どの長さの配列からも作れるように、長さを N として受け取る。
 impl<const N: usize> From<[Id; N]> for Selection {
     fn from(v: [Id; N]) -> Self {
         v.into_iter().collect()

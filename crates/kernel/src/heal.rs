@@ -30,6 +30,7 @@ pub struct Fixes {
     pub resolved: bool,
 }
 
+/// 直した立体と、直した内容
 #[derive(Clone, Debug)]
 pub struct Healed {
     pub body: Body,
@@ -42,8 +43,10 @@ const GAPS: [f64; 3] = [5.0, 20.0, 100.0];
 /// 隣り合う面のない辺がこれより多ければ、直さない
 const MANY: usize = 4000;
 
+/// 頂点の番号3つ
 type Tri = [u32; 3];
 
+/// 直している途中の三角形の集まり
 struct Soup {
     points: Vec<Point>,
     tris: Vec<Tri>,
@@ -166,6 +169,7 @@ impl Body {
 }
 
 impl Soup {
+    /// 同じ位置の頂点を1つにまとめて取り込む。頂点の番号が範囲の外ならエラーにする。
     fn new(points: &[Point], tris: &[Tri]) -> Result<Soup> {
         let mut ids: HashMap<Point, u32> = HashMap::new();
         let mut s = Soup { points: vec![], tris: vec![], from: vec![], fixes: Fixes::default() };

@@ -113,6 +113,7 @@ let TOOLS: [(String, [String])] = [
     ("記入", ["Room", "Dim", "Line", "Underlay"]),
 ]
 
+/// 左の道具の一覧
 struct ToolPalette: View {
     static let width = ToolTile.size.width * 2 + 18
     let model: Model
@@ -171,6 +172,7 @@ struct ToolClick: NSViewRepresentable {
         override func mouseDown(with e: NSEvent) {
             if e.clickCount == 2, id != "Select" { Launch.shared.settings(id) } else if e.clickCount == 1 { Engine.shared.run("Tool(\(id))") }
         }
+        /// 右クリックで、この道具で使う符号を選ぶ
         override func rightMouseDown(with e: NSEvent) {
             guard let list = Engine.shared.ask(["do": "types", "tool": id]) as? [JSON], !list.isEmpty else { return }
             let menu = NSMenu()
@@ -193,6 +195,7 @@ struct ToolClick: NSViewRepresentable {
 
 // ---- 中央のタブ ----
 
+/// 平面、3D、図面、一覧表、レンダリングの切り替え
 struct TabStrip: View {
     static let height: CGFloat = 32
     let model: Model
@@ -240,6 +243,7 @@ struct MotionBar: View {
 
 // ---- 右のナビゲータ ----
 
+/// 階、図面、視点、一覧表を選ぶ一覧。行の番号（"level 3" など）は、種類と番号を空白でつないだもの。
 struct Navigator: View {
     let model: Model
     @AppStorage("nav.sections") private var sections = true
@@ -299,6 +303,7 @@ struct Navigator: View {
 
 // ---- 下の帯 ----
 
+/// 操作の案内、読み込みの進み具合、選んだ部材、部材の数などを出す
 struct StatusBar: View {
     let model: Model
     var body: some View {

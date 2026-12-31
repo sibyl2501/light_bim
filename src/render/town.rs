@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 /// 範囲の外の街並み
 pub const NONE: u32 = 0;
+/// 低い建物の街並みと、高い建物の街並み
 pub const LOW: u32 = 1;
 pub const HIGH: u32 = 2;
 
@@ -99,6 +100,7 @@ pub fn suggest(list: &[Instance]) -> u32 {
 /// 高さ（m）。r は 0〜1 の乱数、hill は、その辺りに高い建物が集まる度合い（0〜1）。
 fn tall(kind: u32, r: f32, hill: f32) -> f32 {
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    // r の区切りは、建物の数の割合に当たる。低い街では、86% が 5.5〜9.5m、12% が 11〜24m、残りの 2% が 26〜42m になる。
     if kind == LOW {
         return match r {
             r if r < 0.86 => lerp(5.5, 9.5, r / 0.86),

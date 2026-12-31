@@ -97,6 +97,7 @@ pub(crate) struct Line {
     edges: Vec<(u32, u32, u32)>,
 }
 
+/// 平面の番号が決まっていない
 const NONE: u32 = u32::MAX;
 
 /// 輪郭の辺。始点、終点、直線の番号、直線の向きに進むか。
@@ -110,6 +111,7 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 impl Line {
+    /// 2枚の平面が交わる直線。どちらの平面を先に渡しても同じ向きになるように、0 でない最初の成分を正にそろえる。
     pub fn new(a: &Plane, b: &Plane) -> Line {
         let mut dir = a.meet_direction(b);
         if dir.iter().find(|v| **v != 0).is_some_and(|v| *v < 0) {
@@ -331,6 +333,7 @@ struct Around<'a> {
     sign: i32,
 }
 
+/// 直線の向き
 type Dir = [i128; 3];
 
 impl Around<'_> {

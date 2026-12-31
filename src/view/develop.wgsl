@@ -14,6 +14,7 @@
 @group(0) @binding(7) var nearer: sampler_comparison;
 @group(0) @binding(8) var smooth_: sampler;
 
+// camera.rs の NEAR と同じ値と、何もない所の奥行き（m）
 const NEAR = 0.05;
 const FAR = 1e4;
 
@@ -23,6 +24,7 @@ fn away(p: vec2i) -> f32 {
     return min(NEAR / max(textureLoad(depth, q, 0), 1e-9), FAR);
 }
 
+// 露出を測るときに使う、画素 p の明るさと奥行き
 fn seen(p: vec2u) -> vec4f {
     let c = textureLoad(picture, p, 0);
     return vec4f(reaching(c, corner_at(vec2f(p) + 0.5)), away(vec2i(p)));
@@ -38,6 +40,7 @@ fn gauge(@builtin(global_invocation_id) id: vec3u) {
     atomicAdd(&meter[4u + step_of(s.x)], 1u);
 }
 
+// gauge が数えた結果から露出を決め、次のコマのために集計を 0 に戻す
 @compute @workgroup_size(1)
 fn measure() {
     for (var i = 0u; i < 128u; i++) { count[i] = f32(atomicExchange(&meter[4u + i], 0u)); }
@@ -164,6 +167,8 @@ fn smoothed(@builtin(position) at: vec4f) -> @location(0) vec4f {
 fn corner_at(at: vec2f) -> vec3f {
     let z = away(vec2i(at));
     if z >= FAR { return vec3f(1.0); }
+    // corners は縦横が半分の画像なので、周りの4画素の値を混ぜて使う。
+    // 奥行きが大きく違う画素は重み w を小さくし、手前の物の縁に、奥の暗がりがにじまないようにする。
     let size = vec2i(setup.size + 1u) / 2;
     let q = at * 0.5 - 0.5;
     let i = vec2i(floor(q));

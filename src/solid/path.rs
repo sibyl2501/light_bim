@@ -3,6 +3,7 @@
 use glam::DVec2;
 use std::f64::consts::PI;
 
+/// 2点を結ぶ線分か円弧
 #[derive(Clone, Copy, Debug)]
 pub struct Path {
     pub a: DVec2,
@@ -18,10 +19,12 @@ impl Path {
         Path { a, b, theta: if theta.abs() < 1e-4 { 0.0 } else { theta } }
     }
 
+    /// 両端を結ぶ直線の長さ
     pub fn chord(&self) -> f64 {
         self.a.distance(self.b)
     }
 
+    /// 円弧の半径。反時計回りなら正、時計回りなら負。
     fn radius(&self) -> f64 {
         self.chord() / 2.0 / (self.theta / 2.0).sin()
     }
@@ -32,6 +35,7 @@ impl Path {
         (self.theta != 0.0).then(|| (self.a + self.b) / 2.0 + left * self.radius() * (self.theta / 2.0).cos())
     }
 
+    /// 線に沿った長さ
     pub fn len(&self) -> f64 {
         if self.theta == 0.0 { self.chord() } else { (self.radius() * self.theta).abs() }
     }

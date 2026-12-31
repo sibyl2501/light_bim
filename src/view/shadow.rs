@@ -8,6 +8,7 @@ use crate::doc::Role;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 
+/// 影の画像の形式。深度だけを16ビットで持つ。
 pub(super) const SHADOW: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
 /// 太陽の影の画像の1辺の画素数と枚数
 const MAP: u32 = 2048;
@@ -40,6 +41,7 @@ pub(super) struct Cast {
     frame: u32,
 }
 
+/// まだ描いていない影の画像
 pub(super) const NO_CAST: Cast = Cast { center: Vec3::ZERO, half: 0.0, key: (Vec3::ZERO, 0, 0, NO_CLIP), missing: 0, tries: 0, made: 0, frame: 0 };
 
 impl Cast {

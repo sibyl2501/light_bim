@@ -22,6 +22,7 @@ pub struct Face {
     pub outline: Vec<DVec2>,
 }
 
+/// 縮めていく輪郭の頂点
 #[derive(Clone, Copy)]
 struct Vertex {
     p: DVec2,
@@ -29,12 +30,14 @@ struct Vertex {
     edge: usize,
 }
 
+/// 元の輪郭の辺
 struct Edge {
     dir: DVec2,
     /// 内向きの法線
     normal: DVec2,
 }
 
+/// 多角形の面積。反時計回りなら正、時計回りなら負。
 pub fn area(ring: &[DVec2]) -> f64 {
     (0..ring.len()).map(|i| ring[i].perp_dot(ring[(i + 1) % ring.len()])).sum::<f64>() / 2.0
 }
@@ -315,6 +318,7 @@ impl Cover {
         }
     }
 
+    /// 平面で見た輪郭
     fn outline(&self) -> Ring {
         match self {
             Cover::Plane { outline, .. } => outline.clone(),

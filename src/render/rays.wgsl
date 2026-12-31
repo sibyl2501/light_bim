@@ -20,6 +20,8 @@ fn only_out(it: Item, n: vec3f, o: vec3f, d: vec3f) -> bool {
     return t0 <= 1e-5 || !shown(o.z + d.z * t0);
 }
 
+// 点 o から向き d へ、far までの間で最初に当たる面。
+// shadow なら、さえぎる物があるかだけを調べ、途中のガラスが通す光の割合を through に掛ける。
 fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>) -> Hit {
     var hit = Hit(far, BOX, vec3f(0.0), 0u, vec3f(0.0), BOX, vec2f(0.0));
     let cut = setup.clip.y < 1e8 || setup.clip.x > -1e8;
@@ -53,6 +55,7 @@ fn trace(o: vec3f, d: vec3f, far: f32, shadow: bool, through: ptr<function, f32>
         }
         rayQueryConfirmIntersection(&q);
     }
+    // 確定した面から、位置、法線、素材を求める
     let c = rayQueryGetCommittedIntersection(&q);
     if c.kind == RAY_QUERY_INTERSECTION_NONE { return hit; }
     let k = c.instance_custom_data;

@@ -45,7 +45,8 @@ impl Eye {
     }
 }
 
-/// 部材1つの切り口
+/// 部材1つの切り口。
+/// material で塗りの濃さが、layers で層の境の線が決まる。
 pub struct Cut {
     pub rings: Vec<Vec<DVec2>>,
     pub material: Material,
@@ -53,6 +54,8 @@ pub struct Cut {
     pub layers: Vec<(Stuff, Vec<Vec<DVec2>>)>,
 }
 
+/// 1つの切断面から描いた図。座標は図面の上での m。
+/// sheet.rs が縮尺を決めて Page に置く。cuts は太い線と塗りに、lines は細い線になる。
 #[derive(Default)]
 pub struct Drawing {
     pub cuts: Vec<Cut>,
@@ -138,6 +141,7 @@ fn pieces(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>) -> Vec<Pi
         v
     };
     let joiner = model.joiner(data);
+    // 途中の結果：部材の立体と、床を持ち上げる量、層ごとの立体
     struct Found {
         solid: Solid,
         lift: f64,
@@ -422,6 +426,7 @@ fn outlines(form: &Form, pos: &[Vec3], mut each: impl FnMut(Vec3, Vec3)) {
 ///
 /// 2 をすべて終えてから 3 に進む。途中の画像と比べると、後から描く面に隠れる線が残ってしまう。
 pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>, crop: Option<f64>) -> Drawing {
+    // 1. 図に入る部材。crop を指定したときは、建物の周りの一定の範囲だけを残す。
     let mut list = pieces(data, model, eye, skip);
     let bounds = |list: &[Piece], site: bool| {
         let all = list.iter().filter(|p| site || !p.site);
@@ -445,6 +450,7 @@ pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>, crop: O
     if list.is_empty() || lo.x > hi.x {
         return Drawing::default();
     }
+    // 2. 奥行きの画像と、切り口の輪郭
     let buffer = Depth::new(lo.truncate(), hi.truncate());
     let cuts: Vec<Cut> = list
         .par_iter()
@@ -466,6 +472,7 @@ pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>, crop: O
             (!rings.is_empty()).then_some(Cut { rings, material: p.material, layers })
         })
         .collect();
+    // 3. 手前の面に隠れない線
     let lines: Vec<[DVec2; 2]> = list
         .par_iter()
         .flat_map_iter(|p| {
@@ -476,6 +483,7 @@ pub fn draw(data: &Data, model: &Model, eye: &Eye, skip: &HashSet<Role>, crop: O
             out
         })
         .collect();
+    // 4. 範囲の外を除き、重なった線を1本にまとめて、全体の範囲を求める
     let lines = match window {
         Some((lo, hi)) => lines.into_iter().filter_map(|l| clip(l, lo, hi)).collect(),
         None => lines,

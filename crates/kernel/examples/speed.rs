@@ -5,6 +5,7 @@ use bim_kernel::{Body, Cap, Op, Point, mm};
 use std::hint::black_box;
 use std::time::Instant;
 
+/// f を count 回実行し、時間の中央値と最大を表示する。1回目は、メモリの確保などを含むので数えない。
 fn time(name: &str, count: usize, mut f: impl FnMut()) {
     f();
     let mut t: Vec<f64> = (0..count).map(|_| {

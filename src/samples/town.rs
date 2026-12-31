@@ -9,6 +9,7 @@ use glam::DVec3;
 pub fn road(k: &mut Kit, (x0, x1): (f64, f64), y: f64, width: f64, base: f64, cars: &[(&str, f64)]) {
     // 広い地面は敷地の外へも続くので、車道はそれより少し高くする
     let z = base + 12.0;
+    // 歩道の幅（mm）
     const WALK: f64 = 2200.0;
     let (a, b) = (y + WALK, y + WALK + width);
     k.flat("車道", p(x0, a), p(x1, b), z);

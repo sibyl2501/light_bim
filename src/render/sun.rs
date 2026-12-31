@@ -9,12 +9,15 @@ pub fn position(latitude: f64, longitude: f64, zone: f64, day_of_year: f64, hour
     let (lat, rad) = (latitude.to_radians(), PI / 180.0);
     // 1年の角度による近似式（Spencer）
     let g = 2.0 * PI / 365.0 * (day_of_year - 1.0 + (hour - 12.0) / 24.0);
+    // dec は赤緯（太陽が赤道面から南北に離れる角度、ラジアン）
     let dec = 0.006918 - 0.399912 * g.cos() + 0.070257 * g.sin() - 0.006758 * (2.0 * g).cos() + 0.000907 * (2.0 * g).sin()
         - 0.002697 * (3.0 * g).cos() + 0.00148 * (3.0 * g).sin();
     // 均時差（分）
     let eot = 229.18 * (0.000075 + 0.001868 * g.cos() - 0.032077 * g.sin() - 0.014615 * (2.0 * g).cos() - 0.040849 * (2.0 * g).sin());
+    // solar は真太陽時（太陽が真南に来る時刻を12時とする）、h は時角（真南からの角度）
     let solar = hour + (longitude - zone * 15.0) / 15.0 + eot / 60.0;
     let h = (solar - 12.0) * 15.0 * rad;
+    // 太陽の向きの、上、東、北の成分
     let up = lat.sin() * dec.sin() + lat.cos() * dec.cos() * h.cos();
     let east = -dec.cos() * h.sin();
     let north = lat.cos() * dec.sin() - lat.sin() * dec.cos() * h.cos();
@@ -49,6 +52,7 @@ pub fn sky(altitude: f64, haze: f64) -> (Vec<[f32; 4]>, [f32; 3]) {
     let mie = 4.0e-3 * haze.max(0.05);
     let a = altitude.to_radians();
     let sun = [a.cos(), 0.0, a.sin()];
+    // 点 p から向き d へ進んで、半径 r の球に入るまでと、出るまでの距離。交わらなければ None。
     let exit = |p: [f64; 3], d: [f64; 3], r: f64| {
         let b = p[0] * d[0] + p[1] * d[1] + p[2] * d[2];
         let c = p[0] * p[0] + p[1] * p[1] + p[2] * p[2] - r * r;
@@ -59,6 +63,7 @@ pub fn sky(altitude: f64, haze: f64) -> (Vec<[f32; 4]>, [f32; 3]) {
     let density = |h: f64| [(-h / 8.0).exp(), (-h / 1.2).exp(), (1.0 - (h - 25.0).abs() / 15.0).max(0.0)];
     let at = |p: [f64; 3], d: [f64; 3], t: f64| [p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t];
     let height = |p: [f64; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - EARTH;
+    // 点 p から向き d へ大気の外まで進む間に、通り抜ける空気分子、ちり、オゾンの量
     let depth = |p: [f64; 3], d: [f64; 3], n: usize| -> Option<[f64; 3]> {
         if exit(p, d, EARTH).is_some_and(|h| h.0 > 0.0) {
             return None; // 地面に隠れる
@@ -71,6 +76,7 @@ pub fn sky(altitude: f64, haze: f64) -> (Vec<[f32; 4]>, [f32; 3]) {
         }
         Some(s)
     };
+    // 量 s を通り抜けた後に残る光の割合（赤、緑、青）。青ほど空気分子に散らされやすい。
     let fade = |s: [f64; 3]| -> [f64; 3] { std::array::from_fn(|k| (-(RAY[k] * s[0] + mie * 1.1 * s[1] + OZONE[k] * s[2])).exp()) };
     let eye = [0.0, 0.0, EARTH + 0.05];
     let direct = depth(eye, sun, 40).map_or([0.0; 3], fade);
@@ -82,6 +88,8 @@ pub fn sky(altitude: f64, haze: f64) -> (Vec<[f32; 4]>, [f32; 3]) {
         for x in 0..SKY_W {
             let az = (x as f64 + 0.5) / SKY_W as f64 * PI;
             let d = [alt.cos() * az.cos(), alt.cos() * az.sin(), alt.sin()];
+            // mu は、視線と太陽の間の角度の cos。ray と dust は、その角度へ散らばる割合で、
+            // 空気分子（レイリー散乱）はどの向きにもほぼ均等に、ちり（ミー散乱）は太陽の近くへ強く散らばる。
             let mu = d[0] * sun[0] + d[2] * sun[2];
             let ray = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
             let g: f64 = 0.76;
@@ -90,6 +98,7 @@ pub fn sky(altitude: f64, haze: f64) -> (Vec<[f32; 4]>, [f32; 3]) {
             let (mut sum, mut seen) = ([0.0; 3], [0.0; 3]);
             let n = 24;
             for i in 0..n {
+                // 空気の濃い手前ほど、間隔を細かくして足し合わせる
                 let t = ((i as f64 + 0.5) / n as f64).powi(2) * len;
                 let step = (((i + 1) as f64 / n as f64).powi(2) - (i as f64 / n as f64).powi(2)) * len;
                 let p = at(eye, d, t);

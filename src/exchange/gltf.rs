@@ -282,6 +282,7 @@ impl Model {
         out.iter().all(|v| v.is_finite()).then_some(out)
     }
 
+    /// 頂点の番号の並び b の n 番目。kind は glTF の決まりで、5121 が1バイト、5123 が2バイト、5125 が4バイトの整数。
     fn index(&self, b: &[u8], n: usize, kind: usize) -> Option<u32> {
         Some(match kind {
             5121 => *b.get(n)? as u32,

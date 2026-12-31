@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
+/// 設定の画面1枚分の項目。並べる関数（number、check など）は、項目を rows に加えるのと同時に、
+/// Swift でその項目が変えられていれば（event）、渡された変数を書き換えて true や新しい値を返す。
 #[derive(Default)]
 pub struct Page {
     pub rows: Vec<Value>,
@@ -100,6 +102,7 @@ impl Page {
         self.row("progress", label, json!({ "value": k }));
     }
 
+    /// 入力された値を数値として読み、範囲に収める。読めなければ理由を trouble に入れる。今の値と同じなら None。
     fn numeric(&mut self, v: &Value, now: f64, range: &RangeInclusive<f64>) -> Option<f64> {
         match read(v) {
             Some(n) => Some(n.clamp(*range.start(), *range.end())).filter(|n| *n != now),
@@ -110,6 +113,7 @@ impl Page {
         }
     }
 
+    /// 数値の欄。変えられたら v を書き換え、true を返す。
     pub fn number(&mut self, label: &str, v: &mut f64, unit: &str, range: RangeInclusive<f64>) -> bool {
         let e = self.row("number", label, json!({ "value": *v, "unit": unit }));
         let new = e.and_then(|e| self.numeric(&e, *v, &range));
@@ -149,6 +153,7 @@ impl Page {
         changed
     }
 
+    /// オンとオフの切り替え。変えられたら true。
     pub fn check(&mut self, label: &str, on: &mut bool) -> bool {
         let e = self.row("check", label, json!({ "value": *on })).and_then(|e| e.as_bool()).filter(|e| e != on);
         if let Some(e) = e {
@@ -157,6 +162,7 @@ impl Page {
         e.is_some()
     }
 
+    /// 選択肢の欄（choose と switch の共通の処理）。Swift とは選択肢の番号でやり取りし、今の値が一覧になければ -1 を渡す。
     fn pick<T: PartialEq + Clone, S: AsRef<str>>(&mut self, kind: &str, label: &str, v: &mut T, list: &[(T, S)]) -> bool {
         let at = list.iter().position(|l| l.0 == *v);
         let names: Vec<&str> = list.iter().map(|l| l.1.as_ref()).collect();
@@ -181,6 +187,7 @@ impl Page {
         Some(e.as_str()?.trim().to_owned()).filter(|t| t != now)
     }
 
+    /// 色の欄。変えたときだけ、新しい色を返す。
     pub fn color(&mut self, label: &str, now: [u8; 3]) -> Option<[u8; 3]> {
         let e = self.row("color", label, json!({ "value": now }))?;
         let c = [0, 1, 2].map(|k| e[k].as_u64().unwrap_or(0) as u8);
@@ -199,6 +206,7 @@ impl Page {
         self.row("main", name, json!({})).is_some()
     }
 
+    /// 行の一覧。行か、行の先頭の印を押したら、それを返す。
     pub fn list(&mut self, name: &str, lines: Vec<Line>) -> Option<Pick> {
         let rows: Vec<Value> = lines.iter().map(|l| json!({ "text": l.text, "detail": l.detail, "on": l.on, "color": l.color, "check": l.check })).collect();
         let e = self.row("list", name, json!({ "lines": rows }))?;

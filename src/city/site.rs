@@ -34,6 +34,7 @@ pub const fn skin(finish: u8, tint: [u8; 3], joint: [f64; 2], style: Style) -> S
 
 /// 目地のない仕上げ
 pub const METAL: [f64; 2] = [0.0; 2];
+/// タイルと、大きな板の目地の間隔（mm）：横、縦
 pub const TILE: [f64; 2] = [227.0, 60.0];
 pub const SLAB: [f64; 2] = [1200.0, 900.0];
 
@@ -49,6 +50,7 @@ pub struct Plan {
     pub body: Body3,
 }
 
+/// 建物の立体の作り方：3D都市モデルの面、底面と高さ、専用の関数
 pub enum Body3 {
     Faces(Vec<gml::Face>),
     /// 穴と、高さの範囲
@@ -125,6 +127,7 @@ impl<'a> Yard<'a> {
         Yard { types: doc.data.types.iter().map(|(i, t)| (t.name.clone(), *i)).collect(), b: Builder::new(doc), hide: 0, name, here }
     }
 
+    /// 符号の番号。同じ名前の符号があれば、それを使う。
     pub fn ty(&mut self, t: Type) -> Id {
         if let Some(i) = self.types.get(&t.name) {
             return *i;

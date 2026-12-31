@@ -11,11 +11,13 @@ use rusqlite::{Connection, OpenFlags, params};
 use std::collections::HashMap;
 use std::path::Path;
 
+/// 形状の種類と寸法。三角形にするのは、画面に出すときになってから。
 pub struct Shape {
     pub kind: Kind,
     pub params: Vec<f32>,
 }
 
+/// 1階分の部材
 pub struct Floor {
     pub building: u32,
     pub level: u32,
@@ -24,20 +26,28 @@ pub struct Floor {
     pub new_shapes: Vec<Shape>,
 }
 
+/// 1棟の階数と階高（m）
 pub const LEVELS: u32 = 40;
 pub const LEVEL_HEIGHT: f32 = 3.6;
+/// 間口の方向の柱間の数と、その間隔、建物の奥行き（m）
 pub const BAYS: u32 = 8;
 pub const BAY: f32 = 6.0;
 pub const DEPTH: f32 = 14.4;
+/// 隣の棟までの間隔（m）
 pub const PITCH: Vec3 = Vec3::new(70.0, 40.0, 0.0);
 /// 敷地の東西方向に並べる棟数
 pub const COLUMNS: u32 = 7;
 
+/// 建物群を1階ずつ作る。乱数の種を固定しているので、毎回同じ建物になる。
 pub struct Generator {
+    /// 乱数（xorshift）の状態
     rng: u64,
+    /// ほかの部材と共有できない形状にする割合（%）
     unique_percent: u32,
+    /// 残りの部材の数と、次に作る階の通し番号
     left: usize,
     floor: u32,
+    /// 形状の種類と寸法（ビットの並び）から、番号を引く表
     ids: HashMap<(Kind, Vec<u32>), u32>,
 }
 
@@ -72,6 +82,7 @@ impl Generator {
     }
 }
 
+// Rust の文法：Iterator の next を書くと、for で回せるようになり、map や filter なども使える。None を返すと終わる。
 impl Iterator for Generator {
     type Item = Floor;
 
@@ -345,6 +356,7 @@ pub fn open(path: &Path, cache_mb: u32) -> Result<Connection> {
     Ok(db)
 }
 
+/// 全部材の索引（位置、向き、形状の番号）を読む
 pub fn load_index(db: &Connection) -> Result<Scene> {
     let bytes: i64 = db.query_row("SELECT SUM(LENGTH(instances)) FROM chunks", [], |r| r.get(0))?;
     let mut scene = Scene::with_capacity(bytes as usize / size_of::<Instance>());
@@ -368,6 +380,7 @@ pub fn shape_source(path: &Path) -> Result<crate::pool::Source> {
     Ok(Box::new(move |id| load_shape(&db, id)))
 }
 
+/// 形状1つの種類と寸法を読む
 pub fn load_shape(db: &Connection, id: u32) -> Result<Shape> {
     let mut q = db.prepare_cached("SELECT kind, params FROM shapes WHERE id = ?")?;
     Ok(q.query_row([id], |r| {

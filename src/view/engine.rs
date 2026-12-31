@@ -73,6 +73,7 @@ fn slots_in(mb: u32) -> u32 {
 fn largest_first(list: impl Iterator<Item = (f32, u32)>) -> Vec<(f32, u32)> {
     let mut best: IdMap<f32> = IdMap::default();
     for (px, key) in list {
+        // Rust の文法：entry は、キーの場所を1度だけ探す。値があれば and_modify で直し、なければ or_insert で入れるので、探す処理が2回にならない。
         best.entry(key).and_modify(|b| *b = b.max(px)).or_insert(px);
     }
     let mut out: Vec<(f32, u32)> = best.into_iter().map(|(key, px)| (px, key)).collect();
@@ -80,7 +81,8 @@ fn largest_first(list: impl Iterator<Item = (f32, u32)>) -> Vec<(f32, u32)> {
     out
 }
 
-/// 視点と表示条件
+/// 視点と表示条件。
+/// 前のフレームと比べ、値も建物も変わっていなければ、描き直しを省ける。
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Look {
     pub cam: Camera,
@@ -672,6 +674,8 @@ impl Engine {
         });
         let hides = |center, half| map.is_some_and(|m| m.hides(center, half));
         self.scene
+            // Rust の文法：par_iter（rayon）は、列を分けて複数のコアで同時に処理する。結果は元の順番に並ぶ。
+            // with_min_len は、細かく分けすぎて受け渡しの手間が増えないように、1つの分担の最小の数を決める。
             .chunks
             .par_iter()
             .with_min_len(16)
@@ -805,6 +809,8 @@ impl Engine {
             least_that_fits(list, MAX_CLUSTERS)
         };
         view.eased = detail_px;
+        // Rust の文法：AtomicUsize は、複数のスレッドから同時に足しても、正しく数えられる整数。fetch_add は、足す前の値を返す。
+        // Relaxed は、この数だけが正しければよく、ほかの変数を読み書きする順番までは保証しなくてよいという指定。
         let count = AtomicUsize::new(0);
         // 描くものを、範囲ごとに分けて同時に選ぶ
         let sorted: Vec<Sorted> = visible.par_iter().with_min_len(8).map(|v| {
@@ -854,6 +860,7 @@ impl Engine {
             self.pool.touch(*k, self.frame);
         }
         let (count, whole) = sorted.iter().fold((0, 0), |n, s| (n.0 + s.count, n.1 + s.whole));
+        // Rust の文法：array::from_fn は、番号 k を渡して呼び、返った値で決まった長さの配列を作る
         let lists: [Vec<[u32; 2]>; 7] = std::array::from_fn(|k| sorted.iter().flat_map(|s| &s.lists[k]).copied().collect());
         let late: Vec<u32> = sorted.iter().flat_map(|s| &s.late).copied().collect();
         let mut missing = largest_first(sorted.iter().flat_map(|s| &s.missing).copied());

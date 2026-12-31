@@ -66,6 +66,8 @@ impl Pattern {
     }
 }
 
+/// 仕上げの見た目：色、質感、模様。
+/// ふだんの3Dは主に色と模様を使い、リアルな表示とレンダリングは、粗さ、金属、凹凸も光の反射の計算に使う。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     /// 画面に表示する色（sRGB の 0〜1）。光の計算では linear() に直して使う。
@@ -76,12 +78,12 @@ pub struct Look {
     pub pattern: Pattern,
     /// 目地の間隔（m）：横、縦。0 なら、その向きの目地がない。
     pub joint: [f32; 2],
-    /// 凹凸の高さ（m）。レンダリングで光の当たり方に反映する。
+    /// 凹凸の高さ（m）。レンダリングとリアルな表示で、光の当たり方に反映する。
     pub relief: f32,
 }
 
 impl Look {
-    /// 光の反射率としての値
+    /// 光の反射率としての値。rgb は画面の色（sRGB）なので、光の量に比例する値に直す。
     pub fn linear(&self) -> [f32; 3] {
         self.rgb.map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) })
     }
@@ -98,6 +100,7 @@ const fn rich(r: f32, g: f32, b: f32, rough: f32, metal: f32, pattern: Pattern, 
 }
 
 use Pattern::*;
+/// 割り当てのない番号に入れておく見た目
 const GRAY: Look = look(0.60, 0.60, 0.60, 0.8, 0.0, Plain);
 
 /// 形状の中で使う素材（geometry::Mesh::mat）の番号から、表の位置を求める。BASE は部材ごとの色なので含まない。
@@ -114,6 +117,7 @@ pub fn shared() -> String {
     let patterns = Pattern::ALL.iter().map(|p| format!("const PAT_{} = {}u;\n", format!("{p:?}").to_uppercase(), *p as u32));
     let roles = [("WALL", Role::Wall), ("FLOOR", Role::Floor), ("ROOF", Role::Roof), ("CEILING", Role::Ceiling)];
     let roles = roles.iter().map(|(n, r)| format!("const ROLE_{n} = {}u;\n", *r as u32));
+    // Rust の文法：include_str! は、コンパイルの時にファイルの中身を文字列として取り込む。実行する時に、.wgsl のファイルは要らない。
     mats.chain(patterns).chain(roles).collect::<String>() + include_str!("shared.wgsl")
 }
 
@@ -125,8 +129,10 @@ pub const TONE: &str = concat!(include_str!("tone.wgsl"), "\n");
 
 /// 画面と計算で使う素材の表の大きさ。後ろの半分は、色や目地を変えた符号のために使う。
 pub const SLOTS: usize = 256;
+/// 決まった仕上げの数。これより後ろは、色や目地を変えた符号と、取り込んだ材料に使う。
 const FREE: usize = 128;
 
+/// 決まった仕上げの表。番号の割り当ては of_material と of_finish を参照。
 pub const LOOKS: [Look; FREE] = {
     let mut t = [GRAY; FREE];
     // 0〜12：100万部材の検証用モデル
@@ -311,7 +317,8 @@ impl Row {
     }
 }
 
-/// 建物で使う素材の表と、符号ごとの表の位置
+/// 建物で使う素材の表と、符号ごとの表の位置。
+/// 部材の Instance::style には表の位置だけを入れるので、色を変えたときも、表の位置が同じなら、部材を送り直さずに表だけを替えれば済む。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skins {
     of: IdMap<u32>,

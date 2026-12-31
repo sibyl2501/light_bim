@@ -7,6 +7,12 @@ use crate::region;
 use crate::region::inside;
 use std::collections::BTreeMap;
 
+/// 1畳の面積（m²）。不動産の広告の基準（1畳は1.62m²以上）に合わせる。
+const TATAMI: f64 = 1.62;
+/// 鋼の密度（t/m³）
+pub const STEEL: f64 = 7.85;
+
+/// 表の種類。並びは KINDS と同じ。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Area,
@@ -18,6 +24,7 @@ pub enum Kind {
 
 pub const KINDS: [(Kind, &str); 5] = [(Kind::Area, "面積表"), (Kind::Fitting, "建具表"), (Kind::Finish, "仕上表"), (Kind::Layer, "層構成表"), (Kind::Member, "部材表")];
 
+/// 表1つ。セルは、すべて表示用の文字にしてある。
 pub struct Table {
     pub head: Vec<&'static str>,
     /// 列の幅の比
@@ -66,23 +73,23 @@ fn areas(data: &Data) -> Table {
         }
         let sum: f64 = rooms.iter().map(|r| r.area()).sum();
         for r in rooms {
-            rows.push(vec![l.name.clone(), r.name.clone(), format!("{:.2}", r.area()), format!("{:.2}", r.area() / 1.62)]);
+            rows.push(vec![l.name.clone(), r.name.clone(), format!("{:.2}", r.area()), format!("{:.2}", r.area() / TATAMI)]);
         }
         if sum > 0.0 {
-            rows.push(vec![l.name.clone(), "部屋の合計".into(), format!("{sum:.2}"), format!("{:.2}", sum / 1.62)]);
+            rows.push(vec![l.name.clone(), "部屋の合計".into(), format!("{sum:.2}"), format!("{:.2}", sum / TATAMI)]);
         }
         if floor > 0.0 {
             if void > 0.005 {
                 rows.push(vec![l.name.clone(), "床の穴（吹き抜け・階段）".into(), format!("{void:.2}"), String::new()]);
             }
-            rows.push(vec![l.name.clone(), "壁の芯で囲まれた面積".into(), format!("{floor:.2}"), format!("{:.2}", floor / 1.62)]);
+            rows.push(vec![l.name.clone(), "壁の芯で囲まれた面積".into(), format!("{floor:.2}"), format!("{:.2}", floor / TATAMI)]);
         }
         total += floor;
         rooms_total += sum;
     }
     if !rows.is_empty() {
-        rows.push(vec!["合計".into(), "部屋".into(), format!("{rooms_total:.2}"), format!("{:.2}", rooms_total / 1.62)]);
-        rows.push(vec!["合計".into(), "壁の芯で囲まれた面積".into(), format!("{total:.2}"), format!("{:.2}", total / 1.62)]);
+        rows.push(vec!["合計".into(), "部屋".into(), format!("{rooms_total:.2}"), format!("{:.2}", rooms_total / TATAMI)]);
+        rows.push(vec!["合計".into(), "壁の芯で囲まれた面積".into(), format!("{total:.2}"), format!("{:.2}", total / TATAMI)]);
     }
     Table {
         head: vec!["階", "部屋", "面積 m²", "畳（1.62m²）"],
@@ -92,6 +99,7 @@ fn areas(data: &Data) -> Table {
     }
 }
 
+/// 建具の記号に付ける分類：S シャッター、W 窓、D ドア
 fn class(f: Fill) -> &'static str {
     match f {
         Fill::Shutter => "S",
@@ -285,8 +293,8 @@ fn members(data: &Data, model: &Model) -> Table {
         };
         // 鋼材の重さ（t）。SRC は中の鉄骨、CFT は鋼管だけを数える。
         let steel = match (t.material, &t.core) {
-            (Material::Steel, _) => vol * 7.85,
-            (_, Some(c)) => c.area() / 1e6 * len * 7.85,
+            (Material::Steel, _) => vol * STEEL,
+            (_, Some(c)) => c.area() / 1e6 * len * STEEL,
             _ => 0.0,
         };
         let some = |v: f64, d: usize| if v > 0.0 { format!("{v:.d$}") } else { String::new() };

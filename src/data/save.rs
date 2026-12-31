@@ -33,8 +33,10 @@ const BASE: i64 = 9;
 /// 形式13は店舗や施設の部品と、道路、橋、植栽の区画、形式14は部材の動きと昼白色の照明、
 /// 形式15は階段の段数の指定を加えた。
 fn version(i: &Item) -> i64 {
+    // 仕上げ「発光面」の番号
     const GLOW: u8 = 41;
     match i {
+        // Rust の文法：パターンの中の steps: 1.. は「1以上」、| は「または」、最後の .. は「ほかの項目は何でもよい」
         Item::Element(Element { body: Body::Stair { steps: 1.., .. } | Body::Spiral { steps: 1.., .. }, .. }) => 15,
         Item::Motion(_) => 14,
         Item::Type(t) if t.part.is_some_and(crate::parts::Part::latest) => 14,
@@ -72,6 +74,7 @@ pub struct Record {
     pub next: Id,
 }
 
+/// 編集の側から、保存するスレッドへ送る依頼
 pub enum Message {
     Apply(Record),
     Load { seq: i64, reply: Sender<Result<Vec<Change>>> },
@@ -91,12 +94,14 @@ struct Pending {
     records: Vec<Record>,
 }
 
+/// 控えのファイルの場所。建物のファイル名の後ろに .pending を付ける。
 fn pending_path(path: &Path) -> PathBuf {
     let mut p = path.as_os_str().to_owned();
     p.push(".pending");
     p.into()
 }
 
+/// meta の表から整数を1つ読む。なければ None。
 fn meta(db: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
     db.query_row("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0)).optional()
 }
@@ -104,6 +109,7 @@ fn meta(db: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
 /// meta の表で、隠している符号に付ける名前の始まり
 const VEIL: &str = "veil:";
 
+/// 隠している分類（ビットの並び）と符号を保存する。前の内容は消し、一度にすべて書き換える。
 fn hide(db: &mut Connection, roles: u32, types: &[Id]) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
     tx.execute("DELETE FROM meta WHERE key = 'hidden' OR key LIKE 'veil:%'", [])?;
@@ -342,6 +348,7 @@ fn note(db: &Connection, path: &Path, queue: &VecDeque<Message>) -> Result<()> {
     Ok(())
 }
 
+/// 建物のファイルの写しを作る。VACUUM INTO を使うので、使っていない領域は写らない。
 fn copy(db: &Connection, to: &Path) -> Result<()> {
     // 途中で失敗しても元のファイルを残せるように、別名で作ってから置き換える
     let tmp = to.with_extension("lbim-tmp");
@@ -687,7 +694,7 @@ mod tests {
         assert_eq!([version(&stair(0)), version(&stair(18))], [BASE, 15]);
         assert!(!serde_json::to_string(&stair(0)).unwrap().contains("steps"), "自動の階段の書き方が変わった");
         // 部品の種類も、加えたときの形式になる
-        let of = |p: crate::parts::Part| version(&Item::Type(crate::build::part_type(p.info())));
+        let of = |p: crate::parts::Part| version(&Item::Type(crate::make::presets::part_type(p.info())));
         use crate::parts::Part;
         assert_eq!([Part::TrafficSignal, Part::Gondola, Part::LightGrid, Part::CoolBollard, Part::CoolDownlight].map(of), [10, 13, 13, 14, 14]);
     }

@@ -65,6 +65,7 @@ fn carry(data: &Data, e: &Element, from: &Place, to: &Place) -> Element {
 
 /// 計算誤差を除いて同じか
 fn alike(a: &Element, b: &Element) -> bool {
+    // JSON に直して比べると、部材の種類ごとに項目を書き並べずに済む
     fn near(a: &serde_json::Value, b: &serde_json::Value) -> bool {
         use serde_json::Value::*;
         match (a, b) {

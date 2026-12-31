@@ -17,6 +17,7 @@ fn num(v: f64) -> Fixed<3> {
 /// 1mm当たりのポイント
 const PT: f64 = 72.0 / 25.4;
 
+/// フォントの字形を、PDF の線の命令に直す
 struct Glyph<'a> {
     out: &'a mut String,
     /// 字形の座標を紙の位置（ポイント）に直す

@@ -93,6 +93,7 @@ pub fn high_rise(k: &mut Kit, z: &[f64]) {
     let (xs, ys) = (grid_positions(&k.b.doc.data, true), grid_positions(&k.b.doc.data, false));
     let (n, d) = (xs.len(), ys[ys.len() - 1]);
     let floors = z.len() - 1;
+    // 通り芯から、外壁の面までの距離（mm）。edge は階ごとの右端の通り芯の位置で、下から数えて16番目と22番目の階で、1スパンずつ短くなる。
     const OUT: f64 = 620.0;
     let edge = |i: usize| xs[n - 1 - if i >= 21 { 2 } else if i >= 15 { 1 } else { 0 }];
     let core = corners(p(xs[2] - 125.0, ys[1] - 125.0), p(xs[4] + 125.0, ys[2] + 125.0));

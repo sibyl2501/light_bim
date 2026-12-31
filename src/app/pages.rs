@@ -8,12 +8,15 @@ use crate::build::{self, Items, RoofKind, StairShape};
 use crate::doc::*;
 use crate::layers::{self, Layer};
 use crate::parts::GROUPS as PARTS;
+use crate::region::Ring;
 use crate::text::number;
 use glam::DVec2;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+/// 高さのずれや開口の位置の欄で受け付ける範囲（mm）
 const FAR: std::ops::RangeInclusive<f64> = -100_000.0..=100_000.0;
+/// 階の番号と名前
 type Levels = [(Id, String)];
 
 // ---- 部材1つの項目 ----
@@ -24,6 +27,7 @@ fn height(p: &mut Page, levels: &Levels, label: &str, at: &mut Point) {
     p.number(&format!("{label}のずれ"), &mut at.dz, "mm", FAR);
 }
 
+/// 平面での位置
 fn place(p: &mut Page, label: &str, at: &mut Point) {
     p.numbers(label, [&mut at.x, &mut at.y], ["x", "y"], -1e7..=1e7);
 }
@@ -102,10 +106,7 @@ fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool)
         }
         Body::Wall { a, b, top, offset, openings, bulge, attach, lean } => {
             let chord = a.xy().distance(b.xy());
-            if !many {
-                place(p, "始点", a);
-                place(p, "終点", b);
-            }
+            line_ends(p, many, ["始点", "終点"], a, b);
             height(p, levels, "下端", a);
             height(p, levels, "上端", top);
             p.number("芯ずれ", offset, "mm", -5000.0..=5000.0);
@@ -121,18 +122,7 @@ fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool)
                 turned = p.button("内と外を入れ替える");
             });
             if !many && !openings.is_empty() {
-                p.heading(&format!("開口　{}か所", openings.len()));
-                let mut gone = None;
-                for (n, o) in openings.iter_mut().enumerate() {
-                    p.fold_as(&format!("開口{n}"), &format!("{}　{}　{:.0} × {:.0}", n + 1, o.fill.label(), o.w, o.h), false, |p| {
-                        p.numbers("位置と高さ", [&mut o.at, &mut o.sill], ["始点からの距離", "下端の高さ"], 0.0..=100_000.0);
-                        p.numbers("幅と高さ", [&mut o.w, &mut o.h], ["幅", "高さ"], 0.0..=100_000.0);
-                        if opening(p, &mut o.fill, &mut o.flip) {
-                            gone = Some(n);
-                        }
-                    });
-                }
-                gone.into_iter().for_each(|n| { openings.remove(n); });
+                opening_rows(p, openings);
             }
         }
         Body::Slab { at, slope, outline, holes } => {
@@ -144,26 +134,12 @@ fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool)
                 }
             }
             if !many {
-                if !holes.is_empty() {
-                    p.heading(&format!("穴　{}か所", holes.len()));
-                    let names: Vec<String> = holes.iter().enumerate().map(|(n, h)| format!("{}　{:.2} m² をふさぐ", n + 1, crate::region::size(h) / 1e6)).collect();
-                    let gone = names.iter().position(|n| p.button(n));
-                    gone.into_iter().for_each(|n| { holes.remove(n); });
-                }
-                p.fold("角の座標", false, |p| {
-                    for (n, q) in outline.iter_mut().enumerate().take(40) {
-                        let [x, y] = q;
-                        p.numbers(&format!("{}", n + 1), [x, y], ["x", "y"], -1e7..=1e7);
-                    }
-                });
+                outline_rows(p, outline, holes);
             }
         }
         Body::Curtain { a, b, top, offset, bulge, u, v } => {
             let chord = a.xy().distance(b.xy());
-            if !many {
-                place(p, "始点", a);
-                place(p, "終点", b);
-            }
+            line_ends(p, many, ["始点", "終点"], a, b);
             height(p, levels, "下端", a);
             height(p, levels, "上端", top);
             p.number("方立の間隔", u, "mm", 100.0..=20_000.0);
@@ -174,10 +150,7 @@ fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool)
         Body::Railing { a, b, bulge, style } => {
             let chord = a.xy().distance(b.xy());
             p.switch("種類", style, &RAILS);
-            if !many {
-                place(p, "始点", a);
-                place(p, "終点", b);
-            }
+            line_ends(p, many, ["始点", "終点"], a, b);
             height(p, levels, "始点", a);
             height(p, levels, "終点", b);
             curve(p, "円弧の矢高", bulge, chord);
@@ -185,10 +158,7 @@ fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool)
         Body::Line { a, b, bulge, style, width } => {
             let chord = a.xy().distance(b.xy());
             line_rows(p, style, width);
-            if !many {
-                place(p, "始点", a);
-                place(p, "終点", b);
-            }
+            line_ends(p, many, ["始点", "終点"], a, b);
             curve(p, "円弧の矢高", bulge, chord);
         }
         Body::Object { at, angle, flip } | Body::Mesh { at, angle, flip, .. } => {
@@ -222,20 +192,14 @@ fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool)
         }
         Body::Shell { a, b, width, arch } => {
             let chord = a.xy().distance(b.xy());
-            if !many {
-                place(p, "始点", a);
-                place(p, "終点", b);
-            }
+            line_ends(p, many, ["始点", "終点"], a, b);
             height(p, levels, "始点", a);
             height(p, levels, "終点", b);
             p.number("幅", width, "mm", 100.0..=200_000.0);
             curve(p, "矢高", arch, chord);
         }
         Body::Stair { a, b, width, steps } => {
-            if !many {
-                place(p, "上り始め", a);
-                place(p, "上り終わり", b);
-            }
+            line_ends(p, many, ["上り始め", "上り終わり"], a, b);
             height(p, levels, "下端", a);
             height(p, levels, "上端", b);
             p.number("幅", width, "mm", 300.0..=20_000.0);
@@ -254,6 +218,46 @@ fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool)
     if turned {
         *e = crate::edit::reverse(e);
     }
+}
+
+/// 線状の部材の両端の位置。複数の部材を選んでいるとき（many）は、共通の値にできないので出さない。
+fn line_ends(p: &mut Page, many: bool, names: [&str; 2], a: &mut Point, b: &mut Point) {
+    if !many {
+        place(p, names[0], a);
+        place(p, names[1], b);
+    }
+}
+
+/// 壁の開口の一覧。1か所ずつ折りたたむ。
+fn opening_rows(p: &mut Page, openings: &mut Vec<Opening>) {
+    p.heading(&format!("開口　{}か所", openings.len()));
+    let mut gone = None;
+    for (n, o) in openings.iter_mut().enumerate() {
+        p.fold_as(&format!("開口{n}"), &format!("{}　{}　{:.0} × {:.0}", n + 1, o.fill.label(), o.w, o.h), false, |p| {
+            p.numbers("位置と高さ", [&mut o.at, &mut o.sill], ["始点からの距離", "下端の高さ"], 0.0..=100_000.0);
+            p.numbers("幅と高さ", [&mut o.w, &mut o.h], ["幅", "高さ"], 0.0..=100_000.0);
+            if opening(p, &mut o.fill, &mut o.flip) {
+                gone = Some(n);
+            }
+        });
+    }
+    gone.into_iter().for_each(|n| { openings.remove(n); });
+}
+
+/// 床の穴をふさぐボタンと、輪郭の角の座標。角は40個まで出す。
+fn outline_rows(p: &mut Page, outline: &mut Ring, holes: &mut Vec<Ring>) {
+    if !holes.is_empty() {
+        p.heading(&format!("穴　{}か所", holes.len()));
+        let names: Vec<String> = holes.iter().enumerate().map(|(n, h)| format!("{}　{:.2} m² をふさぐ", n + 1, crate::region::size(h) / 1e6)).collect();
+        let gone = names.iter().position(|n| p.button(n));
+        gone.into_iter().for_each(|n| { holes.remove(n); });
+    }
+    p.fold("角の座標", false, |p| {
+        for (n, q) in outline.iter_mut().enumerate().take(40) {
+            let [x, y] = q;
+            p.numbers(&format!("{}", n + 1), [x, y], ["x", "y"], -1e7..=1e7);
+        }
+    });
 }
 
 /// 取り込んだ立体にあけた開口。位置は、立体の左端と下端からの距離で表す。
@@ -286,6 +290,7 @@ fn cut_rows(p: &mut Page, m: &crate::asset::Shape3, cuts: &mut Vec<Cut>) {
 
 // ---- 道具の設定 ----
 
+/// 床や部屋の輪郭の描き方
 fn outline(p: &mut Page, o: &mut Options) {
     p.switch("描き方", &mut o.shape, &[(Shape::Rect, "長方形"), (Shape::Polygon, "多角形"), (Shape::Circle, "円")]);
     if o.shape == Shape::Polygon {
@@ -339,6 +344,7 @@ fn opening_options(p: &mut Page, o: &mut Options) {
     p.note("ドアは、クリックした側へ開きます");
 }
 
+/// 階段の設定。climb は、今の階から上る高さ。
 fn stair_options(p: &mut Page, o: &mut Options, climb: f64) {
     p.switch("形", &mut o.stair_shape, &[(StairShape::Straight, "直進"), (StairShape::Bend, "L字"), (StairShape::Turn, "折返し"), (StairShape::Spiral, "らせん")]);
     let spiral = o.stair_shape == StairShape::Spiral;
@@ -357,6 +363,7 @@ fn stair_options(p: &mut Page, o: &mut Options, climb: f64) {
     }
 }
 
+/// 複写の回数と、列の並べ方
 fn copy_options(p: &mut Page, o: &mut Options) {
     o.copies = p.whole("回数", o.copies as i64, "", 1..=200).map_or(o.copies, |n| n as usize);
     if o.copies > 1 {
@@ -510,6 +517,7 @@ impl App {
         list.into_iter().map(|(i, t)| (i, format!("{}　{}", t.name, t.section.label()))).collect()
     }
 
+    /// 符号を選ぶ。部材を選んでいればその部材の符号を替え、選んでいなければ次に置く部材の符号にする。
     pub(super) fn pick_type(&mut self, tool: Tool, id: Id) {
         if !self.doc.data.types.get(&id).is_some_and(|t| tool.fits(t)) {
             return;
@@ -528,6 +536,7 @@ impl App {
         if !ids.is_empty() {
             return self.selection_page(p, &ids);
         }
+        // 1. 上下端の高さ：柱、壁、カーテンウォールだけにある
         let info = tool.info();
         p.title = if tool == Tool::Select { "部材の設定".into() } else { format!("{}の設定", info.1) };
         if tool == Tool::Select {
@@ -545,6 +554,7 @@ impl App {
                 Err(t) => p.warn(t),
             }
         }
+        // 2. 道具ごとの設定
         let climb = self.climb();
         let o = &mut self.opt;
         match tool {
@@ -616,10 +626,12 @@ impl App {
         if turn {
             return self.turn_here();
         }
+        // 3. カーソルの位置を丸める刻み。壁や部材を直接指す道具では使わない。
         if !matches!(tool, Tool::Opening | Tool::Trim | Tool::Parallel) {
             p.number("刻み", &mut self.opt.step, "mm", 1.0..=10_000.0);
             p.help("Shift：向きを固定　Option：スナップなし");
         }
+        // 4. 符号の一覧と、選んだ符号の編集。符号を使わない道具では出さず、下図や部屋などの一覧があれば代わりに出す。
         match tool {
             Tool::Opening | Tool::Roof | Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror | Tool::Void | Tool::Trim | Tool::Parallel | Tool::Split | Tool::Line => {}
             Tool::Underlay => self.underlay_page(p),

@@ -5,6 +5,7 @@ import Observation
 
 typealias JSON = [String: Any]
 
+/// 一覧の1つ：道具、機能、階、図面など。key は短く添える文字（キー、階高など）、alias は検索に使う別の名前。
 struct Item: Identifiable, Hashable {
     let id: String
     let name: String
@@ -91,6 +92,7 @@ final class Model {
     func name(of tool: String) -> String { tools.first { $0.id == tool }?.name ?? "" }
     var levelName: String { levels.first { $0.id == "\(level)" }?.name ?? "" }
 
+    /// Rust の lb_state が返した状態を取り込む。値の変わった項目だけを書き換える。
     func take(_ j: JSON) {
         func set<T: Equatable>(_ k: ReferenceWritableKeyPath<Model, T>, _ v: T) { if self[keyPath: k] != v { self[keyPath: k] = v } }
         func text(_ k: String) -> String { j[k] as? String ?? "" }
@@ -128,9 +130,11 @@ final class Engine {
     static let shared = Engine()
     let model = Model()
     private(set) var core: OpaquePointer?
+    /// 本体を呼び出している途中か
     private var busy = false
     weak var canvas: Canvas?
 
+    /// 建物を開き、道具や機能の一覧を受け取る。開けなければ理由を返す。
     func open(_ path: String, layer: CAMetalLayer, size: CGSize, scale: CGFloat) -> String? {
         core = lb_open(path, Unmanaged.passUnretained(layer).toOpaque(), Float(size.width), Float(size.height), Float(scale)) {
             // 図面の書き出しなど、Rust の別のスレッドの処理から呼ばれる
@@ -151,6 +155,7 @@ final class Engine {
         if let c = core, !busy { lb_close(c); core = nil }
     }
 
+    /// Rust から受け取った文字列を Swift の文字列に直し、元の領域を解放する
     private func take(_ p: UnsafeMutablePointer<CChar>?) -> String? {
         guard let p else { return nil }
         defer { lb_free(p) }
@@ -165,6 +170,7 @@ final class Engine {
         return f(core)
     }
 
+    /// 本体に命令を送り、答えを受け取る。命令の種類は "do" で決まる（src/app/native.rs）。
     @discardableResult
     func ask(_ j: JSON) -> Any? {
         guard let data = try? JSONSerialization.data(withJSONObject: j), let s = String(data: data, encoding: .utf8) else { return nil }
@@ -173,6 +179,7 @@ final class Engine {
         return out.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8), options: .fragmentsAllowed) }
     }
 
+    /// 本体の状態を読み取って、画面に反映する
     func refresh() {
         guard let s = enter({ take(lb_state($0)) }) ?? nil, let j = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? JSON else { return }
         model.take(j)
@@ -193,6 +200,7 @@ final class Engine {
     let board = NSPasteboard.general
     #endif
 
+    /// メニューやボタンの機能を実行する。name は Rust の Action の名前。
     func run(_ name: String) {
         // 開いている建物が替わる操作
         if ["New", "ViewIfc", "OpenIfc"].contains(name), !Launch.shared.leave("別の建物を開く") { return }

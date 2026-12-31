@@ -6,6 +6,7 @@ use crate::build::{self, Items, RoofKind, Twist};
 use crate::doc::*;
 
 pub(super) const ARC_HINT: &str = "円弧の通過点をクリック、または矢高を入力して Enter";
+/// 小屋組の種類と、画面での呼び方
 pub(super) const ROOFS: [(RoofKind, &str); 4] = [(RoofKind::Gable, "切妻"), (RoofKind::Shed, "片流れ"), (RoofKind::Hip, "寄棟"), (RoofKind::Vault, "ヴォールト")];
 /// よく使う建具：名前、種類、（幅、高さ、下端の高さ）
 pub(super) const FITTINGS: [(&str, Fill, (f64, f64, f64)); 15] = [

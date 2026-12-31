@@ -60,6 +60,7 @@ fn human(t: &Type) -> Option<(Id, f64)> {
 }
 
 impl App {
+    /// glTF のファイルを選んで読み込む
     pub fn pick_model(&mut self) {
         if let Some(p) = rfd::FileDialog::new().add_filter("glTF", &["glb", "gltf"]).pick_file() {
             self.load_model(p);
@@ -72,6 +73,7 @@ impl App {
         Ok(())
     }
 
+    /// 3Dモデルの姿勢と大きさを決める小さなウィンドウ（egui の画面）。「加える」を押すと部品にし、閉じると取りやめる。
     pub(super) fn model_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut a) = self.windows.model.take() else { return };
         let people = self.doc.data.elements.values().filter(|e| self.doc.data.types.get(&e.ty).is_some_and(person)).count();
@@ -110,6 +112,7 @@ impl App {
             if let Some(h) = row(ui, "高さ", |ui| field(ui, "model height", a.height, " mm", 1.0..=200_000.0)) {
                 a.height = h;
             }
+            // 幅と奥行きは、指定した高さと同じ比率で拡大した値になる
             let s = a.posed.size().as_dvec3();
             let k = a.height / (s.z * 1000.0).max(1e-6);
             row(ui, "幅と奥行き", |ui| ui.label(format!("{:.0} × {:.0} mm", s.x * k * 1000.0, s.y * k * 1000.0)));

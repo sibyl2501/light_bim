@@ -29,8 +29,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
+/// 階、符号、部材などに付ける通し番号。種類をまたいで重ならず、使い回さない。ほかの項目を指す番号では、0 が「なし」を表すことがある。
 pub type Id = u32;
 
+/// 構造材料の大きな分類。細かい種類（強度など）は Type::grade に、見た目は仕上げに書く。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Material {
     Timber,
@@ -192,6 +194,7 @@ impl Section {
 }
 
 /// 符号。同じ符号の部材は、断面、材料、仕上げを共有する。
+/// 断面は立体と数量、材料は図面の切り口の塗りと数量表、仕上げは画面とレンダリングの色に使う。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Type {
     pub name: String,
@@ -261,12 +264,14 @@ pub const FINISHES: [&str; 41] = [
     "水面", "石こうボード", "合板", "断熱材", "ステンレス", "亜鉛めっき", "発光面",
 ];
 
+/// 階。z は床の高さ（mm）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Level {
     pub name: String,
     pub z: f64,
 }
 
+/// 通り芯
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Grid {
     pub name: String,
@@ -303,6 +308,7 @@ impl Point {
     }
 }
 
+/// 基準線が、断面のどこを通るか
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Align {
     Top,
@@ -310,6 +316,7 @@ pub enum Align {
     Bottom,
 }
 
+/// 壁にあける開口。長さは mm。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Opening {
     /// 壁の始点から開口の左端まで
@@ -476,6 +483,8 @@ pub enum Body {
     Line { a: Point, b: Point, bulge: f64, style: u8, width: f64 },
 }
 
+/// 部材1つ。ty は符号の番号で、断面や材料は符号の側にある。
+/// 立体は保存しない。body の寸法と符号の断面から、joint.rs の Joiner が隣の部材との取り合いを含めて求める。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Element {
     pub ty: Id,
@@ -520,6 +529,7 @@ impl Element {
             Body::Spiral { at, top, .. } => vec![at, top],
         }
     }
+    /// points と同じ点を、書き換えるための参照で返す
     pub fn points_mut(&mut self) -> Vec<&mut Point> {
         match &mut self.body {
             Body::Member { a, b, .. } | Body::Stair { a, b, .. } | Body::Shell { a, b, .. } | Body::Railing { a, b, .. } | Body::Line { a, b, .. } => vec![a, b],
@@ -813,6 +823,7 @@ impl Site {
     }
 }
 
+/// 建物のファイルに保存する項目。Data の表と1対1に対応する。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Item {
     Level(Level),
@@ -837,6 +848,9 @@ impl Item {
     }
 }
 
+/// 項目1つの変更。before が None なら追加、after が None なら削除を表す。
+/// 前後の両方を持つので、入れ替えるだけで元に戻す変更になる。
+/// 同じ変更を、保存（save.rs）、履歴、立体の更新（derive.rs の Model::update）に使う。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Change {
     pub id: Id,
@@ -844,6 +858,7 @@ pub struct Change {
     pub after: Option<Item>,
 }
 
+/// 建物の全データ。種類ごとの表で、キーは番号。編集するときは直接書き換えず、履歴と保存に残るように Doc::commit を通す。
 #[derive(Default, Clone)]
 pub struct Data {
     pub levels: BTreeMap<Id, Level>,
@@ -921,9 +936,11 @@ impl Data {
         }
     }
 
+    /// 点の高さ（mm）：階の高さと、そこからの差の合計
     pub fn z(&self, p: &Point) -> f64 {
         self.levels.get(&p.level).map_or(0.0, |l| l.z) + p.dz
     }
+    /// 点の位置（mm）。高さは、階からの差ではなく、建物の原点から測った値に直す。
     pub fn at(&self, p: &Point) -> DVec3 {
         DVec3::new(p.x, p.y, self.z(p))
     }

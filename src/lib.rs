@@ -55,13 +55,16 @@ const USAGE: &str = "使い方: light-bim [コマンド] [設定]
   naive      単純な方式と比べる      --sample 50000
 共通: --db <ファイル>（既定 ~/Library/Caches/light-bim/model.db）";
 
+/// コマンドの引数。「--名前 値」の並びから値を探す。
 struct Args(Vec<String>);
 
 impl Args {
+    /// name のすぐ後ろにある値。なければ None。
     fn text(&self, name: &str) -> Option<&str> {
         let i = self.0.iter().position(|a| a == name)?;
         self.0.get(i + 1).map(String::as_str)
     }
+    /// 整数の値。指定がなければ default、整数として読めなければエラーにする。
     fn number(&self, name: &str, default: usize) -> Result<usize> {
         self.text(name).map_or(Ok(default), |v| v.parse().with_context(|| format!("{name} には整数を指定する")))
     }
@@ -83,6 +86,7 @@ pub fn main() -> Result<()> {
         target_clusters: args.number("--target-clusters", 40_000)?,
         ..Default::default()
     };
+    // どのコマンドでも使う読み取り：建物のファイル、出力先、値のない印（--save など）の有無
     let file = || args.text("--file").map(PathBuf::from).context("--file で建物のファイルを指定する");
     let out = |default: &str| PathBuf::from(args.text("--out").unwrap_or(default));
     let on = |name: &str| args.0.iter().any(|a| a == name);
@@ -114,6 +118,7 @@ pub fn main() -> Result<()> {
             commands::model(&file, &out, args.text("--height").and_then(|h| h.parse().ok()), motion, args.text("--into").map(Path::new))
         }
         Some("urban-demo") => city::urban_demo(&out("target/urban.lbim")),
+        // Rust の文法：名前 @ パターン は、パターンに合ったときに、その値を名前でも使えるようにする
         Some(town @ ("kasumigaseki" | "umeda" | "nakanoshima" | "tokyo3")) => {
             let dir = args.text("--dir").map(PathBuf::from).context("--dir で、元のデータを入れたフォルダを指定する")?;
             let out = args.text("--out").map_or_else(|| PathBuf::from(format!("target/{town}.lbim")), PathBuf::from);

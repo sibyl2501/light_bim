@@ -56,7 +56,8 @@ struct Rider {
 /// 動きの部材を入れるまとまりの、chunk_ids での x。位置から決まる番号とは重ならない。
 const RIDERS: i32 = i32::MIN;
 
-/// 建物全体の立体と、それを表示用の索引へ反映する処理
+/// 建物全体の立体と、それを表示用の索引へ反映する処理。
+/// 編集データの変更を受け取り、変わった部材の Instance を scene.rs の Scene に書き込む。画面は、その Scene だけを見て描く。
 #[derive(Default)]
 pub struct Model {
     /// plan と net は、別のスレッドの計算と共有する（share）。共有している間に編集したら、そのときに複製する。

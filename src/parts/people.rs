@@ -120,6 +120,7 @@ fn round_rect(x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> Vec<P2> {
 
 /// 点を通る滑らかな曲線（両端を含む）
 fn curve(p: &[P2], n: usize) -> Vec<P2> {
+    // Catmull-Rom 曲線。隣り合う点 b と c の間を、その前後の点 a と d も使った3次式で n 等分する。両端では、同じ点を前後の点として使う。
     let at = |i: isize| p[i.clamp(0, p.len() as isize - 1) as usize];
     let mut out = vec![];
     for i in 0..p.len() - 1 {

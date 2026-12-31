@@ -1,5 +1,5 @@
 //! 仕上げと内装、家具、周りの環境まで入った見本の建物。長さは mm。
-//! 躯体だけの見本（build.rs）を土台にして、外装や内装を重ねるものもある。
+//! 躯体だけの見本（frames.rs）を土台にして、外装や内装を重ねるものもある。
 
 pub mod around;
 pub mod frames;
@@ -69,6 +69,7 @@ impl Kit<'_, '_> {
 
     /// 柱や梁と取り合わない壁。基準線を壁の外へ離し、壁だけを元の位置に戻して描く。
     fn free(&mut self, name: &str, a: DVec2, b: DVec2, z: (f64, f64), openings: Vec<Opening>) {
+        // 壁から基準線までの距離（mm）
         const AWAY: f64 = 260.0;
         let n = (b - a).normalize_or_zero().perp() * AWAY;
         self.shifted(name, a - n, b - n, z, openings, AWAY, 0.0, false);
@@ -83,6 +84,7 @@ impl Kit<'_, '_> {
 
     /// 輪郭（反時計回り）に沿って一周する壁。角は留めになる。開口の位置は、輪郭の角から測る。
     fn around(&mut self, name: &str, ring: &[DVec2], z: (f64, f64), openings: Vec<Vec<Opening>>, attach: bool) {
+        // 壁から基準線までの距離（mm）
         const AWAY: f64 = 260.0;
         let out = roof::expand(ring, AWAY);
         let mut list = openings.into_iter();

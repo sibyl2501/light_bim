@@ -59,6 +59,7 @@ struct Side {
     wrist: Vec3,
 }
 
+/// 人の姿勢と服装
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Pose {
     Stand,
@@ -283,6 +284,7 @@ fn top(p: Vec3, s: &[Side; 2], woman: bool, seed: f32) -> f32 {
     d.max(hem + 0.006 * (p.x * 26.0).sin() - p.z)
 }
 
+/// ズボンの表面までの距離（負なら内側）。しわは、膝、裾、股の近くで深くする。
 fn trousers(p: Vec3, s: &[Side; 2], seed: f32) -> f32 {
     let mut d = oval(p, v(0.0, 0.010, 0.945), v(0.142, 0.106, 0.120));
     d = join(d, oval(v(p.x.abs(), p.y, p.z), v(0.066, 0.050, 0.905), v(0.074, 0.066, 0.085)), 0.05);
@@ -426,6 +428,7 @@ fn mesh(m: &mut Mesh, f: &(dyn Fn(Vec3) -> f32 + Sync), mat: &dyn Fn(Vec3) -> u8
 /// 人を1人作る。h は身長、half は箱の幅と奥行きの半分（m）、fine はレンダリング用の細かさにするか。
 /// 形を求める計算は重いので、姿勢と細かさごとに1回だけ行い、あとは大きさだけを合わせて使う。
 pub fn figure(m: &mut Mesh, h: f32, half: Vec2, pose: Pose, fine: bool) {
+    // Rust の文法：[値; 6] は同じ値を6つ並べる書き方で、複製できない型では使えない。const { … } で囲むと、コンパイルの時に1つずつ作った値が並ぶ。
     static MADE: [OnceLock<Mesh>; 6] = [const { OnceLock::new() }; 6];
     let made = MADE[pose as usize * 2 + fine as usize].get_or_init(|| model(pose, fine));
     let k = h / TALL;

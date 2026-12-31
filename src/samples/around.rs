@@ -119,6 +119,7 @@ fn garden(k: &mut Kit, lo: DVec2, hi: DVec2, z: f64, terrain: bool) {
 
 /// 街なか：道路と車、歩道、街路樹、街路灯、周りの建物
 fn street(k: &mut Kit, lo: DVec2, hi: DVec2, z: f64, terrain: bool) {
+    // 車道の幅（mm）
     const WAY: f64 = 9000.0;
     let mid = (lo.x + hi.x) / 2.0;
     let near = lo.y - 6500.0;
@@ -153,6 +154,7 @@ fn street(k: &mut Kit, lo: DVec2, hi: DVec2, z: f64, terrain: bool) {
     }
 }
 
+/// 草原と木立：芝生の上に、遠くには木、近くには草を散らす
 fn field(k: &mut Kit, lo: DVec2, hi: DVec2, z: f64, terrain: bool) {
     if !terrain {
         k.flat("芝生", lo - 60_000.0, hi + 60_000.0, z);

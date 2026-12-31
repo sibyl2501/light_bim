@@ -29,6 +29,7 @@ let ICONS: [String: String] = [
 /// 道具のアイコンの線画
 struct ToolIcon: Shape {
     let id: String
+    /// ICONS の文字を先頭から読み、線に直す
     func path(in rect: CGRect) -> Path {
         var p = Path()
         let k = min(rect.width, rect.height) / 24

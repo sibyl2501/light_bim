@@ -63,15 +63,19 @@ fn system_font(weight: &str, others: &[&str]) -> Option<&'static [u8]> {
         let file = std::fs::File::open(f).ok()?;
         // OSのフォントは、動作中に書き換えられることがない
         let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+        // Rust の文法：Box::leak は、値をわざと捨てずに残し、プログラムが終わるまで使える参照（&'static）にする。フォントは最後まで使うので、解放しなくてよい。
         Some(&**Box::leak(Box::new(map)))
     })
 }
 
+/// 標準の太さの日本語フォント。1度探した結果を使い回す。
 pub fn japanese_font() -> Option<&'static [u8]> {
+    // Rust の文法：OnceLock は、中身を1度だけ入れられる入れ物。get_or_init は、空なら計算して入れ、2回目からは入っている値を返す。
     static FONT: OnceLock<Option<&'static [u8]>> = OnceLock::new();
     *FONT.get_or_init(|| system_font("W3", &["C:/Windows/Fonts/YuGothM.ttc", "C:/Windows/Fonts/meiryo.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"]))
 }
 
+/// 太字の日本語フォント
 pub fn bold_font() -> Option<&'static [u8]> {
     static FONT: OnceLock<Option<&'static [u8]>> = OnceLock::new();
     *FONT.get_or_init(|| system_font("W6", &["C:/Windows/Fonts/YuGothB.ttc", "C:/Windows/Fonts/meiryob.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"]))

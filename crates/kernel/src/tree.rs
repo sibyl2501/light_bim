@@ -19,6 +19,7 @@ pub(crate) enum Place {
 /// 直方体の範囲（座標の整数）
 pub(crate) type Cell = (Point, Point);
 
+/// 木の節
 enum Node {
     Leaf(Place),
     /// まだ分けていない面の集まり。範囲は、面の平面で分けた後は持たない。
@@ -51,6 +52,7 @@ impl<P> Found<P> {
     }
 }
 
+/// 立体1つ分の木。根は nodes[0]。
 pub(crate) struct Tree {
     nodes: Vec<Node>,
 }
@@ -209,6 +211,7 @@ impl Tree {
 
 /// 部分ごとの答えがすべて同じなら、分ける前の1枚として返す
 pub(crate) fn join<P: Copy + PartialEq>(list: Vec<(Found<P>, Poly)>) -> Found<P> {
+    // Rust の文法：if let … && 条件 は、パターンに合い、さらに条件も満たすときだけ中へ進む。パターンで取り出した p は、後ろの条件でも使える。
     if let Some((Found::Whole(p), _)) = list.first()
         && list.iter().all(|f| matches!(&f.0, Found::Whole(q) if q == p))
     {

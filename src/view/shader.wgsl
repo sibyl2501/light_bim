@@ -1,3 +1,8 @@
+// ふだんの3Dと平面を描くシェーダー。部材は、遠くの物なら直方体、近くの物ならクラスタ（三角形のまとまり）で描く。
+//
+// 位置は、視点からの差（rel）で計算する。敷地の座標のままだと、f32 の桁が足りずに頂点が揺れて見えるため。
+// 視点と表示の条件。engine.rs の CameraUniform と、項目の順と大きさをそろえる。
+// ortho は 0 なら透視投影、edges は輪郭線の濃さ、clip は表示する高さの範囲、dark は暗い背景か。
 struct Camera {
     view_proj: mat4x4f,
     eye: vec3f, ortho: f32,
@@ -14,6 +19,7 @@ struct Instance { center: vec3f, shape: u32, half: vec3f, style: u32, rot: vec4f
 @group(0) @binding(4) var<storage, read> clusters: array<u32>;
 @group(0) @binding(5) var<storage, read> looks: array<Look>;
 
+// 頂点から画素へ渡す値。rel は視点からの差、style は engine.rs と同じビットの並び。
 struct Varying {
     @builtin(position) clip: vec4f,
     @location(0) rel: vec3f,
@@ -203,6 +209,7 @@ fn shade(in: Varying, front: bool) -> vec4f {
 @fragment
 fn fs(in: Varying) -> @location(0) vec4f { return shade(in, true); }
 
+// 色と、書き換えた深度
 struct Cut {
     @location(0) color: vec4f,
     @builtin(frag_depth) depth: f32,
@@ -214,6 +221,7 @@ struct Cut {
 @fragment
 fn fs_clip(in: Varying, @builtin(front_facing) front: bool) -> Cut { return cut_at(in, front); }
 
+// 高さの範囲の外を捨て、裏面なら深度を手前に寄せる
 fn cut_at(in: Varying, front: bool) -> Cut {
     let color = shade(in, front);
     let z = in.rel.z + camera.eye.z;
@@ -228,6 +236,7 @@ fn cut_at(in: Varying, front: bool) -> Cut {
     return Cut(color, depth);
 }
 
+// 色と、塗る標本の番号（ビットの並び）
 struct Glass {
     @location(0) color: vec4f,
     @builtin(sample_mask) mask: u32,
@@ -247,6 +256,7 @@ fn fs_glass(in: Varying) -> Glass {
 @fragment
 fn fs_glass_clip(in: Varying) -> Glass { return glass_at(in); }
 
+// 高さの範囲で切断しているときの、ガラス
 fn glass_at(in: Varying) -> Glass {
     let color = shade(in, true);
     let z = in.rel.z + camera.eye.z;

@@ -3,6 +3,7 @@
 import AppKit
 import SwiftUI
 
+/// アプリの起動と終了、ウィンドウ、メニューバー
 @MainActor
 final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     static let shared = Launch()
@@ -41,6 +42,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         #endif
     }
 
+    /// 「最近使った建物」のメニューを、開くたびに作り直す
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === recent else { return }
         menu.removeAllItems()
@@ -106,6 +108,8 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         return (list.filter { $0.pathExtension == "lbim" }.max { when($0) < when($1) } ?? folder.appending(path: "建物.lbim")).path(percentEncoded: false)
     }
 
+    /// 起動したときに建物を開く。Finder や引数で指定されたもの、前に開いていたもの、最後に更新したものの順に試し、
+    /// どれも開けなければ「空の建物」を開く。
     static func open(_ layer: CAMetalLayer, _ size: CGSize, _ scale: CGFloat) {
         let asked = shared.waiting
         shared.waiting = nil
@@ -192,6 +196,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
 
     // ---- 設定などのウィンドウ ----
 
+    /// 小さなウィンドウを出す。同じ id のものがあれば使い回す。
     private func panel(_ id: String, _ title: String, _ size: NSSize, resizable: Bool = true, _ view: () -> some View) -> NSPanel {
         if let p = panels[id] { p.title = title; return p }
         let p = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: resizable ? [.titled, .closable, .resizable, .utilityWindow] : [.titled, .closable, .utilityWindow], backing: .buffered, defer: true)
@@ -246,6 +251,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
 
     @objc func openSettings() { settings(model.selected > 0 || model.tool == "Select" ? nil : model.tool) }
     @objc func finishes() { panel("finish", "材料と仕上げ", NSSize(width: 600, height: 460)) { FinishView(model: model) }.makeKeyAndOrderFront(nil) }
+    /// 道具と機能の検索。開くたびに、前の言葉の残らない新しい画面を作る。
     @objc func search() {
         panels["search"] = nil
         let p = panel("search", "検索", NSSize(width: 440, height: 340), resizable: false) { SearchView(model: model) { Launch.shared.panels["search"]?.close(); Launch.shared.window.makeKeyAndOrderFront(nil) } }
@@ -257,6 +263,8 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
 
     // ---- メニューバー ----
 
+    /// メニューバーを作る。add はメニューバーの項目、sub は下の階層のメニューを加える。
+    /// 項目の動作は、app が Swift の関数、act が Rust の機能（Action の名前で指定）、flagged がオンとオフの切り替え。
     private func menu() -> NSMenu {
         let main = NSMenu()
         func add(_ title: String, _ items: [NSMenuItem]) {
@@ -299,6 +307,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
             if let k = t?.key, !k.isEmpty { i.badge = NSMenuItemBadge(string: k) }
             return i
         }
+        /// ファンクションキー（F1 など）を表す文字
         func f(_ n: Int) -> String { String(UnicodeScalar(UInt32(NSF1FunctionKey + n - 1))!) }
 
         recent.delegate = self

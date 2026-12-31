@@ -7,6 +7,7 @@ use crate::doc::*;
 use crate::text::number;
 
 impl App {
+    /// 新しい建物を、見本から選んで作る
     pub(super) fn new_page(&mut self, p: &mut Page) {
         p.title = "新しい建物".into();
         p.note("書類フォルダの LightBIM に保存し、以後の変更も自動で保存します。");
@@ -143,6 +144,7 @@ impl App {
         }
     }
 
+    /// IFC を読み込んだ後の報告：読めた部材の数と、読めなかったもの
     pub(super) fn report_page(&mut self, p: &mut Page) {
         p.title = "IFCの読み込み結果".into();
         for l in self.windows.report.iter().flatten() {

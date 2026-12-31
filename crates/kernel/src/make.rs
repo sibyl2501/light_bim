@@ -14,13 +14,16 @@ pub enum Cap {
     Through([Point; 3]),
 }
 
+/// 断面の上の点
 type P2 = [i64; 2];
 
+/// a→b→c が左に曲がるなら正、右なら負、一直線なら 0
 fn turn(a: P2, b: P2, c: P2) -> i128 {
     let d = |p: P2, k: usize| (p[k] - a[k]) as i128;
     d(b, 0) * d(c, 1) - d(b, 1) * d(c, 0)
 }
 
+/// 面積の2倍。反時計回りなら正。
 fn area2(r: &[P2]) -> i128 {
     (0..r.len()).map(|i| (r[i], r[(i + 1) % r.len()])).map(|(a, b)| a[0] as i128 * b[1] as i128 - a[1] as i128 * b[0] as i128).sum()
 }

@@ -13,6 +13,7 @@ fn row_of(mat: u32) -> u32 {
 
 const PI = 3.14159265;
 
+// 人の目が感じる明るさ。緑を強く、青を弱く数える。
 fn luminance(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 
 // 位置から決まる 0〜1 の値。同じ位置なら、いつも同じ値になる。
@@ -26,6 +27,7 @@ fn hash(p: vec3f) -> f32 {
 fn noise_at(p: vec3f) -> f32 {
     let i = floor(p);
     let f = fract(p);
+    // 格子の点で変化が止まるように、重みを滑らかな曲線にする。そのまま使うと、格子の境に折れ目が見える。
     let u = f * f * (3.0 - 2.0 * f);
     let a = mix(mix(hash(i), hash(i + vec3f(1.0, 0.0, 0.0)), u.x), mix(hash(i + vec3f(0.0, 1.0, 0.0)), hash(i + vec3f(1.0, 1.0, 0.0)), u.x), u.y);
     let b = mix(mix(hash(i + vec3f(0.0, 0.0, 1.0)), hash(i + vec3f(1.0, 0.0, 1.0)), u.x), mix(hash(i + vec3f(0.0, 1.0, 1.0)), hash(i + vec3f(1.0)), u.x), u.y);

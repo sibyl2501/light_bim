@@ -1,5 +1,7 @@
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
+/// 視点。yaw は水平の向き（+x から左回り）、pitch は仰角で、どちらもラジアン。
+/// view_proj で行列に直し、CameraUniform に入れてシェーダーへ送る。描く範囲の判定（frustum）と、クリックした部材の判定にも使う。
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Camera {
     pub eye: Vec3,
@@ -11,7 +13,9 @@ pub struct Camera {
     pub shift: f32,
 }
 
+/// 縦の画角（ラジアン。約57度）
 pub const FOV_Y: f32 = 1.0;
+/// 描く範囲の、いちばん手前までの距離（m）
 pub const NEAR: f32 = 0.05;
 /// 平行投影で見える奥行き（m）
 const ORTHO_DEPTH: f32 = 1000.0;
@@ -54,6 +58,7 @@ impl Camera {
             Vec4::W,
         );
         let proj = if self.ortho > 0.0 {
+            // ortho は、画面の縦の半分に写る長さ（m）。s を掛けると、画面の端が ±1 になる。
             let s = 1.0 / self.ortho;
             Mat4::from_cols(
                 Vec4::new(s / aspect, 0.0, 0.0, 0.0),
@@ -62,6 +67,8 @@ impl Camera {
                 Vec4::new(0.0, 0.0, 1.0, 1.0),
             )
         } else {
+            // 透視投影。f が大きいほど（画角が狭いほど）大きく写る。遠方の限界は設けない。
+            // shift は画面を上下にずらす量で、縦の線を平行に保ったまま、見える範囲を上下に動かす（あおり）。
             let f = 1.0 / (FOV_Y / 2.0).tan();
             Mat4::from_cols(
                 Vec4::new(f / aspect, 0.0, 0.0, 0.0),
@@ -80,6 +87,7 @@ impl Camera {
             let (h, w) = (self.ortho, self.ortho * aspect);
             return [(d, 0.0), (-r, w), (r, w), (-u, h), (u, h)];
         }
+        // v と h は、縦と横の画角の半分。順に、手前、右、左、上、下の平面。
         let v = FOV_Y / 2.0;
         let h = (v.tan() * aspect).atan();
         [

@@ -49,6 +49,7 @@ pub(super) type WorldKey = ((u32, u32), u32, Vec2, u32);
 /// 使っている形状と、その条件。作れなかったときは、その理由。
 pub(super) type Held = Option<(WorldKey, Result<Arc<World>, String>)>;
 
+/// 画像の大きさの選択肢：名前、幅、高さ（画素）
 const SIZES: [(&str, u32, u32); 11] = [
     ("1280 × 720", 1280, 720), ("1920 × 1080", 1920, 1080), ("2560 × 1440", 2560, 1440), ("3840 × 2160（4K）", 3840, 2160),
     ("1600 × 1200", 1600, 1200), ("1080 × 1350（縦）", 1080, 1350), ("1080 × 1920（縦）", 1080, 1920), ("2000 × 2000", 2000, 2000),
@@ -57,13 +58,17 @@ const SIZES: [(&str, u32, u32); 11] = [
 /// 数値で決める大きさの範囲（画素）と、全体の画素の数の上限。1画素の計算に約50バイト使うので、上限でも約600MBに収まる。
 const SIDE: (f64, f64) = (64.0, 5000.0);
 const PIXELS: f64 = 12e6;
+/// 品質の選択肢：名前と、1画素あたりの標本の数
 const QUALITY: [(&str, u32); 4] = [("下書き", 32), ("標準", 128), ("高品質", 512), ("最高", 2048)];
+/// 場所の選択肢：名前、緯度、経度
 const CITIES: [(&str, f64, f64); 8] = [
     ("札幌", 43.06, 141.35), ("仙台", 38.27, 140.87), ("東京", 35.68, 139.77), ("名古屋", 35.18, 136.91),
     ("大阪", 34.69, 135.50), ("広島", 34.39, 132.46), ("福岡", 33.59, 130.40), ("那覇", 26.21, 127.68),
 ];
+/// 季節の選択肢：名前、月、日
 const SEASONS: [(&str, u32, u32); 4] = [("春分", 3, 21), ("夏至", 6, 21), ("秋分", 9, 23), ("冬至", 12, 22)];
 
+/// 街の外側に並べる想像の建物の種類
 const TOWNS: [(u32, &str); 3] = [(town::NONE, "なし"), (town::LOW, "低い街並み"), (town::HIGH, "高い街並み")];
 const TOWN_HELP: &str = "建物の範囲の外に、背景として想像の建物を並べます。実在の建物ではなく、モデルにも加わりません。日当たりや明るさの計算にも影響しません";
 
@@ -182,6 +187,8 @@ impl App {
         held.as_ref().map(|h| &h.1)
     }
 
+    /// 「レンダリング」のタブを表示する。左右の設定の欄は egui の画面でだけ出し、Swift の画面では render_page が並べる。
+    /// 途中で self のほかの処理も呼ぶので、studio をいったん取り出し、最後に戻す。
     pub(super) fn studio(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer) {
         let Some(mut s) = self.windows.studio.take() else { return };
         let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(16, 0));
@@ -454,6 +461,7 @@ impl App {
             slide(ui);
             ui.add(Slider::new(&mut o.exposure, -3.0..=3.0).step_by(0.1).suffix(" 段"))
         });
+        // dusk の None は「決めていない」を表すので、触ったときだけ Some にする
         let mut dusk = o.dusk == Some(true);
         if ui.checkbox(&mut dusk, "夜は暗く写す").changed() {
             o.dusk = Some(dusk);
@@ -630,6 +638,7 @@ impl App {
         if let Some(e) = &s.error {
             p.warn(e);
         }
+        // 視点：3Dのタブと違うときは、どちらかにそろえるボタンを出す
         // 計算している間は、画像の写り方が変わる項目を選べないようにする
         let busy = s.busy();
         if let Some(space) = self.parked.filter(|_| !busy) {
@@ -652,6 +661,7 @@ impl App {
         }
         let o = &mut s.settings;
         p.heading("画像");
+        // 画像の大きさ。番号 own は「数値で決める」を表す。
         let own = SIZES.len();
         let mut at = SIZES.iter().position(|v| (v.1, v.2) == (o.width, o.height)).filter(|_| !s.free).unwrap_or(own);
         if p.choose("大きさ", &mut at, &SIZES.iter().map(|v| v.0).chain(["数値で決める"]).enumerate().collect::<Vec<_>>()) {

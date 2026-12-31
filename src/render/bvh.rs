@@ -53,6 +53,7 @@ pub fn build(boxes: &[(Vec3, Vec3)], leaf: usize) -> (Vec<Node>, Vec<u32>) {
 
 /// 表面積による見積もり（SAH）で、最もよい分け方を選んで並べ替える
 fn split(items: &mut [u32], boxes: &[(Vec3, Vec3)], lo: Vec3, hi: Vec3) -> Option<usize> {
+    // 分ける位置の候補は、範囲を12等分した所に絞る。area は表面積の半分で、大小の比較だけに使う。
     const BINS: usize = 12;
     let size = hi - lo;
     let area = |a: Vec3, b: Vec3| {

@@ -12,57 +12,9 @@ IFC の建物をリアルに見ることと、木造・RC・鉄骨の建物を�
 | [コードの読み方](docs/reading-guide.md) | 処理の流れの図、読む順番、ファイルの分担 |
 | [設計案](docs/design.md) | 目標、メモリの使い方、UIの方針 |
 | [改善点の一覧](docs/improvements.md) | 見つかった問題と対応の状況 |
-
-<details>
-<summary>検証の記録（29件）</summary>
-
-| 番号 | 内容 |
-|---|---|
-| [1](docs/verification-1.md) | 100万部材の表示 |
-| [2](docs/verification-2.md) | 高さ100mのビルの編集 |
-| [3](docs/verification-3.md) | 曲面のあるビルの編集 |
-| [4](docs/verification-4.md) | 図面とIFCの書き出し |
-| [5](docs/verification-5.md) | 部品とレンダリング |
-| [6](docs/verification-6.md) | 住宅を描く機能、設計の情報、DXFとIFCの受け渡し |
-| [7](docs/verification-7.md) | 保存の安全性と、約10万部材での速さ |
-| [8](docs/verification-8.md) | 画面の作り直し |
-| [9](docs/verification-9.md) | 仕上げ、納まり、断面、部品の追加 |
-| [10](docs/verification-10.md) | 見本の建物の作り直し |
-| [11](docs/verification-11.md) | 樹木、芝生、舗装、木目の作り直し |
-| [12](docs/verification-12.md) | グループ、等間隔の複写と回転、視点の保存 |
-| [13](docs/verification-13.md) | トラックパッドの指の操作 |
-| [14](docs/verification-14.md) | ほかのタブを見ている間のレンダリング |
-| [15](docs/verification-15.md) | ウィンドウが隠れている間のレンダリング |
-| [16](docs/verification-16.md) | 画面を描き直す頻度 |
-| [17](docs/verification-17.md) | 幾何カーネルを使った見本と、レンダリングの表現 |
-| [18](docs/verification-18.md) | 処理の効率化と、コードの整理 |
-| [19](docs/verification-19.md) | 長い関数の分割と、処理の重さの記録 |
-| [20](docs/verification-20.md) | IFC の見た目の取り込み、見る画面、人のモデル |
-| [21](docs/verification-21.md) | glTF の3Dモデルの読み込み |
-| [22](docs/verification-22.md) | 実在する街並み（霞が関の官庁街）の再現 |
-| [23](docs/verification-23.md) | IFC の出典、仕上げの引き継ぎ、読み込みのメモリ |
-| [24](docs/verification-24.md) | Swift の画面の試作 |
-| [25](docs/verification-25.md) | Swift 版の標準化、レイヤー、線、トリム |
-| [26](docs/verification-26.md) | 実在する街並み（大阪・梅田）の再現と、躯体、夜景 |
-| [27](docs/verification-27.md) | 梅田の建物の内装、部品の追加、主要な21棟の図面 |
-| [28](docs/verification-28.md) | 夜の明るさ、街の外側、IFC の読み込みの速さ、保存していない画像の確認 |
-| [29](docs/verification-29.md) | 重い計算を別のスレッドで進める処理と、視点を動かす間の描画 |
-| [30](docs/verification-30.md) | 大きな取り込み立体を指す処理、履歴の圧縮、本体の大きさ |
-| [31](docs/verification-31.md) | 実在する街並み（大阪・淀屋橋と中之島）の再現と、川、橋、歴史的建築 |
-| [32](docs/verification-32.md) | 梅田と中之島を、間の街も作って1つにつないだモデルと、図面を参照した主な建物の作り直し |
-| [33](docs/verification-33.md) | 照明の選び方、図面・レンダリング・IFC のメモリ、ファイルの整理と自動テスト |
-| [34](docs/verification-34.md) | 動かしている間の3Dを、建物の形を保ったまま、レンダリングに近い見た目で描く |
-| [35](docs/verification-35.md) | 3Dを模型らしい表示にして解像度を保つ、影の切り替え、大阪の道路、大屋根の曲面、夜の光の色 |
-| [36](docs/verification-36.md) | 部材を動かす機能と架空の都市（第3新東京市）、公開資料に合わせた大阪の橋、高速道路 |
-| [37](docs/verification-37.md) | 建物のファイルを、本体だけで中身がそろうようにする |
-| [38](docs/verification-38.md) | レンダリングの当たり判定を、Metal の光線追跡に替える |
-| [39](docs/verification-39.md) | 小さいビルの窓と店先、阪神の高層部、夜の照明の作り直し |
-| [40](docs/verification-40.md) | 主な建物の屋上（3棟での試作） |
-| [41](docs/verification-41.md) | 屋上を梅田と中之島の主な建物の全体に広げる |
-| [42](docs/verification-42.md) | 主な建物の屋上を、空中写真に合わせる |
-| [43](docs/verification-43.md) | どの建物の屋上にも物を置く処理と、箱の点滅の修正 |
-
-</details>
+| [検証の記録](docs/verification/README.md) | 機能を加えたり速くしたりしたときに、調べたことと測った結果（43件） |
+| [幾何カーネルの計画](docs/kernel-plan.md)、[検証](docs/kernel-verification.md) | 立体の足し引きをする計算の仕組みと、正しさ、速さ |
+| [テクスチャのメモリを減らす案](docs/texture-memory.md) | 画質を保ったまま、画像の転送に使うメモリを減らす方法の検討 |
 
 ## 起動
 
@@ -172,7 +124,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 
 ## 部品と部屋
 
-- 部品（N）：家具、水まわり、設備、照明、植栽、外構、窓まわり、構造金物などに[道路・交通、橋・水辺の16種類](docs/urban-components.md)と、[店舗、道路、照明などの51種類](docs/verification-27.md)を加えた計161種類。壁の近くでは背面が壁に付き、スペースキーで90度回る。寸法は符号で変えられる
+- 部品（N）：家具、水まわり、設備、照明、植栽、外構、窓まわり、構造金物などに[道路・交通、橋・水辺の16種類](docs/urban-components.md)と、[店舗、道路、照明などの51種類](docs/verification/27.md)を加えた計161種類。壁の近くでは背面が壁に付き、スペースキーで90度回る。寸法は符号で変えられる
 - 前のバージョンとの併用：新しく作った建物、IFC を取り込んだ建物、道路や水辺の部品を加えた建物は、前のバージョンの LightBIM（形式9まで）では開けない。前からある建物には、部品の設定の「道路・交通と橋・水辺の部品を追加」を押したときだけ、道路や水辺の部品が加わる
 - 開口（O）：引違い窓、すべり出し窓、上げ下げ窓、片開き・両開きのドア、引き戸、折れ戸、シャッター、ガラリなど12種類。枠の色とガラスの種類も選べる。ドアはクリックした側へ開き、平面に開き方が描かれる
 - 階段（T）：直進、L字、折り返し、らせん。段数は、蹴上げが200mm以下になるように自動で決めるか、自分で決める
@@ -281,32 +233,66 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 
 ## ソースの構成
 
+| フォルダ | 内容 |
+|---|---|
+| `src/` | 本体（Rust とシェーダー）。編集データ、立体の計算、描画、操作、ファイルの受け渡し |
+| `native/` | Swift の画面 |
+| `crates/kernel/` | 立体の足し引きをする幾何カーネル。本体からは独立している |
+| `scripts/` | アプリの組み立て（`bundle.sh`）、一連の確認（`check.sh`）、街並みの元のデータの取得（`sources.sh`） |
+| `tools/` | IFC と DXF を外から調べる Python のスクリプト |
+| `examples/` | テクスチャのメモリを測る試験用のコード |
+| `docs/` | 文書、画像、検証の記録、処理の重さの記録（`work.tsv`） |
+
 処理の流れの図、読む順番、ファイルの分担、単位などの約束は [コードの読み方](docs/reading-guide.md) にまとめた。
 
 ## テスト
 
+コードを変えたら、次の一連の確認を行う。clippy、本体と Swift の画面のビルド、単体テスト、幾何カーネルのテスト、処理の重さの確認、操作の自動確認を順に進め、数分から十数分かかる。
+
 ```bash
-sh scripts/check.sh    # 下の2つに、clippy、Swift の画面のビルド、幾何カーネルの試験、処理の重さの確認を加えたもの（数分かかる）
+sh scripts/check.sh
 ```
+
+`quick` を付けると、最後の操作の自動確認を省く。
+
+```bash
+sh scripts/check.sh quick
+```
+
+1つずつ行うときは次のコマンドを使う。1つ目は単体テスト、2つ目は操作の自動確認である。操作の自動確認は、画面に出さず、egui で作った確認用の画面を使い、画像を `target/ui` に残す。
 
 ```bash
 cargo test --release
 ```
 
 ```bash
-cargo run --release -- ui-test    # 操作の自動確認（画像は target/ui）。画面に出さず、egui で作った確認用の画面を使う
-```
-
-```bash
-cargo run --release -- export --file 建物.lbim    # 画面を開かずに図面とIFCを書き出す
-```
-
-```bash
-cargo run --release -- import --file 建物.ifc --out 建物.lbim    # IFC を建物のファイルに直す（--edit で、窓とドアを編集できる建具にする）
-```
-
-```bash
-cargo run --release -- render --file 建物.lbim --scene 視点の名前 --out 画像.png    # 画面を開かずにレンダリングする
+cargo run --release -- ui-test
 ```
 
 `tools/` には、IFC を調べる `check_ifc.py`、読み込みの試験用に IFC を作る `make_ifc.py`、2つの IFC を比べる `compare_ifc.py`（どれも IfcOpenShell を使う）と、DXF を調べる `check_dxf.py`（ezdxf を使う）がある。
+
+## 画面を開かずに使うコマンド
+
+図面と IFC を書き出す。
+
+```bash
+cargo run --release -- export --file 建物.lbim
+```
+
+IFC を建物のファイルに直す。`--edit` を付けると、窓とドアを編集できる建具にする。
+
+```bash
+cargo run --release -- import --file 建物.ifc --out 建物.lbim
+```
+
+保存した視点からレンダリングする。
+
+```bash
+cargo run --release -- render --file 建物.lbim --scene 視点の名前 --out 画像.png
+```
+
+見本の建物を作る `sample`、実在する街並みを組み立てる `osaka`、速さを測る `bench` などもある。すべてのコマンドと設定は次で表示する。
+
+```bash
+cargo run --release -- help
+```

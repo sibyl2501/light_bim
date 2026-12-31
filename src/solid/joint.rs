@@ -32,6 +32,7 @@ pub const EPS: f64 = 1.0;
 pub const CELL: f64 = 2000.0;
 
 /// 仕口を考慮した立体。寸法は m。
+/// 画面（derive.rs）、図面（drawing.rs）、IFC（ifc.rs）が、どれもこの立体を元にするので、取り合いの結果がそろう。
 #[derive(Clone, Debug)]
 pub struct Solid {
     pub center: DVec3,
@@ -43,6 +44,7 @@ pub struct Solid {
 }
 
 /// 仕口で切り詰めた後の数量。長さは m、体積は m³、面積は m²（面材だけ）。
+/// 数量表と、IFC の数量の項目に使う。描く形には影響しない。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Net {
     pub length: f64,
@@ -129,6 +131,7 @@ pub fn spots(e: &Element) -> HashSet<(i32, i32), Build> {
     out
 }
 
+/// 部材 id のある区画が old から new に変わったので、区画ごとの一覧を直す
 pub fn replace(cells: &mut CellMap<Vec<Id>>, id: Id, old: &HashSet<(i32, i32), Build>, new: &HashSet<(i32, i32), Build>) {
     if old == new {
         return;
@@ -144,6 +147,7 @@ pub fn replace(cells: &mut CellMap<Vec<Id>>, id: Id, old: &HashSet<(i32, i32), B
 }
 
 impl Plan {
+    /// 部材を、区画、吸着先、屋根の一覧に加える
     pub fn insert(&mut self, id: Id, e: &Element, data: &Data) {
         for c in cells(e, section_size(e, data)) {
             self.cells.entry(c).or_default().push(id);
@@ -314,6 +318,8 @@ pub fn overlap(a: (f64, f64), b: (f64, f64)) -> bool {
 
 /// 部材どうしの取り合いを計算する。
 /// 多くの部材を続けて求めるときは prepared、1つか数個だけなら new で作る。
+// Rust の文法：'a はライフタイム（参照が有効な範囲）の名前。Joiner は data と plan を複製せずに借りていて、
+// 「Joiner を使っている間は、借りた元が残っている」ことをコンパイラーが確かめる。借りている間に元を書き換えるコードも、コンパイルエラーになる。
 pub struct Joiner<'a> {
     data: &'a Data,
     plan: &'a Plan,

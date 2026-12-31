@@ -26,7 +26,9 @@ struct Job {
 /// 下見の条件：図面、用紙、縮尺、編集の回数、図面の番号と全体の枚数
 type Key = (Sheet, Paper, f64, u64, (usize, usize));
 
+/// 「図面」のタブの状態：図面の一覧、用紙と縮尺、下見、書き出し
 pub struct Drawings {
+    /// 図面と、書き出すものに選んでいるか
     list: Vec<(Sheet, bool)>,
     /// 一覧を作ったときの編集の回数
     made: Option<u64>,
@@ -251,6 +253,7 @@ impl App {
                 }
             }
         });
+        // 図面の一覧。下に続く「断面を追加」と書き出しのボタンの高さ（232）を残し、残りを一覧に使う。
         let height = (ui.available_height() - 232.0).max(80.0);
         ScrollArea::vertical().max_height(height).auto_shrink(false).show(ui, |ui| {
             for (i, (s, on)) in d.list.iter_mut().enumerate() {
@@ -280,6 +283,7 @@ impl App {
             }
         });
         ui.add_space(14.0);
+        // 書き出しの途中なら進み具合と中止、そうでなければ書き出しのボタンを出す
         let n = d.list.iter().filter(|s| s.1).count();
         match &d.job {
             Some(j) => {

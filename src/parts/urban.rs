@@ -2,6 +2,7 @@
 //! 正面は -Y。繰り返し配置しても共通の形を使えるように、配置場所には依存しない。
 use super::*;
 
+/// (x, y) に立つ、bottom から top までの丸い柱。r は半径。
 fn post(m: &mut Mesh, x: f32, y: f32, r: f32, bottom: f32, top: f32, mat: u8) {
     m.with(mat, |m| m.cylinder(x, y, r, bottom, top, 10));
 }
@@ -31,6 +32,7 @@ pub(super) fn signal(m: &mut Mesh, pedestrian: bool) {
     }
 }
 
+/// 車両進入禁止の標識
 pub(super) fn no_entry(m: &mut Mesh) {
     post(m, 0., 0., 38., 0., 2590., GALV);
     m.stand(&circle(0., 2400., 300., 24), -60., -38., WHITE);
@@ -38,6 +40,7 @@ pub(super) fn no_entry(m: &mut Mesh) {
     cube(m, [-210., -67., 2346.], [210., -64., 2454.], WHITE);
 }
 
+/// ガードレール
 pub(super) fn guardrail(m: &mut Mesh) {
     for x in [-1000., 1000.] {
         post(m, x, 0., 65., 0., 835., GALV);
@@ -49,6 +52,7 @@ pub(super) fn guardrail(m: &mut Mesh) {
     m.with(WHITE, |m| m.extrude(&section, &[], -2000., 2000., |y, z, x| [x, y, z]));
 }
 
+/// 点字ブロック。warning なら点の並ぶ警告用、そうでなければ線の並ぶ誘導用。
 pub(super) fn tile(m: &mut Mesh, warning: bool) {
     cube(m, [-150., -150., 0.], [150., 150., 35.], BASE);
     if warning {
@@ -83,6 +87,7 @@ pub(super) fn shelter(m: &mut Mesh) {
     }
 }
 
+/// 赤と白の縞の、車線を分けるポール
 pub(super) fn delineator(m: &mut Mesh) {
     post(m, 0., 0., 100., 0., 45., RUBBER);
     for (a, b, mat) in [(45., 550., RED), (550., 630., WHITE), (630., 680., RED), (680., 760., WHITE), (760., 820., RED)] {
@@ -90,6 +95,7 @@ pub(super) fn delineator(m: &mut Mesh) {
     }
 }
 
+/// 側溝の格子のふた
 pub(super) fn grate(m: &mut Mesh) {
     for y in [-165., 165.] {
         cube(m, [-500., y - 10., 0.], [500., y + 10., 45.], FRAME);
@@ -232,7 +238,7 @@ mod tests {
         };
         {
             let mut d = Doc::open(&path).unwrap();
-            let items = build::presets().into_iter().map(|t| (d.new_id(), Some(Item::Type(t)))).collect();
+            let items = crate::make::presets::presets().into_iter().map(|t| (d.new_id(), Some(Item::Type(t)))).collect();
             d.commit("従来の符号", items);
         }
         {

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 /// 視点がこの時間だけ動かなければ、止まったとみなして細かく描き直す
 pub(super) const SETTLE: Duration = Duration::from_millis(150);
 
+/// ボタンや指を押したまま動かしている間の操作
 pub enum Drag {
     Orbit(Vec3),
     /// 立ち位置を変えずに向きだけを変える
@@ -179,7 +180,7 @@ impl App {
             self.overlay_carry(&p, &screen, mods.alt);
         }
         if !self.carries() {
-            self.overlay_draft(&p, &screen, pane, cursor);
+            self.overlay_draft(&p, &screen, cursor);
         }
         if let (Some(Drag::Box(from)), Some(to)) = (&self.panes[pane].drag, ui.input(|i| i.pointer.latest_pos())) {
             let c = if to.x < from.x { guide() } else { accent() };
@@ -192,6 +193,7 @@ impl App {
         }
     }
 
+    /// 部材を選ぶ。add なら今の選択に加え、すでに選んでいる部材を1つだけ指したときは選択から外す。
     pub(super) fn select(&mut self, ids: Vec<Id>, add: bool) {
         if !add {
             self.selected = ids.into_iter().collect();
@@ -531,12 +533,13 @@ impl App {
     }
 
     /// 入力中のもの：吸着した点、描きかけの部材、案内の文字
-    fn overlay_draft(&mut self, painter: &egui::Painter, s: &Screen, pane: usize, cursor: Option<Pos2>) {
+    fn overlay_draft(&mut self, painter: &egui::Painter, s: &Screen, cursor: Option<Pos2>) {
         let dot = |q: DVec3, c: Color32| {
             if let Some((o, _)) = s.at(q) {
                 painter.rect(Rect::from_center_size(o, vec2(8.0, 8.0)), 0.0, veil(255), Stroke::new(1.8, c), StrokeKind::Middle);
             }
         };
+        // 次の点：数値を入力していればその位置、なければカーソルの吸着した位置
         let typed = self.typed_point();
         let next = typed.or(self.input.snap.as_ref().map(|s| s.p));
         self.overlay_lines(painter, s);
@@ -546,6 +549,7 @@ impl App {
                 painter.add(egui::Shape::closed_line(ring, Stroke::new(1.5, accent())));
             }
         }
+        // 確定したらできる部材を、仮に作って示す。建物のデータは変えない（Doc::dry）。
         if let Some(q) = next.filter(|_| self.tool != Tool::Select) {
             let mut elements: Vec<Element> = vec![];
             let mut rooms: Vec<Room> = vec![];
@@ -568,6 +572,7 @@ impl App {
                 let ring: Vec<Pos2> = r.outline.iter().filter_map(|p| Some(s.at(DVec3::new(p[0], p[1], q.z))?.0)).collect();
                 painter.add(egui::Shape::closed_line(ring, Stroke::new(1.5, accent())));
             }
+            // 数が多いときは、表示が重くならないように、形を省いて数も限る
             let fine = elements.len() <= 60;
             for e in elements.iter().take(400) {
                 self.ghost(painter, s, e, fine);
@@ -602,6 +607,7 @@ impl App {
                 }
             }
         }
+        // 入力した点、吸着の補助線、カーソルの横の説明と、入力の途中の数値
         for q in self.input.points.iter().chain(&self.input.arc_end) {
             dot(*q, accent());
         }
@@ -620,7 +626,6 @@ impl App {
                 tag(painter, c + vec2(0.0, 48.0), &text, if ok { accent() } else { gray(110) });
             }
         }
-        let _ = pane;
     }
 
     /// ふつうと違う条件で表示しているときだけ、左下に書く

@@ -15,6 +15,7 @@ use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
+/// egui の画面1つ分。ウィンドウで使うときも、画面に出さずに確認するときも、同じものを使う。
 pub(super) struct Shell {
     pub ctx: Context,
     renderer: egui_wgpu::Renderer,
@@ -90,6 +91,7 @@ impl Shell {
 
 // ---- 画面に出さない実行 ----
 
+/// 画面に出さずに App を動かす。操作の自動確認と測定に使う。時刻は、実際の経過ではなく1コマ 1/60 秒ずつ進める。
 pub struct Headless {
     shell: Shell,
     texture: wgpu::Texture,
@@ -153,11 +155,13 @@ impl Headless {
         Ok(())
     }
 
+    /// カーソルを動かす
     pub fn hover(&mut self, x: f32, y: f32) -> Result<()> {
         self.pointer = egui::pos2(x, y);
         self.step(vec![egui::Event::PointerMoved(self.pointer)])
     }
 
+    /// カーソルの位置で、ボタンを押すか離す
     fn button(&mut self, button: egui::PointerButton, pressed: bool) -> Result<()> {
         let e = egui::Event::PointerButton { pos: self.pointer, button, pressed, modifiers: self.modifiers };
         self.step(vec![e])
@@ -188,6 +192,7 @@ impl Headless {
         list.get(n).copied().with_context(|| format!("画面に「{text}」がない"))
     }
 
+    /// ボタンを押したまま from から to まで動かす。途中の位置も通るように、6回に分ける。
     pub fn drag(&mut self, from: [f32; 2], to: [f32; 2], button: egui::PointerButton) -> Result<()> {
         self.hover(from[0], from[1])?;
         self.button(button, true)?;
@@ -272,6 +277,7 @@ impl Headless {
         crate::bench::read(&self.shell.app.engine.gpu, &self.texture)
     }
 
+    /// 読み込みと動きが終わるのを待って、画面を画像に保存する
     pub fn save(&mut self, path: &Path) -> Result<()> {
         self.settle()?;
         // 補助画面が現れる動きが終わるまで進める
@@ -284,6 +290,7 @@ impl Headless {
 
 // ---- ウィンドウ ----
 
+/// 開いているウィンドウと、その描画に使うもの
 struct Running {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -320,6 +327,7 @@ fn cpu_time() -> f32 {
     s(u.ru_utime) + s(u.ru_stime)
 }
 
+/// winit から呼ばれる処理の本体。ウィンドウは、準備ができたと知らされてから開く（run）。
 struct Main {
     path: PathBuf,
     events: EventLoopProxy<Wake>,

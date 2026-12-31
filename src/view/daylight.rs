@@ -19,10 +19,13 @@ use glam::{Vec3, Vec4};
 const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// 隅の暗がり、奥行き、空の見える割合を持つ画像の形式
 const CORNER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// 空がどれだけ見えるかを調べる向きの数と、その深度の画像の1辺の画素数
+/// 空がどれだけ見えるかを調べる向きの数
 const WAYS: usize = 12;
+/// 空の向きごとの深度の画像の、1辺の画素数
 const WAY_MAP: u32 = 512;
-/// 日時と天気、敷地の周りの条件
+
+/// 日時と天気、敷地の周りの条件。レンダリングの設定（render::Settings）から、3Dの表示に使う項目だけを取り出す。
+/// 毎フレーム Setup に直し、real.wgsl、develop.wgsl、probe.wgsl へ渡す。値を変えると、次のフレームの光と色に反映される。
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Daylight {
     /// 太陽の (高度, 方位)（度）
@@ -170,6 +173,7 @@ struct Plan<'a> {
     samples: u32,
 }
 
+/// Plan から描画の手順を作る。wgpu の設定のうち、どの手順でも同じものはここで決める。
 fn pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, p: Plan) -> wgpu::RenderPipeline {
     let targets = [p.target.map(|(format, blend)| wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -200,10 +204,12 @@ fn pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wgpu::P
     })
 }
 
+/// シェーダーに渡すバッファの宣言
 fn buffer_entry(binding: u32, visibility: wgpu::ShaderStages, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None }
 }
 
+/// シェーダーに渡す画像の宣言。depth は深度か、many は1画素に標本が複数あるか、array は何枚も重ねた画像か。
 fn texture_entry(binding: u32, visibility: wgpu::ShaderStages, depth: bool, many: bool, array: bool) -> wgpu::BindGroupLayoutEntry {
     let sample_type = if depth { wgpu::TextureSampleType::Depth } else { wgpu::TextureSampleType::Float { filterable: true } };
     let view_dimension = if array { wgpu::TextureViewDimension::D2Array } else { wgpu::TextureViewDimension::D2 };
@@ -233,6 +239,7 @@ impl Real {
         let device = &gpu.device;
         let read = B::Storage { read_only: true };
         let layout = |entries: &[wgpu::BindGroupLayoutEntry]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries });
+        // 1. シェーダーに渡すものの並び。scene は部材を描くとき、finish は明るさを測る計算と、画面に仕上げるときに使う。
         let scene = layout(&[
             buffer_entry(0, S::VERTEX_FRAGMENT, B::Uniform),
             buffer_entry(1, S::VERTEX_FRAGMENT, read),
@@ -256,12 +263,14 @@ impl Real {
             ])
         });
         let pipeline_layout = |groups: &[Option<&wgpu::BindGroupLayout>]| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: groups, immediate_size: 0 });
+        // 2. シェーダー
         let module = |label, source: String| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let [real, probe, develop] = sources(many);
         let (real, probe, develop) = (module("real", real), module("probe", probe), module("develop", develop));
 
         use wgpu::CompareFunction as C;
         let depth = wgpu::TextureFormat::Depth32Float;
+        // 3. 部材を描く手順。切断の有無ごとに6つずつ。深度は手前ほど大きいので、大きい方を残す（Greater）。
         let main = pipeline_layout(&[Some(instances), Some(&scene)]);
         // 奥の絵に透過の割合を掛け、映った空を足す。映った空は暗くしないので、空と地面からの光の割合（w）も同じだけ減らす。
         let over = |src, dst| wgpu::BlendComponent { src_factor: src, dst_factor: dst, operation: wgpu::BlendOperation::Add };
@@ -282,10 +291,12 @@ impl Real {
             // 葉は1枚の面で、枝は両端の開いた筒なので、裏も描く
             [make("vs_box", true, false, true), make("vs_welded", false, false, true), make("vs_solid", false, false, false), make("vs_box", true, true, true), make("vs_solid", false, true, true), make("vs_leaf", false, false, false)]
         });
+        // 4. 部材の外側：想像の街並み、地面、空。空は、何も描かれていない画素だけに塗る（Equal）。
         let outer = [("vs_town", "fs_town", true, true, C::Greater), ("vs_ground", "fs_ground", true, false, C::Greater), ("vs_sky", "fs_sky", false, false, C::Equal)].map(|(vertex, fragment, strip, cull, compare)| {
             let write = compare == C::Greater;
             pipeline(device, &real, &main, Plan { vertex, fragment: Some(fragment), strip, cull, target: Some((LIGHT, None)), depth: Some((depth, write, compare)), bias: (0, 0.0), samples })
         });
+        // 5. 画像を描かない計算（空の光、明るさの測定、頂点の並べ直し）と、画面全体に掛ける仕上げ
         let compute = |module: &wgpu::ShaderModule, entry, layout: Option<&wgpu::BindGroupLayout>| {
             let layout = layout.map(|l| pipeline_layout(&[Some(l)]));
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: layout.as_ref(), module, entry_point: Some(entry), compilation_options: Default::default(), cache: None })
@@ -333,6 +344,7 @@ impl Real {
 /// 空の k 番目の向き。地平線の近くを除いた空を、ほぼ均等に分ける。
 fn way(k: usize) -> Vec3 {
     let z = 0.1 + 0.9 * (k as f32 + 0.5) / WAYS as f32;
+    // 黄金角（約137.5度、ラジアン）ずつ回すと、向きの数によらず偏りの少ない並びになる
     let a = k as f32 * 2.399_963;
     Vec3::new(a.cos() * (1.0 - z * z).sqrt(), a.sin() * (1.0 - z * z).sqrt(), z)
 }

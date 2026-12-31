@@ -3,12 +3,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
+/// 受け取る場所の状態：空き、GPU からの転送を待っている、読み出せる
 const IDLE: u8 = 0;
 const WAITING: u8 = 1;
 const READY: u8 = 2;
 /// 記録する場所の数。描画の終わりを待たずに時刻を読み出すと前のコマの値になるので、2コマ前に記録した分を読む。
 const TURNS: usize = 3;
 
+/// GPU の時間の記録
 pub struct Clock {
     sets: Vec<wgpu::QuerySet>,
     resolved: wgpu::Buffer,

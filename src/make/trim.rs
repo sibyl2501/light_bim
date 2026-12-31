@@ -287,6 +287,7 @@ pub fn skylight(doc: &mut Doc, ring: &Ring, z: f64) -> Items {
     if roof::area(&ring) < 0.0 {
         ring.reverse();
     }
+    // 1. 穴の全体が入る屋根のうち、いちばん低い1枚を選ぶ
     let flat = plain(&ring);
     let center = ring.iter().sum::<DVec2>() / ring.len() as f64;
     let data = &doc.data;
@@ -300,6 +301,7 @@ pub fn skylight(doc: &mut Doc, ring: &Ring, z: f64) -> Items {
     let Some((id, e)) = roofs.filter(|(_, e)| top(e).is_some_and(|h| h > z - 600.0)).min_by(|a, b| top(a.1).unwrap_or(0.0).total_cmp(&top(b.1).unwrap_or(0.0))) else { return vec![] };
     let (id, Body::Slab { at, slope, .. }) = (*id, &e.body) else { return vec![] };
     let (at, slope) = (data.at(at), DVec2::from(*slope));
+    // 2. 屋根の板に穴をあける
     let mut items = crate::edit::cut_slabs(data, |i, _| i == id, std::slice::from_ref(&flat), || Id::MAX);
     // 穴を横切る垂木は、穴の縁で切る
     let mut rest: Vec<(Id, DVec3, DVec3)> = vec![];
@@ -324,6 +326,7 @@ pub fn skylight(doc: &mut Doc, ring: &Ring, z: f64) -> Items {
             }
         }
     }
+    // 3. 切った垂木の残りを置き直し、穴の縁に枠、その上にガラスを、屋根の勾配に沿って置く
     let lift = |p: DVec2, up: f64| p.extend(at.z + slope.dot(p - at.truncate()) + up);
     let n = ring.len();
     let w = data.types.get(&frame).map_or(40.0, |t| t.section.size().0);

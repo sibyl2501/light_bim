@@ -27,6 +27,7 @@ impl Mark {
         Mark { first, mats }
     }
 
+    /// 素材 mat の面があるか
     fn has(&self, mat: u32) -> bool {
         self.mats[mat as usize / 64] >> (mat % 64) & 1 == 1
     }
@@ -39,6 +40,7 @@ impl Mark {
     }
 }
 
+/// 光を通す素材か
 fn glassy(l: &Row) -> bool {
     l.pattern == Pattern::Glass as u32 || l.pattern == Pattern::Frost as u32
 }
@@ -69,6 +71,7 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    /// 形を1つ加える。頂点は3つずつで三角形になる。PART を超えたら、たまった分を作る。
     fn add(&mut self, id: u32, points: impl Iterator<Item = Vec3>, sifted: bool) -> Result<()> {
         let first = self.points.len();
         self.points.extend(points.map(|p| p.to_array()));
@@ -76,6 +79,11 @@ impl Builder<'_> {
         if self.points.len() > PART { self.flush() } else { Ok(()) }
     }
 
+    /// たまっている形の構造を、まとめて作る。
+    ///
+    /// 1. 頂点を GPU へ送り、形ごとに、頂点の範囲を指した空の構造を用意する
+    /// 2. GPU で構造を作る
+    /// 3. 余分な領域を除いて詰め直す（compaction）。必要な大きさは、作り終えるまで分からない
     fn flush(&mut self) -> Result<()> {
         if self.wait.is_empty() {
             return Ok(());

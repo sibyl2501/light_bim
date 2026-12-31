@@ -1,18 +1,28 @@
 //! レンダリング：建物の形状と素材から、光の反射を計算した画像を作る。
 //! 計算はGPUで少しずつ進め、その間も画面の操作を続けられる。
+//!
+//! - このファイル：条件（Settings）、形状をまとめる World、計算を進める Render
+//! - mesh.rs：形を、計算用の三角形と階層に直す
+//! - lamps.rs：照明器具を光源に直し、場所ごとに近い照明を選ぶ
+//! - upload.rs：GPU への転送
+//! - rays.rs、bvh.rs：光線との交差を速く求める構造。前者は Metal の光線追跡、後者はそれがない環境で使う
+//! - sun.rs 太陽と空、town.rs 街の外側の建物、sights.rs 視点の候補、worker.rs 専用のスレッド
 
 pub mod bvh;
+mod lamps;
+mod mesh;
 mod rays;
 pub mod sights;
 pub mod sun;
 pub mod town;
+mod upload;
 mod worker;
 
 use crate::camera::Camera;
 use crate::derive::Model;
 use crate::engine::Gpu;
-use crate::geometry::{self, Kind, LAMP, LAMP_WHITE};
-use crate::palette::{LOOKS, Row};
+use crate::geometry::{self, Kind};
+use crate::palette::Row;
 use crate::parts::Part;
 use crate::model::Shape;
 use crate::scene::{Instance, Scene};
@@ -23,6 +33,10 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
+use lamps::{Light, light, nearby};
+use mesh::{Mesh, Triangle, lawn_size, mesh, pack};
+pub use mesh::{detailed, mirror_normal, pack_normal};
+use upload::{Joined, filled};
 pub use worker::Worker;
 
 /// 作る画像と光の条件
@@ -110,6 +124,7 @@ impl Settings {
 }
 
 /// 画像にするときに決まる値。変えても、光の計算はやり直さない。
+/// 標本を足した結果に、finish.wgsl で最後に掛けるだけなので、計算を終えた後でもすぐに画像へ反映される。
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Tone {
     pub exposure: f32,
@@ -127,6 +142,7 @@ impl Settings {
 }
 
 /// 形状と素材のデータ。視点や光の条件を変えても作り直さない。
+/// GPU へ送り、trace.wgsl が、光線の当たる部材とその素材を求めるために読む。
 pub struct World {
     nodes: Vec<Node>,
     items: Vec<Item>,
@@ -161,6 +177,7 @@ struct Sent {
     lawn: u32,
 }
 
+/// 部材1つ。GPU に送るので、trace.wgsl の同じ名前の構造体と、項目の順と大きさをそろえる。
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 struct Item {
@@ -171,31 +188,7 @@ struct Item {
     rot: [f32; 4],
 }
 
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-#[repr(C)]
-struct Triangle {
-    v: [f32; 3],
-    mat: u32,
-    e1: [f32; 3],
-    p1: u32,
-    e2: [f32; 3],
-    p2: u32,
-}
-
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-#[repr(C)]
-struct Light {
-    at: [f32; 3],
-    r: f32,
-    normal: [f32; 3],
-    glow: f32,
-    rgb: [f32; 3],
-    pad: f32,
-}
-
-/// 計算するときの1つの形状：階層と三角形と、画像の上での位置
-type Mesh = (Vec<Node>, Vec<Triangle>, Vec<[f32; 2]>);
-
+/// 形状を持たない直方体の部材に、階層や三角形の番号の代わりに入れる値
 const BOX: u32 = u32::MAX;
 /// 部材の種類の番号（side）で、街の外側の想像の建物を表すもの
 const TOWN: u32 = 3;
@@ -640,281 +633,6 @@ fn side(category: u32) -> u32 {
     }
 }
 
-/// 芝の1区画の三角形の数
-fn lawn_size() -> usize {
-    static SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *SIZE.get_or_init(|| pack(&crate::foliage::lawn()).1.len())
-}
-
-fn mesh(s: &Shape) -> Mesh {
-    let made = plant(s).unwrap_or_else(|| geometry::finest(s.kind, &s.params));
-    // 取り込んだ木は、葉の塊の表面に葉を付ける
-    pack(&if s.kind == Kind::Mesh { crate::foliage::clothe(made) } else { made })
-}
-
-/// 植栽なら、葉を1枚ずつ作った形
-fn plant(s: &Shape) -> Option<geometry::Mesh> {
-    let part = (s.kind == Kind::Part).then(|| Part::from_u8(s.params[3] as u8)).flatten()?;
-    crate::foliage::grow(part, s.params[0] / 2.0, s.params[1] / 2.0, s.params[2])
-}
-
-/// レンダリングで、作図用の形 built の代わりに使う細かい形。同じ形を使うなら None。
-pub fn detailed(s: &Shape, built: &geometry::Mesh) -> Option<geometry::Mesh> {
-    let made = match s.kind {
-        Kind::Part => plant(s)?,
-        Kind::Mesh => crate::foliage::clothe(geometry::finest(s.kind, &s.params)),
-        _ => return None,
-    };
-    (made.triangles() != built.triangles()).then_some(made)
-}
-
-/// 三角形を、計算用の階層と並びにする
-fn pack(m: &geometry::Mesh) -> Mesh {
-    let p = |i: u32| Vec3::from(m.pos[i as usize]);
-    let list: Vec<[u32; 3]> = m.idx.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).filter(|t| (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length_squared() > 1e-16).collect();
-    let boxes: Vec<_> = list.iter().map(|t| {
-        let [a, b, c] = t.map(p);
-        (a.min(b).min(c), a.max(b).max(c))
-    }).collect();
-    let (nodes, order) = bvh::build(&boxes, 3);
-    // 折れ目の浅い辺では、隣の面と向きを平均して、曲面を滑らかに見せる
-    let flat: Vec<Vec3> = list.iter().map(|t| {
-        let [a, b, c] = t.map(p);
-        (b - a).cross(c - a)
-    }).collect();
-    let unit: Vec<Vec3> = flat.iter().map(|n| n.normalize_or_zero()).collect();
-    // 頂点ごとの面の一覧を、1本の並びに詰める。頂点の数だけ小さな配列を作るより速い。
-    let mut start = vec![0u32; m.pos.len() + 1];
-    list.iter().flatten().for_each(|v| start[*v as usize + 1] += 1);
-    for i in 1..start.len() {
-        start[i] += start[i - 1];
-    }
-    let (mut around, mut next) = (vec![0u32; list.len() * 3], start.clone());
-    for (n, t) in list.iter().enumerate() {
-        for v in t {
-            around[next[*v as usize] as usize] = n as u32;
-            next[*v as usize] += 1;
-        }
-    }
-    let smooth = |n: usize, v: u32| {
-        let own = unit[n];
-        let near = &around[start[v as usize] as usize..start[v as usize + 1] as usize];
-        let sum: Vec3 = near.iter().map(|k| *k as usize).filter(|k| unit[*k].dot(own) > 0.77).map(|k| flat[k]).sum();
-        pack_normal(sum.normalize_or(own))
-    };
-    let tris = order.iter().map(|i| {
-        let t = list[*i as usize];
-        let [a, b, c] = t.map(p);
-        let mat = m.mat.get(t[0] as usize).copied().unwrap_or(0) as u32;
-        // 向きを持つ形では、そのまま使う
-        let n = t.map(|v| m.normal.get(v as usize).copied().unwrap_or_else(|| smooth(*i as usize, v)));
-        Triangle { v: a.into(), mat: mat | n[0] << 8, e1: (b - a).into(), p1: n[1], e2: (c - a).into(), p2: n[2] }
-    }).collect();
-    let uv = if m.uv.is_empty() { vec![] } else { order.iter().flat_map(|i| list[*i as usize]).map(|v| m.uv[v as usize]).collect() };
-    (nodes, tris, uv)
-}
-
-/// 向きを24ビットに収める（八面体に展開した位置を12ビットずつ）
-pub fn pack_normal(n: Vec3) -> u32 {
-    let k = n.abs().element_sum().max(1e-9);
-    let mut p = Vec2::new(n.x, n.y) / k;
-    if n.z < 0.0 {
-        let sign = |v: f32| if v >= 0.0 { 1.0 } else { -1.0 };
-        p = Vec2::new((1.0 - p.y.abs()) * sign(p.x), (1.0 - p.x.abs()) * sign(p.y));
-    }
-    let q = |v: f32| ((v * 0.5 + 0.5) * 4095.0).round() as u32;
-    q(p.x) | q(p.y) << 12
-}
-
-/// pack_normal で収めた向きを、左右に反転する
-pub fn mirror_normal(v: u32) -> u32 {
-    let mut p = Vec2::new((v & 4095) as f32, (v >> 12 & 4095) as f32) / 4095.0 * 2.0 - 1.0;
-    let z = 1.0 - p.x.abs() - p.y.abs();
-    if z < 0.0 {
-        let sign = |v: f32| if v >= 0.0 { 1.0 } else { -1.0 };
-        p = Vec2::new((1.0 - p.y.abs()) * sign(p.x), (1.0 - p.x.abs()) * sign(p.y));
-    }
-    pack_normal(Vec3::new(-p.x, p.y, z).normalize_or(Vec3::Z))
-}
-
-/// 1区画に入れる照明の数の上限と、この数までは区画に分けない照明の数
-const NEAR: usize = 24;
-const FEW: usize = 32;
-
-/// 区画の数の上限と、区画の高さ（m）
-const CELLS: f32 = 65_536.0;
-const STEP: f32 = 4.0;
-/// 照明を探すときの、大きな区画の幅（m）
-const BLOCK: f32 = 48.0;
-
-/// 照明 l が、a から b までの区画を照らす明るさの目安
-fn shine(l: &Light, a: Vec3, b: Vec3) -> f32 {
-    let p = Vec3::from(l.at);
-    let far = p.distance_squared(p.clamp(a, b)).max(4.0);
-    // 下を向いた照明は、それより上を照らさず、真横に近い向きには弱い
-    let used = if l.normal[2] < -0.5 { ((p.z - a.z) / far.sqrt()).clamp(0.0, 1.0) } else { 1.0 };
-    used * l.glow * l.r * l.r / far
-}
-
-/// 照明を近いものどうしでまとめた階層。暗いまとまりは、中の照明を1つずつ調べずに除ける。
-struct Lamps<'a> {
-    lights: &'a [Light],
-    nodes: Vec<Node>,
-    order: Vec<u32>,
-    /// 節ごとの、最も強い照明の強さと、下を向いた照明だけかどうか
-    most: Vec<(f32, bool)>,
-}
-
-impl Lamps<'_> {
-    fn new(lights: &[Light]) -> Lamps<'_> {
-        let points: Vec<(Vec3, Vec3)> = lights.iter().map(|l| (l.at.into(), l.at.into())).collect();
-        let (nodes, order) = bvh::build(&points, 8);
-        let mut most = vec![(0.0, true); nodes.len()];
-        // 子の番号は親より大きいので、後ろから求める
-        for (n, k) in nodes.iter().enumerate().rev() {
-            let first = k.first as usize;
-            let join = |a: (f32, bool), b: (f32, bool)| (a.0.max(b.0), a.1 && b.1);
-            most[n] = if k.count == 0 {
-                join(most[first], most[first + 1])
-            } else {
-                order[first..first + k.count as usize].iter().map(|i| &lights[*i as usize]).map(|l| (l.glow * l.r * l.r, l.normal[2] < -0.5)).fold((0.0, true), join)
-            };
-        }
-        Lamps { lights, nodes, order, most }
-    }
-
-    /// 節 n の照明が、a から b までの区画を照らす明るさの上限（shine がこれを超えることはない）
-    fn limit(&self, n: usize, a: Vec3, b: Vec3) -> f32 {
-        let (lo, hi) = (Vec3::from(self.nodes[n].min), Vec3::from(self.nodes[n].max));
-        let far = (lo - b).max(a - hi).max(Vec3::ZERO).length_squared().max(4.0);
-        let (most, down) = self.most[n];
-        let used = if down { ((hi.z - a.z) / far.sqrt()).clamp(0.0, 1.0) } else { 1.0 };
-        used * most / far
-    }
-
-    /// a から b までの区画を明るく照らす照明を、全体から明るい順に NEAR 個選ぶ
-    fn brightest(&self, a: Vec3, b: Vec3) -> Vec<u32> {
-        let mut best: Vec<(f32, u32)> = Vec::with_capacity(NEAR + 1);
-        let mut stack = vec![(f32::MAX, 0)];
-        while let Some((limit, n)) = stack.pop() {
-            if best.len() == NEAR && limit <= best[NEAR - 1].0 {
-                continue;
-            }
-            let k = self.nodes[n];
-            let first = k.first as usize;
-            if k.count == 0 {
-                // 明るい方を先に調べると、もう一方を除きやすい
-                let mut kids = [first, first + 1].map(|n| (self.limit(n, a, b), n));
-                kids.sort_by(|a, b| a.0.total_cmp(&b.0));
-                stack.extend(kids);
-                continue;
-            }
-            for i in &self.order[first..first + k.count as usize] {
-                let s = shine(&self.lights[*i as usize], a, b);
-                let at = best.partition_point(|l| l.0 >= s);
-                if at < NEAR {
-                    best.insert(at, (s, *i));
-                    best.truncate(NEAR);
-                }
-            }
-        }
-        best.into_iter().map(|l| l.1).collect()
-    }
-}
-
-/// 空間を格子に分け、区画ごとに、そこを明るく照らす照明を NEAR 個まで選んだ表。
-/// 街や高層ビルのように照明が多いとき、遠い照明や別の階の照明ばかりが選ばれて、画像が粗くなるのを防ぐ。
-/// 並びは、横、縦、高さの区画の数、原点の x、y、z、区画の幅、区画の高さ（ここまで8つ）の後に、区画ごとの個数と照明の番号。
-fn nearby(lights: &[Light]) -> Vec<u32> {
-    if lights.len() <= FEW {
-        return vec![0; 8];
-    }
-    let (lo, hi) = lights.iter().fold((Vec3::MAX, Vec3::MIN), |(l, h), i| (l.min(i.at.into()), h.max(i.at.into())));
-    let (lo, hi) = (lo - Vec3::new(40.0, 40.0, 10.0), hi + Vec3::new(40.0, 40.0, 1.0));
-    let tall = STEP.max((hi.z - lo.z) / 80.0);
-    let high = ((hi.z - lo.z) / tall).ceil();
-    // 照明が少なければ、表も小さくする
-    let most = (lights.len() as f32 * 16.0).clamp(1024.0, CELLS);
-    let size = (((hi - lo).x * (hi - lo).y * high / most).sqrt()).max(6.0);
-    let n = ((hi - lo) / Vec3::new(size, size, tall)).ceil().as_uvec3();
-    let mut out = vec![n.x, n.y, n.z, lo.x.to_bits(), lo.y.to_bits(), lo.z.to_bits(), size.to_bits(), tall.to_bits()];
-    // 照明を大きな区画に分けておき、近い所だけを調べる
-    let block = |p: Vec3| ((p - lo) / Vec3::new(BLOCK, BLOCK, BLOCK * 0.6)).floor().as_ivec3();
-    let mut blocks: HashMap<glam::IVec3, Vec<u32>> = HashMap::new();
-    for (i, l) in lights.iter().enumerate() {
-        blocks.entry(block(l.at.into())).or_default().push(i as u32);
-    }
-    let lamps = Lamps::new(lights);
-    let cells: Vec<Vec<u32>> = (0..n.x * n.y * n.z).into_par_iter().map(|k| {
-        let a = lo + Vec3::new((k % n.x) as f32, (k / n.x % n.y) as f32, (k / (n.x * n.y)) as f32) * Vec3::new(size, size, tall);
-        let b = a + Vec3::new(size, size, tall);
-        let mid = block((a + b) / 2.0);
-        let pool: Vec<u32> = (-1..=1).flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| glam::IVec3::new(x, y, z)))).filter_map(|d| blocks.get(&(mid + d))).flatten().copied().collect();
-        let mut cell = vec![NEAR as u32];
-        if pool.len() < NEAR {
-            // 近くだけでは足りないので、全体から選ぶ
-            cell.extend(lamps.brightest(a, b));
-        } else {
-            let mut list: Vec<(f32, u32)> = pool.into_iter().map(|i| (shine(&lights[i as usize], a, b), i)).collect();
-            list.select_nth_unstable_by(NEAR - 1, |a, b| b.0.total_cmp(&a.0));
-            cell.extend(list[..NEAR].iter().map(|l| l.1));
-        }
-        cell
-    }).collect();
-    out.extend(cells.into_iter().flatten());
-    out
-}
-
-/// 部品の下の面のすぐ下
-fn below_(center: Vec3, half: Vec3) -> Vec3 {
-    center - Vec3::Z * (half.z + 0.01)
-}
-
-/// 照明器具の光源。glow は、日の当たる面の明るさ（約10万ルクス）を基準にした値。
-fn light(p: Part, center: Vec3, half: Vec3) -> Light {
-    let rgb = LOOKS[crate::palette::of_material(if p.cool() { LAMP_WHITE } else { LAMP }) as usize].linear();
-    // 範囲に並べた照明は、合計の光束が同じ、1枚の円い光源で表す
-    let sheet = |lux: f32| {
-        // lux は、器具から出る光束を、照らす床の面積で割った値
-        let r = half.x.min(half.y) * 0.8;
-        (below_(center, half), r, Vec3::NEG_Z, 2.34e-5 * lux * half.x * half.y * 4.0 / (r * r))
-    };
-    let below = below_(center, half);
-    let (at, r, normal, glow) = match p {
-        // 光束 800 / 4000 / 1000 ルーメンの器具に相当
-        Part::Downlight | Part::CoolDownlight => (below, half.x * 0.8, Vec3::NEG_Z, 5.2),
-        Part::CeilingLight => (below, half.x * 0.8, Vec3::NEG_Z, 1.2),
-        // 壁付けの灯具と庭園灯：光る部分の中心から、全方向を照らす
-        Part::Panel => (below, half.x.min(half.y) * 0.9, Vec3::NEG_Z, 2.6),
-        // 5200 ルーメンのライン照明、スポットライト3灯、高天井用。光る面から下を照らす。
-        Part::LineLight => (below, half.y.max(half.x * 0.32), Vec3::NEG_Z, 4.4),
-        Part::Spots => (below, half.y * 0.8, Vec3::NEG_Z, 26.0),
-        Part::HighBay => (below, half.x * 0.9, Vec3::NEG_Z, 12.0),
-        Part::Chandelier => (center - Vec3::Z * half.z * 0.25, half.x * 0.5, Vec3::ZERO, 0.55),
-        Part::LightRows => sheet(1500.0),
-        Part::LightGrid => sheet(900.0),
-        // 足元灯と投光器は、正面の向きが部材ごとに違うので、全方向を照らす小さな光源で表す
-        Part::FootLight => (center, half.x * 0.6, Vec3::ZERO, 0.12),
-        Part::Floodlight => (center + Vec3::Z * (half.z + half.x * 0.5), half.x * 0.4, Vec3::ZERO, 3.0),
-        // 街路灯：腕の先から下を照らす
-        Part::StreetLamp => (center + Vec3::Z * (half.z - 0.12), 0.14, Vec3::NEG_Z, 9.0),
-        Part::Bracket => (center - Vec3::Z * 0.0, half.x * 0.9, Vec3::ZERO, 0.7),
-        Part::Bollard | Part::CoolBollard => (center + Vec3::Z * half.z * 0.75, half.x * 0.6, Vec3::ZERO, 0.6),
-        // 光る部分を包む球より少し大きい所から照らし、自分の形で影を作らないようにする
-        Part::Lantern => (center + Vec3::Z * half.z * 0.1, half.x * 1.5, Vec3::ZERO, 0.09),
-        Part::FloorLamp => (center + Vec3::Z * half.z * 0.80, half.x * 1.15, Vec3::ZERO, 0.16),
-        Part::Globe => (center - Vec3::Z * (half.z - half.x.min(half.z * 0.8)), half.x * 1.03, Vec3::ZERO, 0.42),
-        Part::Candles => (center + Vec3::Z * half.z * 0.96, 0.05, Vec3::ZERO, 0.45),
-        Part::FirePit => (center + Vec3::Z * half.z * 0.85, half.x * 0.45, Vec3::ZERO, 0.5),
-        Part::DeskLamp => (center + Vec3::Z * half.z * 0.42, half.x * 0.32, Vec3::ZERO, 1.3),
-        _ => {
-            let shade = (half.x * 1.1).min(half.z);
-            (center - Vec3::Z * (half.z - shade * 0.42), half.x * 0.28, Vec3::ZERO, 1.7)
-        }
-    };
-    Light { at: at.into(), r, normal: normal.into(), glow, rgb, pad: 0.0 }
-}
-
 /// GPU に渡す計算の条件。trace.wgsl と finish.wgsl の Setup と、項目の順と大きさをそろえる。
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -981,6 +699,7 @@ pub struct Render {
     pub seconds: f32,
 }
 
+/// ノイズを除くために、周りの画素とならす回数。1回ごとに、参照する画素の間隔を2倍に広げる（1、2、4、8、16）。
 const SMOOTH: usize = 5;
 
 /// GPUで動かす計算の手順。用意に時間がかかるので、1度だけ作り、視点を変えても使い回す。
@@ -1074,100 +793,13 @@ pub fn give_back() {
     }
 }
 
-/// 形ごとの階層や三角形を、1本につないだもの。
-///
-/// GPU へ送るときは、PART の分がたまるたびに送る。街並みでは全部で約1GBになり、手元でつないでから送ると、同じ大きさのメモリがもう1つ要る。
-struct Joined<'a, T> {
-    /// まだ送っていない分。GPU へ送らないときは全部。
-    list: Vec<T>,
-    to: Option<(&'a Gpu, wgpu::Buffer)>,
-    /// 送り終えた数
-    sent: usize,
-}
-
-impl<'a, T: bytemuck::Pod> Joined<'a, T> {
-    /// len は、つなぐものの合計の数
-    fn new(gpu: Option<&'a Gpu>, label: &str, len: usize) -> Self {
-        let room = if gpu.is_some() { len.min(PART / size_of::<T>()) } else { len };
-        Joined { list: Vec::with_capacity(room), to: gpu.map(|g| (g, storage(g, label, len * size_of::<T>()))), sent: 0 }
-    }
-
-    fn len(&self) -> usize {
-        self.sent + self.list.len()
-    }
-
-    fn extend(&mut self, items: impl IntoIterator<Item = T>) {
-        for v in items {
-            if self.to.is_some() && self.list.len() == PART / size_of::<T>() {
-                self.send();
-            }
-            self.list.push(v);
-        }
-    }
-
-    fn send(&mut self) {
-        let Some((gpu, buffer)) = self.to.as_ref().filter(|_| !self.list.is_empty()) else { return };
-        put(gpu, buffer, self.sent * size_of::<T>(), bytemuck::cast_slice(&self.list));
-        self.sent += self.list.len();
-        self.list.clear();
-    }
-
-    /// 手元に残したものと、GPU へ送ったもの。どちらか片方だけに内容がある。
-    fn finish(mut self) -> (Vec<T>, Option<wgpu::Buffer>) {
-        self.send();
-        (self.list, self.to.map(|t| t.1))
-    }
-}
-
-/// 一度に GPU へ送る量（バイト）。まとめて送ると、転送用に同じ大きさのメモリをもう1つ使うので、大きなデータは分けて送る。
-const PART: usize = 32 << 20;
-
-/// 計算で読むバッファ
-fn storage(gpu: &Gpu, label: &str, bytes: usize) -> wgpu::Buffer {
-    use wgpu::BufferUsages as U;
-    let direct = if gpu.shared() { U::MAP_WRITE } else { U::empty() };
-    gpu.buffer(label, bytes.max(64) as u64, U::STORAGE | U::UNIFORM | U::COPY_SRC | direct)
-}
-
-/// storage で作ったバッファの、先頭から at バイトの所に書く
-fn put(gpu: &Gpu, buffer: &wgpu::Buffer, at: usize, data: &[u8]) {
-    if buffer.usage().contains(wgpu::BufferUsages::MAP_WRITE) {
-        let range = at as u64..(at + data.len()) as u64;
-        buffer.map_async(wgpu::MapMode::Write, range.clone(), |_| ());
-        // まだ計算に使っていないバッファなので、ふつうは待たずに書き込める
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
-        let view = buffer.get_mapped_range_mut(range.clone()).or_else(|_| {
-            let _ = gpu.wait();
-            buffer.get_mapped_range_mut(range)
-        });
-        // GPU が使えなくなったときだけ、書き込む場所を得られない
-        if let Ok(mut view) = view {
-            view.copy_from_slice(data);
-        }
-        return buffer.unmap();
-    }
-    gpu.queue.write_buffer(buffer, at as u64, data);
-    // 転送用のメモリを、次を送る前に空ける
-    if data.len() > PART / 2 {
-        gpu.flush();
-    }
-}
-
-/// 内容を入れた、計算で読むバッファ
-fn filled(gpu: &Gpu, label: &str, data: &[u8]) -> wgpu::Buffer {
-    let b = storage(gpu, label, data.len());
-    for (k, part) in data.chunks(PART).enumerate() {
-        put(gpu, &b, k * PART, part);
-    }
-    b
-}
-
 impl Render {
     /// 視点と設定から、計算に使うバッファと手順を用意する
     pub fn new(gpu: &Gpu, world: &World, cam: &Camera, settings: &Settings) -> Self {
         use wgpu::BufferUsages as U;
         let device = &gpu.device;
         let s = settings;
+        // 1. 空の明るさの表と、画面の端の向き。t は、視線の長さを1としたときの、画面の縦の半分。
         let (altitude, azimuth) = s.sun();
         let (table, sunlight) = sun::sky(altitude, s.haze);
         let cam = if s.upright { cam.upright() } else { *cam };
@@ -1175,6 +807,7 @@ impl Render {
         let t = 12.0 / s.lens.max(5.0);
         let aspect = s.width as f32 / s.height as f32;
         let Sent { buffers: [nodes, items, triangles, places, maps, texels], tlas, lawn } = world.buffers(gpu);
+        // 2. シェーダーに渡す設定
         let setup = Setup {
             eye: cam.eye.into(),
             frame: 0,
@@ -1185,6 +818,7 @@ impl Render {
             up: (up * t).into(),
             white: s.white as u32,
             sun: sun::direction(altitude, azimuth, s.north).into(),
+            // 太陽の見かけの半径（ラジアン）。かすみが濃いほど光が散るので、太陽を大きくして影の縁をぼかす。
             sun_size: 0.0047 * (1.0 + s.haze as f32),
             sunlight,
             ground: world.ground,
@@ -1199,6 +833,7 @@ impl Render {
             passes: SMOOTH as u32,
             clouds: s.clouds,
             lawn,
+            // ぼけの強さ 1 を、開口の半径 8cm とする
             lens: s.blur * 0.08,
             focus: if s.focus > 0.0 { s.focus } else { 8.0 },
             glow: s.glow,
@@ -1208,6 +843,7 @@ impl Render {
             pad: 0,
             core: world.core,
         };
+        // 3. 入力のバッファと、計算の途中の値を置くバッファ。大きさが 0 のバッファは作れないので、照明がなくても1つは入れる。
         let lights = if world.lights.is_empty() { vec![bytemuck::Zeroable::zeroed()] } else { world.lights.clone() };
         let pixels = s.width as u64 * s.height as u64;
         let uniform = gpu.buffer("setup", size_of::<Setup>() as u64, U::UNIFORM);
@@ -1223,6 +859,7 @@ impl Render {
         // ノイズ除去をしないときは、作業用の領域を最小にする
         let work = [0, 1].map(|_| gpu.buffer("work", if s.denoise { pixels * 8 } else { (s.width.div_ceil(8) * s.height.div_ceil(8)) as u64 * 16 }, U::STORAGE));
         let meter = gpu.buffer("meter", 16, U::STORAGE);
+        // 4. バッファを、シェーダーの番号（binding）の順に並べて結び付ける
         let programs = gpu.programs.get_or_init(|| Programs::new(gpu));
         let (first, second) = (&programs.first, &programs.second);
         let group = |layout: &wgpu::BindGroupLayout, list: Vec<wgpu::BindingResource>| {
@@ -1235,6 +872,7 @@ impl Render {
         list.extend(tlas.as_ref().map(|t| t.as_binding()));
         let trace_bind = group(first, list);
 
+        // 5. 出来上がりの画像と、仕上げ（ノイズの除去と階調の変換）の段ごとの組
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("render"),
             size: wgpu::Extent3d { width: s.width, height: s.height, depth_or_array_layers: 1 },
@@ -1590,7 +1228,7 @@ mod tests {
         let got = px.iter().map(|p| y(p)).sum::<f64>() / px.len() as f64 / set.samples as f64;
         let (alt, _) = set.sun();
         let (sky, sun) = sun::horizontal(alt, set.haze);
-        let albedo = y(&LOOKS[0].linear());
+        let albedo = y(&crate::palette::LOOKS[0].linear());
         // 誘電体の表面で反射する分（約4%）だけ拡散は減り、その反射が少し加わる
         let want = albedo / std::f64::consts::PI * (sky + sun);
         println!("計算値 {want:.3}  画像 {got:.3}  比 {:.3}", got / want);
@@ -1680,28 +1318,6 @@ mod tests {
         let whole = mean(stack.clone()) - dark;
         let parts: f64 = stack.iter().map(|l| mean(vec![*l]) - dark).sum();
         assert!((whole / parts - 1.0).abs() < 0.02, "階の重なる照明：{whole} と {parts}");
-    }
-
-    #[test]
-    fn lamps_chosen_through_the_groups_match_checking_every_lamp() {
-        let mut x = 7u32;
-        let mut r = |k: f32| {
-            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (x >> 8) as f32 / 16_777_216.0 * k
-        };
-        // 下を向いた照明と、全方向を照らす照明を混ぜ、強さも変える
-        let lights: Vec<Light> = (0..3000).map(|i| Light { at: [r(900.0), r(700.0), r(120.0)], r: 0.05 + r(0.3), normal: [0.0, 0.0, if i % 5 == 0 { 0.0 } else { -1.0 }], glow: 0.1 + r(12.0), rgb: [1.0; 3], pad: 0.0 }).collect();
-        let lamps = Lamps::new(&lights);
-        for _ in 0..400 {
-            let a = Vec3::new(r(1200.0) - 150.0, r(1000.0) - 150.0, r(200.0) - 20.0);
-            let b = a + Vec3::new(40.0, 40.0, 4.0);
-            let score = |i: &u32| shine(&lights[*i as usize], a, b);
-            let mut all: Vec<f32> = (0..3000).map(|i| score(&i)).collect();
-            all.sort_by(|a, b| b.total_cmp(a));
-            let chosen = lamps.brightest(a, b);
-            assert_eq!(chosen.iter().collect::<std::collections::HashSet<_>>().len(), NEAR, "同じ照明を2回選んでいる");
-            assert_eq!(chosen.iter().map(score).collect::<Vec<_>>(), all[..NEAR], "{a}");
-        }
     }
 
     #[test]

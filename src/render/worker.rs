@@ -32,6 +32,7 @@ struct Order {
 struct Share {
     order: Mutex<Order>,
     changed: Condvar,
+    // Rust の文法：Atomic の付く型は、&（共有の参照）からでも値を変えられる。1つの数だけなら、ロックを使わずに受け渡せる。
     done: AtomicU32,
     /// 標本の数。これだけ計算したら終わる。
     limit: AtomicU32,

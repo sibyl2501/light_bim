@@ -3,4 +3,6 @@
 pub mod build;
 pub mod edit;
 pub mod group;
+pub mod presets;
+pub mod template;
 pub mod trim;

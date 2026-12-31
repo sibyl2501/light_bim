@@ -1,7 +1,7 @@
 #!/bin/sh
 # 街並みの元データを、公開元から取得する。使い方：sh scripts/sources.sh [保存先のフォルダ]
 # 保存先を省くと、再起動しても消えない ~/Library/Application Support/light-bim/sources に置く。すでにあるファイルは取り直さない。
-# できるフォルダ：umeda、nakanoshima、roads（osaka コマンドに渡す）、hakone（tokyo3 コマンドに渡す）。利用条件は docs/verification-36.md にある。
+# できるフォルダ：umeda、nakanoshima、roads（osaka コマンドに渡す）、hakone（tokyo3 コマンドに渡す）。利用条件は docs/verification/36.md にある。
 set -eu
 out=${1:-$HOME/Library/Application Support/light-bim/sources}
 mkdir -p "$out/umeda" "$out/nakanoshima" "$out/roads" "$out/hakone"

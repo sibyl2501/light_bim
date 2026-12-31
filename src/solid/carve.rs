@@ -27,6 +27,8 @@ fn point(p: DVec3) -> Result<[i64; 3]> {
 
 /// 2つ目の値は、隙間や重なりを直したかどうか
 fn body(t: &Tris, o: DVec3) -> Result<(Body, bool)> {
+    // Rust の文法：成功か失敗（Result）の列は、collect で「成功した値をすべて並べた Vec か、最初の失敗」にまとめられる。
+    // ::<Result<Vec<_>>> は集める先の型の指定で、_ の部分はコンパイラーが決める。最後の ? は、失敗ならこの関数から抜ける印。
     let points = t.pos.iter().map(|p| point(*p - o)).collect::<Result<Vec<_>>>()?;
     let tris: Vec<[u32; 3]> = t.idx.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
     let h = Body::heal(0, &points, &tris)?;
@@ -118,7 +120,9 @@ pub fn reach(half: Vec3, cuts: &[Void]) -> Vec3 {
 type Hollow = Result<Arc<Shape3>>;
 
 /// 計算した形。画面の上でカーソルを動かすたびに同じ形を使うので、最近のものを保存しておく。
+// Rust の文法：static は、プログラムに1つだけある値。LazyLock は、初めて使う時に中身を作る。複数のスレッドが同時に書き換えないように、Mutex で、使えるスレッドを1度に1つに限る。
 static KEPT: LazyLock<Mutex<(u64, HashMap<Vec<u32>, (u64, Hollow)>)>> = LazyLock::new(Default::default);
+/// 保存しておく形の数の上限
 const KEEP: usize = 256;
 
 /// 取り込んだ立体 whole に開口をあける。key は立体の番号、cuts は recipe の値。
@@ -202,6 +206,7 @@ fn pierce(whole: &Shape3, cuts: &[f32]) -> Result<Shape3> {
 
 /// 開口に建具を入れる。同じ大きさの壁に入る建具を作り、壁の部分を除いて使う。
 fn fit(out: &mut Shape3, c: &[f32]) {
+    // c の並びは recipe と同じ：0〜2 中心の位置（mm）、3 角度（度）、4 幅、5 奥行き、6 高さ（mm）、7 建具の種類 + 向き × 16
     let code = c[7] as u32;
     if code.is_multiple_of(16) {
         return;

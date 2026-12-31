@@ -21,6 +21,7 @@ fn running(uv: vec2f, j: vec2f) -> vec2f {
     return vec2f(uv.x + j.x * 0.5 * (row - 2.0 * floor(row / 2.0)), row);
 }
 
+// 目地の線の中なら 1、外なら 0 に近い値。joint は目地の間隔、w は目地の幅（m）で、間隔が 0 の向きには目地がない。
 fn groove(joint: vec2f, uv: vec2f, w: f32) -> f32 {
     var m = 0.0;
     if joint.x > 0.0 { m = grid_line(uv.x, joint.x, w); }
@@ -32,6 +33,8 @@ fn groove(joint: vec2f, uv: vec2f, w: f32) -> f32 {
 fn cells(p: vec2f) -> vec2f {
     if coarse(p) { return vec2f(0.4, 0.5); }
     let i = floor(p);
+    // 升目ごとに石の中心を1つ置き、周りの9升から、いちばん近い中心と2番目に近い中心までの距離を求める。
+    // 境の上では2つの距離が等しいので、その差が、境までの距離の目安になる。
     var near = vec2f(9.0);
     var id = 0.0;
     for (var a = -1; a <= 1; a++) {
@@ -87,6 +90,8 @@ fn foliage(l: Look, tree: f32, branch: f32, g: f32) -> vec3f {
 
 // 表面の高さ（0〜1）。光の当たり方だけに使い、形は変えない。
 fn height(l: Look, uv: vec2f, p: vec3f) -> f32 {
+    // 模様ごとの高さ。grid_line と groove に渡す長さは目地の幅（m）、noise に掛ける数は、大きいほど細かいむらになる。
+    // 結果に素材の relief を掛け、法線の傾きに直して使う（trace.wgsl の bump、real.wgsl の bumped）。
     let j = max(l.joint, vec2f(0.001));
     switch l.pattern {
         case PAT_CONCRETE: { return 1.0 - groove(l.joint, uv, 0.008) + 0.25 * noise(p * 25.0); }

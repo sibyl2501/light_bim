@@ -140,6 +140,7 @@ pub fn overlap(a: &Ring, b: &Ring) -> f64 {
     common(a, &[], b).iter().map(Region::area).sum()
 }
 
+/// 部屋の輪郭を求めるための壁。half は厚さの半分。
 struct Wall {
     path: Path,
     offset: f64,
@@ -290,6 +291,7 @@ pub const OPEN: u8 = 1;
 /// ほかの部屋とつながっている
 pub const SHARED: u8 = 2;
 
+/// 編集に伴って、一緒に変えるもの：囲む壁の変わった部屋の輪郭と、部材のなくなった小屋組
 pub fn follow(data: &Data, changes: &[Change]) -> Items {
     let mut items = rooms(data, changes);
     // 部材がすべてなくなった小屋組は、作り直す情報も消す

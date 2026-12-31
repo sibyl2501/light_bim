@@ -3,7 +3,9 @@
 import AppKit
 import SwiftUI
 
+/// Swift の側で保存する設定
 enum Settings {
+    /// 外観：auto、light、dark
     static var look: String {
         get { UserDefaults.standard.string(forKey: "look") ?? "auto" }
         set { UserDefaults.standard.set(newValue, forKey: "look") }
@@ -13,6 +15,7 @@ enum Settings {
         get { UserDefaults.standard.stringArray(forKey: "recent") ?? [] }
         set { UserDefaults.standard.set(newValue, forKey: "recent") }
     }
+    /// 点に吸着したときに、トラックパッドを振動させるか
     static var haptic: Bool {
         get { UserDefaults.standard.object(forKey: "haptic") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "haptic") }
@@ -117,6 +120,7 @@ struct FinishView: View {
     private var outerName: String { current?.role == "壁" ? "外側" : "上面" }
     private var innerName: String { current?.role == "壁" ? "内側" : "下面" }
     private func name(_ n: Int) -> String { list.first { $0.id == n }?.name ?? "材料の色" }
+    /// 仕上げの見本のボタン
     private func swatch(_ n: Int, _ name: String, _ color: Color) -> some View {
         let on = current.map { (inner ? $0.inner : $0.outer) == n } ?? false
         return Button {
@@ -134,6 +138,7 @@ struct FinishView: View {
         Engine.shared.ask(j.merging(["do": "finish", "id": row]) { a, _ in a })
         load()
     }
+    /// 材料と仕上げの一覧を読み直す
     private func load() {
         guard let j = Engine.shared.ask(["do": "finishes"]) as? JSON else { return }
         rows = (j["rows"] as? [JSON] ?? []).map { Row(id: $0["id"] as? Int ?? 0, name: $0["name"] as? String ?? "", role: $0["role"] as? String ?? "", two: $0["two"] as? Bool ?? false, tinted: $0["tinted"] as? Bool ?? false, curtain: $0["curtain"] as? Bool ?? false, layered: $0["layered"] as? Bool ?? false, outer: $0["outer"] as? Int ?? 0, inner: $0["inner"] as? Int ?? 0, rgb: $0["rgb"] as? [Int] ?? [0, 0, 0], joint: $0["joint"] as? [Double] ?? []) }

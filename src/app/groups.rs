@@ -179,6 +179,7 @@ impl App {
         items
     }
 
+    /// 選んだ部材をグループにする。名前には、使っていない番号を付ける。
     pub(super) fn make_group(&mut self) {
         let ids: Vec<Id> = self.selected.iter().copied().collect();
         let name = (1..).map(|n| format!("グループ{n}")).find(|n| self.doc.data.groups.values().all(|g| g.name != *n)).unwrap_or_default();

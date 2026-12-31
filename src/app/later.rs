@@ -33,11 +33,13 @@ pub enum Got<T> {
     Lost,
 }
 
+// Rust の文法：T: Send + 'static は、T に付ける条件。Send は別のスレッドへ渡せること、'static は、先に消えるかもしれない値を借りていないこと。
 impl<T: Send + 'static> Later<T> {
     /// 計算を始める。終わると、ctx の画面を描き直す。
     pub fn start(ctx: &Context, work: impl FnOnce() -> T + Send + 'static) -> Later<T> {
         let ((tx, result), ctx) = (channel(), ctx.clone());
         let thread = std::thread::spawn(move || {
+            // Rust の文法：catch_unwind は、中で異常終了（パニック）が起きても、このスレッドで受け止めて Err を返す。画面の側は、結果が届かないことで失敗を知る。
             if let Ok(r) = catch_unwind(AssertUnwindSafe(|| POOL.install(work))) {
                 let _ = tx.send(r);
             }

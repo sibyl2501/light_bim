@@ -210,6 +210,7 @@ fn write_parts(data: &Data, model: &Model, sheets: &[Sheet], set: &Settings, to:
     };
     let mut stopped = false;
     // 次の図面を計算する間に、前の2枚を書く
+    // Rust の文法：thread::scope の中で始めたスレッドは、scope を抜ける前に必ず終わる。そのため、外の変数（one など）を複製せずに借りて使える。
     std::thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, Page)>(0);
         let rx = Arc::new(Mutex::new(rx));

@@ -20,10 +20,13 @@ pub const CLEAR: u8 = 240;
 
 /// 選べる仕上げの番号：0 は無地、1〜41 は FINISHES、50 はコンクリート、100 以降は部品の素材
 pub type Choice = u8;
+/// 模様のない仕上げと、打放しのコンクリート
 pub const PLAIN: Choice = 0;
 pub const CONCRETE: Choice = 50;
+/// 部品の素材の番号に足す値
 const PART: Choice = 100;
 
+/// FINISHES にはないが、取り込んだ材料には選べる仕上げ
 const EXTRA: [(Choice, &str); 18] = [
     (PLAIN, "無地（塗装）"), (CONCRETE, "コンクリート"),
     (PART + g::GLASS, "透明ガラス"), (PART + g::FROST, "すりガラス"), (PART + g::TINT, "熱線反射ガラス"), (PART + g::LOWE, "Low-Eガラス"),
@@ -89,6 +92,7 @@ impl Paint {
         self.slot >= CLEAR
     }
 
+    /// 画面とレンダリングでの見た目。仕上げを選んでいれば、その質感に色だけを重ねる。
     pub fn look(&self) -> Look {
         let row = match self.choice {
             PLAIN => return Look { rgb: tone(self.tint.or(self.rgb).unwrap_or([170, 170, 168])), rough: self.rough.unwrap_or(0.6), metal: self.metal.unwrap_or(0.0), pattern: Pattern::Plain, joint: [0.0; 2], relief: 0.0 },
@@ -258,6 +262,7 @@ impl Rules {
         file.and_then(|p| std::fs::read(p).ok()).and_then(|b| Self::parse(&b)).unwrap_or_default()
     }
 
+    /// 保存したファイルの中身を読む。前のバージョンの書き方も読める。
     fn parse(b: &[u8]) -> Option<Rules> {
         if let Ok(r) = serde_json::from_slice(b) {
             return Some(r);

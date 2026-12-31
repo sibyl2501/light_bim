@@ -6,7 +6,7 @@
 //! 3. click：点を1つ入力する。必要な数がそろったら、draft の部材を commit で建物に加える
 
 use super::lines::line_type;
-use super::{App, Shape, Tool};
+use super::{App, Options, Shape, Tool};
 use crate::asset::Content;
 use crate::build::{Builder, Items, Roof, RoofKind, StairShape, Stairs, close_gables, corners, cut_floors, default_roof, new_roof, stair_void, type_ids};
 use crate::carve;
@@ -18,6 +18,10 @@ use crate::scene::CATEGORY_SHIFT;
 use crate::text::number;
 use egui::{Pos2, Rect};
 use glam::{DVec2, DVec3, Vec2, Vec3};
+use std::collections::HashMap;
+
+/// 操作の名前と、それで作るか変える項目
+pub type Draft = (&'static str, Items);
 
 /// スナップした点（mm）と、その理由
 #[derive(Clone, Debug)]
@@ -132,6 +136,7 @@ pub fn expression(s: &str) -> Option<f64> {
     rest.is_empty().then_some(v)
 }
 
+/// 上下が逆になるときに出す説明
 pub(super) const UPSIDE_DOWN: &str = "上端が下端より低くなります。上下端のずれを確かめてください";
 
 /// 柱、壁、カーテンウォールの、下端と上端の基準の階とずれを ends にそろえる。平面の位置は変えない。
@@ -154,6 +159,7 @@ pub(super) fn set_ends(items: &mut Items, [foot, head]: [Point; 2]) {
     }
 }
 
+/// 吸着できる線：通り芯や、入力した点を通る補助線など。p は線の上の点、d は向き。
 struct Line {
     p: DVec2,
     d: DVec2,
@@ -493,46 +499,16 @@ impl App {
 
     /// 次の点を p としたときにできる部材と、操作の名前。確定前の表示にも使う。
     /// 部材を作って返すだけで、建物には加えない。点が足りないときや、作れない位置では None。
-    pub fn draft(&mut self, p: DVec3, plan: bool) -> Option<(&'static str, Items)> {
-        if self.tool == Tool::Room {
-            let name = format!("部屋{}", self.doc.data.rooms.len() + 1);
-            let mut room = Room { level: self.level, name, ..Room::default() };
-            if self.opt.room_auto {
-                let r = self.region_at(p.truncate())?;
-                (room.outline, room.holes, room.seed) = (r.outline, r.holes, Some(p.truncate().into()));
-            } else {
-                room.outline = self.outline(p)?.into_iter().map(Into::into).collect();
+    pub fn draft(&mut self, p: DVec3, plan: bool) -> Option<Draft> {
+        match self.tool {
+            Tool::Room => return self.draft_room(p),
+            Tool::Void => return self.draft_void(p),
+            Tool::Line => return self.draft_line(p),
+            Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror => {
+                let (label, steps, copy) = self.steps(p)?;
+                return Some((label, self.transfer(steps, copy)));
             }
-            return Some(("部屋を作成", vec![(self.doc.new_id(), Some(Item::Room(room)))]));
-        }
-        if self.tool == Tool::Void {
-            let ring: Ring = self.outline(p)?.into_iter().map(Into::into).collect();
-            let z = self.work_z();
-            if self.opt.skylight {
-                let items = crate::trim::skylight(&mut self.doc, &ring, z);
-                return (!items.is_empty()).then_some(("天窓を入れる", items));
-            }
-            let items = cut_floors(&mut self.doc, &[ring], z - 100.0, z);
-            return (!items.is_empty()).then_some(("床に穴をあける", items));
-        }
-        if matches!(self.tool, Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror) {
-            let (label, steps, copy) = self.steps(p)?;
-            return Some((label, self.transfer(steps, copy)));
-        }
-        if self.tool == Tool::Line {
-            let (from, to, bulge) = arc(&self.input.points, p)?;
-            let mut items = vec![];
-            let ty = self.current_type(Tool::Line).unwrap_or_else(|| {
-                let id = self.doc.new_id();
-                items.push((id, Some(Item::Type(line_type()))));
-                id
-            });
-            // 作業中の階の平面に描く。高さは持たせない。
-            let at = |p: DVec3| Point { x: p.x, y: p.y, level: self.level, dz: 0.0 };
-            let (style, width) = self.opt.line;
-            let body = Body::Line { a: at(from), b: at(to), bulge, style, width };
-            items.push((self.doc.new_id(), Some(Item::Element(Element { ty, body }))));
-            return Some(("線を描く", items));
+            _ => {}
         }
         let ty = self.current_type(self.tool)?;
         let first = self.input.points.first().copied();
@@ -570,24 +546,7 @@ impl App {
                 set_curve(&mut b.items, id, 0.0, opt.rise / (from.distance(p) / 2.0).max(1.0), 0.0);
                 "斜材を配置"
             }
-            Tool::Wall | Tool::Curtain => {
-                let (a, p, bulge) = arc(&self.input.points, p)?;
-                let mut b2 = Builder::new(&mut self.doc);
-                if self.tool == Tool::Curtain {
-                    let (a, b, top) = (b2.point(a), b2.point(p.truncate().extend(a.z)), b2.point(a.truncate().extend(above)));
-                    let (u, v) = opt.curtain;
-                    b2.add(ty, Body::Curtain { a, b, top, offset: opt.offset, bulge, u, v });
-                    set_ends(&mut b2.items, ends?);
-                    return Some(("カーテンウォールを配置", b2.items));
-                }
-                let id = b2.wall(ty, a, p.truncate(), above, vec![]);
-                set_curve(&mut b2.items, id, bulge, 0.0, opt.offset);
-                if let Some((_, Some(Item::Element(Element { body: Body::Wall { attach, .. }, .. })))) = b2.items.last_mut() {
-                    *attach = opt.attach;
-                }
-                set_ends(&mut b2.items, ends?);
-                return Some(("壁を配置", b2.items));
-            }
+            Tool::Wall | Tool::Curtain => return self.draft_wall(ty, p, above, ends, &opt),
             Tool::Slab => {
                 let ring = self.outline(p)?;
                 let mut b = Builder::new(&mut self.doc);
@@ -629,34 +588,102 @@ impl App {
                 b.spread(ty, [p0, p1], [q0, p], opt.pitch.max(50.0), opt.ends);
                 "割付で配置"
             }
-            Tool::Roof => {
-                let (lo, hi) = (first?.truncate().min(p.truncate()), first?.truncate().max(p.truncate()));
-                if (hi - lo).min_element() < 900.0 && !(opt.roof == RoofKind::Hip && opt.roof_polygon) {
-                    return None;
-                }
-                let roof = Roof {
-                    kind: opt.roof, ridge_x: opt.ridge_x, pitch: opt.slope, eaves: opt.eaves, verge: opt.verge,
-                    rise: opt.vault_rise, rib_pitch: opt.rib_pitch.max(100.0), flip: opt.shed_flip, ..default_roof(&names)
-                };
-                let mut roof = roof;
-                for (on, ids) in opt.edges.iter().zip([[&mut roof.fascia, &mut 0], [&mut roof.gutter, &mut roof.spout], [&mut roof.soffit, &mut 0]]) {
-                    if !on {
-                        ids.into_iter().for_each(|i| *i = 0);
-                    }
-                }
-                let mut ring = corners(lo, hi);
-                if opt.roof == RoofKind::Hip && opt.roof_polygon {
-                    ring = self.input.points.iter().map(|p| p.truncate()).chain([p.truncate()]).collect();
-                }
-                let mut items = new_roof(&mut self.doc, roof, ring, first?.z).ok()?;
-                if opt.gable {
-                    items.extend(close_gables(&self.doc.data, &items));
-                }
-                return Some(("小屋組を作成", items));
-            }
+            Tool::Roof => return self.draft_roof(p, &opt, &names),
             Tool::Select | Tool::Opening | Tool::Dim | Tool::Room | Tool::Void | Tool::Trim | Tool::Parallel | Tool::Split | Tool::Underlay | Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror | Tool::Line => return None,
         };
         Some((label, b.items))
+    }
+
+    /// 部屋。壁に囲まれた範囲を自動で求めるか、輪郭を点で指定する。
+    fn draft_room(&mut self, p: DVec3) -> Option<Draft> {
+        let name = format!("部屋{}", self.doc.data.rooms.len() + 1);
+        let mut room = Room { level: self.level, name, ..Room::default() };
+        if self.opt.room_auto {
+            let r = self.region_at(p.truncate())?;
+            (room.outline, room.holes, room.seed) = (r.outline, r.holes, Some(p.truncate().into()));
+        } else {
+            room.outline = self.outline(p)?.into_iter().map(Into::into).collect();
+        }
+        Some(("部屋を作成", vec![(self.doc.new_id(), Some(Item::Room(room)))]))
+    }
+
+    /// 床の穴。天窓の設定なら、屋根に穴をあけて窓を入れる。
+    fn draft_void(&mut self, p: DVec3) -> Option<Draft> {
+        let ring: Ring = self.outline(p)?.into_iter().map(Into::into).collect();
+        let z = self.work_z();
+        let (label, items) = if self.opt.skylight {
+            ("天窓を入れる", crate::trim::skylight(&mut self.doc, &ring, z))
+        } else {
+            ("床に穴をあける", cut_floors(&mut self.doc, &[ring], z - 100.0, z))
+        };
+        (!items.is_empty()).then_some((label, items))
+    }
+
+    /// 平面の線。線の符号がまだなければ、一緒に作る。
+    fn draft_line(&mut self, p: DVec3) -> Option<Draft> {
+        let (from, to, bulge) = arc(&self.input.points, p)?;
+        let mut items = vec![];
+        let ty = self.current_type(Tool::Line).unwrap_or_else(|| {
+            let id = self.doc.new_id();
+            items.push((id, Some(Item::Type(line_type()))));
+            id
+        });
+        // 作業中の階の平面に描く。高さは持たせない。
+        let at = |p: DVec3| Point { x: p.x, y: p.y, level: self.level, dz: 0.0 };
+        let (style, width) = self.opt.line;
+        let body = Body::Line { a: at(from), b: at(to), bulge, style, width };
+        items.push((self.doc.new_id(), Some(Item::Element(Element { ty, body }))));
+        Some(("線を描く", items))
+    }
+
+    /// 壁とカーテンウォール。above は上の階の高さ、ends は設定から決めた上下端で、None なら上下が逆になるので作らない。
+    fn draft_wall(&mut self, ty: Id, p: DVec3, above: f64, ends: Option<[Point; 2]>, opt: &Options) -> Option<Draft> {
+        let (a, p, bulge) = arc(&self.input.points, p)?;
+        let mut b = Builder::new(&mut self.doc);
+        if self.tool == Tool::Curtain {
+            let (a, e, top) = (b.point(a), b.point(p.truncate().extend(a.z)), b.point(a.truncate().extend(above)));
+            let (u, v) = opt.curtain;
+            b.add(ty, Body::Curtain { a, b: e, top, offset: opt.offset, bulge, u, v });
+            set_ends(&mut b.items, ends?);
+            return Some(("カーテンウォールを配置", b.items));
+        }
+        let id = b.wall(ty, a, p.truncate(), above, vec![]);
+        set_curve(&mut b.items, id, bulge, 0.0, opt.offset);
+        if let Some((_, Some(Item::Element(Element { body: Body::Wall { attach, .. }, .. })))) = b.items.last_mut() {
+            *attach = opt.attach;
+        }
+        set_ends(&mut b.items, ends?);
+        Some(("壁を配置", b.items))
+    }
+
+    /// 小屋組。寄棟は多角形の輪郭でも作れる。ほかは、向かい合う2点を角とする長方形にする。
+    fn draft_roof(&mut self, p: DVec3, opt: &Options, names: &HashMap<String, Id>) -> Option<Draft> {
+        let first = self.input.points.first().copied()?;
+        let polygon = opt.roof == RoofKind::Hip && opt.roof_polygon;
+        let (lo, hi) = (first.truncate().min(p.truncate()), first.truncate().max(p.truncate()));
+        if (hi - lo).min_element() < 900.0 && !polygon {
+            return None;
+        }
+        let mut roof = Roof {
+            kind: opt.roof, ridge_x: opt.ridge_x, pitch: opt.slope, eaves: opt.eaves, verge: opt.verge,
+            rise: opt.vault_rise, rib_pitch: opt.rib_pitch.max(100.0), flip: opt.shed_flip, ..default_roof(names)
+        };
+        // 付けない設定のもの（破風板、軒樋と竪樋、軒天井）は、符号の番号を 0 にする
+        for (on, ids) in opt.edges.iter().zip([[&mut roof.fascia, &mut 0], [&mut roof.gutter, &mut roof.spout], [&mut roof.soffit, &mut 0]]) {
+            if !on {
+                ids.into_iter().for_each(|i| *i = 0);
+            }
+        }
+        let ring = if polygon {
+            self.input.points.iter().map(|p| p.truncate()).chain([p.truncate()]).collect()
+        } else {
+            corners(lo, hi)
+        };
+        let mut items = new_roof(&mut self.doc, roof, ring, first.z).ok()?;
+        if opt.gable {
+            items.extend(close_gables(&self.doc.data, &items));
+        }
+        Some(("小屋組を作成", items))
     }
 
     /// 道具を使っているときに、点 p を1つ入力する。必要な数の点がそろったら、部材を作って建物に加える。

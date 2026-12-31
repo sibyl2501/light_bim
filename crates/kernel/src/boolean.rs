@@ -12,6 +12,7 @@ use crate::Result;
 use crate::body::{Body, Cut, Facing, Poly, apart};
 use crate::tree::{FEW, Found, Place, Tree};
 
+/// 足し引きの種類
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Op {
     /// 元の立体から相手を引く

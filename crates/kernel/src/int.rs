@@ -5,6 +5,7 @@
 
 /// 64bit を N 個並べた整数。2の補数で、下の桁から並べる。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+// Rust の文法：const N: usize は、型の一部になる数。Int<4> と Int<9> は別の型になり、長さの違うものを足すとコンパイルエラーになる。
 pub struct Int<const N: usize>([u64; N]);
 
 /// 平面と点の判定に使う
@@ -16,6 +17,7 @@ pub type I576 = Int<9>;
 pub const PRIME: u64 = (1 << 61) - 1;
 
 impl<const N: usize> From<i128> for Int<N> {
+    // 負の数では、上の桁をすべて1で埋める（符号拡張）
     fn from(v: i128) -> Self {
         let mut r = [(v >> 127) as u64; N];
         (r[0], r[1]) = (v as u64, (v >> 64) as u64);
@@ -23,9 +25,11 @@ impl<const N: usize> From<i128> for Int<N> {
     }
 }
 
+// Rust の文法：Add を実装すると、自分で作った型でも a + b と書ける。下の Mul は *、Neg は、前に付ける - に当たる。
 impl<const N: usize> std::ops::Add for Int<N> {
     type Output = Self;
     #[inline]
+    // c は下の桁からの繰り上がり。いちばん上の桁からの繰り上がりは捨てるので、2の補数の負の数もそのまま足せる。
     fn add(self, o: Self) -> Self {
         let mut r = [0; N];
         let mut c = 0u128;
@@ -41,6 +45,7 @@ impl<const N: usize> std::ops::Add for Int<N> {
 impl<const N: usize> std::ops::Mul for Int<N> {
     type Output = Self;
     #[inline]
+    // 筆算と同じ方法で、1桁ずつ掛けて足す。N 桁より上は計算しない。
     fn mul(self, o: Self) -> Self {
         let mut r = [0u64; N];
         for i in 0..N {
@@ -58,12 +63,14 @@ impl<const N: usize> std::ops::Mul for Int<N> {
 impl<const N: usize> std::ops::Neg for Int<N> {
     type Output = Self;
     #[inline]
+    // 2の補数では、全ビットを反転して1を足すと符号が変わる
     fn neg(self) -> Self {
         Int(self.0.map(|v| !v)) + Self::from(1)
     }
 }
 
 impl<const N: usize> Int<N> {
+    /// 正なら 1、負なら −1、0 なら 0。いちばん上のビットが1なら負。
     #[inline]
     pub fn sign(self) -> i32 {
         if (self.0[N - 1] as i64) < 0 { -1 } else { (self.0 != [0; N]) as i32 }
@@ -91,6 +98,7 @@ impl<const N: usize> Int<N> {
     }
 }
 
+/// PRIME を法とする掛け算。2^61 を PRIME で割った余りは 1 なので、上の桁と下の桁を足すだけで余りが求まる。
 pub fn mul_mod(a: u64, b: u64) -> u64 {
     let v = a as u128 * b as u128;
     let r = (v & PRIME as u128) as u64 + (v >> 61) as u64;

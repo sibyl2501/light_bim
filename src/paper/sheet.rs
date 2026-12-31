@@ -51,6 +51,7 @@ impl Sheet {
     }
 }
 
+/// 線の種類
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Dash {
     Solid,
@@ -71,6 +72,8 @@ pub enum Prim {
     Text { at: DVec2, size: f64, text: String, anchor: f64, angle: f64 },
 }
 
+/// 図面1枚分の図形。PDF と DXF の書き出し、画面の下見で共通に使う。座標は紙の左下からの mm。
+/// ここまでに位置と線の太さがすべて決まるので、書き出す側は図形を1つずつ変換するだけでよい。
 #[derive(Clone, Debug, Default)]
 pub struct Page {
     pub size: DVec2,
@@ -84,6 +87,7 @@ pub struct Page {
     pub layers: Vec<(usize, &'static str)>,
 }
 
+/// 用紙の大きさ（mm、横置き）
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Paper {
     pub name: &'static str,
@@ -98,9 +102,11 @@ pub const PAPERS: [Paper; 4] = [
     Paper { name: "A1", w: 841.0, h: 594.0 },
 ];
 
+/// 自動で縮尺を決めるときの候補（分母）
 const SCALES: [f64; 16] =
     [10.0, 20.0, 30.0, 50.0, 60.0, 75.0, 100.0, 150.0, 200.0, 250.0, 300.0, 400.0, 500.0, 600.0, 800.0, 1000.0];
 
+/// 図面の体裁
 pub struct Settings {
     pub building: String,
     pub date: String,
@@ -116,6 +122,7 @@ const EDGE: f64 = 14.0;
 const FRAME: f64 = 8.0;
 const TITLE: f64 = 14.0;
 
+/// 描いている途中の図面。図面の座標（m）を紙の位置に直しながら、図形をためていく。
 struct Canvas {
     prims: Vec<Prim>,
     scale: f64,
@@ -170,10 +177,12 @@ impl Canvas {
     }
 }
 
+/// 中心 c、半径 r の円を、12角形で表した輪郭。寸法線の端の黒い点に使う。
 fn dot(c: DVec2, r: f64) -> Vec<DVec2> {
     (0..12).map(|i| c + DVec2::from_angle(i as f64 / 12.0 * std::f64::consts::TAU) * r).collect()
 }
 
+/// 切り口を塗る濃さ。0 が黒、1 が白。木や板は明るい灰色に、断面の細い鋼材は、見落とさないように濃い灰色にする。
 fn gray(m: Material) -> f64 {
     match m {
         Material::Concrete => 0.72,
@@ -193,6 +202,7 @@ fn table(data: &Data, model: &Model, kind: Kind, n: usize, set: &Settings, numbe
     let paper = DVec2::new(set.paper.w, set.paper.h);
     let mut c = Canvas { prims: vec![], scale: 1.0, shift: DVec2::ZERO, layers: vec![] };
     c.layer("表");
+    // k は、A3 の縦 297mm に対する用紙の縦の比。文字と行の高さに掛け、どの用紙にも同じ行数が入るようにする。
     let k = paper.y / 297.0;
     let (x0, x1, y1) = (FRAME + 12.0 * k, paper.x - FRAME - 12.0 * k, paper.y - FRAME - 12.0 * k);
     let row = 6.2 * k;
@@ -200,6 +210,7 @@ fn table(data: &Data, model: &Model, kind: Kind, n: usize, set: &Settings, numbe
     c.text(DVec2::new(x0, y1 - 7.0 * k), 2.4 * k, t.note, 0.0, 0.0);
     let top = y1 - 11.0 * k;
     let total: f64 = t.widths.iter().sum();
+    // Rust の文法：scan は、値を持ち越しながら順に変換する。ここでは、それまでの幅の合計 a を持ち越し、列ごとの左端の位置を出す。
     let xs: Vec<f64> = t.widths.iter().scan(0.0, |a, w| { let x = *a; *a += w; Some(x) }).chain([total]).map(|w| x0 + (x1 - x0) * w / total).collect();
     let head: Vec<String> = t.head.iter().map(|h| h.to_string()).collect();
     let rows: Vec<&Vec<String>> = std::iter::once(&head).chain(t.rows.iter().skip(n * ROWS).take(ROWS)).collect();
@@ -209,6 +220,7 @@ fn table(data: &Data, model: &Model, kind: Kind, n: usize, set: &Settings, numbe
         let y = top - row * i as f64;
         c.line(DVec2::new(x0, y), DVec2::new(x1, y), if i < 2 { 0.3 } else { 0.1 });
         for (j, text) in r.iter().enumerate() {
+            // 文字列の幅の見込み。全角を 1、半角を 0.6 と数え、列の幅に収まる文字の大きさを求める。
             let units: f64 = text.chars().map(|c| if c.is_ascii() { 0.6 } else { 1.0 }).sum();
             let size = (3.0 * k).min((xs[j + 1] - xs[j] - 3.0) / units.max(1.0));
             // 数値の列は右にそろえる
@@ -530,6 +542,7 @@ fn frame(c: &mut Canvas, paper: DVec2, set: &Settings, title: &str, number: (usi
     let y = lo.y + TITLE;
     c.line(DVec2::new(lo.x, y), DVec2::new(hi.x, y), 0.35);
     let scale = if c.scale == 1.0 { format!("-（{}）", set.paper.name) } else { format!("1/{}（{}）", c.scale, set.paper.name) };
+    // 欄の名前、中身、枠の幅に対する割合（合わせて 1）
     let cells = [
         ("建物名", set.building.clone(), 0.34),
         ("図面名", title.to_owned(), 0.30),

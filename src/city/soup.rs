@@ -4,6 +4,7 @@ use crate::asset::Shape3;
 use glam::{DVec2, DVec3};
 use std::collections::HashMap;
 
+/// 三角形の集まり。idx は pos の番号で、3つずつで三角形になる。
 #[derive(Default, Clone)]
 pub struct Soup {
     pub pos: Vec<DVec3>,

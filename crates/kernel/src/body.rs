@@ -20,6 +20,7 @@ pub(crate) struct Facing {
     pub flip: bool,
 }
 
+/// 頂点。平面3枚の交点として正確に決まり、pos はそれを f64 に直した近似の位置（大まかな判定に使う）。
 #[derive(Clone, Debug)]
 pub(crate) struct Vert {
     pub at: Meet,
@@ -55,6 +56,7 @@ impl Poly {
 pub(crate) enum Cut {
     /// 全体が内側（縁に触れる場合も含む）
     Inside,
+    /// 全体が外側
     Outside,
     /// 内側の部分と外側の部分
     Both(Poly, Poly),
@@ -119,6 +121,7 @@ impl Body {
         if f.flip { -s } else { s }
     }
 
+    /// 頂点と辺の平面から多角形を作る。外接直方体もここで求める。
     pub(crate) fn poly(&self, on: Facing, origin: Origin, verts: Vec<u32>, edges: Vec<u32>) -> Poly {
         let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
         for v in &verts {

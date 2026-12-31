@@ -11,6 +11,7 @@ use crate::plane::Plane;
 use crate::tree::{Cell, FEW, Found, cell_of, halve, join, largest};
 use crate::{Error, Result};
 
+/// 木の節。Leaf は、面のない区画。
 enum Node {
     Leaf,
     Split {
@@ -24,6 +25,7 @@ enum Node {
     },
 }
 
+/// 空間を分けた木
 struct Winding {
     nodes: Vec<Node>,
 }

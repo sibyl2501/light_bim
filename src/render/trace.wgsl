@@ -52,7 +52,7 @@ struct Light { at: vec3f, r: f32, normal: vec3f, glow: f32, rgb: vec3f, pad: f32
 // 画像の、画素の並びの先頭、幅、高さ
 @group(0) @binding(10) var<storage, read> maps: array<vec4u>;
 @group(0) @binding(11) var<storage, read> texels: array<u32>;
-// 場所ごとの、近くて明るい照明の番号（render/mod.rs の nearby）
+// 場所ごとの、近くて明るい照明の番号（render/lamps.rs の nearby）
 @group(0) @binding(12) var<storage, read> near_lights: array<u32>;
 
 var<private> seed: u32;
@@ -66,6 +66,7 @@ fn rand() -> f32 {
 
 // ---- 交差 ----
 
+// 光線が当たった面。t は、光線の始点からの距離。
 struct Hit {
     t: f32,
     item: u32,
@@ -105,6 +106,7 @@ fn enter(n: Node, o: vec3f, inv: vec3f, far: f32) -> f32 {
 // 芝1区画の1辺と、葉の高さの上限（m）。foliage.rs の LAWN と TALL に合わせる。
 const LAWN = 0.8;
 const TALL = 0.05;
+// 芝の葉との交差。id は、葉ごとに色を変えるための番号。
 struct Grass { t: f32, normal: vec3f, id: u32 }
 
 // 高さ ground の地面に敷いた芝との交差。区画ごとに90度単位で向きを変え、繰り返しを目立たなくする。
@@ -115,12 +117,14 @@ fn lawn(o: vec3f, d: vec3f, far: f32, ground: f32) -> Grass {
     for (var step = 0; step < 6 && at < far; step++) {
         let cell = floor((o.xy + d.xy * (at + 1e-5)) / LAWN);
         let c = (cell + 0.5) * LAWN;
+        // edge は区画の縁までの距離、end は今の区画を出るまでの距離。at から end までの範囲で、葉との交差を探す。
         let edge = (c + sign(d.xy) * LAWN * 0.5 - o.xy) / select(d.xy, vec2f(1e-9), abs(d.xy) < vec2f(1e-9));
         let end = min(far, max(min(abs(edge.x), abs(edge.y)), at + 1e-4));
         // 区画の向き
         let q = u32(hash(vec3f(cell, 11.0)) * 4.0) & 3u;
         let k = vec2f(array(1.0, 0.0, -1.0, 0.0)[q], array(0.0, 1.0, 0.0, -1.0)[q]);
         let r = o.xy - c;
+        // 光線の始点と向きを、区画の座標に直したもの
         let lo = vec3f(r.x * k.x + r.y * k.y, r.y * k.x - r.x * k.y, o.z - ground);
         let ld = vec3f(d.x * k.x + d.y * k.y, d.y * k.x - d.x * k.y, d.z);
         let li = safe_inverse(ld);
@@ -142,6 +146,7 @@ fn lawn(o: vec3f, d: vec3f, far: f32, ground: f32) -> Grass {
                 } else {
                     for (var i = c.first; i < c.first + c.count; i++) {
                         let tri = triangles[i];
+                        // 三角形との交差（Möller–Trumbore 法）。u と v は三角形の中の位置、t は交点までの距離。
                         let p = cross(ld, tri.e2);
                         let det = dot(tri.e1, p);
                         if abs(det) < 1e-14 { continue; }
@@ -260,6 +265,7 @@ fn grid_line(v: f32, size: f32, width: f32) -> f32 {
 fn bump(index: u32, p: vec3f, n: vec3f, away: f32) -> vec3f {
     let l = looks[index];
     if l.relief <= 0.0 || setup.white != 0u { return n; }
+    // 面に沿って e（m）だけ離れた2点との高さの差から、2つの向きの傾き du と dv を求める
     let e = clamp(away * 0.0009, 0.0006, 0.05);
     let b = basis(n);
     let at = height(l, on_face(p, n), p);

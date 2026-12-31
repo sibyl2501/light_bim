@@ -10,10 +10,12 @@ use glam::Vec3;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// 描く画像の幅と高さ、画素の形式
 const W: u32 = 2408;
 const H: u32 = 1506;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
+/// 測る場面。camera は、何コマ目かから視点を決める。
 struct Scene {
     name: &'static str,
     file: &'static str,
@@ -184,6 +186,7 @@ pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<Vec<u8>> {
     Ok(data.chunks(row as usize).flat_map(|r| &r[..width as usize * 4]).copied().collect())
 }
 
+/// 描いた画像を PNG に保存する
 pub fn save(gpu: &Gpu, texture: &wgpu::Texture, path: &Path) -> Result<()> {
     let file = std::io::BufWriter::new(std::fs::File::create(path)?);
     let mut png = png::Encoder::new(file, texture.width(), texture.height());
@@ -230,6 +233,7 @@ pub fn footprint() -> (u64, u64) {
     (info.ri_phys_footprint, info.ri_lifetime_max_phys_footprint)
 }
 
+/// このプロセスの資源の使用量を macOS に尋ねる
 fn usage() -> libc::rusage_info_v4 {
     let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
     let status = unsafe {

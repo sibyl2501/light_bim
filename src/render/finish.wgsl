@@ -27,6 +27,7 @@ struct Setup {
 fn pack(v: vec4f) -> vec2u { return vec2u(pack2x16float(v.xy), pack2x16float(v.zw)); }
 fn unpack(v: vec2u) -> vec4f { return vec4f(unpack2x16float(v.x), unpack2x16float(v.y)); }
 
+// ノイズを除くときの手がかり：素材の色、奥行き、面の向き
 struct Guide { rgb: vec3f, depth: f32, normal: vec3f }
 fn guide_at(i: u32) -> Guide {
     let g = guide[i];
@@ -34,6 +35,7 @@ fn guide_at(i: u32) -> Guide {
     return Guide(max(a.xyz, vec3f(0.02)), a.w, unpack(g.zw).xyz);
 }
 
+// 標本の平均を求めて素材の色で割り、光の強さだけにする。模様までぼけるのを防ぐため、色は最後に掛け直す。
 @compute @workgroup_size(8, 8)
 fn prepare(@builtin(global_invocation_id) id: vec3u) {
     if id.x >= setup.size.x || id.y >= setup.size.y { return; }
@@ -166,6 +168,7 @@ fn spread_y(@builtin(global_invocation_id) id: vec3u) {
     output[id.y * n.x + id.x] = pack(vec4f(spread(id.xy, vec2i(0, 1), n.x * n.y), 0.0));
 }
 
+// 縦横を8分の1にしてぼかした画像を、元の大きさに滑らかに広げて読む
 fn halo(at: vec2u) -> vec3f {
     let n = small();
     let q = (vec2f(at) + 0.5) / 8.0 - 0.5;

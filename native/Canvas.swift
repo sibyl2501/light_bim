@@ -3,6 +3,7 @@
 import AppKit
 import SwiftUI
 
+/// 作図面。描くのは Rust で、ここでは入力を渡し、次に描く時刻を管理する。
 final class Canvas: NSView, NSTextInputClient {
     private let metal = CAMetalLayer()
     private var link: CADisplayLink?
@@ -190,6 +191,7 @@ final class Canvas: NSView, NSTextInputClient {
     override func rightMouseUp(with e: NSEvent) { send(e, 2) { $0.button = 1 } }
     override func smartMagnify(with e: NSEvent) { send(e, 5) }
     override func magnify(with e: NSEvent) { send(e, 4) { $0.dx = Float(e.magnification) } }
+    /// button には、スクロールの段階を入れる（light_bim.h）：0 指の始まり、1 途中、2 終わり、3 惰性、4 ホイール
     override func scrollWheel(with e: NSEvent) {
         send(e, 3) {
             ($0.dx, $0.dy) = (Float(e.scrollingDeltaX), Float(e.scrollingDeltaY))
@@ -213,6 +215,7 @@ final class Canvas: NSView, NSTextInputClient {
             $0.repeats = e.isARepeat ? 1 : 0
         }
     }
+    /// 文字の欄を編集している間は、日本語入力に渡す。⌘ と組み合わせたキーは、いつも本体へ送る。
     override func keyDown(with e: NSEvent) {
         if editing, !e.modifierFlags.contains(.command) {
             pressed = e
@@ -228,6 +231,7 @@ final class Canvas: NSView, NSTextInputClient {
 
     // ---- 作図面の中にある文字の欄（部屋の名前など）への日本語入力 ----
 
+    /// 日本語入力に渡しているキー。文字にならないキー（矢印など）は、これを使って本体へ送り直す（doCommand）。
     private var pressed: NSEvent?
     private func text(_ s: Any, _ kind: UInt32) {
         let t = (s as? NSAttributedString)?.string ?? s as? String ?? ""
@@ -253,6 +257,7 @@ final class Canvas: NSView, NSTextInputClient {
     }
 }
 
+/// SwiftUI の画面に作図面を入れる
 struct CanvasView: NSViewRepresentable {
     let cover: [CGFloat]
     func makeNSView(context: Context) -> Canvas { Canvas(frame: .zero) }

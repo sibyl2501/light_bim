@@ -6,7 +6,10 @@ use std::collections::VecDeque;
 use std::ops::Range;
 
 /// 常にメモリへ置く部材の索引。1つ48バイトで、GPUにも同じ並びで送る。
+/// shader.wgsl と real.wgsl は、直方体やクラスタの頂点に half を掛け、rot で回し、center へ動かして部材を置く。
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+// Rust の文法：#[repr(C)] は、項目を書いた順に並べる指定。付けないと、コンパイラーが並びを変えることがある。
+// Pod と Zeroable（bytemuck）は「どのビット列でも正しい値になる型」という印で、付けると構造体の列を、そのままバイトの列として GPU へ送れる。
 #[repr(C)]
 pub struct Instance {
     pub center: [f32; 3],
@@ -222,6 +225,7 @@ impl Scene {
 
     /// 空きが半分を超えたら詰め直す
     fn compact(&mut self) {
+        // Rust の文法：&mut self の中の値は、そのままでは取り出せない。std::mem::take は、代わりに空の値を入れて、元の中身を受け取る。
         let (instances, ids) = (std::mem::take(&mut self.instances), std::mem::take(&mut self.ids));
         for c in &mut self.chunks {
             let old = c.first as usize;
@@ -274,6 +278,7 @@ fn extent(items: &[Instance]) -> (Vec3, Vec3) {
 fn group(items: &[Instance], first: u32) -> (Vec3, Vec3, Vec<Group>) {
     let (mut min, mut max, mut at) = (Vec3::MAX, Vec3::MIN, first);
     let mut groups = vec![];
+    // Rust の文法：chunk_by は、隣り合う値が条件を満たす間を1つの組にする。離れた所にある同じ値はまとまらないので、先に並べ替えておく必要がある。
     for same in items.chunk_by(|a, b| group_key(a) == group_key(b)) {
         for part in same.chunks(GROUP_MAX) {
             let (lo, hi) = extent(part);

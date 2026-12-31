@@ -4,6 +4,8 @@
 // 空の明るさの表の大きさ（render/sun.rs の SKY_W、SKY_H）
 const SKY = vec2u(128u, 64u);
 
+// 向き d の空の明るさ。表の縦は高度、横は太陽からの方位で、近い4つの値を混ぜて読む。
+// 明るさは地平線の近くで大きく変わるので、縦の目盛りは高度の平方根にして、低い所を細かくしてある。
 fn sky(d: vec3f) -> vec3f {
     let alt = asin(clamp(d.z, 0.0, 1.0));
     let flat = normalize(vec2f(setup.sun.x, setup.sun.y) + vec2f(1e-6, 0.0));
@@ -21,6 +23,7 @@ fn sky(d: vec3f) -> vec3f {
 fn hills(d: vec3f, base: vec3f) -> vec3f {
     if setup.clouds <= 0.0 || d.z > 0.09 { return base; }
     let q = normalize(d.xy);
+    // far と near は、向きごとの稜線の高さ（視線の上向きの成分）。それより下を向く視線を、山の色にする。
     let far = 0.022 + 0.045 * noise(vec3f(q * 2.6, 2.0)) + 0.010 * noise(vec3f(q * 13.0, 5.0));
     let near = 0.004 + 0.020 * noise(vec3f(q * 5.0, 8.0)) + 0.006 * noise(vec3f(q * 60.0, 1.0));
     let haze = sky(vec3f(d.xy, 0.03));
@@ -35,8 +38,10 @@ fn clouds(d: vec3f, base: vec3f) -> vec3f {
     if setup.clouds <= 0.0 || d.z < 0.015 { return base; }
     let p = d.xy / (d.z + 0.10);
     let q = vec3f(p.x * 0.55 + 3.1, p.y * 0.8 - 1.7, 0.5);
+    // warp は模様をゆがめる量、n は雲の厚さ。5つのむらを、細かいものほど弱く重ねる。
     let warp = noise(q * 1.3) * 0.9;
     let n = noise(q + warp) * 0.50 + noise(q * 2.3 + warp) * 0.26 + noise(q * 5.1 + 7.0) * 0.14 + noise(q * 11.0) * 0.07 + noise(q * 23.0) * 0.03;
+    // 厚さが edge を超えた所から雲になる。雲の量（clouds）が多いほど edge が下がり、空を広く覆う。a は雲の濃さ。
     let edge = 0.78 - 0.5 * setup.clouds;
     let a = smoothstep(edge, edge + 0.26, n) * smoothstep(0.015, 0.16, d.z);
     // 日の側の縁を明るく、厚い所を少し暗くする

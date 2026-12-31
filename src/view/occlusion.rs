@@ -8,6 +8,7 @@ use glam::Vec3;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+/// 縮小する前の、1区画の1辺の画素数
 const BLOCK: u32 = 8;
 
 /// どの視点・表示条件・モデルのバージョンで描いた深度か
@@ -113,10 +114,12 @@ impl DepthMap {
     }
 }
 
+/// 受け取る場所の状態：空き、GPU からの転送を待っている、読み出せる
 const IDLE: u8 = 0;
 const WAITING: u8 = 1;
 const READY: u8 = 2;
 
+/// 縮小した深度を CPU で受け取る場所。order は送った順番で、大きいほど新しい。
 struct Slot {
     buffer: wgpu::Buffer,
     state: Arc<AtomicU8>,

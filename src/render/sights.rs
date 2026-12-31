@@ -103,6 +103,7 @@ pub fn outside(world: &World, lo: Vec3, hi: Vec3, ground: f32, base: &Settings) 
 
 /// 1点からの見通し：いちばん遠くまで見える向きと、その良さ
 fn view(world: &World, eye: Vec3) -> Option<(f32, f32)> {
+    // 水平に近い32の向きへ光線を飛ばし、12m 先までで、物に当たるまでの距離を調べる
     const RAYS: usize = 32;
     let far: Vec<f32> = (0..RAYS).map(|i| {
         let a = i as f32 / RAYS as f32 * std::f32::consts::TAU;
@@ -121,6 +122,7 @@ fn view(world: &World, eye: Vec3) -> Option<(f32, f32)> {
 
 /// 室内の視点。部屋があれば部屋ごとに、なければ階ごとに、天井のある所から選ぶ。
 pub fn inside(world: &World, data: &Data, lo: Vec3, hi: Vec3, base: &Settings) -> Vec<Sight> {
+    // 選ぶ視点の数の上限
     const MOST: usize = 8;
     let mut out: Vec<Sight> = vec![];
     let mut add = |name: String, spots: &mut dyn Iterator<Item = Vec3>| {

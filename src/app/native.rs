@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// Swift から渡される入力1つ。native/light_bim.h の LightBimInput と、項目の順と大きさをそろえる。
+/// kind で種類を表し、使う項目は種類ごとに違う。番号の意味は light_bim.h にある。
+// Rust の文法：#[repr(C)] で、項目の並びを C と同じ決まりにする。Swift は、この並びを light_bim.h を通して読み書きする。
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Input {
@@ -33,6 +36,7 @@ pub struct Input {
     repeats: u32,
 }
 
+/// 1コマを描いた結果。light_bim.h の LightBimFrame と、項目の順と大きさをそろえる。
 #[repr(C)]
 pub struct Frame {
     wait: f64,
@@ -479,6 +483,7 @@ fn actions() -> impl Iterator<Item = Action> {
     Action::ALL.iter().map(|a| a.0).chain(more).chain(hands).chain(Pace::ALL.map(|p| Action::Pace(p.0))).chain(super::Speed::ALL.map(|s| Action::Speed(s.0))).chain(tools)
 }
 
+/// 起動したときに1度だけ Swift へ渡す一覧：道具、機能、分類、表、速さの選択肢
 fn catalog() -> Value {
     let tools: Vec<Value> = Tool::ALL.iter().map(|t| json!({ "id": format!("{:?}", t.0), "name": t.1, "alias": t.3, "key": t.2.name() })).collect();
     let actions: Vec<Value> = Action::ALL.iter().map(|a| json!({ "id": format!("{:?}", a.0), "name": a.1, "alias": a.2, "key": a.3 })).collect();
@@ -629,6 +634,9 @@ unsafe fn read<'a>(p: *const c_char) -> &'a str {
 
 /// # Safety
 /// path は終端のある文字列、layer は CAMetalLayer で、lb_close を呼ぶまで解放してはいけない。
+// Rust の文法：no_mangle は、関数の名前を変えずに書き出す指定。付けないと、コンパイラーが名前に型などの情報を足すので、Swift から見つけられない。
+// extern "C" は、引数と戻り値の渡し方を C にそろえる指定。
+// Box::into_raw は、値の解放を Rust に任せるのをやめて、メモリのアドレスだけを返す。lb_close で Box に戻して捨てるまで、メモリに残る。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lb_open(path: *const c_char, layer: *mut c_void, w: f32, h: f32, scale: f32, wake: extern "C" fn()) -> *mut Native {
     match unsafe { Native::open(Path::new(read(path)), layer, vec2(w, h), scale, wake) } {

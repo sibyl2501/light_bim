@@ -3,6 +3,7 @@
 import AppKit
 import SwiftUI
 
+/// 一覧の項目の1行。check があれば、先頭にチェックの欄を付ける。
 struct Line {
     let text, detail: String
     let on: Bool
