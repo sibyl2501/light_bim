@@ -4,7 +4,7 @@
 //! 部材の描き方は、画面での大きさで決まる。
 //! - 数画素より小さい部材：描かないか、外接直方体で描く。形状は要らない
 //! - それより大きい部材：形状を、三角形64個以下のクラスタに分けて描く。遠いほど、三角形を減らした段（pool.rs）を使う
-//! - 形状がまだない部材：別のスレッド（Streamer）に作成を依頼し、できるまでは外接直方体で描く（木や人は描かない）
+//! - 形状がまだない部材：別のスレッド（Streamer）に作成を依頼し、できるまでは外接直方体で描く（木や人、直方体では形が大きく違うものは描かない）
 //!
 //! 読む順は、render（1フレームの全体）、cull（見える部材を選ぶ）、draw（GPU に描かせる）。
 
@@ -40,6 +40,8 @@ const FINER: f32 = 1.25;
 /// 1フレームにGPUへ送るクラスタ数の上限（4MB）
 const UPLOAD_CLUSTERS: usize = 4096;
 const MAX_REQUESTS: usize = 4096;
+/// まだ何も描けない部材を、画面での大きさがこの倍数だけ大きいものとして、先に作る
+const URGENT: f32 = 8.0;
 pub const NO_CLIP: Vec2 = Vec2::new(f32::MIN, f32::MAX);
 
 pub struct Config {
@@ -130,6 +132,12 @@ pub struct Stats {
     pub ahead: usize,
     /// 形状がまだなく、直方体で代用した部材の数
     pub boxed: usize,
+    /// 代用した直方体のうち、いちばん大きいものの、画面での半径（画素）
+    pub boxed_px: f32,
+    /// 形状がまだなく、直方体では形が大きく違うので、描かなかった部材の数
+    pub absent: usize,
+    /// 描かなかった部材のうち、いちばん大きいものの、画面での半径（画素）
+    pub absent_px: f32,
     /// 描いた画像の大きさ。画面の大きさを 1 とした割合。
     pub scale: f32,
     /// GPU が前のコマにかけた時間。光の条件があるときだけ測る。
@@ -277,6 +285,21 @@ pub(super) struct CameraUniform {
     pub pad: Vec2,
 }
 
+/// (残す順の重み, 描く量) の組を、重い順に合わせて most 以下になるように選ぶときの、いちばん小さい重み
+fn least_that_fits(mut list: Vec<(f32, usize)>, most: usize) -> f32 {
+    list.par_sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    let mut left = most;
+    let mut least = f32::INFINITY;
+    for same in list.chunk_by(|a, b| a.0 == b.0) {
+        let n: usize = same.iter().map(|l| l.1).sum();
+        if n > left {
+            break;
+        }
+        (left, least) = (left - n, same[0].0);
+    }
+    least
+}
+
 #[derive(Default)]
 struct Visible {
     boxes: Vec<u32>,
@@ -293,6 +316,12 @@ struct Sorted {
     missing: Vec<(f32, u32)>,
     /// 形がまだないので、直方体で描く部材
     late: Vec<u32>,
+    /// late のうち、いちばん大きいものの、画面での半径
+    late_px: f32,
+    /// 形がまだないので、描かなかった部材の数
+    absent: usize,
+    /// absent のうち、いちばん大きいものの、画面での半径
+    absent_px: f32,
     /// 描くのに使った段
     used: Vec<u32>,
     count: usize,
@@ -763,13 +792,18 @@ impl Engine {
             // 動かしている間は、前のコマの1つ細かい刻みから探し始めて、数え直す回数を減らす
             detail_px = detail_px.max(view.eased / FINER);
         }
-        while solid && detail_px < DETAIL_PX * 16.0 {
-            let total: usize = visible.par_iter().flat_map_iter(|v| &v.detail).map(|(px, id)| pick(&self.pool, *px, *id, detail_px).0.map_or(0, |k| self.pool.slots(k).len())).sum();
-            if total <= SOLID_CLUSTERS {
-                break;
-            }
+        let cost = |px: f32, id: u32, detail_px: f32| pick(&self.pool, px, id, detail_px).0.map_or(0, |k| self.pool.slots(k).len());
+        let sum = |detail_px: f32| visible.par_iter().flat_map_iter(|v| &v.detail).map(|(px, id)| cost(*px, *id, detail_px)).sum::<usize>();
+        let mut total = sum(detail_px);
+        while solid && detail_px < DETAIL_PX * 16.0 && total > SOLID_CLUSTERS {
             detail_px *= FINER;
+            total = sum(detail_px);
         }
+        // それでも多すぎるときは、画面で小さく見えるものから省く。急に遠ざかったときに、近くで使った細かい形しかないと起こる。
+        let least = if total <= MAX_CLUSTERS { 0.0 } else {
+            let list = visible.par_iter().flat_map_iter(|v| &v.detail).map(|(px, id)| (self.rank(*px, *id), cost(*px, *id, detail_px))).collect();
+            least_that_fits(list, MAX_CLUSTERS)
+        };
         view.eased = detail_px;
         let count = AtomicUsize::new(0);
         // 描くものを、範囲ごとに分けて同時に選ぶ
@@ -777,13 +811,23 @@ impl Engine {
             let mut out = Sorted::default();
             for (px, id) in &v.detail {
                 let (ready, want) = pick(&self.pool, *px, *id, detail_px);
-                out.missing.extend(want.map(|k| (*px, k)));
                 let i = &self.scene.instances[*id as usize];
+                // まだ何も描けないものを先に作る。粗い形で見せておき、細かい形ができたら替える。
+                // 地面や舗装は、三角形を減らすと上下が入れ替わるので、初めから細かい形を作る。
+                let ground = i.category() == Role::Site as u32 && i.is_flat();
+                let quick = (ready.is_none() && !ground).then(|| self.pool.quick(i.shape, self.pool.level(i, *px, if solid { detail_px / DETAIL_PX } else { 1.0 }, chain))).flatten();
+                out.missing.extend(quick.map(|k| (*px * URGENT, k)));
+                out.missing.extend(want.map(|k| (if ready.is_none() && quick.is_none() { *px * URGENT } else { *px }, k)));
                 let slots = ready.map_or(&[][..], |k| self.pool.slots(k));
-                if slots.is_empty() || count.fetch_add(slots.len(), Ordering::Relaxed) + slots.len() > MAX_CLUSTERS {
-                    // 木や人や車は、直方体にすると何か分からなくなるので、形ができるまで描かない
-                    if !solid || i.category() != Role::Site as u32 || i.is_flat() {
+                if slots.is_empty() || self.rank(*px, *id) < least || count.fetch_add(slots.len(), Ordering::Relaxed) + slots.len() > MAX_CLUSTERS {
+                    // 木や人や車は、直方体にすると何か分からなくなるので、形ができるまで描かない。
+                    // 離れた照明をまとめた部材などは、街区ほどの大きな箱が一瞬だけ見えることになるので、同じように描かない。
+                    if (!solid || i.category() != Role::Site as u32 || i.is_flat()) && !i.is_loose() {
                         out.late.push(*id);
+                        out.late_px = out.late_px.max(*px);
+                    } else {
+                        out.absent += 1;
+                        out.absent_px = out.absent_px.max(*px);
                     }
                     continue;
                 }
@@ -857,6 +901,9 @@ impl Engine {
         };
         queue.write_buffer(&view.camera, 0, bytemuck::bytes_of(&uniform));
         (stats.boxes, stats.clusters, stats.boxed) = (boxes.len(), entries.len(), late.len());
+        stats.absent = sorted.iter().map(|s| s.absent).sum();
+        stats.absent_px = sorted.iter().map(|s| s.absent_px).fold(0.0, f32::max);
+        stats.boxed_px = sorted.iter().map(|s| s.late_px).fold(0.0, f32::max);
 
         // 描画量が目標を超えたら詳細に描く範囲を狭め、余裕ができたら戻す
         let goal = if view.moving { self.cfg.moving_clusters.min(self.cfg.target_clusters) } else { self.cfg.target_clusters };
@@ -874,6 +921,11 @@ impl Engine {
         stats.stale |= self.draw(view, look, target, (w, h), seen, &stats, occlusion.then_some(key));
         stats.cpu_ms = start.elapsed().as_secs_f32() * 1e3;
         stats
+    }
+
+    /// 描く量が多すぎるときに、残す順の重み。直方体で代用できないものは、欠けると目立つので必ず先にする。
+    fn rank(&self, px: f32, id: u32) -> f32 {
+        if self.scene.instances[id as usize].is_loose() { f32::MAX } else { px }
     }
 
     /// 画面に見えていない形状も用意してよい、置き場の使用量の上限
@@ -966,12 +1018,11 @@ impl Engine {
         // 直前に各画面で使った形状は残す
         let keep = self.frame - self.views as u32;
         while places.len() < UPLOAD_CLUSTERS {
-            let Some(crate::pool::Made { key, link, list: data, bounds, whole }) = self.streamer.receive() else { break };
-            if !self.pool.slots(key).is_empty() {
-                continue;
+            let Some(crate::pool::Made { asked, key, list: data, bounds, whole }) = self.streamer.receive() else { break };
+            if asked != key {
+                self.pool.relink(asked, key);
             }
-            if let Some(link) = link {
-                self.pool.relink(key, link);
+            if !self.pool.slots(key).is_empty() {
                 continue;
             }
             if data.is_empty() {
@@ -1124,6 +1175,15 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_smallest_parts_are_left_out_first() {
+        let list = vec![(3.0, 40), (f32::MAX, 30), (20.0, 50), (8.0, 10), (f32::MAX, 5)];
+        assert_eq!(least_that_fits(list.clone(), 200), 3.0);
+        assert_eq!(least_that_fits(list.clone(), 100), 8.0, "直方体で代用できないものと、大きく見えるものを残す");
+        assert_eq!(least_that_fits(list.clone(), 60), f32::MAX);
+        assert_eq!(least_that_fits(list, 10), f32::INFINITY);
+    }
 
     #[test]
     fn missing_shapes_are_listed_once_from_the_largest() {

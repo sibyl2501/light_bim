@@ -85,6 +85,8 @@ pub struct Pool {
 }
 
 const NONE: u32 = u32::MAX;
+/// まだ何も描けない部材に、先に作る段。形が崩れて見えない範囲で、粗いものを選ぶ。
+const QUICK: u32 = 2;
 
 impl Pool {
     pub fn new(shapes: u32, capacity: u32) -> Self {
@@ -178,6 +180,13 @@ impl Pool {
         let base = level / PLAIN * PLAIN;
         let near = (level % PLAIN + 1..PLAIN).chain((0..level % PLAIN).rev()).map(|k| self.follow(key(shape, base + k)));
         (near.into_iter().find(|k| !self.slots(*k).is_empty()), Some(want))
+    }
+
+    /// 形状 shape のうち、急いで見せるときに先に作る、粗い段の番号。すでに何かの段があるか、欲しい段と同じなら None。
+    /// level は欲しい段。作図用の段かどうかを、これに合わせる。
+    pub fn quick(&self, shape: u32, level: u32) -> Option<u32> {
+        let last = self.follow(key(shape, level / PLAIN * PLAIN + QUICK.max(level % PLAIN)));
+        (!self.has(shape) && last != self.follow(key(shape, level))).then_some(last)
     }
 
     /// 形状 shape を描ける段が、1つでも用意できているか
@@ -287,45 +296,46 @@ pub type Source = Box<dyn FnMut(u32) -> Result<Shape> + Send>;
 
 /// 形状を作るスレッドから受け取る、1つの段
 pub struct Made {
+    /// 頼まれた段
+    pub asked: u32,
+    /// 作った段。三角形を減らせなかったときは、asked の代わりに使う段になる。
     pub key: u32,
-    /// 三角形を減らせなかったときに、代わりに使う段
-    pub link: Option<u32>,
     pub list: Vec<Cluster>,
     pub bounds: Vec<Bounds>,
     /// 三角形を減らさないときのクラスタの数
     pub whole: usize,
 }
 
-/// 番号 key の段の形状を作る。三角形を減らしてもほとんど軽くならなければ、クラスタの代わりに、減らす前の段の番号を返す。
-fn make(shape: &Shape, key: u32) -> Made {
-    let level = key % LEVELS as u32;
+/// 番号 asked の段の形状を作る。三角形を減らしてもほとんど軽くならなければ、減らす前の段を代わりに作る。
+fn make(shape: &Shape, asked: u32) -> Made {
+    let (mut key, mut level) = (asked, asked % LEVELS as u32);
     let half = half_size(&shape.params);
     let built = build(shape.kind, &shape.params);
     let detailed = crate::render::detailed(shape, &built);
-    let same = |link| Made { key, link: Some(link), list: vec![], bounds: vec![], whole: 0 };
     if level >= PLAIN && detailed.is_none() {
-        return same(key - PLAIN);
+        // 作図用の別の形がなければ、元の形の段を使う
+        (key, level) = (key - PLAIN, level - PLAIN);
     }
     let base = detailed.filter(|_| level < PLAIN).unwrap_or(built);
-    let made = |list: Vec<Cluster>| {
+    let made = |key: u32, list: Vec<Cluster>| {
         let bounds = list.iter().map(|c| c.bounds(half, !base.tone.is_empty())).collect();
-        Made { key, link: None, list, bounds, whole: base.triangles().div_ceil(CLUSTER_TRIS) }
+        Made { asked, key, list, bounds, whole: base.triangles().div_ceil(CLUSTER_TRIS) }
     };
     let step = level % PLAIN;
     if step == 0 {
-        return made(clusters(&base, half));
+        return made(key, clusters(&base, half));
     }
     // 頂点の処理の量で比べる。三角形の少ないクラスタは、4分の1で済む。
     let weight = |list: &[Cluster]| list.iter().map(|c| if c.is_small() { 1 } else { 4 }).sum::<usize>();
     // 減らしても1つのクラスタのままなら、比べるまでもない
     let loose = half.length() * LOOSE[step as usize];
-    let mut less = if base.triangles() > 16 { reduce(&base, loose) } else { return same(key - step) };
+    let mut less = if base.triangles() > 16 { reduce(&base, loose) } else { return made(key - step, clusters(&base, half)) };
     if step >= 2 && less.triangles() > if step + 1 == PLAIN { LAST_MANY } else { MANY } {
         // 離れた部品もまとめる。小さく見えるときだけ使う段では、割合が変わっても減らす方を選ぶ。
         less = simplify(&less, loose * 1.15, step < 4, |m| is_open(m) || is_clear(m)).unwrap_or(less);
     }
     let (list, whole) = (clusters(&less, half), base.triangles().div_ceil(CLUSTER_TRIS) * 4);
-    if list.is_empty() || weight(&list) * 4 > whole * 3 { same(key - step) } else { made(list) }
+    if list.is_empty() || weight(&list) * 4 > whole * 3 { made(key - step, clusters(&base, half)) } else { made(key, list) }
 }
 
 #[derive(Default)]
@@ -376,7 +386,7 @@ impl Streamer {
                         Ok(s) => make(&s, id),
                         Err(e) => {
                             eprintln!("形状 {} を読めない: {e}", id / LEVELS as u32);
-                            Made { key: id, link: None, list: vec![], bounds: vec![], whole: 0 }
+                            Made { asked: id, key: id, list: vec![], bounds: vec![], whole: 0 }
                         }
                     };
                     if tx.send(made).is_err() {
@@ -401,7 +411,7 @@ impl Streamer {
 
     pub fn receive(&self) -> Option<Made> {
         let r = self.results.as_ref()?.try_recv().ok()?;
-        self.shared.0.lock().unwrap().in_flight.remove(&r.key);
+        self.shared.0.lock().unwrap().in_flight.remove(&r.asked);
         Some(r)
     }
 }
@@ -436,6 +446,16 @@ mod tests {
         // 三角形のない形状は、何度も作ろうとしない
         p.empty(key(0, 0));
         assert_eq!(p.choose(0, 0), (None, None));
+    }
+
+    #[test]
+    fn a_coarse_level_comes_first_when_nothing_can_be_drawn() {
+        let mut p = Pool::new(2, 64);
+        assert_eq!(p.quick(1, 0), Some(key(1, QUICK)));
+        assert_eq!(p.quick(1, PLAIN), Some(key(1, PLAIN + QUICK)), "作図用の段では、作図用の粗い段を使う");
+        assert_eq!(p.quick(1, 4), None, "欲しい段の方が粗ければ、それを先に作る");
+        p.allocate(key(1, QUICK), 1, 1).unwrap();
+        assert_eq!((p.quick(1, 0), p.choose(1, 0)), (None, (Some(key(1, QUICK)), Some(key(1, 0)))), "粗い形を見せながら、細かい形を待つ");
     }
 
     #[test]

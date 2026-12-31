@@ -266,7 +266,31 @@ fn space(gpu: crate::engine::Gpu, (scene, mut model, data): (crate::scene::Scene
     gpu[30..].sort_by(f32::total_cmp);
     println!("解像度 {:.0}%  形状がなく直方体で代用した部材 平均 {:.1}（最大 {}）  置き場 {}/{}（破棄 {}）", last.scale * 100.0, boxed.iter().sum::<usize>() as f32 / boxed.len() as f32, boxed.iter().max().unwrap_or(&0), e.pool.used(), e.pool.capacity(), e.pool.evicted);
     println!("動かしている間  1コマ {:.1}ms（95% {:.1}ms、最大 {:.1}ms、動かし始め {first:.1}ms）  GPU {:.1}ms  {last:?}", rest[n / 2], rest[n * 19 / 20], rest[n - 1], gpu[30..][n / 2]);
+    dash(&mut e, &mut v, &look, &to, (set.width, set.height))?;
     crate::bench::save(&e.gpu, &target, out)
+}
+
+/// 約2.6km先から素早く近づく動きを3回くり返して描き、形の用意が間に合わない部材の数を測る。最後のコマは、元の視点になる。
+fn dash(e: &mut crate::engine::Engine, v: &mut crate::engine::View, look: &crate::engine::Look, to: &wgpu::TextureView, (w, h): (u32, u32)) -> Result<()> {
+    const FRAMES: usize = 20;
+    let back = look.cam.axes().0;
+    let (mut boxed, mut absent, mut most) = (vec![], vec![], (0.0f32, 0.0f32));
+    for k in (0..3).flat_map(|_| 0..FRAMES) {
+        let from = std::time::Instant::now();
+        let away = 2600.0 * 0.86f32.powi(k as i32) * (1.0 - k as f32 / (FRAMES - 1) as f32);
+        let cam = crate::camera::Camera { eye: look.cam.eye - back * away + glam::Vec3::Z * away * 0.4, ..look.cam };
+        let s = e.render(v, &crate::engine::Look { cam, ..*look }, to, w, h);
+        e.gpu.wait()?;
+        boxed.push(s.boxed);
+        absent.push(s.absent);
+        most = (most.0.max(s.boxed_px), most.1.max(s.absent_px));
+        // 60Hz の画面と同じ間隔にする
+        std::thread::sleep(std::time::Duration::from_micros(16_667).saturating_sub(from.elapsed()));
+    }
+    let of = |l: &[usize]| (l.iter().sum::<usize>() / l.len(), l.iter().copied().max().unwrap_or(0), l.iter().filter(|n| **n > 100).count());
+    let (a, b) = (of(&boxed), of(&absent));
+    println!("遠くから近づく間  直方体で代用 平均 {}（最大 {}、100個を超えたコマ {}、いちばん大きいもの 半径 {:.0} 画素）  描かなかった部材 平均 {}（最大 {}、いちばん大きいもの 半径 {:.0} 画素）", a.0, a.1, a.2, most.0, b.0, b.1, most.1);
+    Ok(())
 }
 
 /// 画面を開かずにレンダリングする。--space を付けると、3Dのタブと同じ描き方にする（--shadow で影を付け、--real でリアルな表示にする）。--view は視点の位置（m）と、向き（+x を0とする反時計回りの度、仰角の度）。--time は、部材の動きの時刻（秒）。

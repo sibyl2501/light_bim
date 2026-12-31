@@ -26,6 +26,8 @@ pub const BOX: u32 = 1 << 10;
 const INNER: u32 = 1 << 11;
 /// 頂点が色を持つ形。クラスタの頂点の並びが変わる。
 pub const TONED: u32 = 1 << 12;
+/// 外接直方体が、元の形と大きく違う部材。離れた照明や、街区ごとにまとめた建物など。
+pub const LOOSE: u32 = 1 << 13;
 /// 16bit目から5bitは、表示を切り替えるための分類
 pub const CATEGORY_SHIFT: u32 = 16;
 /// 符号ごとに隠した部材の分類番号。作図の画面では、いつもこの分類を隠す。
@@ -34,6 +36,10 @@ pub const VEILED: u32 = 31;
 impl Instance {
     pub fn is_box(&self) -> bool {
         self.style & BOX != 0
+    }
+    /// 形ができるまでの間も、外接直方体で代用しない部材か
+    pub fn is_loose(&self) -> bool {
+        self.style & LOOSE != 0
     }
     pub fn category(&self) -> u32 {
         self.style >> CATEGORY_SHIFT & 31

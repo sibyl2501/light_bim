@@ -19,7 +19,7 @@ use crate::model::Shape;
 use crate::palette::Skins;
 use crate::pool::Source;
 use crate::roof::Cover;
-use crate::scene::{BOX, CATEGORY_SHIFT, HOVERED, Instance, SELECTED, Scene, TONED, VEILED, group_key};
+use crate::scene::{BOX, CATEGORY_SHIFT, HOVERED, Instance, LOOSE, SELECTED, Scene, TONED, VEILED, group_key};
 use glam::{DVec2, DVec3, Vec3};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -39,8 +39,9 @@ fn style(skins: &Skins, veiled: &HashSet<Id>, data: &Data, e: &Element) -> Optio
     let category = if veiled.contains(&e.ty) { VEILED } else if ground { GROUND } else { t.role as u32 };
     // 頂点が色を持つのは、開口をあけていない、画像付きの立体だけ
     let toned = matches!(&e.body, Body::Mesh { shape, cuts, .. } if cuts.is_empty() && matches!(data.assets.get(shape), Some(Asset { content: Content::Shape(s), .. }) if !s.tone.is_empty()));
-    // 下位8ビットが素材の番号、12ビット目が頂点の色の印、16ビット目からが分類（scene.rs の Instance::style）
-    Some(skins.of(e.ty) | category << CATEGORY_SHIFT | if toned { TONED } else { 0 })
+    let loose = matches!(&e.body, Body::Mesh { shape, .. } if matches!(data.assets.get(shape), Some(Asset { content: Content::Shape(s), .. }) if s.is_loose()));
+    // 下位8ビットが素材の番号、12ビット目が頂点の色の印、13ビット目が直方体で代用しない印、16ビット目からが分類（scene.rs の Instance::style）
+    Some(skins.of(e.ty) | category << CATEGORY_SHIFT | if toned { TONED } else { 0 } | if loose { LOOSE } else { 0 })
 }
 
 /// 時刻に合わせて動かす部材。1つの動きの部材は、位置によらず1つのまとまりに入れ、まとめて書き換える。

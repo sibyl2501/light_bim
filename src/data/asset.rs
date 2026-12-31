@@ -37,6 +37,7 @@ pub struct Shape3 {
     pub coarse: Option<Arc<Shape3>>,
     pub(crate) stamp: Stamp,
     pub(crate) blocks: Blocks,
+    pub(crate) loose: Loose,
 }
 
 /// 求めた番号を保存しておく欄。複製した立体は中身を変えることがあるので、引き継がない。
@@ -74,6 +75,25 @@ impl PartialEq for Blocks {
         true
     }
 }
+
+/// Shape3::is_loose の結果を保存しておく欄
+#[derive(Debug, Default)]
+pub(crate) struct Loose(std::sync::OnceLock<bool>);
+
+impl Clone for Loose {
+    fn clone(&self) -> Self {
+        Loose::default()
+    }
+}
+
+impl PartialEq for Loose {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// これより縦横とも広い立体（m）は、いくつもの建物や部品をまとめたものとみなす
+const WIDE: f32 = 90.0;
 
 /// 立体に貼る画像。JPEG や PNG に圧縮したまま持ち、レンダリングのときだけ画素に戻す。
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +234,26 @@ impl Picture {
 }
 
 impl Shape3 {
+    /// 外接直方体で代用すると、元の形と大きく違って見えるか。
+    /// 直方体の3組の面のうち2組以上を、半分ほど覆っていれば、似ているとみなす。
+    pub(crate) fn is_loose(&self) -> bool {
+        *self.loose.0.get_or_init(|| {
+            let at = |i: u32| Vec3::from(self.pos[i as usize]);
+            let (lo, hi) = self.pos.iter().fold((Vec3::MAX, Vec3::MIN), |(l, h), p| (l.min((*p).into()), h.max((*p).into())));
+            let size = (hi - lo).max(Vec3::splat(1e-3));
+            let face = Vec3::new(size.y * size.z, size.z * size.x, size.x * size.y);
+            // 向きごとの、三角形を正面から見た面積の合計。閉じた直方体では、面の面積の2倍になる。
+            let seen = self.idx.chunks_exact(3).map(|t| ((at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])) / 2.0).abs()).sum::<Vec3>() / face / 2.0;
+            let thin = size.min_element() * 20.0 < size.max_element();
+            if thin {
+                // 板や棒：いちばん広い面を覆っているか。高低差のある広い地面は、箱にすると低い建物を覆う。
+                let k = (0..3).max_by(|a, b| face[*a].total_cmp(&face[*b])).unwrap_or(0);
+                return seen[k] < 0.25 || size.x.min(size.y) > WIDE && size.z > 0.5;
+            }
+            size.x.min(size.y) > WIDE || seen.to_array().iter().filter(|v| **v >= 0.45).count() < 2
+        })
+    }
+
     /// 保存するときのバイトの並び。頂点・番号・素材の数、それぞれの中身の順。読むのは parse。
     pub(crate) fn bytes(&self) -> Vec<u8> {
         let mut v = vec![];
@@ -461,6 +501,38 @@ pub fn ink(rgba: &[u8]) -> Vec<[u8; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 中心と、寸法の半分で表した箱をまとめた立体
+    fn boxes(list: &[([f32; 3], [f32; 3])]) -> Shape3 {
+        let mut s = Shape3::default();
+        for (c, h) in list {
+            let n = s.pos.len() as u32;
+            s.pos.extend((0..8).map(|k| std::array::from_fn::<f32, 3, _>(|i| c[i] + if k >> i & 1 == 1 { h[i] } else { -h[i] })));
+            for q in [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]] {
+                s.idx.extend([q[0], q[1], q[2], q[0], q[2], q[3]].map(|i| n + i));
+            }
+        }
+        s
+    }
+
+    #[test]
+    fn scattered_parts_are_not_replaced_by_their_box() {
+        let tower = ([0.0, 0.0, 50.0], [15.0, 20.0, 50.0]);
+        assert!(!boxes(&[tower]).is_loose(), "1棟のビルは、箱で代用できる");
+        // 天井のない外壁だけの立体も、箱に見える
+        let mut wall = boxes(&[tower]);
+        wall.idx.drain(..12);
+        assert!(!wall.is_loose());
+        // ビルの角にある4つの小さな灯り
+        let lamp = |x: f32, y: f32, z: f32| ([x, y, z], [0.2, 0.2, 0.2]);
+        assert!(boxes(&[lamp(0.0, 0.0, 100.0), lamp(40.0, 0.0, 100.0), lamp(40.0, 60.0, 60.0), lamp(0.0, 60.0, 60.0)]).is_loose());
+        // 街区ごとにまとめた建物
+        let town: Vec<_> = (0..64).map(|k| ([(k % 8) as f32 * 25.0, (k / 8) as f32 * 25.0, 10.0], [11.0, 11.0, 10.0])).collect();
+        assert!(boxes(&town).is_loose());
+        // 床は箱で代用できるが、高低差のある広い地面はできない
+        assert!(!boxes(&[([0.0; 3], [100.0, 100.0, 0.1])]).is_loose());
+        assert!(boxes(&[([0.0; 3], [100.0, 100.0, 2.0])]).is_loose());
+    }
 
     /// 同じ形を持つ建物を2つ開き、どちらを先に閉じても、残った方の形は消えない
     #[test]
