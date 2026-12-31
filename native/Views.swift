@@ -13,40 +13,64 @@ extension Color {
     static let hover = Color.primary.opacity(0.08)
 }
 
-/// ウィンドウの全体：左に道具か設定、中央にタブと作図面、右にナビゲータとレイヤー、下に帯
+/// 作図面の上に浮かせる欄の、外側のすき間と角の丸み
+let GAP: CGFloat = 8
+let ROUND: CGFloat = 18
+/// ナビゲータとレイヤーの幅
+let SIDE: CGFloat = 200
+
+extension View {
+    /// 作図面の上に浮かせる、Liquid Glass の欄にする。明るい部材が下に来ても薄い文字を読めるように、背景の色を混ぜる。
+    func floating() -> some View {
+        let shape = RoundedRectangle(cornerRadius: ROUND, style: .continuous)
+        return clipShape(shape).glassEffect(.regular.tint(Color(nsColor: .windowBackgroundColor).opacity(0.4)), in: shape)
+    }
+}
+
+/// ウィンドウの全体。作図面を敷き、その上に、左の道具か設定、中央のタブ、右のナビゲータとレイヤーを浮かせる。下に帯。
 struct RootView: View {
     let model: Model
+    private var modeling: Bool { ["Plan", "Space", "Split"].contains(model.layout) }
+    private var leading: CGFloat { (side == nil ? ToolPalette.width : SidePage.width) + GAP * 2 }
+    private var trailing: CGFloat { model.navigator ? SIDE + GAP * 2 : 0 }
+    private var moving: Bool { model.motion != nil && ["Space", "Render"].contains(model.layout) }
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                if let p = side { SidePage(page: p, model: model).id(p.name) } else { ToolPalette(model: model) }
-                Divider()
-                VStack(spacing: 0) {
-                    TabStrip(model: model)
-                    // 表を出している間も作図面は残し、戻ったときにすぐ描けるようにする
-                    ZStack {
-                        CanvasView()
-                        if model.layout == "Tables" { TablePage(model: model) }
-                    }
-                    if let m = model.motion, ["Space", "Render"].contains(model.layout) {
-                        Divider()
-                        MotionBar(motion: m, busy: model.layout == "Render" && model.work?.busy == true)
-                    }
-                }
-                if model.navigator {
-                    Divider()
-                    // 図の一覧とレイヤー。境目をドラッグして高さを変えられる。
-                    VSplitView {
-                        Navigator(model: model).frame(minHeight: 120, idealHeight: 420)
-                        LayerPane(model: model).frame(minHeight: 120, idealHeight: 300)
-                    }.frame(width: 200)
-                }
+            ZStack {
+                // 平面と3Dは欄の下まで描く。図面、表、レンダリングは、内容が隠れないように欄を避ける。
+                CanvasView(cover: modeling ? [leading, trailing, TabStrip.height + GAP, moving ? MotionBar.height + GAP * 2 : 0] : [0, 0, 0, 0])
+                    .padding(modeling ? EdgeInsets() : around)
+                // 表を出している間も作図面は残し、戻ったときにすぐ描けるようにする
+                if model.layout == "Tables" { TablePage(model: model).clipShape(.rect(cornerRadius: ROUND, style: .continuous)).padding(around) }
+                // GlassEffectContainer でまとめると、ウィンドウ全体を処理するため、視点を動かすときに遅くなる
+                panels
             }
             Divider()
             StatusBar(model: model)
         }
         .font(.base)
         .toolbar { bar }
+    }
+    private var around: EdgeInsets { EdgeInsets(top: TabStrip.height + GAP, leading: leading, bottom: moving ? MotionBar.height + GAP * 2 : GAP, trailing: max(trailing, GAP)) }
+
+    private var panels: some View {
+        HStack(alignment: .top, spacing: GAP) {
+            if let p = side { SidePage(page: p, model: model).id(p.name).floating() } else { ToolPalette(model: model).floating() }
+            VStack(alignment: .leading, spacing: 0) {
+                TabStrip(model: model)
+                Spacer(minLength: 0)
+                if moving, let m = model.motion {
+                    MotionBar(motion: m, busy: model.layout == "Render" && model.work?.busy == true).glassEffect(.regular, in: .capsule)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if model.navigator {
+                // 図の一覧とレイヤー。境目をドラッグして高さを変えられる。
+                VSplitView {
+                    Navigator(model: model).frame(minHeight: 120, idealHeight: 420)
+                    LayerPane(model: model).frame(minHeight: 120, idealHeight: 300)
+                }.frame(width: SIDE).floating()
+            }
+        }.padding(GAP)
     }
 
     /// 部材を描かない画面では、左に道具の代わりにその画面の設定を出す
@@ -90,10 +114,17 @@ let TOOLS: [(String, [String])] = [
 ]
 
 struct ToolPalette: View {
+    static let width = ToolTile.size.width * 2 + 18
     let model: Model
     private let columns = Array(repeating: GridItem(.fixed(ToolTile.size.width), spacing: 4), count: 2)
     var body: some View {
-        ScrollView {
+        // 全部入る高さなら、欄を道具の数に合わせた高さにする
+        ViewThatFits(in: .vertical) {
+            list
+            ScrollView { list }.scrollIndicators(.never)
+        }.frame(width: Self.width)
+    }
+    private var list: some View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(TOOLS, id: \.0) { group in
                     if !group.0.isEmpty { Text(group.0).fontWeight(.semibold).foregroundStyle(.secondary).padding(.top, 10).padding(.leading, 6) }
@@ -102,7 +133,6 @@ struct ToolPalette: View {
                     }
                 }
             }.padding(.horizontal, 7).padding(.vertical, 8)
-        }.scrollIndicators(.never).frame(width: ToolTile.size.width * 2 + 18).background(.background.secondary)
     }
 }
 
@@ -164,6 +194,7 @@ struct ToolClick: NSViewRepresentable {
 // ---- 中央のタブ ----
 
 struct TabStrip: View {
+    static let height: CGFloat = 32
     let model: Model
     private var now: String { model.layout == "Split" ? "Plan" : model.layout }
     var body: some View {
@@ -174,7 +205,7 @@ struct TabStrip: View {
             if model.lastTable != nil { Text(model.lastTable.map { model.tables[$0] } ?? "一覧表").tag("Tables") }
             if model.rendered { Text(model.rendering.isEmpty ? "レンダリング" : model.rendering).tag("Render") }
         }
-        .pickerStyle(.tabs).labelsHidden().padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
+        .pickerStyle(.tabs).labelsHidden().fixedSize().frame(height: Self.height)
     }
     private var viewName: String { (model.sections + model.elevations).first { $0.id == model.lastView.map(String.init) }?.name ?? "図面" }
     private func go(_ t: String) {
@@ -190,6 +221,7 @@ struct TabStrip: View {
 
 /// 3Dの下の欄：部材の動きの再生と、時刻のつまみ
 struct MotionBar: View {
+    static let height: CGFloat = 32
     let motion: Motion
     /// レンダリングの計算中は、時刻を変えられない
     let busy: Bool
@@ -202,7 +234,7 @@ struct MotionBar: View {
             Text("\(shown(motion.time)) / \(shown(motion.end)) 秒").foregroundStyle(.secondary).fixedSize()
             Button("部材の動き", systemImage: "slider.horizontal.3") { Engine.shared.run("Motions") }.labelStyle(.iconOnly).buttonStyle(.borderless).help("動かす部材、時刻、距離の設定")
         }
-        .monospacedDigit().controlSize(.small).disabled(busy).padding(.horizontal, 12).frame(height: 28)
+        .monospacedDigit().controlSize(.small).disabled(busy).padding(.horizontal, 14).frame(height: Self.height)
     }
 }
 
@@ -250,7 +282,7 @@ struct Navigator: View {
             }
             Section("一覧表", isExpanded: $tables) { ForEach(Array(model.tables.enumerated()), id: \.offset) { Text($1).tag("table \($0)") } }
         }
-        .listStyle(.sidebar).environment(\.sidebarRowSize, .small)
+        .listStyle(.sidebar).scrollContentBackground(.hidden).environment(\.sidebarRowSize, .small)
     }
     private func go(_ s: String) {
         let p = s.split(separator: " ")

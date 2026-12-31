@@ -286,7 +286,7 @@ impl App {
         let rect = Rect::from_center_size(area.center(), size * k);
         self.panes[1].rect = rect;
         if !self.panes[1].fitted {
-            self.fit_pane(1, 0.0);
+            self.fit_pane(1, super::Cover::default());
         }
         let r = ui.interact(rect, ui.scope_id().with("picture"), Sense::click_and_drag());
         // 計算している間は視点を固定する。動かすと画像と視点が合わなくなるので、先に中止してもらう。

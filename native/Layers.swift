@@ -58,7 +58,6 @@ struct LayerPane: View {
                 }.padding(.vertical, 4)
             }
         }
-        .background(.background.secondary)
         .onAppear(perform: load)
         .onChange(of: key) { load() }
     }

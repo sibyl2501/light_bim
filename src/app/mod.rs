@@ -489,6 +489,15 @@ pub struct Summary {
     roof: Option<Id>,
 }
 
+/// 作図面の上に重なった欄で隠れる幅（ポイント）
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Cover {
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
 /// 作図面の1つ。panes の 0 が平面、1 が3D。
 pub struct Pane {
     view: View,
@@ -680,6 +689,8 @@ pub struct App {
     pub work: Work,
     /// Swift の画面から使っているか。メニューや道具は Swift が表示し、ここでは作図面だけを描く。
     native: bool,
+    /// Swift の画面で、作図面の上に浮かせた道具や一覧
+    cover: Cover,
     /// 道具を選んだときに外れた選択と、その時刻。道具のダブルクリックで設定を開くときに戻す。
     dropped: Option<(Selection, Instant)>,
 }
@@ -735,6 +746,7 @@ impl App {
             play: Default::default(),
             work: Default::default(),
             native: false,
+            cover: Cover::default(),
             dropped: None,
         };
         if fresh {
@@ -1100,28 +1112,52 @@ impl App {
         self.panes.iter_mut().for_each(|p| p.fitted = false);
     }
 
-    /// 表示する大きさに合わせて、全体が入る視点にする。left は、階の一覧で隠れる左側の幅。
-    fn fit_pane(&mut self, pane: usize, left: f32) {
+    /// 全体が入る視点のまま動かしていなければ、次に描くときに合わせ直す。表示する大きさが変わったときに呼ぶ。
+    fn refit(&mut self, pane: usize) {
+        let p = &mut self.panes[pane];
+        // 平面の視点の高さは作業中の階で変わるので、比べない
+        p.fitted &= !p.home.is_some_and(|h| Camera { eye: h.eye.truncate().extend(if pane == 0 { p.cam.eye.z } else { h.eye.z }), ..h } == p.cam);
+    }
+
+    /// 作図面の上に重なる欄の大きさが変わった
+    pub(super) fn set_cover(&mut self, c: Cover) {
+        if self.cover != c {
+            self.cover = c;
+            (0..2).for_each(|p| self.refit(p));
+        }
+    }
+
+    /// 表示する大きさに合わせて、全体が入る視点にする。欄で隠れる c を除いた範囲の中央に置く。
+    fn fit_pane(&mut self, pane: usize, c: Cover) {
         let (lo, hi) = self.bounds();
         let (mid, size) = ((lo + hi) / 2.0, hi - lo);
         let rect = self.panes[pane].rect;
-        let aspect = rect.width() / rect.height().max(1.0);
+        let tall = rect.height().max(1.0);
+        // 隠れていない範囲の大きさを、作図面の高さとの比で表す。狭いウィンドウでも半分は使う。
+        let wide = (rect.width() - c.left - c.right).max(rect.width() * 0.5) / tall;
+        let high = ((tall - c.top - c.bottom) / tall).max(0.5);
+        // 隠れていない範囲の中央が、作図面の中央から右と下へずれる量。これも高さとの比。
+        let gap = rect.width() / tall - wide;
+        let across = if c.left + c.right > 0.0 { gap / 2.0 * (c.left - c.right) / (c.left + c.right) } else { 0.0 };
+        let down = if c.top + c.bottom > 0.0 { (1.0 - high) / 2.0 * (c.top - c.bottom) / (c.top + c.bottom) } else { 0.0 };
         self.panes[pane].cam = if pane == 0 {
             // 通り芯の記号と寸法が入る余白をとる
-            let free = (rect.width() - left).max(rect.width() * 0.5);
-            let half = (size.y / 2.0 / 0.76).max(size.x / 2.0 / (free / rect.height().max(1.0) - 0.26).max(0.3)) + 0.6;
-            let shift = (rect.width() - free) / 2.0 * 2.0 * half / rect.height().max(1.0);
-            Camera::plan(mid.truncate() - Vec2::new(shift, 0.0), 0.0, half)
+            let half = (size.y / 2.0 / 0.76 / high).max(size.x / 2.0 / (wide - 0.26).max(0.3)) + 0.6;
+            Camera::plan(mid.truncate() + Vec2::new(-across, down) * 2.0 * half, 0.0, half)
         } else {
             let dir = Vec3::new(-0.55, -0.75, 0.38).normalize();
             let (front, right, up) = Camera::look(mid + dir, mid).axes();
             // 建物を囲む箱の8つの角が、端に1割の余白を残して入る距離
-            let t = (crate::camera::FOV_Y / 2.0).tan() * 0.9;
+            let open = (crate::camera::FOV_Y / 2.0).tan();
+            let t = open * 0.9;
             let r = (0..8).map(|n| {
                 let v = Vec3::new((n & 1) as f32, (n >> 1 & 1) as f32, (n >> 2) as f32) * size - size / 2.0;
-                (v.dot(up).abs() / t).max(v.dot(right).abs() / (t * aspect)) - v.dot(front)
+                (v.dot(up).abs() / (t * high)).max(v.dot(right).abs() / (t * wide)) - v.dot(front)
             });
-            Camera::look(mid + dir * r.fold(5.0, f32::max), mid)
+            let far = r.fold(5.0, f32::max);
+            let mut cam = Camera::look(mid + dir * far, mid);
+            cam.eye += (up * down - right * across) * 2.0 * far * open;
+            cam
         };
         self.panes[pane].fitted = true;
         self.panes[pane].home = Some(self.panes[pane].cam);

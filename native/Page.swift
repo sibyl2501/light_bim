@@ -226,6 +226,7 @@ extension Color {
 
 /// 道具の代わりに左に置く、図面・レンダリング・見る画面の設定
 struct SidePage: View {
+    static let width: CGFloat = 290
     let page: PageModel
     let model: Model
     var body: some View {
@@ -246,6 +247,6 @@ struct SidePage: View {
                 Divider()
             }
             PageView(page: page, model: model)
-        }.frame(width: 290)
+        }.scrollContentBackground(.hidden).frame(width: Self.width)
     }
 }

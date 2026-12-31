@@ -1,10 +1,9 @@
 //! 平面と3Dの表示、視点の操作、クリックとドラッグの処理。
 
-use super::{App, Layout, Range, Tool};
+use super::{App, Cover, Layout, Range, Tool};
 use super::gestures::{Hand, look_around, orbit};
 use super::theme::{accent, gray, guide, pick, veil};
 use super::tools::Screen;
-use crate::camera::Camera;
 use crate::doc::*;
 use crate::geometry;
 use crate::joint::Solid;
@@ -36,9 +35,15 @@ impl App {
         Screen { rect: self.panes[pane].rect, cam: self.panes[pane].cam }
     }
 
-    /// 階の一覧で隠れる左側の幅。Swift の画面では、階の一覧を右のナビゲータに出すので隠れない。
-    pub(super) fn inset(&self, pane: usize) -> f32 {
-        if pane == 0 && !self.native { super::panels::LEVELS } else { 0.0 }
+    /// 表示領域のうち、上に重なる欄で隠れる幅。egui の画面では、平面の左上に階の一覧が重なる。
+    pub(super) fn covered(&self, pane: usize) -> Cover {
+        if !self.native {
+            return Cover { left: if pane == 0 { super::panels::LEVELS } else { 0.0 }, ..Cover::default() };
+        }
+        // 平面と3Dを並べているときは、左の欄は平面だけに、右の欄は3Dだけに重なる
+        let split = self.layout == Layout::Split;
+        let c = self.cover;
+        Cover { left: if split && pane == 1 { 0.0 } else { c.left }, right: if split && pane == 0 { 0.0 } else { c.right }, ..c }
     }
 
     /// 表示領域1つ分。pane は 0 が平面、1 が3D。
@@ -48,13 +53,11 @@ impl App {
         }
         let r = ui.interact(rect, ui.scope_id().with(("pane", pane)), Sense::click_and_drag());
         if self.panes[pane].rect.size() != rect.size() {
-            // 平面の視点の高さは作業中の階で変わるので、比べない
-            let p = &mut self.panes[pane];
-            p.fitted &= !p.home.is_some_and(|h| Camera { eye: h.eye.truncate().extend(if pane == 0 { p.cam.eye.z } else { h.eye.z }), ..h } == p.cam);
+            self.refit(pane);
         }
         self.panes[pane].rect = rect;
         if !self.panes[pane].fitted {
-            self.fit_pane(pane, self.inset(pane));
+            self.fit_pane(pane, self.covered(pane));
         }
         self.navigate(ui, &r, pane);
         let screen = Screen { rect, cam: self.panes[pane].cam };
@@ -647,7 +650,8 @@ impl App {
             return;
         }
         let g = p.layout_no_wrap(text.join("　　"), FontId::proportional(11.5), gray(26));
-        let r = Rect::from_min_size(rect.left_bottom() - vec2(0.0, g.size().y + 10.0), g.size() + vec2(20.0, 10.0));
+        let c = if self.native { self.covered(pane) } else { Cover::default() };
+        let r = Rect::from_min_size(rect.left_bottom() + vec2(c.left, -c.bottom - g.size().y - 10.0), g.size() + vec2(20.0, 10.0));
         p.rect_filled(r, 0.0, veil(236));
         p.galley(r.min + vec2(10.0, 5.0), g, gray(26));
     }
@@ -671,13 +675,15 @@ impl App {
             Layout::Split => {
                 let id = ui.scope_id().with("split");
                 let mut k: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.46);
-                let x = rect.left() + rect.width() * k;
+                // 欄で隠れていない範囲を、k の割合で分ける
+                let free = Rect::from_min_max(pos2(rect.left() + self.cover.left, rect.top()), pos2(rect.right() - self.cover.right, rect.bottom()));
+                let x = free.left() + free.width() * k;
                 let bar = Rect::from_min_max(pos2(x - 3.0, rect.top()), pos2(x + 3.0, rect.bottom()));
                 self.viewport(ui, renderer, 0, Rect::from_min_max(rect.min, pos2(x - 1.0, rect.bottom())));
                 self.viewport(ui, renderer, 1, Rect::from_min_max(pos2(x + 1.0, rect.top()), rect.max));
                 let r = ui.interact(bar, id, Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
                 if r.dragged() {
-                    k = (k + r.drag_delta().x / rect.width()).clamp(0.15, 0.85);
+                    k = (k + r.drag_delta().x / free.width().max(1.0)).clamp(0.15, 0.85);
                     ui.data_mut(|d| d.insert_temp(id, k));
                 }
                 let c = if r.hovered() || r.dragged() { gray(26) } else { gray(214) };

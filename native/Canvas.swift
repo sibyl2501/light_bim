@@ -76,6 +76,7 @@ final class Canvas: NSView, NSTextInputClient {
         DispatchQueue.main.async { [self] in
             Launch.open(metal, bounds.size, scale)
             shade()
+            tell()
             window?.makeFirstResponder(self)
             wake()
         }
@@ -102,6 +103,10 @@ final class Canvas: NSView, NSTextInputClient {
     }
 
     @objc private func seen() { if window?.occlusionState.contains(.visible) == true { wake() } }
+
+    /// 上に浮かせた欄で隠れる幅（左、右、上、下）。全体表示のときに、隠れない範囲の中央に建物を置く。
+    var cover: [CGFloat] = [] { didSet { if cover != oldValue { tell() } } }
+    private func tell() { engine.ask(["do": "cover", "by": cover.map(Double.init)]) }
 
     /// 次の画面の更新で描く
     func wake() {
@@ -173,10 +178,11 @@ final class Canvas: NSView, NSTextInputClient {
         wake()
     }
 
-    override func mouseMoved(with e: NSEvent) { send(e, 0) }
+    /// 上に浮かせた欄にカーソルがあるときは、下の部材を指したことにしない
+    override func mouseMoved(with e: NSEvent) { send(e, window?.contentView?.superview?.hitTest(e.locationInWindow) === self ? 0 : 6) }
     override func mouseDragged(with e: NSEvent) { send(e, 0) }
     override func rightMouseDragged(with e: NSEvent) { send(e, 0) }
-    override func mouseEntered(with e: NSEvent) { send(e, 0) }
+    override func mouseEntered(with e: NSEvent) { mouseMoved(with: e) }
     override func mouseExited(with e: NSEvent) { send(e, 6) }
     override func mouseDown(with e: NSEvent) { focus(); send(e, 1) }
     override func mouseUp(with e: NSEvent) { send(e, 2) }
@@ -248,6 +254,11 @@ final class Canvas: NSView, NSTextInputClient {
 }
 
 struct CanvasView: NSViewRepresentable {
+    let cover: [CGFloat]
     func makeNSView(context: Context) -> Canvas { Canvas(frame: .zero) }
-    func updateNSView(_ v: Canvas, context: Context) {}
+    func updateNSView(_ v: Canvas, context: Context) {
+        // 画面の配置の途中で状態を書き換えないように、終わってから伝える
+        let c = cover
+        DispatchQueue.main.async { v.cover = c }
+    }
 }

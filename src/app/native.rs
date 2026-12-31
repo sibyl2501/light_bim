@@ -123,7 +123,8 @@ impl Native {
         let px = |v: f32| ((v * scale).round() as u32).max(1);
         let mut config = surface.get_default_config(&gpu.adapter, px(size.x), px(size.y)).context("この画面には描画できない")?;
         config.format = wgpu::TextureFormat::Bgra8Unorm;
-        config.desired_maximum_frame_latency = 1;
+        // 1にすると、GPUの処理が1コマの時間を少し超えただけで次の更新まで待ち、毎秒30コマに落ちる
+        config.desired_maximum_frame_latency = 2;
         surface.configure(&gpu.device, &config);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -445,6 +446,11 @@ impl Native {
                 }
             }
             "dark" => a.darken(v["on"].as_bool().unwrap_or(false)),
+            // 作図面の上に浮かせた欄で隠れる幅：左、右、上、下
+            "cover" => {
+                let n = |k: usize| v["by"][k].as_f64().unwrap_or(0.0) as f32;
+                a.set_cover(super::Cover { left: n(0), right: n(1), top: n(2), bottom: n(3) });
+            }
             "front" => a.front(v["on"].as_bool().unwrap_or(true)),
             // 部材の位置を画面の座標で返す（動作の確認用）
             "where" => {
