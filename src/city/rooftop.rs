@@ -103,6 +103,8 @@ pub enum Unit {
     Crane,
     /// 避雷針と通信用のアンテナ
     Mast,
+    /// 小さいビルの排気ファンと、上へ曲げた短いダクト
+    Blower,
 }
 
 impl Unit {
@@ -115,6 +117,7 @@ impl Unit {
             Unit::Engine => dvec3(8.0, 3.0, 3.6),
             Unit::Crane => dvec3(11.0, 2.4, 4.0),
             Unit::Mast => dvec3(1.2, 1.2, 9.0),
+            Unit::Blower => dvec3(0.9, 1.5, 1.5),
         }
     }
 
@@ -127,6 +130,7 @@ impl Unit {
             Unit::Engine => ("非常用発電機", [188, 190, 184]),
             Unit::Crane => ("清掃用ゴンドラ", [206, 206, 200]),
             Unit::Mast => ("避雷針とアンテナ", [190, 192, 194]),
+            Unit::Blower => ("小型の排気ファン", [176, 180, 182]),
         };
         plain(&format!("屋上設備 {name}"), Role::Object, Material::Steel, 1, tint, METAL)
     }
@@ -233,6 +237,14 @@ impl Unit {
                     cube(&mut m, [x - 0.012, -0.012, 0.25], [x + 0.012, 0.012, 3.4], DARK);
                 }
             }
+            Unit::Blower => {
+                feet(&mut m, 0.15);
+                cube(&mut m, [-h.x, -h.y, 0.15], [h.x, 0.1, 0.95], BASE);
+                louver(&mut m, dvec3(0.0, -h.y, 0.3), DVec2::X, (-0.35, 0.35), 0.5);
+                cube(&mut m, [-0.25, 0.1, 0.35], [0.25, 0.7, 0.8], GALV);
+                cube(&mut m, [-0.25, 0.3, 0.8], [0.25, 0.7, 1.4], GALV);
+                cube(&mut m, [-0.32, 0.23, 1.4], [0.32, h.y, 1.46], DARK);
+            }
             Unit::Mast => {
                 cube(&mut m, [-0.5, -0.5, 0.0], [0.5, 0.5, 0.3], STONE);
                 m.column(dvec3(0.0, 0.0, 0.3), 0.07, 5.2, GALV);
@@ -317,7 +329,7 @@ fn rail(m: &mut Soup, line: &[DVec2], z: f64, tall: f64, round: bool, mat: u8) {
 }
 
 /// a から b への管。端の面は作らない。
-fn tube(m: &mut Soup, a: DVec3, b: DVec3, r: f64, mat: u8) {
+pub fn tube(m: &mut Soup, a: DVec3, b: DVec3, r: f64, mat: u8) {
     const N: usize = 8;
     let d = (b - a).normalize_or_zero();
     let u = if d.z.abs() > 0.9 { DVec3::X } else { DVec3::Z.cross(d).normalize_or_zero() };
@@ -465,6 +477,18 @@ pub struct Maker {
     made: HashMap<Unit, (Id, Id, DVec3)>,
     pub roofs: usize,
     pub units: usize,
+    /// 今作っている建物で、設備を置いた位置と、塔屋などのある範囲
+    at: Vec<DVec3>,
+    taken: Vec<(f64, Vec<DVec2>)>,
+}
+
+/// 屋上を作った後に残った、何も置いていない面
+pub struct Bare {
+    pub roofs: Vec<super::gml::Rings>,
+    /// 物を置けない範囲と、その屋根の高さ
+    pub taken: Vec<(f64, Vec<DVec2>)>,
+    /// 建物のどこかに、すでに物を置いたか
+    pub placed: bool,
 }
 
 impl Maker {
@@ -479,12 +503,27 @@ impl Maker {
             (ty, id, mid)
         });
         self.units += 1;
+        self.at.push(at);
         let at = s.b.point(((at + DVec2::from_angle(turn).rotate(mid.truncate()).extend(mid.z)) * 1000.0).round());
         s.b.add(ty, crate::doc::Body::Mesh { at, angle: snap(turn.to_degrees(), 0.01), flip: false, shape, cuts: vec![] });
     }
 
-    /// 1棟の屋上。躯体の作れない建物では、bones がない。
-    pub fn build(&mut self, s: &mut Yard, night: &mut Night, site: &Site, b: &Body, bones: Option<&Bones>) {
+    /// 1棟の屋上。躯体の作れない建物では、bones がない。設備を置けなかった面を返す。
+    pub fn build(&mut self, s: &mut Yard, night: &mut Night, site: &Site, b: &Body, bones: Option<&Bones>) -> Bare {
+        (self.at, self.taken) = (vec![], vec![]);
+        let list = self.lay(s, night, site, b, bones);
+        let empty = |r: &Region, z: f64| !self.at.iter().any(|q| (q.z - z).abs() < 0.6 && r.contains(q.truncate() * 1000.0));
+        // 屋上の縁の通路を空ける。狭い屋根では空けない。
+        let inner = |r: &Region| {
+            let less = region::grow(std::slice::from_ref(r), -2000.0);
+            if less.iter().map(Region::area).sum::<f64>() > 40e6 { less } else { region::grow(std::slice::from_ref(r), -500.0) }
+        };
+        let roofs = list.iter().flat_map(|(z, r)| r.iter().filter(|r| empty(r, *z)).flat_map(inner).map(|r| super::gear::lift(&r, z + 0.05)).collect::<Vec<_>>()).collect();
+        Bare { roofs, taken: std::mem::take(&mut self.taken), placed: !self.at.is_empty() || photo::find(site.name, b).is_some() }
+    }
+
+    /// 屋上を作り、広場と、写真で読み取った面と、玄関のひさしを除いた屋根を返す
+    fn lay(&mut self, s: &mut Yard, night: &mut Night, site: &Site, b: &Body, bones: Option<&Bones>) -> Vec<(f64, Vec<Region>)> {
         let cores = bones.map_or(&[][..], |b| &b.cores);
         let gross = frame::plates(b).iter().map(|r| frame::area(r)).sum::<f64>();
         // ガラスの屋根の所にも、床を張らない
@@ -498,7 +537,7 @@ impl Maker {
         let high = list.iter().map(|r| r.z).fold(f64::MIN, f64::max);
         let foot = b.floors[0] / 1000.0;
         let size = |r: &Roof| r.open.iter().map(Region::area).sum::<f64>();
-        let Some(main) = (0..list.len()).filter(|i| list[*i].z > high - 18.0).max_by(|i, j| size(&list[*i]).total_cmp(&size(&list[*j]))) else { return };
+        let Some(main) = (0..list.len()).filter(|i| list[*i].z > high - 18.0).max_by(|i, j| size(&list[*i]).total_cmp(&size(&list[*j]))) else { return vec![] };
         let mut p = Parts::default();
         let survey = photo::find(site.name, b);
         p.base = survey.and_then(|v| v.floor);
@@ -553,6 +592,11 @@ impl Maker {
         }
         let id = s.ty(site.wall.clone());
         s.lump(id, &edge, b.angle);
+        if survey.is_some() {
+            return vec![];
+        }
+        let keep = |(i, r): &(usize, Roof)| garden::find(site.name, r.z - foot).is_none() && (*i <= main || r.z - foot > 6.0);
+        list.into_iter().enumerate().filter(keep).map(|(_, r)| (r.z, r.open)).collect()
     }
 
     /// いちばん上の屋根：塔屋、設備置場、配管、ゴンドラ、緊急救助用スペース。
@@ -623,6 +667,7 @@ impl Maker {
                 rescue(p, night, c, a, z, Pad { size: dvec2(12.0, 12.0), top: up, tint: [74, 104, 86], round: false, sign: Sign::R });
             }
         }
+        self.taken.extend(f.used.iter().map(|r| (z, [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|k| f.world(r.c + r.h * DVec2::from(k))).to_vec())));
         for k in 0..2 {
             if let Some((r, _)) = f.find(DVec2::splat(1.4), if k == 0 { lo } else { hi }, 0.6) {
                 self.put(s, Unit::Mast, f.world(r.c).extend(z), b.angle);
@@ -709,6 +754,7 @@ impl Maker {
                 let id = s.ty(Type { role: Role::Object, ..part(&format!("屋上設備 {}", part_.info().name), part_, [w, d, h], None) });
                 s.b.object(id, (f.world(r.c).extend(z + 0.12) * 1000.0).round(), snap(turn(t).to_degrees(), 0.01));
                 self.units += 1;
+                self.at.push(f.world(r.c).extend(z));
             }
         }
         // 広い屋上に空きが多ければ、設備の列を足す
@@ -1163,7 +1209,7 @@ mod tests {
 
     #[test]
     fn units_stand_on_the_floor_within_their_size() {
-        for u in [Unit::Tower, Unit::Air, Unit::Chiller, Unit::Fan, Unit::Engine, Unit::Crane, Unit::Mast] {
+        for u in [Unit::Tower, Unit::Air, Unit::Chiller, Unit::Fan, Unit::Engine, Unit::Crane, Unit::Mast, Unit::Blower] {
             let (fine, rough) = u.solid();
             assert!(!rough.idx.is_empty() && fine.idx.len() / 3 < 1500, "{u:?} の三角形 {}", fine.idx.len() / 3);
             let (lo, hi) = fine.pos.iter().fold((DVec3::MAX, DVec3::MIN), |(l, h), p| (l.min(*p), h.max(*p)));

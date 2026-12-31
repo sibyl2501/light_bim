@@ -4,6 +4,7 @@
 use super::bridge::Bridge;
 use super::common;
 use super::deck::{rings, within};
+use super::gear::{self, Job};
 use super::gml::{self, Rings, Use};
 use super::land::{Dem, Land, inside};
 use super::landmark::Parts;
@@ -11,6 +12,7 @@ use super::night::Night;
 use super::osm::Way;
 use super::roads::{Net, fan, widen};
 use super::shell::{self, Look, RIBBON, Style};
+use super::small::Kind;
 use super::site::{METAL, Skin, Yard, center, coat, fit, mm, plain};
 use super::soup::{Soup, normal};
 use super::street::pick;
@@ -136,6 +138,20 @@ impl Far<'_> {
         use Material::Concrete as RC;
         const TINTS: [[u8; 3]; 5] = [[186, 182, 174], [168, 156, 140], [204, 202, 196], [150, 154, 158], [140, 130, 120]];
         let mut sets: Vec<(Soup, Soup)> = TINTS.iter().map(|_| Default::default()).collect();
+        // 屋上の物。遠くから見えるように、箱だけにする。
+        let gears: Vec<Vec<gear::Place>> = all.par_iter().enumerate().map(|(i, b)| {
+            let foot = b.footprint();
+            if inner(center(&foot)) || center(&foot).distance(self.at) > self.reach {
+                return vec![];
+            }
+            let (low, high) = b.faces.iter().flat_map(|f| &f.rings[0]).fold((f64::MAX, f64::MIN), |(l, h), q| (l.min(q.z), h.max(q.z)));
+            let storeys = if b.storeys > 0 { b.storeys } else { ((high - low) / 3.9).round().max(1.0) as u32 };
+            let kind = Kind::by((&b.name, b.usage, b.storeys), crate::roof::area(&foot).abs(), i, false);
+            let job = Job { kind, storeys: storeys as usize, tall: high - low, seed: i, angle: shell::axis(&foot) };
+            gear::arrange(&gear::faces(&b.faces), &job, 10.0, &|_| true)
+        }).collect();
+        let (mut light, mut dark) = (Soup::default(), Soup::default());
+        gears.iter().for_each(|l| gear::rough(l, &mut light, &mut dark));
         for (i, b) in all.iter().enumerate() {
             let c = center(&b.footprint());
             if inner(c) || c.distance(self.at) > self.reach {
@@ -143,7 +159,7 @@ impl Far<'_> {
             }
             let (low, high) = b.faces.iter().flat_map(|f| &f.rings[0]).fold((f64::MAX, f64::MIN), |(l, h), q| (l.min(q.z), h.max(q.z)));
             if let Some((_, name, k)) = self.skyline.iter().find(|t| inside(dvec2(t.0.0, t.0.1), &b.footprint())) {
-                let look = Look { style: fit(k.style, b.storeys, high - low), parts: Parts::of(name, low), cut: None, plain: false };
+                let look = Look { style: fit(k.style, b.storeys, high - low), parts: Parts::of(name, low), cut: None, plain: false, clear: true };
                 let shell = shell::dressed(&b.faces, &look, low, None);
                 for (k, m) in std::iter::once((k, &shell.wall)).chain(shell.coats.iter().map(|c| (&c.0, &c.1))) {
                     let id = s.ty(coat(k));
@@ -177,6 +193,14 @@ impl Far<'_> {
                 s.lump(top, &t, 0.0);
             }
         }
+        // 外壁と道路と同じ色を使って、色の種類を増やさない
+        for (t, m) in [(plain("遠景 屋上の設備", Role::Object, RC, 14, TINTS[2], METAL), &light), (plain("遠景 太陽光パネル", Role::Object, RC, 33, [72, 73, 76], METAL), &dark)] {
+            let id = s.ty(t);
+            for t in m.tiles(220.0) {
+                s.lump(id, &t, 0.0);
+            }
+        }
+        println!("遠景の屋上  物を置いた建物 {}", gears.iter().filter(|l| !l.is_empty()).count());
         let (net, land) = self.roads(all, lots, ways);
         let of = |of: &[Use]| {
             let mut m = Soup::default();

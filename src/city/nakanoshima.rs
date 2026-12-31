@@ -153,6 +153,8 @@ const BANK: (f64, f64) = (-275.0, 30.0);
 /// 図書館の中央の棟、北と南の翼棟、2つの渡り廊下
 const LIBRARY: [(f64, f64); 5] = [(-31.0, 17.0), (-28.0, 48.0), (-31.0, -14.0), (-30.0, 40.0), (-32.5, -5.8)];
 
+/// こども本の森の、張り出した屋根の上の面を、壁の上からどれだけ高くするか
+const EAVES: f64 = 0.05;
 /// 青いりんごの彫刻の位置。写真の撮影位置から推定した。
 const APPLE: DVec2 = DVec2::new(258.0, -24.5);
 
@@ -583,20 +585,24 @@ impl Town<'_> {
                 }
             }
             if !framed {
+                // 上に張り出す屋根を重ねる建物では、その上の面に置く
+                let over = main.name.contains("こども本の森").then(|| rooftop::Bare { roofs: super::gear::roofs(main, main.span().1 + EAVES), taken: vec![], placed: false });
+                small.crest(s, &set, over);
                 continue;
             }
             let uses = program::usual(&main.name, set.size, levels.len() + 1, seed);
             let body = set.body(self.area.land, &levels, uses);
             let (n, bones) = frame::build(s, &body);
             total += n;
-            roof.build(s, night, &rooftop::Site::of(&set), &body, bones.as_ref());
+            let bare = roof.build(s, night, &rooftop::Site::of(&set), &body, bones.as_ref());
+            small.crest(s, &set, Some(bare));
             lamps(night, &body, seed);
         }
         small.finish(s);
         if let Some(p) = self.area.plans.iter().find(|p| p.name.contains("こども本の森")) {
             // 外へ張り出す、薄い屋根
             let mut eaves = Soup::default();
-            super::deck::slab(&mut eaves, &region::grow(&[Region { outline: mm(&p.outline), holes: vec![] }], 1500.0), p.span().1 + 0.05, 0.4);
+            super::deck::slab(&mut eaves, &region::grow(&[Region { outline: mm(&p.outline), holes: vec![] }], 1500.0), p.span().1 + EAVES, 0.4);
             let id = s.ty(plain("こども本の森の屋根", Role::Roof, Material::Concrete, 2, [184, 183, 178], METAL));
             s.lump(id, &eaves, 0.0);
             // 川沿いのテラスにある、青いりんごの彫刻
@@ -620,7 +626,7 @@ impl Town<'_> {
     /// 1棟の外壁と屋上。foot は、低層部などを合わせた建物全体の足元の高さ。
     fn shell(&self, s: &mut Yard, p: &Plan, style: &Style, foot: f64, top: Id, open: Option<&[f64]>) {
         let cut = Carved::of(&p.name, &p.outline, foot);
-        let look = Look { style: *style, parts: Parts::of(&p.name, foot), cut: cut.as_ref(), plain: open.is_some() };
+        let look = Look { style: *style, parts: Parts::of(&p.name, foot), cut: cut.as_ref(), plain: open.is_some(), clear: true };
         let shell = match &p.body {
             Body3::Faces(f) => shell::dressed(f, &look, p.span().0, open),
             Body3::Raised(holes, z) => shell::raised(&p.outline, holes, &look, *z, open),

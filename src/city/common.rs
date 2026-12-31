@@ -99,6 +99,7 @@ impl Gather {
 }
 
 /// 1棟として扱う建物の組。低層部と高層部などが別の輪郭になっている建物を、1つにまとめる。
+#[derive(Clone)]
 pub struct Set<'a> {
     pub of: Vec<&'a Plan>,
     /// いちばん高い部分

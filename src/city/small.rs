@@ -1,21 +1,23 @@
-//! 小さいビルの外壁、窓、店先、バルコニー、看板、屋上の設備。長さは m。
+//! 小さいビルの外壁、窓、店先、バルコニー、看板。屋上の物は gear.rs で置く。長さは m。
 //!
 //! 用途と階数は3D都市モデルの値を使い、窓の並び、店先、看板、明かりは、用途ごとの決まりと乱数で決める。
 //! 隣の建物がすぐ近くにある壁には、窓を付けない。看板には、実在の店の名前や図柄を使わない。
 
+use super::common::Set;
+use super::gear::{self, Gear, Job};
 use super::gml::Use;
 use super::land::{Cells, Land, bounds, inside};
 use super::landmark::slice;
 use super::night::{Glow, floor_glow};
 use super::shell::{self, Shell};
-use super::site::{Body3, METAL, Plan, SLAB, Yard, part, plain, skin, snap};
+use super::rooftop::Bare;
+use super::site::{Body3, METAL, Plan, SLAB, Yard, plain, skin};
 use super::soup::{Soup, normal};
 use super::street::pick;
 use super::window::{Cover, Form, Inside, REVEAL, Stock, Tone, Unit};
 use crate::doc::*;
-use crate::geometry::{BASE, DARK, FRAME, FRAME_BRONZE, FRAME_SILVER, FRAME_WHITE, WHITE};
-use crate::parts::Part;
-use glam::{DVec2, DVec3, dvec2, dvec3};
+use crate::geometry::{BASE, FRAME, FRAME_BRONZE, FRAME_SILVER, FRAME_WHITE, WHITE};
+use glam::{DVec2, DVec3, dvec2};
 use std::collections::BTreeMap;
 
 /// 建物の使い方
@@ -38,18 +40,23 @@ pub enum Kind {
 impl Kind {
     /// 3D都市モデルの用途の番号（codelists/Building_usage）から決める。用途が不明なら、乱数で決める。
     pub fn of(p: &Plan, size: f64, seed: usize, night: bool) -> Kind {
-        if p.name.contains("ホテル") {
+        Kind::by((&p.name, p.usage, p.storeys), size, seed, night)
+    }
+
+    /// 名前、用途の番号、階数から決める
+    pub fn by((name, usage, storeys): (&str, u16, u32), size: f64, seed: usize, night: bool) -> Kind {
+        if name.contains("ホテル") {
             return Kind::Hotel;
         }
         let r = pick(seed, 601);
-        match p.usage {
+        match usage {
             // 飲食店街の小さな事務所ビルは、飲食店が入っていることが多い
             401 | 404 if night && size < 260.0 && r < 0.6 => Kind::Pub,
             401 | 404 => Kind::Office,
             402 if size < 420.0 && r < if night { 0.9 } else { 0.55 } => Kind::Pub,
             402 => Kind::Shop,
             403 => Kind::Hotel,
-            411 | 413 if p.storeys < 4 => Kind::House,
+            411 | 413 if storeys < 4 => Kind::House,
             411..=415 => Kind::Flat,
             421 | 422 => Kind::Public,
             431 | 441 | 452 | 454 => Kind::Store,
@@ -166,6 +173,7 @@ pub struct Maker<'a> {
     night: bool,
     pub stock: &'a mut Stock,
     pub boards: Boards,
+    pub gear: Gear,
     pub count: usize,
 }
 
@@ -179,7 +187,7 @@ impl<'a> Maker<'a> {
             let (lo, hi) = bounds(p.outline.iter().copied());
             near.add(lo, hi, i);
         }
-        Maker { land, plans, near, night, stock, boards: Boards::default(), count: 0 }
+        Maker { land, plans, near, night, stock, boards: Boards::default(), gear: Gear::default(), count: 0 }
     }
 
     /// 小さいビルとして作るか。外観を1棟ずつ決めた建物は、known で除く。
@@ -217,7 +225,6 @@ impl<'a> Maker<'a> {
         });
         let mut low = Soup::default();
         let mut walls: Vec<Vec<Vec<DVec3>>> = vec![];
-        let mut flat: Vec<Vec<DVec3>> = vec![];
         match &p.body {
             Body3::Faces(list) => {
                 for f in list {
@@ -227,9 +234,6 @@ impl<'a> Maker<'a> {
                     }
                     if n.z > 0.05 || f.side == super::gml::Side::Roof {
                         out.top.face(&f.rings, BASE);
-                        if n.z > 0.99 && f.rings.len() == 1 {
-                            flat.push(f.rings[0].clone());
-                        }
                     } else {
                         walls.push(f.rings.clone());
                     }
@@ -245,9 +249,6 @@ impl<'a> Maker<'a> {
                 let mut rings = vec![ring.iter().map(|q| q.extend(z.1)).collect::<Vec<_>>()];
                 rings.extend(holes.iter().map(|h| h.iter().map(|q| q.extend(z.1)).collect()));
                 out.top.face(&rings, BASE);
-                if holes.is_empty() {
-                    flat.push(rings.remove(0));
-                }
             }
             Body3::Brick(_) => return,
         }
@@ -275,7 +276,7 @@ impl<'a> Maker<'a> {
         if let Some(k) = base.filter(|_| !low.idx.is_empty()) {
             out.coats.push((k, low));
         }
-        self.roof(s, &lot, &flat);
+        self.roof(s, &lot, p);
         self.sleeves(&lot, &walls);
         super::common::clad(s, self.land, p, &out, None, foot, top);
     }
@@ -570,57 +571,36 @@ impl<'a> Maker<'a> {
         }
     }
 
-    /// 平らな屋上の立ち上がりと設備
-    fn roof(&mut self, s: &mut Yard, lot: &Lot, flat: &[Vec<DVec3>]) {
-        let Some(r) = flat.iter().max_by(|a, b| normal(a).length().total_cmp(&normal(b).length())) else { return };
-        let ring: Vec<DVec2> = r.iter().map(|p| p.truncate()).collect();
-        let (z, size) = (r[0].z, crate::roof::area(&ring).abs());
-        if size < 25.0 {
-            return;
-        }
-        let a = shell::axis(&ring);
-        let (u, v) = (DVec2::from_angle(a), DVec2::from_angle(a).perp());
-        let (lo, hi) = bounds(ring.iter().map(|p| dvec2(p.dot(u), p.dot(v))));
-        let mut used: Vec<(DVec2, f64)> = vec![];
-        // 大きさ h の物が、縁から離れて収まる所を探す
-        let mut find = |h: DVec2, from: usize| -> Option<DVec2> {
-            for i in 0..30 {
-                let q = lo + (hi - lo) * dvec2(pick(lot.seed * 41 + from + i, 641), pick(lot.seed * 41 + from + i, 642));
-                let ok = [-1.0, 0.0, 1.0].iter().all(|x| [-1.0, 0.0, 1.0].iter().all(|y| {
-                    let c = q + (h / 2.0 + 0.5) * dvec2(*x, *y);
-                    inside(u * c.x + v * c.y, &ring)
-                }));
-                if ok && used.iter().all(|t| t.0.distance(q) > t.1 + h.length() / 2.0) {
-                    used.push((q, h.length() / 2.0));
-                    return Some(u * q.x + v * q.y);
-                }
-            }
-            None
-        };
-        // 階段室とエレベーターの塔屋
-        if lot.floors.len() >= 3 && size > 60.0 {
-            let h = dvec2(3.4, 2.6);
-            if let Some(q) = find(h, 0) {
-                self.boards.slab.block(q.extend(z), u, (-h / 2.0).extend(0.0), (h / 2.0).extend(2.7), BASE);
-                self.boards.metal.block(q.extend(z), u, dvec3(-0.45, -h.y / 2.0 - 0.02, 0.0), dvec3(0.45, -h.y / 2.0, 2.0), DARK);
+    /// 屋上に置く物
+    fn roof(&mut self, s: &mut Yard, lot: &Lot, p: &Plan) {
+        let job = Job { kind: lot.kind, storeys: lot.floors.len() + 1, tall: p.span().1 - lot.foot, seed: lot.seed, angle: shell::axis(lot.outline) };
+        self.gear.whole(s, &gear::roofs(p, p.span().1), &job, &|_| true);
+    }
+
+    /// 小さいビルとして作らない建物の屋上に、物を置く。
+    /// bare は、大きなビルの屋上のうち何もない面（rooftop::Maker::build の戻り値）。なければ、建物のすべての屋根を使う。
+    pub fn crest(&mut self, s: &mut Yard, set: &Set, bare: Option<Bare>) {
+        let kind = self.kind(set.main, set.seed);
+        let tall = set.high - set.foot;
+        let storeys = if set.main.storeys > 0 { set.main.storeys as usize } else { (tall / 3.9).round().max(1.0) as usize };
+        let job = Job { kind, storeys, tall, seed: set.seed, angle: shell::axis(&set.main.outline) };
+        let prisms = set.prisms();
+        // 組の中の、もっと高い部分のある所には置かない
+        let under = |q: DVec3| prisms.iter().any(|o| o.z.1 / 1000.0 - shell::PARAPET.1 > q.z + 0.4 && crate::region::inside(q.truncate() * 1000.0, &o.ring));
+        let whole = || set.of.iter().flat_map(|p| {
+            let top = match &p.body { Body3::Raised(_, z) => shell::roof_z(&p.outline, *z), _ => 0.0 };
+            gear::roofs(p, top)
+        }).collect::<Vec<_>>();
+        if let Some(b) = &bare {
+            // 塔屋のある建物では、残りの低い屋根に塔屋や水槽を置かない
+            let job = Job { storeys: if b.placed { 1 } else { storeys }, ..job };
+            let free = |q: DVec3| !b.taken.iter().any(|r| (r.0 - q.z).abs() < 0.6 && inside(q.truncate(), &r.1));
+            if self.gear.lay(s, &b.roofs, &job, &free) > 0 || b.placed {
+                self.gear.count += 1;
+                return;
             }
         }
-        let mut place = |s: &mut Yard, p: Part, [w, d, h]: [f64; 3], from: usize| {
-            if let Some(q) = find(dvec2(w, d) / 1000.0, from) {
-                let id = s.ty(Type { role: Role::Object, ..part(&format!("屋上の{}", p.info().name), p, [w, d, h], None) });
-                s.b.object(id, (q.extend(z) * 1000.0).round(), snap(a.to_degrees() + if pick(lot.seed + from, 643) < 0.5 { 0.0 } else { 90.0 }, 5.0));
-            }
-        };
-        if lot.floors.len() >= 5 {
-            place(s, Part::Tank, [2000.0, 1500.0, 2200.0], 40);
-        }
-        if lot.floors.len() >= 3 && size > 90.0 && pick(lot.seed, 644) < 0.6 {
-            place(s, Part::Cubicle, [2500.0, 1500.0, 2300.0], 80);
-        }
-        let units = if lot.kind == Kind::House { 0 } else { (size / 28.0).clamp(1.0, 8.0) as usize };
-        for i in 0..units {
-            place(s, Part::Condenser, if i % 3 == 0 { [950.0, 760.0, 1650.0] } else { [900.0, 330.0, 1300.0] }, 120 + i * 40);
-        }
+        self.gear.whole(s, &whole(), &job, &|q| !under(q));
     }
 
     /// 飲食店と店のビルの、壁から突き出す縦の看板。階ごとに1枚ずつ、違う色の板を重ねる。
@@ -674,7 +654,8 @@ impl<'a> Maker<'a> {
     }
 
     /// 看板、金物、バルコニーを、まとめて部材にする
-    pub fn finish(self, s: &mut Yard) {
+    pub fn finish(mut self, s: &mut Yard) {
+        self.gear.finish(s);
         for (c, m) in &self.boards.lit {
             let id = s.ty(plain(&format!("看板と店先の照明 {:02x}{:02x}{:02x}", c[0], c[1], c[2]), Role::Object, Material::Panel, 41, *c, METAL));
             s.spread(id, m);
@@ -682,7 +663,7 @@ impl<'a> Maker<'a> {
         for (t, m) in [
             (plain("小さいビルの金物", Role::Trim, Material::Steel, 1, [126, 128, 130], METAL), &self.boards.metal),
             (plain("看板の文字", Role::Object, Material::Panel, 1, [28, 28, 30], METAL), &self.boards.dark),
-            (plain("バルコニーと塔屋", Role::Floor, Material::Concrete, 14, [196, 194, 188], METAL), &self.boards.slab),
+            (plain("バルコニー", Role::Floor, Material::Concrete, 14, [196, 194, 188], METAL), &self.boards.slab),
         ] {
             let id = s.ty(t);
             s.spread(id, m);

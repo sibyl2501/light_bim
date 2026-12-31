@@ -527,12 +527,16 @@ impl Town<'_> {
                     of.iter().for_each(|q| crown(night, q, high));
                 }
             }
+            if !framed && !little {
+                small.crest(s, set, None);
+            }
             if framed {
-                let site = rooftop::Site::of(set);
+                let (site, whole) = (rooftop::Site::of(set), set.clone());
                 let body = self.body(block);
                 let (n, bones) = frame::build(s, &body);
                 if !little {
-                    roof.build(s, night, &site, &body, bones.as_ref());
+                    let bare = roof.build(s, night, &site, &body, bones.as_ref());
+                    small.crest(s, &whole, Some(bare));
                 }
                 if let Some(b) = &bones {
                     fitter.fit(s, &body, b);
@@ -553,7 +557,7 @@ impl Town<'_> {
     fn shell(&self, s: &mut Yard, p: &Plan, style: &Style, foot: f64, top: Id, open: Option<&[f64]>) {
         let angle = shell::axis(&p.outline);
         let cut = Carved::of(&p.name, &p.outline, foot);
-        let look = Look { style: *style, parts: Parts::of(&p.name, foot), cut: cut.as_ref(), plain: open.is_some() };
+        let look = Look { style: *style, parts: Parts::of(&p.name, foot), cut: cut.as_ref(), plain: open.is_some(), clear: true };
         let shell = match &p.body {
             Body3::Faces(f) => {
                 let mut list: Vec<gml::Face> = f.clone();

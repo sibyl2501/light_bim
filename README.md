@@ -60,6 +60,7 @@ IFC の建物をリアルに見ることと、木造・RC・鉄骨の建物を�
 | [40](docs/verification-40.md) | 主な建物の屋上（3棟での試作） |
 | [41](docs/verification-41.md) | 屋上を梅田と中之島の主な建物の全体に広げる |
 | [42](docs/verification-42.md) | 主な建物の屋上を、空中写真に合わせる |
+| [43](docs/verification-43.md) | どの建物の屋上にも物を置く処理と、箱の点滅の修正 |
 
 </details>
 

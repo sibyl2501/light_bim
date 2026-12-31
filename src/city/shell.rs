@@ -70,6 +70,8 @@ pub struct Look<'a> {
     pub cut: Option<&'a Carved>,
     /// 屋上の塔屋と設備を、別に作る（rooftop.rs）
     pub plain: bool,
+    /// 屋上の物だけを、別に置く（gear.rs）
+    pub clear: bool,
 }
 
 impl Default for Style {
@@ -357,6 +359,12 @@ pub fn from_outline(outline: &[DVec2], holes: &[Vec<DVec2>], s: &Style, z: (f64,
     raised(outline, holes, &s.into(), z, open)
 }
 
+/// 輪郭を立ち上げた建物の、屋上の高さ。パラペットの作れない輪郭では、上端と同じになる。
+pub fn roof_z(outline: &[DVec2], z: (f64, f64)) -> f64 {
+    let inner = roof::expand(&clean(outline), -PARAPET.0);
+    if z.1 - z.0 > 6.0 && roof::is_simple(&inner) && roof::area(&inner) > 0.0 { z.1 - PARAPET.1 } else { z.1 }
+}
+
 /// 部分ごとの外観を付けた、輪郭を立ち上げた建物
 pub fn raised(outline: &[DVec2], holes: &[Vec<DVec2>], look: &Look, z: (f64, f64), open: Option<&[f64]>) -> Shell {
     let mut out = Shell::default();
@@ -394,7 +402,7 @@ pub fn raised(outline: &[DVec2], holes: &[Vec<DVec2>], look: &Look, z: (f64, f64
     let mut rings = vec![lift(if sunk { &inner } else { &outer }, top)];
     rings.extend(holes.iter().map(|h| lift(h, top)));
     out.top.face(&rings, BASE);
-    if sunk && z.1 - z.0 > 15.0 && !look.plain {
+    if sunk && z.1 - z.0 > 15.0 && !look.plain && !look.clear {
         penthouse(&mut out, &inner, holes, top);
     }
     out

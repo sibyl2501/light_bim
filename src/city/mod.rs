@@ -13,6 +13,7 @@
 //! - night.rs：夜の照明
 //! - rooftop.rs：大きなビルの屋上の、塔屋、設備、目隠し、ゴンドラ、広場
 //! - garden.rs：屋上に広場のある建物の、広場
+//! - gear.rs：どの建物の屋上にも置く物。面積を基準に、種類と数を決める
 //! - photo.rs：空中写真から読み取った、屋上の設備とヘリポートの配置
 //! - small.rs：小さいビルの、用途に合わせた外壁、店先、バルコニー、看板、屋上の設備
 //! - window.rs：小さいビルの窓。枠、ガラス、ブラインド、奥の室内と照明を1組にした部材
@@ -56,6 +57,7 @@ mod far;
 mod frame;
 mod geofront;
 mod garden;
+mod gear;
 mod gml;
 mod hills;
 mod interior;
