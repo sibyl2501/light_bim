@@ -143,7 +143,7 @@ impl Far<'_> {
             }
             let (low, high) = b.faces.iter().flat_map(|f| &f.rings[0]).fold((f64::MAX, f64::MIN), |(l, h), q| (l.min(q.z), h.max(q.z)));
             if let Some((_, name, k)) = self.skyline.iter().find(|t| inside(dvec2(t.0.0, t.0.1), &b.footprint())) {
-                let look = Look { style: fit(k.style, b.storeys, high - low), parts: Parts::of(name, low), cut: None };
+                let look = Look { style: fit(k.style, b.storeys, high - low), parts: Parts::of(name, low), cut: None, plain: false };
                 let shell = shell::dressed(&b.faces, &look, low, None);
                 for (k, m) in std::iter::once((k, &shell.wall)).chain(shell.coats.iter().map(|c| (&c.0, &c.1))) {
                     let id = s.ty(coat(k));

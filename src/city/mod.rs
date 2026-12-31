@@ -11,6 +11,11 @@
 //! - program.rs：建物ごとの階の用途
 //! - tower.rs：主要な建物の、1棟ずつのファイルと図面
 //! - night.rs：夜の照明
+//! - rooftop.rs：大きなビルの屋上の、塔屋、設備、目隠し、ゴンドラ、広場
+//! - garden.rs：屋上に広場のある建物の、広場
+//! - photo.rs：空中写真から読み取った、屋上の設備とヘリポートの配置
+//! - small.rs：小さいビルの、用途に合わせた外壁、店先、バルコニー、看板、屋上の設備
+//! - window.rs：小さいビルの窓。枠、ガラス、ブラインド、奥の室内と照明を1組にした部材
 //! - land.rs：標高データと、地面、道路
 //! - landmark.rs：図面と写真を参照した建物の、部分ごとの外観と、箱では表せない形
 //! - shell.rs：建物の外形と窓割り
@@ -50,6 +55,7 @@ mod deck;
 mod far;
 mod frame;
 mod geofront;
+mod garden;
 mod gml;
 mod hills;
 mod interior;
@@ -63,13 +69,16 @@ mod night;
 mod osaka;
 mod osm;
 mod overpass;
+mod photo;
 mod plan;
 mod plaza;
 mod program;
 mod river;
+mod rooftop;
 mod roads;
 mod shell;
 mod site;
+mod small;
 mod soup;
 mod source;
 mod spire;
@@ -84,6 +93,7 @@ mod umeda;
 mod urban_demo;
 mod viaduct;
 mod wheel;
+mod window;
 mod wires;
 
 pub use kasumigaseki::command as kasumigaseki;

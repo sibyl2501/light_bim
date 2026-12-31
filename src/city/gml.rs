@@ -32,6 +32,8 @@ pub struct Building {
     pub name: String,
     /// 地上の階数。分からなければ 0。
     pub storeys: u32,
+    /// 用途の番号（codelists/Building_usage）。分からなければ 0。
+    pub usage: u16,
     /// いちばん詳しい面（詳細度1〜3のどれか）
     pub faces: Vec<Face>,
     /// 真上から見た輪郭
@@ -120,6 +122,7 @@ struct State {
     of: Option<Use>,
     name: String,
     storeys: u32,
+    usage: u16,
     rings: Option<Rings>,
     faces: Vec<(u8, Face)>,
     paved: Vec<Paved>,
@@ -174,6 +177,8 @@ impl State {
             }
             "name" if self.body == Some(d - 1) => self.name = text.into(),
             "storeysAboveGround" => self.storeys = text.parse().ok().filter(|n| *n < 200).unwrap_or(0),
+            // 用途が2つ以上あれば、最初のものを使う
+            "usage" if self.body == Some(d - 1) && self.usage == 0 => self.usage = text.parse().unwrap_or(0),
             "function" if self.area == Some(d - 1) => {
                 self.of = match text {
                     "1000" => Some(Use::Carriage),
@@ -203,7 +208,7 @@ impl State {
         let lod = faces.iter().map(|f| f.0).max().filter(|l| *l > 0)?;
         let outline = faces.iter().find(|f| f.0 == 0).map(|f| f.1.rings[0].clone()).unwrap_or_default();
         let faces = faces.into_iter().filter(|f| f.0 == lod).map(|f| f.1).collect();
-        Some(Building { name: std::mem::take(&mut self.name), storeys: std::mem::take(&mut self.storeys), faces, outline })
+        Some(Building { name: std::mem::take(&mut self.name), storeys: std::mem::take(&mut self.storeys), usage: std::mem::take(&mut self.usage), faces, outline })
     }
 
     /// 1つの道路を読み終えた。段差まで入った面があれば、それだけを使う。

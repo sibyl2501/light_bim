@@ -100,7 +100,7 @@ fn plans(city: Vec<gml::Building>, map: Vec<osm::Building>, land: &Land) -> Vec<
         }
         let (lo, hi) = bounds(outline.iter().copied());
         cells.add(lo, hi, out.len());
-        out.push(Plan { skin: look(&b.name, i), name: b.name, storeys: b.storeys, outline, body: Body3::Faces(b.faces) });
+        out.push(Plan { skin: look(&b.name, i), name: b.name, storeys: b.storeys, usage: b.usage, outline, body: Body3::Faces(b.faces) });
     }
     let known = out.len();
     for (i, b) in map.into_iter().enumerate() {
@@ -123,7 +123,7 @@ fn plans(city: Vec<gml::Building>, map: Vec<osm::Building>, land: &Land) -> Vec<
         let z: Vec<f64> = b.outline.iter().map(|p| land.z(*p)).collect();
         let (low, mean) = (z.iter().copied().fold(f64::MAX, f64::min), z.iter().sum::<f64>() / z.len() as f64);
         let body = if b.name.contains("旧本館") { Body3::Brick(mean) } else { Body3::Raised(b.holes.clone(), (low - 1.0, mean + guess(&b))) };
-        out.push(Plan { skin: look(&b.name, i), name: b.name, storeys: b.storeys, outline: b.outline, body });
+        out.push(Plan { skin: look(&b.name, i), name: b.name, storeys: b.storeys, usage: 0, outline: b.outline, body });
     }
     out
 }

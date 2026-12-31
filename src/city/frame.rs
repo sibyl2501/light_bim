@@ -65,6 +65,15 @@ impl Body {
         let ring = |tall: bool| self.prisms.iter().filter(|p| (p.z.1 >= need) == tall).map(|p| p.ring.clone()).collect::<Vec<_>>();
         region::minus(&region::union(&ring(false)), &region::union(&ring(true)))
     }
+    /// 点 p の上の屋根の下に、天井を張れる高さ。屋根のスラブの下に、梁と設備のための 0.4m をあける。
+    pub fn under(&self, p: DVec2) -> f64 {
+        self.prisms.iter().filter(|q| region::inside(p, &q.ring)).map(|q| q.z.1).fold(f64::MIN, f64::max) - ROOF - SLAB - 400.0
+    }
+    /// 高さ z に天井を張ると、屋根に近すぎるか突き抜ける範囲
+    pub fn pierced(&self, z: f64) -> Vec<Region> {
+        let ring = |ok: bool| self.prisms.iter().filter(|p| (p.z.1 - ROOF - SLAB - 400.0 >= z) == ok).map(|p| p.ring.clone()).collect::<Vec<_>>();
+        region::minus(&region::union(&ring(false)), &region::union(&ring(true)))
+    }
     /// 階 k の高さ。いちばん上の階では、屋根まで。
     pub fn storey(&self, k: usize) -> f64 {
         let top = self.floors.get(k + 1).copied();
@@ -100,6 +109,8 @@ pub const EDGE: f64 = 330.0;
 const HEAD: f64 = 2200.0;
 /// 外形の上端から、屋根のスラブの上面まで（パラペットの高さと仕上げ）
 const ROOF: f64 = super::shell::PARAPET.1 * 1000.0 + 60.0;
+/// 2階から上で、階として数える、床から外形の上端までの高さ。これより低いと、間仕切り壁が屋根を突き抜ける。
+const ROOM: f64 = ROOF + SLAB + 2300.0;
 /// 壁の厚さと、昇降路の1台分の幅、奥行き、エレベーターホールの幅の半分
 pub const WALL: f64 = 250.0;
 pub const SHAFT: f64 = 2600.0;
@@ -151,6 +162,7 @@ impl Core {
 
 #[derive(Default)]
 pub struct Count {
+    pub pads: usize,
     pub columns: usize,
     pub beams: usize,
     pub slabs: usize,
@@ -160,6 +172,7 @@ pub struct Count {
 
 impl std::ops::AddAssign for Count {
     fn add_assign(&mut self, n: Count) {
+        self.pads += n.pads;
         self.columns += n.columns;
         self.beams += n.beams;
         self.slabs += n.slabs;
@@ -170,14 +183,14 @@ impl std::ops::AddAssign for Count {
 
 impl std::fmt::Display for Count {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "躯体  柱 {}  大梁 {}  床 {}  コアの壁 {}  階段 {}", self.columns, self.beams, self.slabs, self.walls, self.stairs)
+        write!(f, "躯体  基礎 {}  柱 {}  大梁 {}  床 {}  コアの壁 {}  階段 {}", self.pads, self.columns, self.beams, self.slabs, self.walls, self.stairs)
     }
 }
 
 /// 階ごとの床の範囲。積み重なった部分の境目が、床の高さと少しずれていても、床に穴ができないようにする。
 pub fn plates(b: &Body) -> Vec<Vec<Region>> {
     // 屋根の面どうしの細いすき間は、1つの床の中の継ぎ目なので、ふさぐ
-    let whole = |z: f64| region::grow(&region::grow(&region::union(&b.prisms.iter().filter(|p| p.z.0 <= z + HEAD && p.z.1 - z > HEAD).map(|p| p.ring.clone()).collect::<Vec<_>>()), SEAM), -SEAM);
+    let whole = |z: f64| region::grow(&region::grow(&region::union(&b.prisms.iter().filter(|p| p.z.0 <= z + HEAD && p.z.1 - z > if z > b.floors[0] { ROOM } else { HEAD }).map(|p| p.ring.clone()).collect::<Vec<_>>()), SEAM), -SEAM);
     let list: Vec<Vec<Region>> = b.floors.iter().map(|z| whole(*z)).collect();
     // 低層部の屋上にある塔屋などは、上に階がなく、その階の主な部分よりずっと小さい。階の床には数えない。
     list.iter().enumerate().map(|(k, r)| {
@@ -358,6 +371,27 @@ fn escalator(b: &Body, inner: &[Vec<Region>], avoid: &[Ring]) -> Option<(DVec2, 
 /// エスカレーター2台分の幅
 pub const MOVING: f64 = 3700.0;
 
+/// 柱とコアの壁を継ぐ階の間隔と、継手の床からの高さ。鉄骨の柱は、運べる長さ（約3階分）ごとに、床の少し上で継ぐ。
+const JOINT: usize = 3;
+const SPLICE: f64 = 1000.0;
+
+/// z.0 から z.1 までの部材を、継手の高さで分ける。端の近くでは継がない。
+fn joints(floors: &[f64], z: (f64, f64)) -> Vec<(f64, f64)> {
+    let mut out = vec![];
+    let mut from = z.0;
+    for at in floors.iter().skip(JOINT).step_by(JOINT).map(|f| f + SPLICE).filter(|at| *at > z.0 + 3000.0 && *at < z.1 - 3000.0) {
+        out.push((from, at));
+        from = at;
+    }
+    out.push((from, z.1));
+    out
+}
+
+/// 高さの割合 t（足元が 0、最上階が 1）に合う断面。下の階ほど大きい。
+fn stage<T: Copy>(list: &[T], t: f64) -> T {
+    list[((t * list.len() as f64) as usize).min(list.len() - 1)]
+}
+
 /// 躯体の部材を加え、部材の数と、内装を決めるのに使う位置を返す
 pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
     let mut n = Count::default();
@@ -391,16 +425,21 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
     let rc = |name: &str, role, section, grade: &str| Type { name: name.into(), role, material: Material::Concrete, section, grade: grade.into(), ..Default::default() };
     let tube = |b: f64, t: f64| Section::Tube { b, h: b, t };
     let h = |h: f64, b: f64, tw: f64, tf: f64| Section::H { h, b, tw, tf };
-    let (col, girder, pitch, width) = if tall > 100_000.0 {
-        (Type { filled: true, ..steel("躯体 柱 CFT □-1000×32", Role::Column, tube(1000.0, 32.0), "SBC385") }, steel("躯体 大梁 H-900×350", Role::Girder, h(900.0, 350.0, 16.0, 28.0), "SN490B"), 9600.0, 1000.0)
+    // 柱と大梁の断面は、下の階から順に並べる。pitch は柱の間隔、width は柱の幅（いちばん大きいもの）。
+    let steels = |list: &[(f64, f64)], grade: &str| list.iter().map(|(b, t)| Type { filled: true, ..steel(&format!("躯体 柱 CFT □-{b}×{t}"), Role::Column, tube(*b, *t), grade) }).collect::<Vec<_>>();
+    let girders = |list: &[(f64, f64, f64, f64)]| list.iter().map(|(a, b, w, f)| steel(&format!("躯体 大梁 H-{a}×{b}"), Role::Girder, h(*a, *b, *w, *f), if *a > 600.0 { "SN490B" } else { "SN400B" })).collect::<Vec<_>>();
+    let (cols, beams, pitch, width) = if tall > 100_000.0 {
+        (steels(&[(1000.0, 40.0), (1000.0, 32.0), (900.0, 28.0), (800.0, 25.0)], "SBC385"), girders(&[(900.0, 350.0, 16.0, 28.0), (900.0, 300.0, 16.0, 25.0), (800.0, 300.0, 14.0, 26.0)]), 9600.0, 1000.0)
     } else if tall > 45_000.0 {
-        (Type { filled: true, ..steel("躯体 柱 CFT □-800×28", Role::Column, tube(800.0, 28.0), "BCP325") }, steel("躯体 大梁 H-800×300", Role::Girder, h(800.0, 300.0, 14.0, 26.0), "SN490B"), 9000.0, 800.0)
+        (steels(&[(800.0, 28.0), (800.0, 22.0), (700.0, 22.0)], "BCP325"), girders(&[(800.0, 300.0, 14.0, 26.0), (700.0, 300.0, 13.0, 24.0)]), 9000.0, 800.0)
     } else if whole > 500.0 {
-        (Type { core: Some(h(500.0, 300.0, 16.0, 25.0)), ..rc("躯体 柱 SRC 850×850", Role::Column, Section::Rect { b: 850.0, h: 850.0 }, "Fc30") }, steel("躯体 大梁 H-700×300", Role::Girder, h(700.0, 300.0, 13.0, 24.0), "SN490B"), 8400.0, 850.0)
+        (vec![Type { core: Some(h(500.0, 300.0, 16.0, 25.0)), ..rc("躯体 柱 SRC 850×850", Role::Column, Section::Rect { b: 850.0, h: 850.0 }, "Fc30") }], girders(&[(700.0, 300.0, 13.0, 24.0)]), 8400.0, 850.0)
     } else {
-        (steel("躯体 柱 □-450×19", Role::Column, tube(450.0, 19.0), "BCR295"), steel("躯体 大梁 H-500×200", Role::Girder, h(500.0, 200.0, 10.0, 16.0), "SN400B"), 6800.0, 450.0)
+        ([(450.0, 19.0), (450.0, 16.0)].map(|(b, t)| steel(&format!("躯体 柱 □-{b}×{t}"), Role::Column, tube(b, t), "BCR295")).to_vec(), girders(&[(500.0, 200.0, 10.0, 16.0)]), 6800.0, 450.0)
     };
-    let (col, girder) = (s.ty(col), s.ty(girder));
+    let cols: Vec<Id> = cols.into_iter().map(|t| s.ty(t)).collect();
+    let beams: Vec<Id> = beams.into_iter().map(|t| s.ty(t)).collect();
+    let pad = s.ty(rc(&format!("躯体 基礎 フーチング {}角", width * 2.4), Role::Footing, Section::Rect { b: width * 2.4, h: width * 2.4 }, "Fc30"));
     let floor = s.ty(rc("躯体 床 合成スラブ 厚180", Role::Floor, Section::Plate { t: SLAB }, "Fc24"));
     let wall = s.ty(rc("躯体 コアの壁 RC 厚250", Role::Wall, Section::Plate { t: WALL }, "Fc36"));
     let stair = s.ty(steel("躯体 階段 鉄骨", Role::Stair, Section::Plate { t: 150.0 }, "SS400"));
@@ -465,9 +504,15 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
             let (low, high) = (b.floors[v.floors.0] - SLAB, b.floors.get(v.floors.1 + 1).map_or(f64::MAX, |z| z - SLAB - 900.0));
             runs = runs.iter().flat_map(|(a, z)| [(*a, z.min(low)), (a.max(high), *z)]).filter(|(a, z)| z - a > 500.0).collect();
         }
-        for (z0, z1) in runs {
+        let post = |s: &mut Yard, ty: Id, z0: f64, z1: f64| {
             let (lo, hi) = (s.b.point(p.extend(z0)), s.b.point(p.extend(z1)));
-            s.b.add(col, crate::doc::Body::Member { a: lo, b: hi, roll: turn, align: Align::Center, bulge: 0.0, arch: 0.0 });
+            s.b.add(ty, crate::doc::Body::Member { a: lo, b: hi, roll: turn, align: Align::Center, bulge: 0.0, arch: 0.0 });
+        };
+        // 基礎は、柱の下端から下へ、柱の幅の1.5倍の厚さにする
+        post(s, pad, base - 600.0 - width * 1.5, base - 600.0);
+        n.pads += 1;
+        for (z0, z1) in runs.into_iter().flat_map(|r| joints(&b.floors, r)) {
+            post(s, stage(&cols, ((z0 + z1) / 2.0 - base) / tall), z0, z1);
             n.columns += 1;
         }
     }
@@ -518,8 +563,8 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
                     && !holes.iter().zip(&voids).any(|(v, r)| k > v.floors.0 && k <= v.floors.1 && region::inside((from + to) / 2.0, r));
                 if clear {
                     let z = b.floors[k] - SLAB;
-                    let (a, b) = (s.b.point(from.extend(z)), s.b.point(to.extend(z)));
-                    s.b.add(girder, crate::doc::Body::Member { a, b, roll: 0.0, align: Align::Top, bulge: 0.0, arch: 0.0 });
+                    let (lo, hi) = (s.b.point(from.extend(z)), s.b.point(to.extend(z)));
+                    s.b.add(stage(&beams, (b.floors[k] - base) / tall), crate::doc::Body::Member { a: lo, b: hi, roll: 0.0, align: Align::Top, bulge: 0.0, arch: 0.0 });
                     n.beams += 1;
                 }
             }
@@ -541,9 +586,16 @@ fn core(s: &mut Yard, c: &Core, floors: &[f64], top: f64, (wall, floor, stair): 
     let foot = base - 600.0;
     let mut put = |s: &mut Yard, p: DVec2, q: DVec2, doors: &[(f64, f64)]| {
         let len = p.distance(q);
-        let openings = floors.iter().filter(|z| **z + 2100.0 < top).flat_map(|z| doors.iter().map(move |d| Opening { at: d.0 - d.1 / 2.0, sill: z - foot, w: d.1, h: 2100.0, fill: Fill::Open, flip: 0 })).filter(|o| o.at > 50.0 && o.at + o.w < len - 50.0).collect();
-        s.b.wall(wall, p.extend(foot), q, top, openings);
-        n.walls += 1;
+        // 壁も、打ち継ぐ高さで分ける。出入口をまたがないように、床の高さで切る。
+        let mut cuts = vec![foot];
+        cuts.extend(floors.iter().skip(JOINT).step_by(JOINT).copied().filter(|z| *z < top - 2500.0));
+        cuts.push(top);
+        for c in cuts.windows(2) {
+            let here = floors.iter().filter(|z| **z >= c[0] - 1.0 && **z < c[1] - 1.0 && **z + 2100.0 < top);
+            let openings = here.flat_map(|z| doors.iter().map(move |d| Opening { at: d.0 - d.1 / 2.0, sill: z - c[0], w: d.1, h: 2100.0, fill: Fill::Open, flip: 0 })).filter(|o| o.at > 50.0 && o.at + o.w < len - 50.0).collect();
+            s.b.wall(wall, p.extend(c[0]), q, c[1], openings);
+            n.walls += 1;
+        }
     };
     let len = WELL + c.count() as f64 * SHAFT;
     for (y, side, x, d) in c.sides() {
@@ -604,6 +656,16 @@ mod tests {
     }
 
     #[test]
+    fn a_storey_needs_room_under_the_roof() {
+        let ring = |x: f64| crate::build::corners(dvec2(0.0, 0.0), dvec2(x, 30_000.0)).iter().map(|p| [p.x, p.y]).collect::<Ring>();
+        // 2階の床から、低い方の屋根の上面まで 1.1m しかない
+        let mut b = Body { prisms: vec![Prism { ring: ring(40_000.0), z: (0.0, 6200.0), over: false }, Prism { ring: ring(20_000.0), z: (0.0, 12_000.0), over: false }], angle: 0.0, floors: vec![0.0, 4000.0], voids: vec![], seed: 1, uses: vec![], zones: vec![] };
+        assert_eq!(plates(&b).iter().map(|r| area(r).round()).collect::<Vec<_>>(), [1200.0, 600.0]);
+        b.prisms[0].z.1 = 8000.0;
+        assert_eq!(plates(&b).iter().map(|r| area(r).round()).collect::<Vec<_>>(), [1200.0, 1200.0]);
+    }
+
+    #[test]
     fn columns_reach_the_ground_except_over_roads() {
         // 1階が小さく、2階から上が張り出している
         let prism = |x: f64, z: f64, over: bool| Prism { ring: rect(x, 0.0, x + 20_000.0, 20_000.0), z: (z, 30_000.0), over };
@@ -612,6 +674,26 @@ mod tests {
         assert_eq!((count(&b), rises(dvec2(10_000.0, 10_000.0), &plates(&b), &b)), (4, 4));
         b.prisms[1].over = true;
         assert_eq!(count(&b), 0);
+    }
+
+    #[test]
+    fn ceilings_stay_below_the_roof_of_the_lower_part() {
+        let ring = |x: f64| crate::build::corners(dvec2(x, 0.0), dvec2(x + 20_000.0, 20_000.0)).iter().map(|p| [p.x, p.y]).collect::<Ring>();
+        let prism = |x: f64, z: f64| Prism { ring: ring(x), z: (0.0, z + ROOF), over: false };
+        let b = Body { prisms: vec![prism(0.0, 9000.0), prism(20_000.0, 30_000.0)], angle: 0.0, floors: vec![0.0], voids: vec![], seed: 1, uses: vec![], zones: vec![] };
+        assert_eq!((b.under(dvec2(5000.0, 5000.0)), b.under(dvec2(25_000.0, 5000.0))), (9000.0 - SLAB - 400.0, 30_000.0 - SLAB - 400.0));
+        assert!((area(&b.pierced(8800.0)) - 400.0).abs() < 1.0 && b.pierced(8000.0).is_empty());
+    }
+
+    #[test]
+    fn columns_are_spliced_above_the_floor_and_shrink_upwards() {
+        let floors: Vec<f64> = (0..11).map(|k| k as f64 * 4000.0).collect();
+        let z = joints(&floors, (-600.0, 43_000.0));
+        assert_eq!(z, [(-600.0, 13_000.0), (13_000.0, 25_000.0), (25_000.0, 37_000.0), (37_000.0, 43_000.0)]);
+        // 低い建物と、上の端の近くでは継がない
+        assert_eq!(joints(&floors[..3], (-600.0, 11_000.0)).len(), 1);
+        assert_eq!(joints(&floors, (-600.0, 15_500.0)).len(), 1);
+        assert_eq!([0.0, 0.3, 0.6, 1.0].map(|t| stage(&[1000, 900, 800], t)), [1000, 1000, 900, 800]);
     }
 
     #[test]

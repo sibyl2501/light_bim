@@ -5,7 +5,7 @@
 
 use super::frame::{self, Body, Bones, Core, within};
 use super::plan::{K, Kit, Lamp, Use, design};
-use super::site::{Yard, part, plain, snap};
+use super::site::{Yard, center, part, plain, snap};
 use super::soup::Soup;
 use super::street::{Spot, Thing, pick};
 use crate::asset::{Asset, Content, Shape3};
@@ -535,11 +535,23 @@ impl Fitter {
             // 上の階の床がある所にだけ張る。吹き抜けの中は、最後の階の上まであける。
             let above = f.inner.get(k + 1).filter(|r| frame::area(r) > 25.0);
             let up = above.map_or_else(|| whole.clone(), |_| region::minus(&region::minus(&f.inner[k], &solid), &hole(k + 1)));
-            plate(s, ceil, &up, z + h + 15.0);
+            // 屋根の低い所では、天井も下げる。屋根のすぐ下に収まらない所には張らない。
+            let short = b.pierced(z + h + 15.0);
+            plate(s, ceil, &region::minus(&up, &short), z + h + 15.0);
+            for r in region::meet(&up, &short) {
+                let p = region::points(&r.outline);
+                let low = p.iter().map(|q| b.under(q.lerp(center(&p), 0.05))).filter(|v| *v > z).fold(f64::MAX, f64::min);
+                if low > z + 2200.0 && low < z + h + 15.0 {
+                    plate(s, ceil, &[r], low.round());
+                }
+            }
         }
         let h = tall.unwrap_or(storey - 1100.0).max(2300.0);
         let busy = pick(b.seed * 131 + k, 91);
+        let most = h;
         for (i, y) in list.iter().enumerate() {
+            // 照明や間仕切りも、その場所の天井の高さに合わせる
+            let h = most.min(((b.under(y.at) - z) / 100.0).floor() * 100.0).max(2300.0);
             // 街全体では、机の椅子の乱れ方などの種類を減らして、立体を使い回す
             let n = if self.detail { y.n } else if y.core { y.n % 6 } else { y.n % 4 };
             let mut kit = design(y.of, y.size.x, y.size.y, y.out, y.core, n);

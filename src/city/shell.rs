@@ -68,6 +68,8 @@ pub struct Look<'a> {
     pub style: Style,
     pub parts: Parts,
     pub cut: Option<&'a Carved>,
+    /// 屋上の塔屋と設備を、別に作る（rooftop.rs）
+    pub plain: bool,
 }
 
 impl Default for Style {
@@ -248,10 +250,10 @@ fn wall(out: &mut Soup, rings: &[Vec<DVec3>], s: &Style, z: f64, open: Option<&[
         let mut cuts = vec![lo.y.max(z)];
         cuts.extend(bands_at.iter().copied().filter(|f| *f > z + 0.5 && *f < top - 1.0));
         cuts.push(top);
-        let n = ((wide - edge) / s.bay).round().max(1.0);
-        let step = (wide - edge) / n;
+        let count = ((wide - edge) / s.bay).round().max(1.0);
+        let step = (wide - edge) / count;
         for (k, c) in cuts.windows(2).enumerate() {
-            for i in 0..n as usize {
+            for i in 0..count as usize {
                 let c0 = lo.x + edge / 2.0 + (i as f64 + if k % 2 == 0 { 0.0 } else { 0.5 }) * step;
                 let (x0, x1) = (c0.max(lo.x + edge), (c0 + s.pier).min(hi.x - edge));
                 if x1 - x0 > 0.2 {
@@ -366,12 +368,25 @@ pub fn raised(outline: &[DVec2], holes: &[Vec<DVec2>], look: &Look, z: (f64, f64
     }
     out.recess(look, z.0, open);
     // 屋上は、パラペットの分だけ低い。内側へ縮めた輪郭が作れないときは、低くしない。
-    let inner = roof::expand(&outer, -PARAPET.0);
-    let sunk = z.1 - z.0 > 6.0 && roof::is_simple(&inner) && roof::area(&inner) > 0.0;
+    let mut inner = roof::expand(&outer, -PARAPET.0);
+    let mut sound = roof::is_simple(&inner) && roof::area(&inner) > 0.0;
+    if look.plain && !sound {
+        // 曲がった輪郭では、短い辺がつぶれるので、多角形の演算で縮める
+        let r = [crate::region::Region { outline: outer.iter().map(|p| [p.x * 1000.0, p.y * 1000.0]).collect(), holes: vec![] }];
+        let list = crate::region::grow(&r, -PARAPET.0 * 1000.0);
+        if let Some(r) = list.into_iter().max_by(|a, b| a.area().total_cmp(&b.area())) {
+            inner = crate::region::points(&r.outline).into_iter().map(|p| p / 1000.0).collect();
+            sound = true;
+        }
+    }
+    let sunk = z.1 - z.0 > 6.0 && sound;
     let top = if sunk { z.1 - PARAPET.1 } else { z.1 };
     if sunk {
         let hole: Vec<DVec2> = inner.iter().rev().copied().collect();
-        out.wall.face(&[lift(&outer, z.1), lift(&hole, z.1)], BASE);
+        // 別に作る屋上では、笠木が上の面を覆う
+        if !look.plain {
+            out.wall.face(&[lift(&outer, z.1), lift(&hole, z.1)], BASE);
+        }
         for q in sides(&hole, (top, z.1)) {
             out.wall.face(&[q], BASE);
         }
@@ -379,7 +394,7 @@ pub fn raised(outline: &[DVec2], holes: &[Vec<DVec2>], look: &Look, z: (f64, f64
     let mut rings = vec![lift(if sunk { &inner } else { &outer }, top)];
     rings.extend(holes.iter().map(|h| lift(h, top)));
     out.top.face(&rings, BASE);
-    if sunk && z.1 - z.0 > 15.0 {
+    if sunk && z.1 - z.0 > 15.0 && !look.plain {
         penthouse(&mut out, &inner, holes, top);
     }
     out
@@ -470,6 +485,17 @@ mod tests {
         let court = vec![vec![DVec2::new(10.0, 8.0), DVec2::new(10.0, 12.0), DVec2::new(20.0, 12.0), DVec2::new(20.0, 8.0)]];
         let s = from_outline(&rect(30.0, 20.0), &court, &GRID, (0.0, 12.0), None);
         assert!((s.top.seen_from_above() - (29.1 * 19.1 - 40.0)).abs() < 1e-6, "{}", s.top.seen_from_above());
+    }
+
+    #[test]
+    fn folded_boards_stay_on_the_wall() {
+        // 板の枚数が多くても、折れの深さより外へは出ず、壁の範囲からもはみ出さない
+        let p = |x: f64, z: f64| DVec3::new(x, 0.0, z);
+        let style = Style { relief: Relief::Slant, bay: 2.7, pier: 1.75, deep: 0.6, lift: 0.08, ..GRID };
+        let mut s = Soup::default();
+        wall(&mut s, &[vec![p(0., 0.), p(40., 0.), p(40., 30.), p(0., 30.)]], &style, 0.0, None, NARROW);
+        assert!(s.pos.iter().all(|q| q.y > -0.61 && q.y < 0.1 && q.x > -0.1 && q.x < 40.1 && q.z < 30.1));
+        assert!(s.pos.iter().any(|q| q.y < -0.59));
     }
 
     #[test]

@@ -17,7 +17,7 @@ const ROOF: f64 = 45.3;
 pub struct Wheel {
     /// 軸の位置
     pub c: DVec3,
-    d: DVec2,
+    pub d: DVec2,
     r: f64,
 }
 

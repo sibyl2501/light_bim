@@ -18,6 +18,7 @@ use super::soup::Soup;
 use super::source::Source;
 use super::street::{Spot, Spread, Thing, heading, pick};
 use super::umeda;
+use super::window::Stock;
 use crate::build::Items;
 use crate::doc::*;
 use crate::geometry::BASE;
@@ -249,15 +250,16 @@ pub fn command(umeda: &Path, island: &Path, more: Option<&Path>, out: &Path) -> 
     let over = |p: DVec2| walks.iter().filter_map(|w| w.over(p)).chain(ramps.over(p, |q| dem.z(q))).reduce(f64::min);
     let shots = shots(&mut doc);
     doc.commit("視点を保存", shots);
-    let mut items = nakanoshima::raise(&mut doc, &source, &Place { reach: REACH, alone: false, ..ISLAND }, &over)?;
+    let mut stock = Stock::default();
+    let mut items = nakanoshima::raise(&mut doc, &source, &Place { reach: REACH, alone: false, ..ISLAND }, &over, &mut stock)?;
     shift(&mut items, DVec2::ZERO, "中之島");
     doc.commit("淀屋橋と中之島の街並みを配置", items);
     let places = places();
     for p in &places {
-        let items = nakanoshima::raise(&mut doc, &source, p, &over)?;
+        let items = nakanoshima::raise(&mut doc, &source, p, &over, &mut stock)?;
         doc.commit(&format!("{}の街並みを配置", p.name), items);
     }
-    let mut items = umeda::items(&mut doc, &Source::load(&[umeda], umeda::HERE)?, false)?;
+    let mut items = umeda::items(&mut doc, &Source::load(&[umeda], umeda::HERE)?, false, &mut stock)?;
     shift(&mut items, station(), "梅田");
     doc.commit("梅田の街並みを配置", items);
     let areas: Vec<(DVec2, DVec2)> = places.iter().map(|p| (p.lo, p.hi)).chain([(ISLAND.lo, ISLAND.hi), (lo, hi)]).collect();
@@ -302,10 +304,25 @@ fn shots(doc: &mut Doc) -> Items {
     s.shot("北浜の大阪取引所", [283.0, -196.0, 22.0], -44.0, 6.0, |s| (s.hour, s.lens, s.haze) = (13.0, 20.0, 0.15));
     s.shot("難波橋と天神橋の上空から", [200.0, -90.0, 60.0], 5.0, -17.0, |s| day(s, 13.0));
     s.shot("錦橋と高速道路", [-560.0, -96.0, 7.0], 176.0, 3.0, |s| (s.hour, s.lens, s.haze, s.town) = (10.0, 24.0, 0.1, town::LOW));
-    s.shot("大阪梅田ツインタワーズ・サウス", [-620.0, 640.0, 120.0], 62.0, 4.0, |s| (s.hour, s.lens, s.haze, s.town) = (13.0, 24.0, 0.1, town::LOW));
+    // 高層部の直方体の全体が見える、南東の上空から見る
+    s.shot("大阪梅田ツインタワーズ・サウス", [-250.0, 680.0, 170.0], 158.0, -9.0, |s| (s.hour, s.lens, s.haze, s.town) = (13.0, 24.0, 0.1, town::LOW));
+    // 屋上。位置は梅田の座標から移す。
+    let up = |x: f64, y: f64, z: f32| [(station().x + x) as f32, (station().y + y) as f32, z];
+    s.shot("屋上 ツインタワーズ・サウスの広場", up(225.0, -285.0, 115.0), 119.7, -33.8, |s| (s.hour, s.lens, s.haze) = (13.0, 24.0, 0.1));
+    s.shot("屋上 大阪駅の天空の農園", up(-85.0, -75.0, 125.0), 111.9, -34.2, |s| (s.hour, s.lens, s.haze) = (13.0, 24.0, 0.1));
+    s.shot("屋上 大阪駅の風の広場", up(-150.0, 75.0, 100.0), -81.9, -31.9, |s| (s.hour, s.lens, s.haze) = (13.0, 24.0, 0.1));
+    s.shot("屋上 グランフロント大阪のテラスガーデン", up(-290.0, 350.0, 105.0), -42.7, -34.1, |s| (s.hour, s.lens, s.haze) = (13.0, 24.0, 0.1));
+    s.shot("屋上 大阪駅とグランフロント大阪の上空", up(-330.0, -90.0, 290.0), 32.0, -35.3, |s| (s.hour, s.lens, s.haze) = (13.0, 24.0, 0.1));
+    s.shot("屋上 ツインタワーズ・ノースと富国生命ビル", up(250.0, -260.0, 300.0), 90.0, -42.0, |s| (s.hour, s.lens, s.haze) = (13.0, 24.0, 0.1));
+    s.shot("屋上 阪急の駅の赤い屋根と駐車場", up(262.0, 195.0, 100.0), 143.0, -36.0, |s| (s.hour, s.lens, s.haze) = (13.0, 24.0, 0.1));
+    s.shot("屋上 御堂筋の淀屋橋", [-180.0, -440.0, 230.0], 103.6, -31.1, |s| (s.hour, s.lens, s.haze) = (13.0, 24.0, 0.1));
+    s.shot("夜景 屋上 大阪駅の広場", up(-190.0, 90.0, 120.0), -50.5, -27.8, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (18.6, 24.0, 0.1, -1.3, 0.1));
+    s.shot("夜景 屋上 駅前の高層ビル", up(-250.0, -440.0, 230.0), 42.8, -16.6, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (18.6, 24.0, 0.1, -1.3, 0.1));
     s.shot("夜景 中之島の上空から梅田を見る", south, 111.0, -17.0, night);
     s.shot("夜景 難波橋と天神橋の上空から", [200.0, -90.0, 60.0], 5.0, -17.0, night);
     s.shot("夜景 北新地の上空から", [-330.0, 250.0, 95.0], 112.0, -20.0, night);
+    s.shot("北新地の屋根の上から", [-372.0, 392.0, 34.0], 128.0, -12.0, |s| (s.hour, s.lens, s.haze) = (11.0, 28.0, 0.1));
+    s.shot("夜景 北新地の屋根の上から", [-372.0, 392.0, 34.0], 128.0, -12.0, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (18.6, 28.0, 0.1, -1.3, 0.1));
     s.shot("夜景 北新地 新地本通", [-470.0, 427.4, 3.9], -17.0, 9.0, |s| (s.hour, s.lens, s.haze, s.exposure, s.glow) = (18.6, 22.0, 0.1, -1.3, 0.1));
     s.b.items
 }

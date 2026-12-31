@@ -333,7 +333,7 @@ mod tests {
         crate::build::corners(dvec2(x, 0.0), dvec2(x + size, size)).to_vec()
     }
     fn plan(name: &str, x: f64, z: f64) -> Plan {
-        Plan { name: name.into(), storeys: 0, outline: square(x, 20.0), skin: skin(1, [200; 3], METAL, GRID), body: Body3::Raised(vec![], (0.0, z)) }
+        Plan { name: name.into(), storeys: 0, usage: 0, outline: square(x, 20.0), skin: skin(1, [200; 3], METAL, GRID), body: Body3::Raised(vec![], (0.0, z)) }
     }
     fn mapped(name: &str, x: f64, size: f64) -> osm::Building {
         osm::Building { name: name.into(), storeys: 0, height: None, outline: square(x, size), holes: vec![] }

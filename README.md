@@ -56,6 +56,10 @@ IFC の建物をリアルに見ることと、木造・RC・鉄骨の建物を�
 | [36](docs/verification-36.md) | 部材を動かす機能と架空の都市（第3新東京市）、公開資料に合わせた大阪の橋、高速道路 |
 | [37](docs/verification-37.md) | 建物のファイルを、本体だけで中身がそろうようにする |
 | [38](docs/verification-38.md) | レンダリングの当たり判定を、Metal の光線追跡に替える |
+| [39](docs/verification-39.md) | 小さいビルの窓と店先、阪神の高層部、夜の照明の作り直し |
+| [40](docs/verification-40.md) | 主な建物の屋上（3棟での試作） |
+| [41](docs/verification-41.md) | 屋上を梅田と中之島の主な建物の全体に広げる |
+| [42](docs/verification-42.md) | 主な建物の屋上を、空中写真に合わせる |
 
 </details>
 
