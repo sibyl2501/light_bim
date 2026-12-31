@@ -12,6 +12,7 @@ use crate::camera::{Camera, FOV_Y};
 use crate::daylight::{self, Daylight, Light};
 use crate::doc::Role;
 use crate::geometry::{Bounds, CLUSTER_BYTES};
+use crate::ids::IdMap;
 use crate::occlusion::{DepthMap, Readback};
 use crate::clock::Clock;
 use crate::pool::{GLASS_SLOT, LEVEL_SHIFT, OPEN_SLOT, PLAIN, Pool, SLOT, SMALL_SLOT, Source, Streamer};
@@ -63,6 +64,18 @@ impl Default for Config {
 /// mb に入るクラスタの数
 fn slots_in(mb: u32) -> u32 {
     mb * (1 << 20) / CLUSTER_BYTES as u32
+}
+
+/// 足りない形状 (画面での半径, 番号) を、大きく見える順に並べる。
+/// 同じ形状を多くの部材が使うので、先に番号ごとに最も大きい値へまとめ、並べ替える数を減らす。
+fn largest_first(list: impl Iterator<Item = (f32, u32)>) -> Vec<(f32, u32)> {
+    let mut best: IdMap<f32> = IdMap::default();
+    for (px, key) in list {
+        best.entry(key).and_modify(|b| *b = b.max(px)).or_insert(px);
+    }
+    let mut out: Vec<(f32, u32)> = best.into_iter().map(|(key, px)| (px, key)).collect();
+    out.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    out
 }
 
 /// 視点と表示条件
@@ -799,14 +812,11 @@ impl Engine {
         let (count, whole) = sorted.iter().fold((0, 0), |n, s| (n.0 + s.count, n.1 + s.whole));
         let lists: [Vec<[u32; 2]>; 7] = std::array::from_fn(|k| sorted.iter().flat_map(|s| &s.lists[k]).copied().collect());
         let late: Vec<u32> = sorted.iter().flat_map(|s| &s.late).copied().collect();
-        let mut missing: Vec<(f32, u32)> = sorted.iter().flat_map(|s| &s.missing).copied().collect();
+        let mut missing = largest_first(sorted.iter().flat_map(|s| &s.missing).copied());
         stats.kinds = std::array::from_fn(|k| lists[k].len() as u32);
         // 描画量の目標と比べる量。三角形を減らさないときの数との平均にして、段が切り替わっても境目が大きく動かないようにする。
         let load = (count + whole) / 2;
         let entries = lists.concat();
-        missing.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        let mut once = std::collections::HashSet::new();
-        missing.retain(|m| once.insert(m.1));
         stats.missing = missing.len();
         missing.truncate(MAX_REQUESTS);
         self.wanted[view.id] = missing.iter().rev().map(|m| m.1).collect();
@@ -1108,5 +1118,17 @@ impl Engine {
         pass.draw(0..14, 0..stats.boxes as u32);
         pass.set_pipeline(glass);
         pass.draw(ALL, panes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_shapes_are_listed_once_from_the_largest() {
+        let list = [(3.0, 7), (9.0, 2), (5.0, 7), (5.0, 1), (1.0, 2)];
+        assert_eq!(largest_first(list.into_iter()), [(9.0, 2), (5.0, 1), (5.0, 7)]);
+        assert!(largest_first(std::iter::empty()).is_empty());
     }
 }
