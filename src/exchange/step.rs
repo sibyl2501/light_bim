@@ -101,13 +101,11 @@ impl File {
             }
             while i < n && (bytes[i].is_ascii_whitespace() || bytes[i..].starts_with(b"/*")) {
                 if bytes[i] == b'/' {
-                    i += 2;
-                    while i < n && !bytes[i..].starts_with(b"*/") {
-                        i += 1;
-                    }
+                    // 閉じられていないコメントは、ファイルの終わりまで続くとみなす
+                    i = bytes[i + 2..].windows(2).position(|w| w == b"*/").map_or(n, |k| i + 2 + k + 2);
+                } else {
                     i += 1;
                 }
-                i += 1;
             }
             let start = i;
             while i < n && bytes[i] != b';' {
@@ -332,5 +330,17 @@ mod tests {
         assert!(f.row(9).is_none());
         assert!(File::parse(b"PK\x03\x04".to_vec()).is_err());
         assert!(File::parse(b"ISO-10303-21;\nDATA;\n".to_vec()).is_err());
+    }
+
+    /// 閉じられていないコメントがあっても異常終了せず、その前の行は読める
+    #[test]
+    fn unclosed_comments_end_with_the_file() {
+        for end in ["/*", "/* x", "/* x *", "/*/", " \n/* x"] {
+            assert!(File::parse(format!("ISO-10303-21;{end}").into()).is_err(), "{end}");
+            let f = File::parse(format!("ISO-10303-21;\n#1=IFCWALL('a');{end}").into()).unwrap();
+            assert_eq!((f.rows.len(), f.row(1).unwrap().text(0)), (1, Some("a")), "{end}");
+        }
+        let f = File::parse(b"ISO-10303-21;/**//* a */ /***/#1=IFCWALL('a');/* b */".to_vec()).unwrap();
+        assert_eq!(f.of("IFCWALL"), [1]);
     }
 }
