@@ -6,20 +6,21 @@ use super::*;
 pub(super) fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     use crate::app::Tool;
     ui.app().open(&dir.join("tabs.lbim"), Some(Template::Concrete))?;
-    let press = |ui: &mut Headless, text: &str, n: usize| -> Result<()> {
-        let c = ui.find(text, n)?.center();
-        ui.click(c.x, c.y)?;
-        ui.settle()
-    };
-    // 文字をクリックして切り替え、それぞれの画面の中身が出ること
-    for (tab, layout, inside) in [
-        ("図面", Layout::Sheets, "用紙"), ("表", Layout::Tables, "数量表"), ("レンダリング", Layout::Render, "日時と場所"),
-        ("3D", Layout::Space, "この階で切断"), ("平面", Layout::Plan, "階を編集"), ("並べる", Layout::Split, "この階で切断"), ("並べる", Layout::Plan, "階を編集"),
+    // タブのボタンと同じ操作で切り替え、それぞれの画面の設定が並ぶこと
+    for (tab, layout, page, inside) in [
+        ("Drawings", Layout::Sheets, "sheets", "用紙"), ("Render", Layout::Render, "render", "日時と場所"),
+        ("Layout(Space)", Layout::Space, "levels", "階高"), ("Layout(Split)", Layout::Split, "levels", "階高"), ("Layout(Plan)", Layout::Plan, "levels", "階高"),
     ] {
-        press(ui, tab, 0)?;
+        act(ui, tab)?;
         ensure!(ui.app().layout == layout, "{tab} に切り替わらない: {:?}", ui.app().layout);
-        ui.find(inside, 0)?;
+        ensure!(shows(ui, page, inside)?, "{tab} の設定に「{inside}」がない");
     }
+    let last = ui.command(json!({ "do": "catalog" }))?["tables"].as_array().map_or(0, |t| t.len() - 1);
+    ui.command(json!({ "do": "table", "n": last }))?;
+    ui.settle()?;
+    let list = ui.command(json!({ "do": "rows" }))?;
+    ensure!(ui.app().layout == Layout::Tables && list["rows"].as_array().is_some_and(|r| !r.is_empty()), "表が出ない: {list}");
+    act(ui, "Layout(Plan)")?;
     // キーでも切り替わり、図面のタブでは道具や削除のキーが無効になる
     let n = ui.app().doc.data.elements.len();
     ui.app().run(Action::SelectAll);
@@ -34,29 +35,27 @@ pub(super) fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ensure!(ui.app().layout == Layout::Plan, "Esc で作図の画面に戻らない");
     ui.app().selected.clear();
     // 道具のタイル
-    press(ui, "壁", 0)?;
+    act(ui, "Tool(Wall)")?;
+    // Tab を押した後も、1文字のキーで道具を切り替えられる
+    ui.key(Key::Tab)?;
+    ui.key(Key::C)?;
+    ensure!(ui.app().tool == Tool::Column, "Tab を押すと、キーで道具を選べなくなる");
+    ui.key(Key::K)?;
     ensure!(ui.app().tool == Tool::Wall, "タイルで道具を選べない");
     ui.key(Key::Escape)?;
     // 階の一覧で作業中の階を選び、階高を打ち替えると、上の階がまとめて動く
-    press(ui, "3F", 0)?;
+    let third = ui.app().doc.data.levels.iter().find(|l| l.1.name == "3F").map(|l| *l.0).context("3F がない")?;
+    ui.command(json!({ "do": "level", "id": third }))?;
     let app = ui.app();
     ensure!(app.doc.data.levels[&app.level].name == "3F", "階を選べない");
-    press(ui, "階を編集", 0)?;
     let z = |ui: &mut Headless, name: &str| ui.app().doc.data.levels.values().find(|l| l.name == name).map_or(0.0, |l| l.z);
     let (z3, z4, z5) = (z(ui, "3F"), z(ui, "4F"), z(ui, "5F"));
-    let y = ui.find("3F", 0)?.center().y;
-    let left = ui.app().screen(0).rect.left();
-    ui.click(left + 140.0, y)?;
-    ui.modifiers = Modifiers::COMMAND;
-    ui.key(Key::A)?;
-    ui.modifiers = Modifiers::NONE;
-    ui.text("4200")?;
-    ui.key(Key::Enter)?;
-    ui.settle()?;
+    // 階ごとの項目には、階の番号が付いている
+    let row = rows(ui, "levels")?.into_iter().find(|r| r["id"] == format!("{third}/number:階高")).context("3F の階高の欄がない")?;
+    change(ui, "levels", &row, "4200".into())?;
     let d = 4200.0 - (z4 - z3);
     ensure!(d != 0.0 && z(ui, "4F") == z4 + d && z(ui, "5F") == z5 + d, "階高を変えられない: {} {}", z(ui, "4F"), z(ui, "5F"));
     ui.app().run(Action::Undo);
-    press(ui, "編集を終える", 0)?;
     // 「全体表示」の後は、タブや並べ方が変わって大きさが変わっても、全体が入り続ける
     ui.app().run(Action::Fit);
     for l in [Layout::Plan, Layout::Split, Layout::Plan] {
@@ -73,6 +72,12 @@ pub(super) fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.drag([c.x, c.y], [c.x + 90.0, c.y - 20.0], PointerButton::Primary)?;
     ensure!(ui.app().panes[1].cam.eye.distance(eye) > 1.0 && ui.app().selected.is_empty(), "画像の上で視点が回らない");
     // 建物を変えると、ほかのタブにいる間に古い画像を破棄する
+    start_render(ui, 100_000)?;
+    let t = std::time::Instant::now();
+    while ui.app().render_done() == 0 {
+        ensure!(t.elapsed().as_secs() < 20, "レンダリングが始まらない");
+        ui.step(vec![])?;
+    }
     ui.app().run(Action::Layout(Layout::Plan));
     ui.app().run(Action::GridSlabs);
     ui.settle()?;
@@ -172,7 +177,7 @@ pub(super) fn finishing(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()>
     ui.app().selected = [deck].into();
     ui.app().run(Action::FloorPosts);
     ensure!(named(ui, "大引") >= 3 && named(ui, "床束") >= 12, "束: {} {}", named(ui, "大引"), named(ui, "床束"));
-    // 右の欄で内側の仕上げを選ぶと、素材の表の内側が変わる
+    // 仕上げの一覧で内側の仕上げを選ぶと、素材の表の内側が変わる
     let wall = ty["外壁 サイディング"];
     let inner = |ui: &mut Headless| {
         let s = &ui.app().model.skins;
@@ -183,11 +188,10 @@ pub(super) fn finishing(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()>
     ui.key(Key::V)?;
     ui.app().selected = [id].into();
     ui.settle()?;
-    let y = ui.find("内側の仕上げ", 0)?.center().y;
-    ui.click(1260.0, y)?;
-    ui.settle()?;
-    let c = ui.find("木板", 0)?.center();
-    ui.click(c.x, c.y)?;
+    let list = ui.command(json!({ "do": "finishes" }))?;
+    let wood = list["finishes"].as_array().into_iter().flatten().find(|f| f["name"] == "木板").context("仕上げの一覧に木板がない")?["id"].clone();
+    ensure!(list["rows"].as_array().is_some_and(|r| r.len() == 1 && r[0]["id"] == wall && r[0]["two"] == true), "選んだ壁の仕上げが並ばない: {}", list["rows"]);
+    ui.command(json!({ "do": "finish", "id": wall, "n": wood, "inner": true }))?;
     ui.settle()?;
     ensure!(inner(ui) != before && ui.app().doc.data.types[&wall].inner == 4, "内側の仕上げを変えられない: {before} → {}", inner(ui));
     let t = Type { tint: Some([40, 90, 160]), ..ui.app().doc.data.types[&wall].clone() };

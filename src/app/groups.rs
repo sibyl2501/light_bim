@@ -1,7 +1,5 @@
 //! 部材の移動・複写・回転・反転、グループの操作、保存した視点。
 
-use super::panels::label;
-use super::theme::{act, heading, item, muted, row};
 use super::{Action, App, Range, Tool};
 use crate::build::Items;
 use crate::doc::{Element, Id, Item, Scenery};
@@ -9,7 +7,6 @@ use crate::edit::moved;
 use crate::group::{self, Links};
 use crate::ids::IdSet;
 use crate::render::Settings;
-use egui::{Ui, vec2};
 use glam::{DVec2, DVec3};
 use std::collections::HashMap;
 
@@ -249,41 +246,6 @@ impl App {
         self.inside.and_then(|(g, _)| self.doc.data.groups.get(&g)).map(|g| g.name.as_str())
     }
 
-    /// 右の欄：選んだ部材のグループ
-    pub(super) fn group_editor(&mut self, ui: &mut Ui) {
-        let list = group::whole(&self.doc.data, &self.selected);
-        let Some(&(id, n)) = list.first() else { return };
-        let mut ids: Vec<Id> = list.iter().map(|l| l.0).collect();
-        ids.dedup();
-        heading(ui, "グループ");
-        if ids.len() > 1 {
-            ui.label(format!("{}種類のグループを選択中", ids.len()));
-        } else {
-            let g = self.doc.data.groups[&id].clone();
-            row(ui, "名前", |ui| super::theme::text_field(ui, ("group", id), &g.name)).into_iter().for_each(|name| {
-                self.commit("グループの名前を変更", vec![(id, Some(Item::Group(crate::doc::Group { name, ..g.clone() })))]);
-            });
-            ui.label(muted(format!("写し {}か所　部材 {}個ずつ", g.copies.len(), g.copies[n].members.len())));
-        }
-        ui.horizontal_wrapped(|ui| {
-            if ids.len() == 1 {
-                if ui.add(act("中を編集")).on_hover_text("ダブルクリックでも入れます。1つを変えると、ほかの写しも変わります").clicked() {
-                    self.inside = Some((id, n));
-                    self.selected.clear();
-                }
-                if ui.add(act("写しをすべて選択")).clicked() {
-                    self.selected = self.doc.data.groups[&id].copies.iter().flat_map(|c| c.members.iter().copied()).collect();
-                }
-            }
-            if ui.add(act("独立させる")).on_hover_text("選んだ写しだけをグループから外します。部材は残ります").clicked() {
-                self.ungroup(false);
-            }
-            if ui.add(act("すべて解除")).on_hover_text("同じグループの写しをすべてふつうの部材に戻します").clicked() {
-                self.ungroup(true);
-            }
-        });
-    }
-
     // ---- 視点 ----
 
     fn view_now(&self, name: String, shot: Option<Settings>) -> Scenery {
@@ -334,48 +296,6 @@ impl App {
             self.go_view(id, Some(&mut s.settings));
             self.windows.studio = Some(s);
         }
-    }
-
-    /// 保存した視点の一覧。shot はレンダリングの設定。
-    pub(super) fn view_list(&mut self, ui: &mut Ui, mut shot: Option<&mut Settings>) {
-        let list: Vec<(Id, Scenery)> = self.doc.data.scenes.iter().map(|(i, s)| (*i, s.clone())).collect();
-        let cam = self.panes[1].cam;
-        let mut current = None;
-        for (id, s) in &list {
-            let on = (glam::Vec3::from(s.eye), s.yaw, s.pitch) == (cam.eye, cam.yaw, cam.pitch);
-            if on && current.is_none() {
-                current = Some((*id, s.clone()));
-            }
-            if item(ui, on, &s.name, "").clicked() {
-                self.go_view(*id, shot.as_deref_mut());
-                if !matches!(self.layout, super::Layout::Render | super::Layout::Split) {
-                    self.go(super::Layout::Space);
-                }
-            }
-        }
-        if list.is_empty() {
-            ui.label(muted("まだありません"));
-        }
-        if let Some((id, s)) = &current {
-            if let Some(name) = row(ui, "名前", |ui| super::theme::text_field(ui, ("view", *id), &s.name)) {
-                self.commit("視点の名前を変更", vec![(*id, Some(Item::Scenery(Scenery { name, ..s.clone() })))]);
-            }
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(12.0, 4.0);
-            if ui.add(act("今の視点を保存")).clicked() {
-                self.save_view(shot.as_deref().cloned());
-            }
-            if let Some((id, s)) = &current {
-                if changed(s, shot.as_deref()) && ui.add(act("設定を上書き")).on_hover_text("レンズ、日時、明るさなどを今の設定で保存し直します").clicked() {
-                    let view = Scenery { shot: shot.as_deref().cloned(), ..s.clone() };
-                    self.commit("視点の設定を変更", vec![(*id, Some(Item::Scenery(view)))]);
-                }
-                if ui.add(act("削除")).on_hover_text(label(Action::Undo)).clicked() {
-                    self.commit("視点を削除", vec![(*id, None)]);
-                }
-            }
-        });
     }
 }
 

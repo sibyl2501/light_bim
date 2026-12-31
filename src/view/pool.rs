@@ -313,12 +313,12 @@ fn make(shape: &Shape, asked: u32) -> Made {
     let (mut key, mut level) = (asked, asked % LEVELS as u32);
     let half = half_size(&shape.params);
     let built = build(shape.kind, &shape.params);
-    let detailed = crate::render::detailed(shape, &built);
-    if level >= PLAIN && detailed.is_none() {
+    if level >= PLAIN && !crate::render::has_detail(shape, &built) {
         // 作図用の別の形がなければ、元の形の段を使う
         (key, level) = (key - PLAIN, level - PLAIN);
     }
-    let base = detailed.filter(|_| level < PLAIN).unwrap_or(built);
+    // 細かい形は、使う段のときだけ作る
+    let base = if level < PLAIN { crate::render::detailed(shape, &built).unwrap_or(built) } else { built };
     let made = |key: u32, list: Vec<Cluster>| {
         let bounds = list.iter().map(|c| c.bounds(half, !base.tone.is_empty())).collect();
         Made { asked, key, list, bounds, whole: base.triangles().div_ceil(CLUSTER_TRIS) }

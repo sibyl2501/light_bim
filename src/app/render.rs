@@ -2,10 +2,10 @@
 
 use super::App;
 use super::later::{Got, Later};
-use super::theme::{CANVAS, RED, act, choice, heading, main_act, muted, option, right, row};
+use super::theme::CANVAS;
 use super::viewport::Drag;
 use crate::render::{Render, Settings, Stock, Tone, Worker, World, town};
-use egui::{Color32, ComboBox, DragValue, Frame, Margin, Rect, RichText, Sense, Slider, Ui, pos2, vec2};
+use egui::{Color32, Frame, Rect, Sense, Ui, pos2, vec2};
 use glam::Vec2;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -187,19 +187,10 @@ impl App {
         held.as_ref().map(|h| &h.1)
     }
 
-    /// 「レンダリング」のタブを表示する。左右の設定の欄は egui の画面でだけ出し、Swift の画面では render_page が並べる。
+    /// 「レンダリング」のタブの画像を表示する。設定は render_page が並べる。
     /// 途中で self のほかの処理も呼ぶので、studio をいったん取り出し、最後に戻す。
     pub(super) fn studio(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer) {
         let Some(mut s) = self.windows.studio.take() else { return };
-        let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(16, 0));
-        if !self.native {
-            egui::Panel::right("studio").resizable(false).exact_size(278.0).frame(frame).show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    self.studio_panel(ui, &mut s);
-                    ui.add_space(16.0);
-                });
-            });
-        }
         egui::CentralPanel::default().frame(Frame::new().fill(super::theme::pick(CANVAS, egui::Color32::from_gray(38))).inner_margin(20)).show(ui, |ui| self.picture(ui, renderer, &mut s));
         self.windows.studio = Some(s);
     }
@@ -264,27 +255,6 @@ impl App {
         (!r.finished()).then_some((r.done(), r.samples()))
     }
 
-    /// 3Dのタブと違う視点になっているときに、どちらかへそろえる操作を出す
-    fn match_view(&mut self, ui: &mut Ui) {
-        let Some(space) = self.parked else { return };
-        let now = self.sight();
-        // 3Dを一度も表示していなければ、どちらも全体表示とみなして比べる
-        let same = if space.fitted { space.same(&now) } else { now.home == Some(now.cam) };
-        if same {
-            ui.label(muted("3Dのタブと同じ視点です。"));
-            return;
-        }
-        ui.label(muted("3Dのタブとは違う視点です。"));
-        ui.horizontal(|ui| {
-            if ui.add(act("3Dの視点で作り直す")).on_hover_text("3Dのタブの視点、表示の範囲、隠した部材に合わせて、計算し直します").clicked() {
-                self.see(space);
-            }
-            if ui.add(act("3Dをこの視点にする")).on_hover_text("この画像の視点を3Dのタブに移します").clicked() {
-                self.parked = Some(now);
-            }
-        });
-    }
-
     /// 画像。その上でのドラッグと拡大で、3Dの視点を動かせる。動かしている間は3Dの表示を見せる。
     fn picture(&mut self, ui: &mut Ui, renderer: &mut egui_wgpu::Renderer, s: &mut Studio) {
         let area = ui.available_rect_before_wrap();
@@ -297,7 +267,7 @@ impl App {
         }
         let r = ui.interact(rect, ui.scope_id().with("picture"), Sense::click_and_drag());
         // 計算している間は視点を固定する。動かすと画像と視点が合わなくなるので、先に中止してもらう。
-        if let Some(cam) = s.go.or(s.made.as_ref().map(|m| m.0)).filter(|_| self.native && s.busy()) {
+        if let Some(cam) = s.go.or(s.made.as_ref().map(|m| m.0)).filter(|_| s.busy()) {
             self.panes[1].cam = cam;
             let tried = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Zoom(_) | egui::Event::MouseWheel { .. })));
             if r.drag_started() || std::mem::take(&mut self.control.smart) || r.contains_pointer() && tried {
@@ -314,7 +284,7 @@ impl App {
         if r.drag_stopped() {
             self.panes[1].drag = None;
         }
-        if r.hovered() && self.walking(ui) && !(self.native && s.busy()) {
+        if r.hovered() && self.walking(ui) && !s.busy() {
             ui.ctx().request_repaint();
         }
         self.progress(s, ui.ctx(), renderer);
@@ -352,8 +322,8 @@ impl App {
             s.changed = Instant::now();
         }
         s.stale = s.world.as_ref().is_none_or(|w| w.0 != key) || s.made.as_ref() != Some(&(look.cam, same.clone()));
-        // Swift の画面では、開始のボタンを押すまで計算しない
-        if if self.native { s.go.is_some() } else { s.stale } {
+        // 開始のボタンを押すまで計算しない
+        if s.go.is_some() {
             // 視点を動かしている間は待ち、止まってから始める
             let wait = Duration::from_millis(if s.render.is_none() { 0 } else { 250 });
             if s.go.is_none() && s.changed.elapsed() < wait {
@@ -400,140 +370,6 @@ impl App {
         s.told = s.finished();
         s.seen |= s.told;
     }
-
-    /// egui の画面の、「レンダリング」の右の欄：進み具合、保存した視点、画像とカメラの設定、日時、見せ方
-    fn studio_panel(&mut self, ui: &mut Ui, s: &mut Studio) {
-        ui.add_space(14.0);
-        if let Some(e) = &s.error {
-            ui.label(RichText::new(e).color(RED));
-        }
-        let (done, total, time) = s.render.as_ref().map_or((0, s.settings.samples, 0.0), |r| (r.done(), r.samples(), r.seconds()));
-        let finished = s.finished();
-        ui.horizontal(|ui| {
-            if ui.add_enabled(done > 0, main_act("画像を保存…")).clicked() {
-                let name = format!("{}.png", crate::export::name(&self.doc.path));
-                if let (Some(p), Some(r)) = (rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name(name).save_file(), &s.render) {
-                    let text = match crate::bench::save(&self.engine.gpu, &r.texture, &p) {
-                        Ok(()) => format!("保存しました：{}", p.display()),
-                        Err(e) => format!("保存できません：{e:#}"),
-                    };
-                    self.say(text);
-                }
-            }
-            ui.label(muted(if finished { format!("完了　{time:.0}秒") } else { format!("計算中　{done} / {total}") }));
-        });
-        // 進み具合を、線の長さで示す
-        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), Sense::hover());
-        ui.painter().rect_filled(bar, 0.0, super::theme::FAINT);
-        ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * done as f32 / total.max(1) as f32, 3.0)), 0.0, super::theme::INK);
-        ui.label(muted("画像の上でも視点を動かせます。ほかのタブを見ている間も計算は続きます。"));
-        self.match_view(ui);
-        heading(ui, "保存した視点");
-        self.view_list(ui, Some(&mut s.settings));
-        let o = &mut s.settings;
-        heading(ui, "画像");
-        let size = SIZES.iter().find(|v| (v.1, v.2) == (o.width, o.height)).map_or("", |v| v.0);
-        row(ui, "大きさ", |ui| {
-            ComboBox::from_id_salt("size").selected_text(size).show_ui(ui, |ui| {
-                for (n, w, h) in SIZES {
-                    if ui.selectable_label(n == size, n).clicked() {
-                        (o.width, o.height) = (w, h);
-                    }
-                }
-            });
-        });
-        ui.horizontal(|ui| {
-            for (n, v) in QUALITY {
-                choice(ui, &mut o.samples, v, n);
-            }
-        });
-        ui.checkbox(&mut o.denoise, "ノイズを除去する");
-        heading(ui, "カメラ");
-        let slide = |ui: &mut Ui| {
-            ui.spacing_mut().slider_width = 88.0;
-            ui.spacing_mut().interact_size.x = 48.0;
-        };
-        row(ui, "レンズ", |ui| {
-            slide(ui);
-            ui.add(Slider::new(&mut o.lens, 12.0..=85.0).suffix(" mm").step_by(1.0))
-        });
-        row(ui, "明るさ", |ui| {
-            slide(ui);
-            ui.add(Slider::new(&mut o.exposure, -3.0..=3.0).step_by(0.1).suffix(" 段"))
-        });
-        // dusk の None は「決めていない」を表すので、触ったときだけ Some にする
-        let mut dusk = o.dusk == Some(true);
-        if ui.checkbox(&mut dusk, "夜は暗く写す").changed() {
-            o.dusk = Some(dusk);
-        }
-        row(ui, "鮮やかさ", |ui| {
-            slide(ui);
-            ui.add(Slider::new(&mut o.vivid, 0.0..=2.0).step_by(0.05))
-        });
-        row(ui, "ぼけ", |ui| {
-            slide(ui);
-            ui.add(Slider::new(&mut o.blur, 0.0..=1.0).step_by(0.05).show_value(false))
-        });
-        if o.blur > 0.0 {
-            row(ui, "ピント", |ui| {
-                right(ui, DragValue::new(&mut o.focus).speed(0.1).range(0.0..=200.0).custom_formatter(|v, _| if v <= 0.0 { "中央の物".into() } else { format!("{v:.1} m") }))
-            }).on_hover_text("ピントを合わせる距離。0 にすると、画面の中央に写る物に合わせます");
-        }
-        ui.checkbox(&mut o.upright, "縦の線を平行にそろえる").on_hover_text("見上げても、柱や壁が内側へ傾きません");
-        heading(ui, "日時と場所");
-        ui.horizontal(|ui| {
-            for (n, m, d) in SEASONS {
-                if option(ui, (o.month, o.day) == (m, d), n).clicked() {
-                    (o.month, o.day) = (m, d);
-                }
-            }
-        });
-        row(ui, "場所", |ui| {
-            let city = CITIES.iter().find(|c| (c.1, c.2) == (o.latitude, o.longitude)).map_or("ほか", |c| c.0);
-            ComboBox::from_id_salt("city").selected_text(city).show_ui(ui, |ui| {
-                for (n, a, b) in CITIES {
-                    if ui.selectable_label(n == city, n).clicked() {
-                        (o.latitude, o.longitude) = (a, b);
-                    }
-                }
-            });
-        });
-        row(ui, "日付", |ui| {
-            ui.spacing_mut().interact_size.x = 68.0;
-            right(ui, DragValue::new(&mut o.month).range(1..=12).suffix(" 月"));
-            right(ui, DragValue::new(&mut o.day).range(1..=31).suffix(" 日"));
-        });
-        row(ui, "時刻", |ui| {
-            slide(ui);
-            ui.add(Slider::new(&mut o.hour, HOURS).step_by(0.25).custom_formatter(|v, _| format!("{}:{:02}", v as i32, (v.fract() * 60.0).round() as i32)))
-        });
-        row(ui, "北の向き", |ui| right(ui, DragValue::new(&mut o.north).speed(1.0).range(-180.0..=180.0).suffix("°")).on_hover_text("建物の上（+y）が、真北から東へ傾いている角度"));
-        row(ui, "かすみ", |ui| {
-            slide(ui);
-            ui.add(Slider::new(&mut o.haze, 0.0..=6.0).step_by(0.1).show_value(false))
-        });
-        row(ui, "雲", |ui| {
-            slide(ui);
-            ui.add(Slider::new(&mut o.clouds, 0.0..=1.0).step_by(0.05).show_value(false))
-        });
-        let (alt, az) = o.sun();
-        ui.label(muted(if alt > 0.0 { format!("太陽の高度 {alt:.1}°　方位 {az:.1}°（北から東回り）") } else { "太陽は沈んでいます".into() }));
-        heading(ui, "見せ方");
-        row(ui, "光のにじみ", |ui| {
-            slide(ui);
-            ui.add(Slider::new(&mut o.glow, 0.0..=1.0).step_by(0.05).show_value(false))
-        });
-        row(ui, "街の外側", |ui| {
-            let now = TOWNS.iter().find(|t| t.0 == o.town).map_or("なし", |t| t.1);
-            ComboBox::from_id_salt("town").selected_text(now).show_ui(ui, |ui| {
-                for (k, n) in TOWNS {
-                    ui.selectable_value(&mut o.town, k, n);
-                }
-            }).response.on_hover_text(TOWN_HELP);
-        });
-        ui.checkbox(&mut o.lamps, "照明を点ける");
-        ui.checkbox(&mut o.white, "白い模型にする");
-    }
 }
 
 // ---- Swift の画面 ----
@@ -575,11 +411,6 @@ impl App {
             }
             _ => s.go = Some(self.panes[1].cam),
         }
-    }
-
-    /// レンダリングの画面で、開始を押すまで計算を待つか。Swift の画面では、いつも待つ。
-    pub fn wait_for_start(&mut self, on: bool) {
-        self.native = on;
     }
 
     /// レンダリングの画面の画像の、終わった標本数

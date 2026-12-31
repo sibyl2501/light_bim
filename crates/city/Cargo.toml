@@ -1,0 +1,19 @@
+[package]
+name = "light-bim-city"
+version = "0.1.0"
+edition = "2024"
+description = "公開データから街並みの建物ファイルを組み立てるコマンド"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+earcutr = "0.5.0"
+flate2 = "1.1.11"
+glam = { version = "0.34.4", features = ["bytemuck"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "webp"] }
+light-bim = { path = "../.." }
+rayon = "1.12.0"
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

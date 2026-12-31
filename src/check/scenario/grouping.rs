@@ -20,8 +20,8 @@ pub(super) fn grouping(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     // 5m間隔で2回、2列に複写する
     ui.key(Key::P)?;
     (ui.app().opt.copies, ui.app().opt.rows, ui.app().opt.row_gap) = (2, 2, 4000.0);
-    ui.step(vec![])?;
-    ui.find("列の間隔", 0)?;
+    // 部材を選んだままでも、部材の設定ではなく複写の設定が出る
+    ensure!(ui.command(json!({ "do": "settings" }))?["tool"] == "Copy" && shows(ui, "tool", "列の間隔")?, "列の間隔の欄が出ない");
     let p = plan(ui, 1000.0, 1000.0);
     click(ui, p)?;
     let p = plan(ui, 6000.0, 1000.0);
@@ -80,8 +80,7 @@ pub(super) fn grouping(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     // 1つだけ独立させると、残りの写しとは別に変えられる
     clicks(ui, &[(-2500.0, 1500.0)])?;
     ui.step(vec![])?;
-    let r = ui.find("独立させる", 0)?;
-    click(ui, [r.center().x, r.center().y])?;
+    press(ui, "tool", "独立させる")?;
     ensure!(copies(ui) == 6 && walls(ui).len() == 14, "独立させられない: {}", copies(ui));
 
     // 視点を保存し、動かした後に呼び出す
@@ -92,9 +91,8 @@ pub(super) fn grouping(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     ui.app().panes[1].cam = crate::camera::Camera::look(glam::Vec3::new(30.0, 30.0, 9.0), glam::Vec3::ZERO);
     ui.app().run(Action::Render);
     ui.settle()?;
-    let r = ui.find("視点1", 0)?;
-    click(ui, [r.center().x, r.center().y])?;
-    ui.step(vec![])?;
+    let id = ui.app().doc.data.scenes.iter().find(|s| s.1.name == "視点1").map(|s| *s.0).context("視点が保存されない")?;
+    ui.command(json!({ "do": "scene", "id": id }))?;
     ensure!(ui.app().panes[1].cam == cam, "視点が戻らない");
     ui.save(&out.join("33-views.png"))?;
     ui.app().run(Action::Layout(Layout::Plan));

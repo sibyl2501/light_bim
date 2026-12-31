@@ -42,8 +42,6 @@ pub struct Frame {
     wait: f64,
     cursor: u32,
     snapped: u32,
-    /// 作図面の中の文字の欄を編集しているか
-    editing: u32,
 }
 
 /// Swift の作図面1つ分
@@ -134,7 +132,6 @@ impl Native {
             std::fs::create_dir_all(dir)?;
         }
         let mut shell = Shell::new(gpu, config.format, path)?;
-        shell.app.native = true;
         shell.app.remember(super::gestures::settings_file());
         let main = std::thread::current().id();
         // 別のスレッドからの描き直しの要求だけを伝える。画面の処理からの要求は、描いた後にまとめて返す。
@@ -214,8 +211,7 @@ impl Native {
         let now = Instant::now();
         // 抑えている間は、次のコマの時刻まで待つ
         let at = self.clock.at(now);
-        let editing = self.shell.ctx.egui_wants_keyboard_input() as u32;
-        let idle = |wait| Frame { wait, cursor: 0, snapped: self.snap.1, editing };
+        let idle = |wait| Frame { wait, cursor: 0, snapped: self.snap.1 };
         if at > now {
             return idle((at - now).as_secs_f64());
         }
@@ -260,7 +256,6 @@ impl Native {
                 _ => 0,
             },
             snapped: self.snap.1,
-            editing: self.shell.ctx.egui_wants_keyboard_input() as u32,
         }
     }
 
@@ -346,25 +341,27 @@ impl Native {
 
     /// Swift からの操作を1つ実行し、結果を返す。text は、操作の名前を do に入れた JSON。
     fn command(&mut self, text: &str) -> Result<Value> {
-        let v: Value = serde_json::from_str(text)?;
+        self.touch();
+        self.shell.app.command(&serde_json::from_str(text)?)
+    }
+}
+
+impl App {
+    /// 操作 v を1つ実行し、結果を返す。
+    /// 操作の自動確認も Headless からこれを呼び、Swift の画面と同じ処理を確かめる。
+    pub(super) fn command(&mut self, v: &Value) -> Result<Value> {
         let word = |k: &str| v[k].as_str().unwrap_or("");
         let tool = || Tool::ALL.iter().find(|t| format!("{:?}", t.0) == word("tool")).map(|t| t.0);
         let id = |k: &str| v[k].as_u64().unwrap_or(0) as Id;
-        self.touch();
-        let wants = self.shell.ctx.egui_wants_keyboard_input();
-        let a = &mut self.shell.app;
+        let a = self;
         match word("do") {
             // 道具、操作、分類の一覧。起動したときに1回だけ使う。
             "catalog" => return Ok(catalog()),
             "run" => {
-                let name = word("name");
-                // 作図面の中の文字の欄を使っている間は、コピーと貼り付けを文字に対して行う
-                match (name, wants) {
-                    ("Copy", true) => self.events.push(Event::Copy),
-                    ("Paste", true) => self.events.push(Event::Paste(word("text").into())),
-                    ("Copy", _) => a.copy(),
-                    ("Paste", _) => a.paste(),
-                    _ => {
+                match word("name") {
+                    "Copy" => a.copy(),
+                    "Paste" => a.paste(),
+                    name => {
                         let action = actions().find(|x| format!("{x:?}") == name).with_context(|| format!("操作 {name} がない"))?;
                         a.run(action);
                     }
@@ -426,7 +423,7 @@ impl Native {
             "types" => return Ok(a.type_menu(tool().context("道具がない")?)),
             "type" => a.pick_type(tool().context("道具がない")?, id("id")),
             "finishes" => return Ok(a.finishes()),
-            "finish" => a.set_finish(id("id"), &v),
+            "finish" => a.set_finish(id("id"), v),
             "rows" => return Ok(a.table_rows()),
             "csv" => a.save_table(a.kind),
             // 画像の保存。path があれば、場所を聞かずにそこへ書く（コピーで使う）。
@@ -678,19 +675,6 @@ pub unsafe extern "C" fn lb_resize(n: *mut Native, w: f32, h: f32, scale: f32) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lb_input(n: *mut Native, i: *const Input) {
     unsafe { (*n).input(&*i) }
-}
-
-/// # Safety
-/// n は lb_open が返したもの、text は終端のある文字列。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lb_text(n: *mut Native, text: *const c_char, kind: u32) {
-    let (n, text) = unsafe { (&mut *n, read(text).to_owned()) };
-    n.events.push(match kind {
-        1 => Event::Ime(egui::ImeEvent::Preedit { text, active_range_chars: None }),
-        2 => Event::Ime(egui::ImeEvent::Commit(text)),
-        _ => Event::Text(text),
-    });
-    n.touch();
 }
 
 /// # Safety

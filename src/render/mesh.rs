@@ -19,25 +19,37 @@ pub(super) struct Triangle {
     pub(super) p2: u32,
 }
 
-/// 計算するときの1つの形状：階層と三角形と、画像の上での位置
+/// 計算するときの1つの形状：階層と三角形と、画像の上での位置。
+/// 階層は CPU と、専用の回路を使わない GPU の計算で使う。要らないときは空にする（pack の tree）。
 pub(super) type Mesh = (Vec<Node>, Vec<Triangle>, Vec<[f32; 2]>);
 
 /// 芝の1区画の三角形の数
 pub(super) fn lawn_size() -> usize {
     static SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *SIZE.get_or_init(|| pack(&crate::foliage::lawn()).1.len())
+    *SIZE.get_or_init(|| pack(&crate::foliage::lawn(), true).1.len())
 }
 
-pub(super) fn mesh(s: &Shape) -> Mesh {
+/// 形 s を、光線の計算で使う形にする。tree は、階層も作るか。
+pub(super) fn mesh(s: &Shape, tree: bool) -> Mesh {
     let made = plant(s).unwrap_or_else(|| geometry::finest(s.kind, &s.params));
     // 取り込んだ木は、葉の塊の表面に葉を付ける
-    pack(&if s.kind == Kind::Mesh { crate::foliage::clothe(made) } else { made })
+    pack(&if s.kind == Kind::Mesh { crate::foliage::clothe(made) } else { made }, tree)
 }
 
 /// 植栽なら、葉を1枚ずつ作った形
 pub(super) fn plant(s: &Shape) -> Option<geometry::Mesh> {
     let part = (s.kind == Kind::Part).then(|| Part::from_u8(s.params[3] as u8)).flatten()?;
     crate::foliage::grow(part, s.params[0] / 2.0, s.params[1] / 2.0, s.params[2])
+}
+
+/// 形 s に、作図用の形 built とは別の、レンダリング用の細かい形があるか。
+/// 細かい形を作るには時間がかかるので、有無だけを知りたいときは detailed の代わりに使う。
+pub fn has_detail(s: &Shape, built: &geometry::Mesh) -> bool {
+    match s.kind {
+        Kind::Part => Part::from_u8(s.params[3] as u8).is_some_and(crate::foliage::grows),
+        Kind::Mesh => crate::asset::find(&s.params[3..7]).is_some_and(|m| m.coarse.is_some()) || crate::foliage::bare(built),
+        _ => false,
+    }
 }
 
 /// レンダリングで、作図用の形 built の代わりに使う細かい形。同じ形を使うなら None。
@@ -50,15 +62,19 @@ pub fn detailed(s: &Shape, built: &geometry::Mesh) -> Option<geometry::Mesh> {
     (made.triangles() != built.triangles()).then_some(made)
 }
 
-/// 三角形を、計算用の階層と並びにする
-pub(super) fn pack(m: &geometry::Mesh) -> Mesh {
+/// 三角形を、計算用の並びにする。tree なら階層も作り、三角形を階層の順に並べる。
+pub(super) fn pack(m: &geometry::Mesh, tree: bool) -> Mesh {
     let p = |i: u32| Vec3::from(m.pos[i as usize]);
     let list: Vec<[u32; 3]> = m.idx.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).filter(|t| (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length_squared() > 1e-16).collect();
-    let boxes: Vec<_> = list.iter().map(|t| {
-        let [a, b, c] = t.map(p);
-        (a.min(b).min(c), a.max(b).max(c))
-    }).collect();
-    let (nodes, order) = bvh::build(&boxes, 3);
+    let (nodes, order) = if tree {
+        let boxes: Vec<_> = list.iter().map(|t| {
+            let [a, b, c] = t.map(p);
+            (a.min(b).min(c), a.max(b).max(c))
+        }).collect();
+        bvh::build(&boxes, 3)
+    } else {
+        (vec![], (0..list.len() as u32).collect())
+    };
     // 折れ目の浅い辺では、隣の面と向きを平均して、曲面を滑らかに見せる
     let flat: Vec<Vec3> = list.iter().map(|t| {
         let [a, b, c] = t.map(p);

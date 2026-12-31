@@ -238,6 +238,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 | `src/` | 本体（Rust とシェーダー）。編集データ、立体の計算、描画、操作、ファイルの受け渡し |
 | `native/` | Swift の画面 |
 | `crates/kernel/` | 立体の足し引きをする幾何カーネル。本体からは独立している |
+| `crates/city/` | 実在する街並みと架空の都市を組み立てるコマンド（`light-bim-city`）。アプリには含まれない |
 | `scripts/` | アプリの組み立て（`bundle.sh`）、一連の確認（`check.sh`）、街並みの元のデータの取得（`sources.sh`） |
 | `tools/` | IFC と DXF を外から調べる Python のスクリプト |
 | `examples/` | テクスチャのメモリを測る試験用のコード |
@@ -259,10 +260,10 @@ sh scripts/check.sh
 sh scripts/check.sh quick
 ```
 
-1つずつ行うときは次のコマンドを使う。1つ目は単体テスト、2つ目は操作の自動確認である。操作の自動確認は、画面に出さず、egui で作った確認用の画面を使い、画像を `target/ui` に残す。
+1つずつ行うときは次のコマンドを使う。1つ目は単体テスト、2つ目は操作の自動確認である。操作の自動確認は、ウィンドウを開かずに作図面を動かし、設定には Swift の画面と同じ指示を送って確かめる。画像は `target/ui` に残る。`--only basics` のように題材を指定すると、その題材だけを確かめる。
 
 ```bash
-cargo test --release
+cargo test --release --workspace
 ```
 
 ```bash
@@ -291,8 +292,14 @@ cargo run --release -- import --file 建物.ifc --out 建物.lbim
 cargo run --release -- render --file 建物.lbim --scene 視点の名前 --out 画像.png
 ```
 
-見本の建物を作る `sample`、実在する街並みを組み立てる `osaka`、速さを測る `bench` などもある。すべてのコマンドと設定は次で表示する。
+見本の建物を作る `sample`、速さを測る `bench` などもある。すべてのコマンドと設定は次で表示する。
 
 ```bash
 cargo run --release -- help
+```
+
+実在する街並みと架空の都市は、別のコマンド `light-bim-city` で組み立てる。街の名前と設定は次で表示する。
+
+```bash
+cargo run --release -p light-bim-city -- help
 ```

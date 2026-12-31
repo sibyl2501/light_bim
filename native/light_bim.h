@@ -21,7 +21,6 @@ typedef struct {
     double wait;        // 次に描くまでの秒数。0 ならすぐ、負なら次の入力まで描かない
     uint32_t cursor;    // 0 矢印、1 開いた手、2 つかむ手、3 複写、4 左右の幅、5 文字、6 指さし
     uint32_t snapped;   // 点に吸着するたびに増える番号
-    uint32_t editing;   // 作図面の中の文字の欄を編集しているか
 } LightBimFrame;
 
 LightBim *lb_open(const char *path, void *layer, float w, float h, float scale, void (*wake)(void));
@@ -29,8 +28,6 @@ char *lb_error(void);
 void lb_close(LightBim *);
 void lb_resize(LightBim *, float w, float h, float scale);
 void lb_input(LightBim *, const LightBimInput *);
-// 文字の欄への入力。kind は 0 確定した文字、1 変換中の文字、2 変換の確定
-void lb_text(LightBim *, const char *text, uint32_t kind);
 LightBimFrame lb_draw(LightBim *);
 char *lb_state(LightBim *);
 char *lb_command(LightBim *, const char *json);

@@ -468,7 +468,11 @@ fn layer_rows(p: &mut Page, t: &Type) -> Option<Vec<Layer>> {
 
 impl App {
     /// 選択のうち、この道具で作る部材。選択の道具なら、選んだ部材すべて。
+    /// 選んだ部材を写す道具などでは空にし、部材の設定ではなく、写す回数などの道具の設定を出す。
     fn chosen(&self, tool: Tool) -> Vec<Id> {
+        if tool.moves() {
+            return vec![];
+        }
         let d = &self.doc.data;
         let fits = |i: &Id| d.elements.get(i).and_then(|e| d.types.get(&e.ty)).is_some_and(|t| tool == Tool::Select || tool.fits(t));
         let mut v: Vec<Id> = self.selected.iter().copied().filter(fits).collect();
@@ -498,9 +502,25 @@ impl App {
         }
     }
 
-    /// 設定を開く道具。部材を選んでいれば、その部材を作る道具にする。
+    /// 部材の符号を付け替える
+    pub(super) fn retype(&mut self, ids: Vec<Id>, ty: Id) {
+        let types = &self.doc.data.types;
+        let block = |t: Id| types.get(&t).and_then(|t| Some((t.model?, if let Section::Block { h, .. } = t.section { h } else { 0.0 })));
+        let items = ids.iter().filter_map(|i| {
+            let e = self.doc.data.elements.get(i)?;
+            let mut body = e.body.clone();
+            // 3Dモデルでは立体も替え、足もとの高さをそろえる
+            if let (Body::Mesh { shape, at, .. }, Some((m, h)), Some((_, old))) = (&mut body, block(ty), block(e.ty)) {
+                *shape = m;
+                at.dz += (h - old) / 2.0;
+            }
+            Some((*i, Some(Item::Element(Element { ty, body }))))
+        }).collect();
+        self.commit("符号を付け替え", items);
+    }
+    /// 設定を開く道具。部材を選んでいれば選択の道具にして、その部材の設定を出す。
     pub(super) fn tool_to_set(&self) -> Tool {
-        if self.selected.is_empty() { self.tool } else { Tool::Select }
+        if self.selected.is_empty() || self.tool.moves() { self.tool } else { Tool::Select }
     }
 
     /// 符号の一覧。道具を右クリックしたときのメニューに使う。

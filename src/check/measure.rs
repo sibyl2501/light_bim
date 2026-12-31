@@ -266,10 +266,10 @@ pub fn waits(file: &Path) -> Result<()> {
     measure("高画質の表示にする", &mut |ui| ui.app().viewer.fine = true, &shown)?;
     measure("分類を1つ隠す", &mut |ui| ui.app().hidden = 1 << Role::Object as u32, &shown)?;
     measure("隠した分類を戻す", &mut |ui| ui.app().hidden = 0, &shown)?;
-    // Swift の画面と同じように、開始を押すまでは3Dを見せる
-    measure("レンダリングの画面にする", &mut |ui| { ui.app().wait_for_start(true); ui.app().run(Action::Render) }, &|ui| !ui.app().panes[1].busy())?;
+    // 開始を押すまでは3Dを見せる
+    measure("レンダリングの画面にする", &mut |ui| { ui.app().run(Action::Render) }, &|ui| !ui.app().panes[1].busy())?;
     measure("レンダリングを始める", &mut |ui| ui.app().start_render(), &|ui| ui.app().render_done() >= 1)?;
-    measure("3Dの画面に戻る", &mut |ui| { ui.app().stop_render(); ui.app().wait_for_start(false); ui.app().run(Action::Layout(Layout::Space)) }, &shown)?;
+    measure("3Dの画面に戻る", &mut |ui| { ui.app().stop_render(); ui.app().run(Action::Layout(Layout::Space)) }, &shown)?;
     let idle = |ui: &mut Headless| !ui.app().working();
     measure("視点の候補を選ぶ", &mut |ui| ui.app().run(Action::SuggestViews), &idle)?;
     measure("平面図を下見する", &mut |ui| ui.app().run(Action::Drawings), &|ui| ui.app().sheet_page().is_some())?;

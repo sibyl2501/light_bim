@@ -36,11 +36,8 @@ impl App {
         Screen { rect: self.panes[pane].rect, cam: self.panes[pane].cam }
     }
 
-    /// 表示領域のうち、上に重なる欄で隠れる幅。egui の画面では、平面の左上に階の一覧が重なる。
+    /// 表示領域のうち、Swift が上に重ねる欄で隠れる幅
     pub(super) fn covered(&self, pane: usize) -> Cover {
-        if !self.native {
-            return Cover { left: if pane == 0 { super::panels::LEVELS } else { 0.0 }, ..Cover::default() };
-        }
         // 平面と3Dを並べているときは、左の欄は平面だけに、右の欄は3Dだけに重なる
         let split = self.layout == Layout::Split;
         let c = self.cover;
@@ -63,7 +60,7 @@ impl App {
         self.navigate(ui, &r, pane);
         let screen = Screen { rect, cam: self.panes[pane].cam };
         let cursor = r.hover_pos();
-        let (mods, wants) = (ui.input(|i| i.modifiers), ui.ctx().egui_wants_keyboard_input());
+        let mods = ui.input(|i| i.modifiers);
 
         // カーソルの下の点と部材
         if let Some(c) = cursor.filter(|_| self.panes[pane].drag.is_none()) {
@@ -188,7 +185,7 @@ impl App {
         }
         self.caption(&p, rect, pane);
         let busy = self.panes[pane].pending;
-        if busy || (!wants && pane == 1 && r.hovered() && self.walking(ui)) {
+        if busy || (pane == 1 && r.hovered() && self.walking(ui)) {
             ui.ctx().request_repaint();
         }
     }
@@ -341,7 +338,7 @@ impl App {
                 let step = (away.max(1.5) * (1.0 - 1.0 / k)).max(-1000.0);
                 cam.eye += screen.ray(cursor).1.normalize() * step;
             }
-            if pane == 1 && self.input.typed.is_empty() && !ui.ctx().egui_wants_keyboard_input() && self.walking(ui) {
+            if pane == 1 && self.input.typed.is_empty() && self.walking(ui) {
                 use egui::Key::*;
                 let (dt, fast, on) = ui.input(|i| {
                     let on = |k| i.key_down(k) as i32 as f32;
@@ -655,21 +652,10 @@ impl App {
             return;
         }
         let g = p.layout_no_wrap(text.join("　　"), FontId::proportional(11.5), gray(26));
-        let c = if self.native { self.covered(pane) } else { Cover::default() };
+        let c = self.covered(pane);
         let r = Rect::from_min_size(rect.left_bottom() + vec2(c.left, -c.bottom - g.size().y - 10.0), g.size() + vec2(20.0, 10.0));
         p.rect_filled(r, 0.0, veil(236));
         p.galley(r.min + vec2(10.0, 5.0), g, gray(26));
-    }
-
-    /// 3Dの右上：表示する高さの範囲
-    fn range_bar(&mut self, ctx: &egui::Context, view: Rect) {
-        let mut run = None;
-        egui::Area::new(egui::Id::unique("range")).fixed_pos(view.right_top()).pivot(Align2::RIGHT_TOP).constrain(false).fade_in(false).show(ctx, |ui| {
-            egui::Frame::new().fill(Color32::from_white_alpha(236)).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| self.ranges(ui, &mut run));
-        });
-        if let Some(a) = run {
-            self.run(a);
-        }
     }
 
     /// 2つの表示領域を並べる
@@ -709,15 +695,6 @@ impl App {
         }
         if self.layout == Layout::Plan {
             self.drop_live(renderer);
-        }
-        let ctx = ui.ctx().clone();
-        // 見る画面では、階で切って見るときだけ、階の一覧を出す
-        let show = !self.native && (!self.viewer.on || self.layout != Layout::Space || self.range != Range::All);
-        if show {
-            self.levels(&ctx, rect);
-        }
-        if self.layout != Layout::Plan && !self.native {
-            self.range_bar(&ctx, rect);
         }
     }
 }

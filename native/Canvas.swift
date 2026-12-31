@@ -4,7 +4,7 @@ import AppKit
 import SwiftUI
 
 /// 作図面。描くのは Rust で、ここでは入力を渡し、次に描く時刻を管理する。
-final class Canvas: NSView, NSTextInputClient {
+final class Canvas: NSView {
     private let metal = CAMetalLayer()
     private var link: CADisplayLink?
     /// 次に描く時刻の予約
@@ -13,10 +13,6 @@ final class Canvas: NSView, NSTextInputClient {
     private var snapped: UInt32 = 0
     /// 最後に振動させた時刻
     private var felt = 0.0
-    /// 作図面の中の文字の欄に入力しているか
-    private(set) var editing = false
-    /// 日本語入力で変換中の文字
-    private var marked = ""
     /// 最後に描いたコマにかかった時間（ms）。動作の確認に使う。
     private(set) var frames: [Double] = []
     var engine: Engine { .shared }
@@ -128,11 +124,6 @@ final class Canvas: NSView, NSTextInputClient {
             DispatchQueue.main.asyncAfter(deadline: .now() + f.wait, execute: w)
         }
         [NSCursor.arrow, .openHand, .closedHand, .dragCopy, .columnResize, .iBeam, .pointingHand][Int(min(f.cursor, 6))].set()
-        if editing != (f.editing != 0) {
-            editing.toggle()
-            marked = ""
-            inputContext?.discardMarkedText()
-        }
         if f.snapped != snapped {
             snapped = f.snapped
             feel()
@@ -205,9 +196,7 @@ final class Canvas: NSView, NSTextInputClient {
 
     // ---- キー ----
 
-    /// 作図の間は日本語入力を使わない。寸法を打って Enter を1回押せば確定する。
-    override var inputContext: NSTextInputContext? { editing ? super.inputContext : nil }
-
+    /// 日本語入力を通さず、打ったキーをそのまま本体へ送る。寸法を打って Enter を1回押せば確定する。
     private func key(_ e: NSEvent, _ kind: UInt32) {
         send(e, kind) {
             $0.code = UInt32(e.keyCode)
@@ -215,46 +204,10 @@ final class Canvas: NSView, NSTextInputClient {
             $0.repeats = e.isARepeat ? 1 : 0
         }
     }
-    /// 文字の欄を編集している間は、日本語入力に渡す。⌘ と組み合わせたキーは、いつも本体へ送る。
-    override func keyDown(with e: NSEvent) {
-        if editing, !e.modifierFlags.contains(.command) {
-            pressed = e
-            interpretKeyEvents([e])
-            pressed = nil
-        } else {
-            key(e, 7)
-        }
-    }
+    override func keyDown(with e: NSEvent) { key(e, 7) }
     override func keyUp(with e: NSEvent) { key(e, 8) }
     override func flagsChanged(with e: NSEvent) { send(e, 9) }
     override func cancelOperation(_ sender: Any?) {}
-
-    // ---- 作図面の中にある文字の欄（部屋の名前など）への日本語入力 ----
-
-    /// 日本語入力に渡しているキー。文字にならないキー（矢印など）は、これを使って本体へ送り直す（doCommand）。
-    private var pressed: NSEvent?
-    private func text(_ s: Any, _ kind: UInt32) {
-        let t = (s as? NSAttributedString)?.string ?? s as? String ?? ""
-        _ = engine.enter { lb_text($0, t, kind) }
-        wake()
-    }
-    func insertText(_ s: Any, replacementRange: NSRange) { text(s, marked.isEmpty ? 0 : 2); marked = "" }
-    func setMarkedText(_ s: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        marked = (s as? NSAttributedString)?.string ?? s as? String ?? ""
-        text(marked, 1)
-    }
-    func unmarkText() { if !marked.isEmpty { text(marked, 2); marked = "" } }
-    override func doCommand(by selector: Selector) { if let e = pressed { key(e, 7) } }
-    func hasMarkedText() -> Bool { !marked.isEmpty }
-    func markedRange() -> NSRange { marked.isEmpty ? NSRange(location: NSNotFound, length: 0) : NSRange(location: 0, length: marked.utf16.count) }
-    func selectedRange() -> NSRange { NSRange(location: marked.utf16.count, length: 0) }
-    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
-    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }
-    func characterIndex(for point: NSPoint) -> Int { NSNotFound }
-    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
-        let p = window?.mouseLocationOutsideOfEventStream ?? .zero
-        return window?.convertToScreen(NSRect(origin: p, size: CGSize(width: 1, height: 18))) ?? .zero
-    }
 }
 
 /// SwiftUI の画面に作図面を入れる

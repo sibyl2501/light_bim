@@ -35,7 +35,7 @@ jobs:
             ~/.cargo/registry
             target
           key: cargo-${{ hashFiles('**/Cargo.lock') }}
-      - run: cargo clippy --release --locked --all-targets -- -D warnings
-      - run: cargo test --release --locked
+      - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --release --locked --workspace
       - run: cargo test --release
         working-directory: crates/kernel

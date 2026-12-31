@@ -147,15 +147,7 @@ pub(super) fn frame(ui: &mut Headless, out: &Path) -> Result<usize> {
     let c1 = *ui.app().selected.iter().next().unwrap();
     let ty = ui.app().doc.data.elements[&c1].ty;
     let height = |ui: &mut Headless| ui.app().doc.data.types[&ty].section.size().1;
-    let c = ui.find("せい", 0)?.center();
-    ui.click(1290.0, c.y)?;
-    ui.modifiers = Modifiers::COMMAND;
-    ui.key(Key::A)?;
-    ui.modifiers = Modifiers::NONE;
-    ui.text("500*2")?;
-    ensure!(ui.app().selected.len() == 1, "欄に打った文字が図面の操作になった");
-    ui.key(Key::Enter)?;
-    ui.step(vec![])?;
+    set(ui, "tool", "せい", 0, "500*2".into())?;
     ensure!(height(ui) == 1000.0, "断面を変えられない: {}", height(ui));
     ui.save(&out.join("06b-section.png"))?;
     ui.app().run(Action::Undo);
@@ -172,14 +164,12 @@ pub(super) fn frame(ui: &mut Headless, out: &Path) -> Result<usize> {
     ensure!(ui.app().panes[1].cam.eye.distance(eye) > 0.5, "拡大できない");
 
     // 機能検索：ひらがなで探して実行する
-    ui.modifiers = Modifiers::COMMAND;
-    ui.key(Key::K)?;
-    ui.modifiers = Modifiers::NONE;
-    ui.step(vec![])?;
-    ui.text("てんけん")?;
-    ui.save(&out.join("07-palette.png"))?;
-    ui.key(Key::Enter)?;
-    ui.save(&out.join("08-check.png"))?;
+    let list = ui.command(json!({ "do": "catalog" }))?;
+    let found = list["actions"].as_array().into_iter().flatten().find(|a| a["alias"].as_str().is_some_and(|t| t.contains("てんけん")));
+    let id = found.and_then(|a| a["id"].as_str()).context("ひらがなで点検を探せない")?.to_owned();
+    act(ui, &id)?;
+    ensure!(!rows(ui, "checks")?.is_empty(), "点検の結果が出ない");
+    ui.command(json!({ "do": "dismiss", "name": "checks" }))?;
     Ok(before)
 }
 
@@ -306,6 +296,12 @@ pub(super) fn curves(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 表示している表の行
+fn table(ui: &mut Headless) -> Result<Vec<Value>> {
+    let t = ui.command(json!({ "do": "rows" }))?;
+    t["rows"].as_array().cloned().with_context(|| format!("表ができていない: {t}"))
+}
+
 /// 寸法の書き込みと図面。躯体だけの見本も開いてみる。
 pub(super) fn sheets(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     // 寸法を書き込み、図面を下見してPDFに書き出す
@@ -347,7 +343,7 @@ pub(super) fn sheets(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.app().run(Action::Delete);
     ui.app().run(Action::Quantities);
     ui.settle()?;
-    ensure!(ui.find("部材がありません。", 0).is_ok(), "編集した後の数量表が古い");
+    ensure!(table(ui)?.is_empty(), "編集した後の数量表が古い");
     let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while ui.app().exporting_ifc() && std::time::Instant::now() < limit {
         ui.step(vec![])?;
@@ -356,7 +352,7 @@ pub(super) fn sheets(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ensure!(std::fs::read_to_string(&ifc)?.contains("IFCCOLUMN"), "IFC に、書き出しを始めたときの柱がない");
     ui.app().run(Action::Undo);
     ui.settle()?;
-    ensure!(ui.find("部材がありません。", 0).is_err(), "元に戻した後の数量表が古い");
+    ensure!(!table(ui)?.is_empty(), "元に戻した後の数量表が古い");
 
     for (t, name) in [(Template::House, "house"), (Template::Concrete, "concrete"), (Template::Tower, "tower"), (Template::Twisted, "twisted"), (Template::Home, "home")] {
         ui.app().open(&dir.join(format!("{name}.lbim")), Some(t))?;
@@ -393,10 +389,10 @@ pub(super) fn parts(ui: &mut Headless, out: &Path) -> Result<()> {
     let moved = ui.app().doc.data.elements[&shelf].points()[0].xy();
     ensure!(moved.distance(glam::DVec2::new(8000.0, 2000.0)) < 60.0, "点を動かせない: {moved}");
     // コピーして別の階に貼り付ける
-    ui.step(vec![egui::Event::Copy])?;
+    ui.command(json!({ "do": "run", "name": "Copy" }))?;
     let n = ui.app().doc.data.elements.len();
     ui.app().run(Action::LevelUp);
-    ui.step(vec![egui::Event::Paste("x".into())])?;
+    ui.command(json!({ "do": "run", "name": "Paste" }))?;
     ensure!(ui.app().doc.data.elements.len() == n + 1, "貼り付けできない");
     for _ in 0..4 {
         ui.app().run(Action::Undo);

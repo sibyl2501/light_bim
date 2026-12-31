@@ -8,14 +8,13 @@ use crate::gltf::{Model, Ready};
 use crate::ifc_read::{How, Imported, Watch};
 use crate::asset::{self, Loaded, ink};
 use anyhow::Result;
-use egui::{Color32, ComboBox, Pos2, Rect, RichText, Stroke, Ui, pos2, vec2};
+use egui::{Color32, Pos2, Rect, Stroke, pos2, vec2};
 use glam::DVec2;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use super::theme::MUTED;
 
 /// 別のスレッドで読み込んだ結果
 enum Arrived {
@@ -348,128 +347,6 @@ impl App {
                     }
                 }
                 Content::Shape(_) | Content::Facts(_) | Content::Texture(_) => {}
-            }
-        }
-    }
-
-    /// 右の欄：下図の一覧と設定
-    pub(super) fn underlay_panel(&mut self, ui: &mut Ui) {
-        if ui.add(super::theme::act("下図を読み込む…")).clicked() {
-            self.pick_underlay();
-        }
-        ui.label(RichText::new("PDF、DXF、PNG、JPEGなど。作業中の階の平面に敷きます。").small().color(MUTED));
-        let list: Vec<(Id, Underlay, String)> = self
-            .doc
-            .data
-            .underlays
-            .iter()
-            .filter(|u| u.1.level == self.level)
-            .map(|(i, u)| (*i, u.clone(), self.doc.data.assets.get(&u.asset).map_or(String::new(), |a| a.name.clone())))
-            .collect();
-        if self.under.current.is_none_or(|c| !list.iter().any(|l| l.0 == c)) {
-            self.under.current = list.first().map(|l| l.0);
-        }
-        for (id, u, name) in &list {
-            ui.horizontal(|ui| {
-                let mut shown = u.shown;
-                if ui.checkbox(&mut shown, "").on_hover_text("表示する").changed() {
-                    self.commit("下図の表示を切り替え", vec![(*id, Some(Item::Underlay(Underlay { shown, ..u.clone() })))]);
-                }
-                if super::theme::item(ui, self.under.current == Some(*id), name, "").clicked() {
-                    self.under.current = Some(*id);
-                }
-            });
-        }
-        let Some((id, u, _)) = list.into_iter().find(|l| Some(l.0) == self.under.current) else { return };
-        ui.separator();
-        ui.radio_value(&mut self.under.moving, false, "2点の長さで縮尺を合わせる");
-        ui.radio_value(&mut self.under.moving, true, "2点で位置を合わせる");
-        ui.label(RichText::new(if self.under.moving { "下図の上の点、動かしたい先（通り芯の交点など）の順にクリックします" } else { "寸法の分かる線の両端をクリックし、長さ（mm）を打って Enter" }).small().color(MUTED));
-        ui.separator();
-        let mut next = u.clone();
-        for (k, l) in ["x", "y"].iter().enumerate() {
-            if let Some(v) = super::theme::row(ui, &format!("位置 {l}"), |ui| super::theme::field(ui, ("under", k, id), u.at[k], " mm", -1e8..=1e8)) {
-                next.at[k] = v;
-            }
-        }
-        if let Some(v) = super::theme::row(ui, "向き", |ui| super::theme::field(ui, ("under angle", id), u.angle, "°", -360.0..=360.0)) {
-            next.angle = v;
-        }
-        let key = ui.scope_id().with(("alpha", id));
-        let mut alpha = ui.data(|d| d.get_temp::<f64>(key)).unwrap_or(u.alpha);
-        let r = super::theme::row(ui, "濃さ", |ui| {
-            ui.spacing_mut().slider_width = 130.0;
-            ui.add(egui::Slider::new(&mut alpha, 0.1..=1.0).show_value(false))
-        });
-        ui.data_mut(|d| d.insert_temp(key, alpha));
-        if r.drag_stopped() || r.changed() && !r.dragged() {
-            next.alpha = alpha;
-            ui.data_mut(|d| d.remove::<f64>(key));
-        }
-        if let Some(Content::Lines(l)) = self.doc.data.assets.get(&u.asset).map(|a| a.content.clone()) {
-            egui::CollapsingHeader::new(format!("レイヤー　{}", l.layers.len())).show(ui, |ui| {
-                for (i, name) in l.layers.iter().enumerate() {
-                    let i = i as u16;
-                    let mut on = !u.off.contains(&i);
-                    if ui.checkbox(&mut on, name).changed() {
-                        if on { next.off.retain(|k| *k != i) } else { next.off.push(i) }
-                    }
-                }
-            });
-        }
-        if next != u {
-            self.commit("下図の設定を変更", vec![(id, Some(Item::Underlay(next)))]);
-        }
-        if ui.add(super::theme::act("この下図を削除")).clicked() {
-            // ほかの下図で使っていなければ、素材も消す
-            let shared = self.doc.data.underlays.iter().any(|(i, o)| *i != id && o.asset == u.asset);
-            let mut items = vec![(id, None)];
-            if !shared {
-                items.push((u.asset, None));
-            }
-            self.commit("下図を削除", items);
-        }
-    }
-
-    /// PDF のページと縮尺を決めてもらう画面、読み込みの結果
-    pub(super) fn underlay_dialogs(&mut self, ctx: &egui::Context) {
-        let center = |title: &'static str| egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]);
-        if let Some(mut a) = self.under.ask.take() {
-            let (mut open, mut go) = (true, false);
-            center("PDFを下図にする").open(&mut open).show(ctx, |ui| {
-                ui.label(a.path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
-                ui.horizontal(|ui| {
-                    ui.label("ページ");
-                    let mut n = a.page + 1;
-                    ui.add(egui::DragValue::new(&mut n).range(1..=a.pages).suffix(format!(" / {}", a.pages)));
-                    a.page = n - 1;
-                });
-                ui.horizontal(|ui| {
-                    ui.label("図面の縮尺");
-                    ComboBox::from_id_salt("paper scale").selected_text(format!("1/{}", a.paper)).show_ui(ui, |ui| {
-                        for s in [1.0, 10.0, 20.0, 30.0, 50.0, 100.0, 150.0, 200.0, 250.0, 300.0, 500.0, 600.0] {
-                            ui.selectable_value(&mut a.paper, s, format!("1/{s}"));
-                        }
-                    });
-                });
-                ui.label(RichText::new("紙に縮小して印刷したPDFなどは、読み込んだ後に2点の長さで縮尺を合わせられます。").small().color(MUTED));
-                go = ui.add(super::theme::main_act("読み込む")).clicked();
-            });
-            if go {
-                self.load_underlay(a.path, a.page, a.paper);
-            } else if open {
-                self.under.ask = Some(a);
-            }
-        }
-        if let Some(report) = self.windows.report.take() {
-            let mut open = true;
-            center("IFCの読み込み結果").open(&mut open).show(ctx, |ui| {
-                for l in &report {
-                    ui.label(l);
-                }
-            });
-            if open {
-                self.windows.report = Some(report);
             }
         }
     }

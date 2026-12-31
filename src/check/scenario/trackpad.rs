@@ -224,19 +224,10 @@ pub(super) fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     ui.app().remember(None);
     ui.app().control.speed = Speed::Even;
     batched(ui, wall)?;
-    // 低いウィンドウでも、「表示」のメニューをスクロールして、いちばん下の設定を選べる
-    let mut low = Headless::new(&dir.join("low.lbim"), 1100.0, 500.0, 1.0)?;
-    low.settle()?;
-    let p = low.find("表示", 0)?.center();
-    low.click(p.x, p.y)?;
-    low.hover(p.x + 40.0, 300.0)?;
-    low.swipe(0.0, -900.0)?;
-    low.settle()?;
-    low.save(&out.join("32-low-menu.png"))?;
-    let p = low.find("常に省電力", 0)?.center();
-    ensure!(p.y < 500.0, "メニューの下の項目が画面の外にある: {p:?}");
-    low.click(p.x, p.y)?;
-    ensure!(low.app().control.pace == Pace::Half, "低いウィンドウで、画面の動きを選べない");
+    // 「表示」のメニューの項目と同じ操作で、画面の動きを選べる
+    act(ui, "Pace(Half)")?;
+    ensure!(ui.app().control.pace == Pace::Half, "画面の動きを選べない");
+    act(ui, "Pace(Auto)")?;
     println!("トラックパッドの試験: 成功");
     Ok(())
 }

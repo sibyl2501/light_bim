@@ -1,9 +1,8 @@
-//! 編集の状態と操作。標準の画面は native/ の Swift で、native.rs がつなぐ。
+//! 編集の状態と操作。画面は native/ の Swift で、native.rs がつなぐ。
 //!
 //! - 道具と操作の一覧（名前、キー、作図の設定）：actions.rs
 //! - Swift の画面に出す項目：page.rs、pages.rs、asks.rs と、render.rs・drawings.rs・viewer.rs などの末尾
-//! - 作図面の中（両方の画面で使う）：viewport.rs、tools.rs、gestures.rs、lines.rs
-//! - egui の画面（操作の自動確認と、コマンドで直接開いたときに使う）：shell.rs、panels.rs、editor.rs、options.rs
+//! - 作図面：shell.rs（1コマの描画）、keys.rs（処理の流れとキー）、viewport.rs、tools.rs、gestures.rs、lines.rs
 //!
 //! 操作が画面に反映されるまで
 //! 1. メニューやキーは Action になり、App::run に入る。作図面のクリックは tools.rs の App::click に入る
@@ -15,19 +14,17 @@ mod actions;
 mod asks;
 mod choices;
 mod drawings;
-mod editor;
-mod page;
-mod pages;
 mod gestures;
 mod groups;
+mod keys;
 mod later;
 mod lines;
 mod models;
 mod motion;
 mod native;
-mod options;
 mod pace;
-mod panels;
+mod page;
+mod pages;
 mod render;
 mod shell;
 mod tables;
@@ -37,7 +34,7 @@ mod underlay;
 mod viewer;
 mod viewport;
 
-pub use shell::{Headless, run};
+pub use shell::Headless;
 
 use crate::build::{self, Builder, Items, Template, Twist};
 use crate::camera::Camera;
@@ -54,11 +51,10 @@ use crate::scene::Scene;
 use anyhow::Result;
 use glam::{DVec2, DVec3, Vec2, Vec3};
 use later::{Got, Later};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Weak;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use actions::GROUPS;
 pub use actions::{Action, Layout, Options, Range, Shape, Tool};
 pub use gestures::{Hand, Speed};
 pub use models::{guess, standing};
@@ -70,7 +66,6 @@ pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// 開いている補助画面
 #[derive(Default)]
 pub struct Windows {
-    palette: Option<(String, usize)>,
     grids: Option<(String, String, bool)>,
     copy_up: Option<(i32, i32, Twist)>,
     checks: Option<Vec<(Id, String)>>,
@@ -94,18 +89,6 @@ struct Clipboard {
     doc: u64,
     level: Id,
     list: Vec<(Id, Element)>,
-}
-
-/// 選択した部材の集計
-#[derive(Clone, Default)]
-pub struct Summary {
-    /// 符号ごとの数
-    counts: BTreeMap<Id, usize>,
-    volume: f64,
-    /// 1つだけ選んだ床の、柱や梁と重なる部分の体積
-    overlap: f64,
-    /// 選択した部材が属する小屋組
-    roof: Option<Id>,
 }
 
 /// 作図面の上に重なった欄で隠れる幅（ポイント）
@@ -198,13 +181,11 @@ pub struct Cache {
     /// 平面に描いた線の番号と、それを調べたときの編集の回数
     pub strokes: Option<(u64, Vec<Id>)>,
     /// 平面に重ねる床の輪郭と建具の記号、それを求めたときの条件
-    pub     lines: Option<((u64, Id, (u32, u32), [u32; 2]), Vec<Vec<DVec3>>, Vec<Vec<DVec2>>)>,
+    pub lines: Option<((u64, Id, (u32, u32), [u32; 2]), Vec<Vec<DVec3>>, Vec<Vec<DVec2>>)>,
     /// 符号ごとの使用数と、それを数えたときの編集の回数
     pub uses: Option<(u64, HashMap<Id, usize>)>,
     /// 表示中の表と、それを求めたときの編集の回数
     pub table: Option<(tables::Key, tables::Made)>,
-    /// 選択した部材の集計と、それを求めたときの編集の回数・選択の番号
-    pub summary: Option<((u64, u64), Summary)>,
 }
 
 /// 操作の割り当てと、画面を描き直す頻度
@@ -306,8 +287,6 @@ pub struct App {
     pub viewer: viewer::Viewer,
     pub play: motion::Play,
     pub work: Work,
-    /// Swift の画面から使っているか。メニューや道具は Swift が表示し、ここでは作図面だけを描く。
-    native: bool,
     /// Swift の画面で、作図面の上に浮かせた道具や一覧
     cover: Cover,
     /// 道具を選んだときに外れた選択と、その時刻。道具のダブルクリックで設定を開くときに戻す。
@@ -358,13 +337,12 @@ impl App {
             windows: Windows { new: fresh, ..Default::default() }, marks: 0, edit_ms: 0.0,
             parked: None, away: false,
             input: Input { points: vec![], arc_end: None, snap: None, snap_plan: true, picked: None, pointed: None, typed: String::new(), nudge: None },
-            cache: Cache { regions: None, edits: 0, panels_changed: 0, strokes: None, lines: None, uses: None, table: None, summary: None },
+            cache: Cache { regions: None, edits: 0, panels_changed: 0, strokes: None, lines: None, uses: None, table: None },
             control: Control { hand: Hand::default(), speed: Speed::default(), settings: None, pace: Pace::default(), slow: false, fingers: false, smart: false, touched: Instant::now() },
             notice: Notice { trouble: None, checked: 0, message: None },
             viewer: Default::default(),
             play: Default::default(),
             work: Default::default(),
-            native: false,
             cover: Cover::default(),
             dropped: None,
         };
@@ -599,7 +577,7 @@ impl App {
     }
 
     fn set_tool(&mut self, tool: Tool) {
-        if matches!(tool, Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror) && self.selected.is_empty() {
+        if tool.moves() && self.selected.is_empty() {
             return self.say("先に部材を選択してください");
         }
         self.tool = tool;
@@ -607,7 +585,7 @@ impl App {
         self.input.points.clear();
         self.input.typed.clear();
         self.hovered = None;
-        if !matches!(tool, Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror | Tool::Select) {
+        if !tool.moves() && tool != Tool::Select {
             if !self.selected.is_empty() {
                 self.dropped = Some((std::mem::take(&mut self.selected), Instant::now()));
             }
@@ -1021,7 +999,6 @@ impl App {
                 }
             }
             // ---- 設定 ----
-            Action::Palette => self.windows.palette = Some(Default::default()),
             Action::Hand(h) => self.set_hand(h),
             Action::Pace(p) => self.set_pace(p),
             Action::Speed(s) => self.set_speed(s),

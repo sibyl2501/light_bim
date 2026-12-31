@@ -30,8 +30,7 @@ pub(super) fn background(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()
     };
     // 横に長いので、3Dのタブを開くと全体表示の視点が変わる建物
     ui.app().open(&dir.join("background.lbim"), Some(Template::Museum))?;
-    ui.app().run(Action::Render);
-    ui.app().windows.studio.as_mut().unwrap().settings.samples = 100_000;
+    start_render(ui, 100_000)?;
     // 形状は別のスレッドで準備するので、計算が始まるまで待つ
     let t = Instant::now();
     while state(ui).is_none() && t.elapsed() < Duration::from_secs(20) {
@@ -68,30 +67,55 @@ pub(super) fn background(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()
     ui.app().run(Action::Layout(Layout::Space));
     ui.settle()?;
     ensure!(ui.app().panes[1].cam == space && ui.app().hidden != 0, "3Dの視点が残らない");
-    // ボタンを押したときだけ、3Dの視点で作り直す
-    ui.app().run(Action::Render);
-    ui.step(vec![])?;
-    ui.step(vec![])?;
-    let b = ui.find("3Dの視点で作り直す", 0)?.center();
-    ui.click(b.x, b.y)?;
-    run(ui, 600)?;
-    let second = state(ui).map(|s| s.0);
-    ensure!(ui.app().panes[1].cam == space && second.is_some() && second != first, "3Dの視点で作り直せない");
-    // 画像の上で視点を動かすと作り直し、3Dには、ボタンを押したときだけ移る
+    // 計算している間は、画像の上で視点を動かせず、視点をそろえるボタンも出ない
+    act(ui, "Render")?;
     let c = ui.app().screen(1).rect.center();
     ui.hover(c.x, c.y)?;
     ui.swipe(-60.0, 0.0)?;
-    run(ui, 600)?;
+    ensure!(ui.app().panes[1].cam == own && state(ui).map(|s| s.0) == first, "計算している間に視点が動く");
+    ensure!(!shows(ui, "render", "3Dの視点に合わせる")?, "計算している間に、視点をそろえるボタンが出る");
+    // 中止を押し、計算のスレッドが止まるまで待つ
+    let stop = |ui: &mut Headless| -> Result<()> {
+        ui.command(json!({ "do": "stop" }))?;
+        finish_render(ui).map(drop)
+    };
+    // 中止してボタンを押すと3Dの視点になり、開始を押すと、その視点で作り直す
+    let restart = |ui: &mut Headless, name: &str, old: Option<Instant>| -> Result<Option<Instant>> {
+        ui.settle()?;
+        ensure!(state(ui).map(|s| s.0) == old, "{name}：開始を押していないのに作り直す");
+        ui.command(json!({ "do": "start" }))?;
+        let t = Instant::now();
+        while state(ui).map(|s| s.0) == old {
+            ensure!(t.elapsed() < Duration::from_secs(20), "{name}：作り直しが始まらない");
+            ui.step(vec![])?;
+        }
+        run(ui, 400)?;
+        Ok(state(ui).map(|s| s.0))
+    };
+    stop(ui)?;
+    press(ui, "render", "3Dの視点に合わせる")?;
+    let second = restart(ui, "3Dの視点", first)?;
+    ensure!(ui.app().panes[1].cam == space && second.is_some(), "3Dの視点で作り直せない");
+    // 中止した後は画像の上で視点を変えられ、3Dには、ボタンを押したときだけ移る
+    stop(ui)?;
+    ui.hover(c.x, c.y)?;
+    ui.swipe(-60.0, 0.0)?;
+    ui.settle()?;
     let turned = ui.app().panes[1].cam;
-    ensure!(turned != space && state(ui).map(|s| s.0) != second, "画像の上で視点を変えられない");
+    ensure!(turned != space, "画像の上で視点を変えられない");
+    restart(ui, "画像の上で変えた視点", second)?;
+    ensure!(ui.app().panes[1].cam == turned, "作り直すと視点が変わる");
     ui.app().run(Action::Layout(Layout::Space));
     ui.settle()?;
     ensure!(ui.app().panes[1].cam == space, "画像の視点が、3Dに移ってしまう");
-    ui.app().run(Action::Render);
-    ui.step(vec![])?;
-    ui.step(vec![])?;
-    let b = ui.find("3Dをこの視点にする", 0)?.center();
-    ui.click(b.x, b.y)?;
+    act(ui, "Render")?;
+    stop(ui)?;
+    press(ui, "render", "3Dをこの視点にする")?;
+    // 視点も設定も変えていなければ、開始を押すと続きから計算する
+    let old = state(ui).context("中止すると計算が消える")?;
+    ui.command(json!({ "do": "start" }))?;
+    grows(ui, "中止した後の続き")?;
+    ensure!(state(ui).is_some_and(|s| s.0 == old.0), "続きではなく、初めから計算する");
     ui.app().run(Action::Layout(Layout::Space));
     ui.settle()?;
     ensure!(ui.app().panes[1].cam == turned, "画像の視点を3Dに移せない");
@@ -122,8 +146,8 @@ pub(super) fn background(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()
     ui.app().run(Action::Rotate);
     ui.step(vec![])?;
     ensure!(state(ui).is_none(), "古くなった計算が残る");
-    ui.app().run(Action::Render);
-    run(ui, 600)?;
+    act(ui, "Render")?;
+    restart(ui, "建物を変えた後", None)?;
     ensure!(state(ui).is_some() && ui.app().panes[1].cam == turned, "建物を変えた後に作り直せない");
     // レンダリングを開いたまま別の建物を開くと、前の建物の視点は残らない
     ui.app().open(&dir.join("background-2.lbim"), Some(Template::Empty))?;

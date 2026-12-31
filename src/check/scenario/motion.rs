@@ -53,10 +53,7 @@ pub(super) fn motion(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ensure!((z(ui) - base - 3.0 * 0.15625).abs() < 1e-3, "つまみの時刻の位置にならない: {}", z(ui) - base);
     // レンダリングも、見ている時刻の位置で計算する
     ui.app().seek(4.0);
-    ui.app().run(Action::Render);
-    if let Some(s) = &mut ui.app().windows.studio {
-        s.settings.samples = 16;
-    }
+    start_render(ui, 16)?;
     finish_render(ui)?;
     ui.save(&out.join("42-motion-render.png"))?;
     ui.app().run(Action::Layout(Layout::Space));

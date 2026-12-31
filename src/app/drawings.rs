@@ -2,12 +2,12 @@
 
 use super::App;
 use super::later::{Got, Later, SOON};
-use super::theme::{CANVAS, act, choice, heading, item, main_act, row};
+use super::theme::CANVAS;
 use crate::derive::Model;
 use crate::doc::Data;
 use crate::export::{self, Target};
 use crate::sheet::{Dash, PAPERS, Page, Paper, Prim, Settings, Sheet, compose};
-use egui::{Color32, ComboBox, DragValue, FontId, Frame, Margin, Pos2, Rect, ScrollArea, Sense, Shape, Stroke, Ui, pos2, vec2};
+use egui::{Color32, FontId, Frame, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use glam::DVec2;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -185,28 +185,12 @@ impl App {
         self.windows.drawings.as_ref()?.page()
     }
 
-    /// 「図面」のタブの画面。左が図面の一覧、右が下見。
+    /// 「図面」のタブの下見。図面の一覧と設定は sheets_page が並べる。
     pub(super) fn sheets(&mut self, ui: &mut Ui) {
         let Some(mut d) = self.windows.drawings.take() else { return };
         d.sync(self, Duration::ZERO);
-        let mut save = None;
-        let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(16, 0));
-        if !self.native {
-            egui::Panel::left("sheets").resizable(false).exact_size(278.0).frame(frame).show(ui, |ui| save = self.sheet_list(ui, &mut d));
-        }
         egui::CentralPanel::default().frame(Frame::new().fill(super::theme::pick(CANVAS, Color32::from_gray(38))).inner_margin(20)).show(ui, |ui| self.preview(ui, &mut d));
         self.windows.drawings = Some(d);
-        let ctx = ui.ctx().clone();
-        if save == Some(true) {
-            if let Some(p) = rfd::FileDialog::new().set_title("DXFを保存するフォルダーを選ぶ").pick_folder() {
-                self.export_drawings(p, &ctx);
-            }
-        } else if save == Some(false) {
-            let name = format!("{}_図面.pdf", export::name(&self.doc.path));
-            if let Some(p) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(name).save_file() {
-                self.export_drawings(p, &ctx);
-            }
-        }
     }
 
     /// 別のスレッドで進めている書き出しが終わったら知らせる。ほかのタブを見ている間も確かめる。
@@ -224,83 +208,6 @@ impl App {
             Ok(p) => format!("図面を書き出しました：{}", p.display()),
             Err(e) => format!("{e:#}"),
         });
-    }
-
-    /// 左側：図面の一覧と設定。書き出すボタンが押されたら、DXF かどうかを返す。
-    fn sheet_list(&mut self, ui: &mut Ui, d: &mut Drawings) -> Option<bool> {
-        heading(ui, "用紙");
-        row(ui, "大きさ", |ui| {
-            ComboBox::from_id_salt("paper").selected_text(d.paper.name).show_ui(ui, |ui| {
-                for p in PAPERS {
-                    ui.selectable_value(&mut d.paper, p, p.name);
-                }
-            });
-        });
-        let name = |s: f64| if s == 0.0 { "自動".to_owned() } else { format!("1/{s}") };
-        row(ui, "縮尺", |ui| {
-            ComboBox::from_id_salt("scale").selected_text(name(d.scale)).show_ui(ui, |ui| {
-                for s in [0.0, 30.0, 50.0, 100.0, 150.0, 200.0, 300.0, 500.0] {
-                    ui.selectable_value(&mut d.scale, s, name(s));
-                }
-            });
-        });
-        heading(ui, "図面");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            for (n, v) in [("すべて選ぶ", true), ("すべて外す", false)] {
-                if ui.add(act(n)).clicked() {
-                    d.list.iter_mut().for_each(|s| s.1 = v);
-                }
-            }
-        });
-        // 図面の一覧。下に続く「断面を追加」と書き出しのボタンの高さ（232）を残し、残りを一覧に使う。
-        let height = (ui.available_height() - 232.0).max(80.0);
-        ScrollArea::vertical().max_height(height).auto_shrink(false).show(ui, |ui| {
-            for (i, (s, on)) in d.list.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    ui.checkbox(on, "");
-                    if item(ui, d.shown == i, &s.title(&self.doc.data), "").clicked() {
-                        d.shown = i;
-                    }
-                });
-            }
-        });
-        heading(ui, "断面を追加");
-        row(ui, "切る位置", |ui| {
-            choice(ui, &mut d.cut.0, true, "x");
-            choice(ui, &mut d.cut.0, false, "y");
-            ui.add(DragValue::new(&mut d.cut.1).speed(50.0).suffix(" mm"));
-        });
-        row(ui, "奥行き", |ui| {
-            ui.spacing_mut().interact_size.x = 76.0;
-            ui.add(DragValue::new(&mut d.cut.2).speed(50.0).range(100.0..=500_000.0).suffix(" mm"));
-            if ui.add(act("追加")).clicked() {
-                let s = Sheet::Section { along_y: d.cut.0, at: d.cut.1, depth: d.cut.2 };
-                d.own.push(s);
-                d.list.push((s, true));
-                d.shown = d.list.len() - 1;
-            }
-        });
-        ui.add_space(14.0);
-        // 書き出しの途中なら進み具合と中止、そうでなければ書き出しのボタンを出す
-        let n = d.list.iter().filter(|s| s.1).count();
-        match &d.job {
-            Some(j) => {
-                let done = j.done.load(Ordering::Relaxed);
-                ui.label(format!("{done} / {} 枚を作成中…", j.total));
-                if ui.add(act("中止")).clicked() {
-                    j.stop.store(true, Ordering::Relaxed);
-                }
-                None
-            }
-            None => {
-                let pdf = ui.add_enabled(n > 0, main_act(format!("{n}枚をPDFに書き出す…"))).clicked();
-                ui.add_space(4.0);
-                let dxf = ui.add_enabled(n > 0, act(format!("{n}枚をDXFに書き出す…"))).on_hover_text("図面ごとに1つのファイルを、選んだフォルダーに作ります。長さは実寸です").clicked();
-                (pdf || dxf).then_some(dxf)
-            }
-        }
     }
 
     /// 右側：選んだ図面の下見

@@ -51,7 +51,7 @@ Revit や Archicad の全機能を再現することは目指さない。
 
 コアは Rust、描画は wgpu、データ交換は IFC とする。
 
-UI は Swift（SwiftUI と AppKit）で作り、`native/` に置く。道具、設定、メニュー、一覧は Swift が表示し、作図面の中の描画と操作の処理は Rust が受け持つ。以前は UI もすべて egui で作っていた。egui の画面は、画面に出さずに操作を自動で確認する `ui-test` のために残してある。
+UI は Swift（SwiftUI と AppKit）で作り、`native/` に置く。道具、設定、メニュー、一覧は Swift が表示し、作図面の中の描画と操作の処理は Rust が受け持つ。作図面の線と文字は、egui の描画の機能で描く。以前は UI もすべて egui で作っていたが、設定の欄とメニューは Swift に移して取り除いた。
 
 ## 開発の順番
 

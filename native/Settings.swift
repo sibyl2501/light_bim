@@ -173,7 +173,7 @@ struct SearchView: View {
         .frame(width: 440, height: 340).onAppear { focus = true }.onChange(of: word) { pick = found.first?.id }
     }
     private var found: [Item] {
-        let all = model.tools.map { t in var t = t; t = Item(["id": "Tool(\(t.id))", "name": t.name, "key": t.key, "alias": t.alias]); return t } + model.actions.filter { $0.id != "Palette" }
+        let all = model.tools.map { t in var t = t; t = Item(["id": "Tool(\(t.id))", "name": t.name, "key": t.key, "alias": t.alias]); return t } + model.actions
         return word.isEmpty ? all : all.filter { $0.name.localizedStandardContains(word) || $0.alias.localizedStandardContains(word) }
     }
     private func move(_ n: Int) -> KeyPress.Result {

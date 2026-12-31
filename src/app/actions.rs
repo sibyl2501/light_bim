@@ -37,14 +37,6 @@ pub enum Tool {
     Line,
 }
 
-/// 道具の並べ方
-pub(super) const GROUPS: [(&str, &[Tool]); 4] = [
-    ("編集", &[Tool::Select, Tool::Move, Tool::Copy, Tool::Turn, Tool::Mirror, Tool::Parallel, Tool::Trim, Tool::Split]),
-    ("躯体", &[Tool::Column, Tool::Beam, Tool::Wall, Tool::Slab, Tool::Slant, Tool::Footing, Tool::Stair, Tool::Roof, Tool::Spread, Tool::Void]),
-    ("建具と部品", &[Tool::Opening, Tool::Curtain, Tool::Railing, Tool::Object]),
-    ("記入", &[Tool::Room, Tool::Dim, Tool::Line, Tool::Underlay]),
-];
-
 impl Tool {
     /// (ツール, 名前, キー, 別名, 点ごとの案内)
     pub(super) const ALL: [(Tool, &str, egui::Key, &str, &[&str]); 26] = {
@@ -81,6 +73,11 @@ impl Tool {
 
     pub(super) fn info(self) -> &'static (Tool, &'static str, egui::Key, &'static str, &'static [&'static str]) {
         &Self::ALL[self as usize]
+    }
+
+    /// 選んだ部材を動かすか写す道具か。部材を選んでからこの道具に替え、替えても選択を残す。
+    pub(super) fn moves(self) -> bool {
+        matches!(self, Tool::Move | Tool::Copy | Tool::Turn | Tool::Mirror)
     }
 
     /// このツールで置ける符号か
@@ -323,7 +320,6 @@ pub enum Action {
     New,
     Open,
     SaveCopy,
-    Palette,
     Hand(gestures::Hand),
     Pace(pace::Pace),
     Speed(gestures::Speed),
@@ -331,7 +327,7 @@ pub enum Action {
 
 impl Action {
     /// (操作, 名前, 別名, キーの表示)
-    pub(super) const ALL: [(Action, &str, &str, &str); 56] = [
+    pub const ALL: [(Action, &str, &str, &str); 56] = [
         (Action::Undo, "元に戻す", "undo もどす", "⌘Z"),
         (Action::Redo, "やり直す", "redo やりなおす", "⇧⌘Z"),
         (Action::Delete, "削除", "delete さくじょ けす", "⌫"),

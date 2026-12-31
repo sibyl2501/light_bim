@@ -1,3 +1,10 @@
+# 街並みを組み立てるコマンドは、ふだんのビルドに含めないように、別のクレート crates/city に分けている。
+# すべてを対象にするときは --workspace を付ける。crates/kernel は、単独で試験できるように、別のワークスペースにしている。
+[workspace]
+members = ["crates/city"]
+default-members = ["."]
+exclude = ["crates/kernel"]
+
 [package]
 name = "light-bim"
 version = "0.1.0"
@@ -16,7 +23,6 @@ crossbeam-channel = "0.5.17"
 earcutr = "0.5.0"
 egui = "0.38.1"
 egui-wgpu = "0.38.1"
-egui-winit = "0.38.1"
 encoding_rs = "0.8.44"
 flate2 = "1.1.11"
 glam = { version = "0.34.4", features = ["bytemuck"] }
@@ -34,14 +40,13 @@ serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 ttf-parser = "0.25.1"
 wgpu = "30.0.2"
-winit = "0.30.13"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
 
 # 書き方の好みに当たるもので、直しても読みやすくならない指摘は出さない
-[lints.clippy]
+[workspace.lints.clippy]
 chunks_exact_to_as_chunks = "allow"
 collapsible_if = "allow"
 manual_is_multiple_of = "allow"
@@ -51,6 +56,9 @@ result_large_err = "allow"
 single_range_in_vec_init = "allow"
 too_many_arguments = "allow"
 type_complexity = "allow"
+
+[lints]
+workspace = true
 
 [profile.dev]
 opt-level = 1

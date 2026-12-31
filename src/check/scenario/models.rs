@@ -6,7 +6,7 @@ pub(super) fn models(dir: &Path, out: &Path) -> Result<()> {
     use crate::asset::Content;
     let glb = dir.join("board.glb");
     std::fs::write(&glb, crate::gltf::board())?;
-    let mut ui = Headless::new(&dir.join("models.lbim"), 1320.0, 820.0, 2.0)?;
+    let mut ui = canvas(&dir.join("models.lbim"))?;
     ui.key(Key::Escape)?;
     // 読み込むと、大きさと姿勢を決める画面が出る
     ui.app().load_model(glb);
@@ -19,10 +19,9 @@ pub(super) fn models(dir: &Path, out: &Path) -> Result<()> {
         }
         ui.settle()
     };
-    wait(&mut ui, &|ui| ui.find("加える", 0).is_ok())?;
+    wait(&mut ui, &|ui| ui.app().windows.model.is_some())?;
     ui.save(&out.join("50-model-ask.png"))?;
-    let c = ui.find("加える", 0)?.center();
-    ui.click(c.x, c.y)?;
+    press(&mut ui, "model", "加える")?;
     wait(&mut ui, &|ui| ui.app().doc.data.types.values().any(|t| t.model.is_some()))?;
     // 続けて、平面でクリックした所に置く
     let n = ui.app().doc.data.elements.len();

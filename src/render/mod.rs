@@ -35,7 +35,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use lamps::{Light, light, nearby};
 use mesh::{Mesh, Triangle, lawn_size, mesh, pack};
-pub use mesh::{detailed, mirror_normal, pack_normal};
+pub use mesh::{detailed, has_detail, mirror_normal, pack_normal};
 use upload::{Joined, filled};
 pub use worker::Worker;
 
@@ -287,7 +287,7 @@ impl Stock {
     /// 前の World の形はそのままにして、部材だけを並べ直す。前より多くて階層が入らないときなどは None。
     fn rearrange(&mut self, gpu: &Gpu, old: &World) -> Option<World> {
         let sent = old.sent.as_ref()?;
-        let mut p = self.place(&old.base.roots)?;
+        let mut p = self.place(&old.base.roots, !gpu.rays)?;
         if p.tree.len() > old.base.room as usize || old.base.lawn == BOX && self.lawned(&p) || sent.tlas.is_some() != gpu.rays {
             return None;
         }
@@ -315,7 +315,9 @@ impl Stock {
 
     /// 形ごとの階層と三角形から、すべて作る。gpu があれば、作ったものから GPU へ送り、手元には残さない。
     fn fresh(&mut self, ids: &[u32], gpu: Option<&Gpu>) -> Result<World> {
-        let mut meshes: Vec<(u32, Arc<Shape>, Mesh)> = ids.par_iter().map(|id| self.model.shape(*id)).map(|s| (0, s.clone(), mesh(&s))).collect();
+        // 専用の回路で当たり判定をするなら、自前の階層は芝の分しか使わないので、作らない
+        let hard = gpu.is_some_and(|g| g.rays);
+        let mut meshes: Vec<(u32, Arc<Shape>, Mesh)> = ids.par_iter().map(|id| self.model.shape(*id)).map(|s| (0, s.clone(), mesh(&s, !hard))).collect();
         meshes.iter_mut().zip(ids).for_each(|(m, id)| m.0 = *id);
         // 画像を貼る形を先に並べ、番号だけで見分けられるようにする
         meshes.sort_by_key(|m| m.2.2.is_empty());
@@ -324,9 +326,10 @@ impl Stock {
         for (id, shape, (tree, tris, _)) in &meshes {
             // 面積のない面だけの部材には、描く三角形がない。残すと、光線を追う処理が終わらなくなる。
             roots.insert(*id, (shape.clone(), (!tris.is_empty()).then_some(n)));
-            n += tree.len() as u32;
+            // 階層がなくても、形ごとに違う番号になるようにする。この番号で marks を引く。
+            n += tree.len().max(1) as u32;
         }
-        let mut p = self.place(&roots).context("描く部材がありません")?;
+        let mut p = self.place(&roots, !hard).context("描く部材がありません")?;
         // 部材の階層の節は、部材の数の2倍より少ない。隠した部材を後で出しても入るように、全部材の分を空けておく。
         let room = p.tree.len().max(self.all * 2) as u32;
         p.items.iter_mut().filter(|i| i.root != BOX).for_each(|i| i.root += room);
@@ -336,25 +339,20 @@ impl Stock {
             first += tris.len() as u32;
             mark
         }).collect();
-        // 専用の回路を使うなら、形ごとの構造と、部材を並べた構造を作る。自前の階層は、芝の分だけを送る。
-        let hard = gpu.filter(|g| g.rays);
-        let shapes = hard.map(|g| {
+        // 専用の回路を使うなら、形ごとの構造と、部材を並べた構造を作る
+        let shapes = gpu.filter(|_| hard).map(|g| {
             let tris = meshes.iter().filter_map(|(id, _, m)| Some((roots[id].1? + room, &m.1[..])));
             rays::Shapes::new(g, &marks, &p.items, &self.looks, tris)
         }).transpose()?;
-        let tlas = match (hard, &shapes) {
+        let tlas = match (gpu, &shapes) {
             (Some(g), Some(s)) => Some(s.place(g, &marks, &mut p.items, &self.looks).context("部材を並べられない")?),
             _ => None,
         };
         let mut meshes: Vec<Mesh> = meshes.into_iter().map(|m| m.2).collect();
-        if tlas.is_some() {
-            meshes.iter_mut().for_each(|m| m.0 = vec![]);
-            p.tree = vec![];
-        }
         // 芝のある敷地では、近くの地面に敷く芝を1区画だけ持つ
         let lawn = if self.lawned(&p) { room + n } else { BOX };
         if lawn != BOX {
-            meshes.push(pack(&crate::foliage::lawn()));
+            meshes.push(pack(&crate::foliage::lawn(), true));
         }
         // 大きさは先に分かるので、1度で確保する
         let sum = |len: fn(&Mesh) -> usize| meshes.iter().map(len).sum::<usize>();
@@ -404,8 +402,8 @@ impl Stock {
         grass(p.ground_look) || p.items.iter().any(|i| grass(i.look & 255))
     }
 
-    /// 部材を並べ、その階層を作る。描く部材がなければ None。
-    fn place(&self, roots: &HashMap<u32, (Arc<Shape>, Option<u32>)>) -> Option<Placed> {
+    /// 部材を並べる。tree なら、その階層も作り、部材を階層の順に並べる。描く部材がなければ None。
+    fn place(&self, roots: &HashMap<u32, (Arc<Shape>, Option<u32>)>, tree: bool) -> Option<Placed> {
         let (mut list, mut tags): (Vec<_>, Vec<_>) = self.list.iter().filter(|i| i.0.is_box() || roots[&i.0.shape].1.is_some()).copied().unzip();
         if list.is_empty() {
             return None;
@@ -418,9 +416,13 @@ impl Stock {
             list.extend(town::beyond(self.town, &list, model, self.ground));
             tags.extend((real..list.len()).map(|k| tag(k as u32)));
         }
-        let boxes: Vec<_> = list.iter().map(|i| (Vec3::from(i.center) - i.world_half(), Vec3::from(i.center) + i.world_half())).collect();
-        // 部材ごとに向きを変えて調べ直すので、葉には1つだけ入れる（2つより、室内で7〜9%速い）
-        let (tree, order) = bvh::build(&boxes, 1);
+        let (tree, order) = if tree {
+            let boxes: Vec<_> = list.iter().map(|i| (Vec3::from(i.center) - i.world_half(), Vec3::from(i.center) + i.world_half())).collect();
+            // 部材ごとに向きを変えて調べ直すので、葉には1つだけ入れる（2つより、室内で7〜9%速い）
+            bvh::build(&boxes, 1)
+        } else {
+            (vec![], (0..list.len() as u32).collect())
+        };
         let mut lights = vec![];
         let (ground, ground_look) = ground(&list, model, self.ground);
         let items: Vec<Item> = order
@@ -446,12 +448,14 @@ impl Stock {
 }
 
 impl World {
-    /// hidden は隠す分類、clip は表示する高さの範囲、ground は地面の高さ（m）
+    /// 試験用。hidden は隠す分類、clip は表示する高さの範囲、ground は地面の高さ（m）
+    #[cfg(test)]
     pub fn new(scene: &Scene, model: &Model, hidden: u32, clip: Vec2, ground: f32) -> Result<World> {
         World::with_town(scene, model, hidden, clip, ground, town::NONE)
     }
 
     /// 範囲の外に、想像の街並み（town.rs の番号）も並べる。切断して見せるときは並べない。
+    #[cfg(test)]
     pub fn with_town(scene: &Scene, model: &Model, hidden: u32, clip: Vec2, ground: f32, town: u32) -> Result<World> {
         Stock::new(scene, model, hidden, clip, ground, town).make()
     }
@@ -1077,6 +1081,8 @@ mod tests {
             r.run(&gpu).unwrap();
             read(&gpu, &r, true)
         };
+        // 使い回さずに作ったもの
+        let fresh = |s: &Scene, m: &Model, hidden, clip| Stock::new(s, m, hidden, clip, 0.0, town::NONE).send(&gpu, None).unwrap();
         let clip = Vec2::new(f32::MIN, 3.0);
         let mut last: Option<Arc<World>> = None;
         for (hidden, clip, reused) in [(0, NO_CLIP, false), (1 << crate::doc::Role::Wall as u32, NO_CLIP, true), (0, NO_CLIP, true), (0, clip, true)] {
@@ -1085,7 +1091,7 @@ mod tests {
             assert_eq!(before.is_some_and(|b| Arc::ptr_eq(&b, &made.base)), reused, "形状を使い回したか");
             // 芝の葉の色は、三角形の番号で少しずつ変えている。隠した形の分だけ番号がずれるので、そのときは白い模型で比べる。
             let set = Settings { white: hidden != 0, ..set.clone() };
-            assert!(shot(&made, &set) == shot(&World::new(&s, &m, hidden, clip, 0.0).unwrap(), &set), "画像が違う：{hidden} {clip}");
+            assert!(shot(&made, &set) == shot(&fresh(&s, &m, hidden, clip), &set), "画像が違う：{hidden} {clip}");
             last = Some(made);
         }
         // 形を変えた後は、作り直す
@@ -1095,7 +1101,7 @@ mod tests {
         let changes = d.commit("壁を伸ばす", vec![(id, Some(crate::doc::Item::Element(e)))]);
         m.update(&d.data, &mut s, &changes);
         let made = Stock::new(&s, &m, 0, NO_CLIP, 0.0, town::NONE).send(&gpu, last).unwrap();
-        assert!(shot(&made, &set) == shot(&World::new(&s, &m, 0, NO_CLIP, 0.0).unwrap(), &set), "編集した後の画像が違う");
+        assert!(shot(&made, &set) == shot(&fresh(&s, &m, 0, NO_CLIP), &set), "編集した後の画像が違う");
     }
 
     /// 専用の回路で当たり判定をしても、自前の階層と同じ明るさになる。ガラス、切断、街の外側の建物、葉、芝のそれぞれで確かめる。

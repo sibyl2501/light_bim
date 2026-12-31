@@ -1,4 +1,4 @@
-//! 設定の画面で選べるものの一覧と、その操作。Swift の画面と egui の画面のどちらからも使う。
+//! 設定の画面で選べるものの一覧と、その操作。項目を並べる関数（pages.rs など）から使う。
 
 use super::gestures::Hand;
 use super::{App, Layout, Tool};

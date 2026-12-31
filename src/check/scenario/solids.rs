@@ -6,7 +6,7 @@ use super::*;
 pub(super) fn solids(dir: &Path, out: &Path) -> Result<()> {
     use crate::asset::{Asset, Content, Shape3};
     use crate::doc::{Element, Fill, Item, Level, Material, Point, Section, Type};
-    let mut ui = Headless::new(&dir.join("solid.lbim"), 1320.0, 820.0, 2.0)?;
+    let mut ui = canvas(&dir.join("solid.lbim"))?;
     ui.key(Key::Escape)?;
     // 下が厚く、手前の面が傾いた、長さ6m、高さ3mの壁
     let side = [[-0.25, -1.5], [0.15, -1.5], [0.15, 1.5], [-0.05, 1.5]];
@@ -67,10 +67,10 @@ pub(super) fn solids(dir: &Path, out: &Path) -> Result<()> {
     ui.settle()?;
     ui.save(&out.join("34-solid.png"))?;
     // 右の欄から消し、元に戻す
-    ui.find("開口　2か所", 0)?;
-    // 1つ目の「削除」は、部材そのものを消すボタン
-    let r = ui.find("削除", 1)?.center();
-    ui.click(r.x, r.y)?;
+    ensure!(shows(&mut ui, "tool", "開口　2か所")?, "右の欄に開口が並ばない");
+    // 1つ目の開口の「削除」を押す。部材そのものを消すボタンと同じ名前なので、同じ行のほかのボタンで区別する。
+    let row = rows(&mut ui, "tool")?.into_iter().find(|r| r["options"][0] == "吊元を反対側に").context("開口のボタンがない")?;
+    change(&mut ui, "tool", &row, 2.into())?;
     ensure!(cuts(&mut ui).len() == 1, "右の欄から開口を消せない");
     ui.app().run(Action::Undo);
     ui.settle()?;
@@ -85,7 +85,7 @@ pub(super) fn solids(dir: &Path, out: &Path) -> Result<()> {
 /// 壁を傾け、開口をあけ、図面と数量に反映されることを、画面の操作で確かめる
 pub(super) fn leaning(dir: &Path, out: &Path) -> Result<()> {
     use crate::doc::Fill;
-    let mut ui = Headless::new(&dir.join("lean.lbim"), 1320.0, 820.0, 2.0)?;
+    let mut ui = canvas(&dir.join("lean.lbim"))?;
     ui.key(Key::Escape)?;
     ui.app().run(Action::Layout(Layout::Split));
     ui.settle()?;
@@ -107,11 +107,7 @@ pub(super) fn leaning(dir: &Path, out: &Path) -> Result<()> {
         let p = plan(&mut ui, x, y);
         click(&mut ui, p)?;
         ui.settle()?;
-        let r = ui.find("傾き", 0)?.center();
-        let right = ui.app().screen(1).rect.right();
-        ui.double_click(right + (1320.0 - right) * 0.85, r.y)?;
-        ui.text("15")?;
-        ui.key(Key::Enter)?;
+        set(&mut ui, "tool", "傾き", 0, "15".into())?;
         ui.key(Key::Escape)?;
         ui.settle()?;
     }

@@ -1,6 +1,5 @@
 //! glTF の3Dモデルを部品として建物に加える：大きさと姿勢を決める画面、置く準備、人の置き換え。
 
-use super::theme::{MUTED, act, field, main_act, muted, row};
 use super::{App, Tool};
 use crate::asset::{Asset, Content, Shape3};
 use crate::doc::*;
@@ -8,7 +7,6 @@ use crate::gltf::{Model, Posed, Ready};
 use crate::paint;
 use crate::parts::Part;
 use anyhow::{Context, Result};
-use egui::{ComboBox, RichText, Slider};
 use std::sync::Arc;
 
 /// 加える前に決めること
@@ -71,66 +69,6 @@ impl App {
     pub fn ask_model(&mut self, model: Model) -> Result<()> {
         self.windows.model = Some(Ask::new(model)?);
         Ok(())
-    }
-
-    /// 3Dモデルの姿勢と大きさを決める小さなウィンドウ（egui の画面）。「加える」を押すと部品にし、閉じると取りやめる。
-    pub(super) fn model_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut a) = self.windows.model.take() else { return };
-        let people = self.doc.data.elements.values().filter(|e| self.doc.data.types.get(&e.ty).is_some_and(person)).count();
-        let (mut open, mut go) = (true, false);
-        egui::Window::new("3Dモデルを加える").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).show(ctx, |ui| {
-            ui.set_width(330.0);
-            ui.label(RichText::new(&a.model.name).font(super::theme::bold(15.0)));
-            ui.label(muted(format!("三角形 {}", crate::text::number(a.posed.triangles() as f64))));
-            if !a.model.moves.is_empty() {
-                let mut now = a.motion;
-                row(ui, "姿勢", |ui| {
-                    let name = |m: Option<(usize, f32)>| m.map_or("初めの姿勢".to_owned(), |m| a.model.moves[m.0].0.clone());
-                    ComboBox::from_id_salt("motion").selected_text(name(now)).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut now, None, "初めの姿勢");
-                        for (i, (n, _)) in a.model.moves.iter().enumerate() {
-                            if ui.selectable_label(now.is_some_and(|m| m.0 == i), n).clicked() {
-                                now = Some((i, 0.0));
-                            }
-                        }
-                    });
-                });
-                if let Some((i, t)) = &mut now {
-                    row(ui, "時刻", |ui| {
-                        (ui.spacing_mut().slider_width, ui.spacing_mut().interact_size.x) = (130.0, 56.0);
-                        ui.add(Slider::new(t, 0.0..=a.model.moves[*i].1.max(0.01)).suffix(" 秒").fixed_decimals(2));
-                    });
-                }
-                if now != a.motion {
-                    a.motion = now;
-                    match a.model.pose(now) {
-                        Ok(p) => a.posed = p,
-                        Err(e) => a.trouble = Some(format!("{e:#}")),
-                    }
-                }
-            }
-            if let Some(h) = row(ui, "高さ", |ui| field(ui, "model height", a.height, " mm", 1.0..=200_000.0)) {
-                a.height = h;
-            }
-            // 幅と奥行きは、指定した高さと同じ比率で拡大した値になる
-            let s = a.posed.size().as_dvec3();
-            let k = a.height / (s.z * 1000.0).max(1e-6);
-            row(ui, "幅と奥行き", |ui| ui.label(format!("{:.0} × {:.0} mm", s.x * k * 1000.0, s.y * k * 1000.0)));
-            if people > 0 {
-                ui.checkbox(&mut a.replace, format!("建物にいる人（{people}人）をこのモデルに置き換える"));
-            }
-            if let Some(t) = &a.trouble {
-                ui.label(RichText::new(t).color(super::theme::RED));
-            }
-            ui.add_space(4.0);
-            ui.label(RichText::new("画像の質感は、レンダリングと高画質の表示に出ます。ふだんの3Dでは、画像の色を写した軽い形で表示します。").small().color(MUTED));
-            ui.horizontal(|ui| go = ui.add(main_act("加える")).clicked());
-        });
-        if go {
-            self.make_model(a);
-        } else if open {
-            self.windows.model = Some(a);
-        }
     }
 
     /// 決めた大きさと姿勢で、置ける部品にする。符号の番号を返す。
@@ -222,24 +160,6 @@ impl App {
         }).collect();
         self.commit("人のモデルを順番に割り当て", items);
         list.len()
-    }
-
-    /// 符号の欄に出す、モデルの説明と操作
-    pub(super) fn model_rows(&mut self, ui: &mut egui::Ui, id: Id, t: &Type) {
-        let Some(model) = t.model else { return };
-        let Section::Block { w, d, h } = t.section else { return };
-        ui.label(muted(format!("取り込んだ3Dモデル　{w:.0} × {d:.0} × 高さ {h:.0} mm")));
-        let people = self.doc.data.elements.values().filter(|e| self.doc.data.types.get(&e.ty).is_some_and(person)).count();
-        if people > 0 && ui.add(act(format!("建物にいる人（{people}人）をこのモデルに置き換える"))).clicked() {
-            let mut items = vec![];
-            self.swap_people(id, model, h, &mut items);
-            self.commit("人を3Dモデルに置き換え", items);
-        }
-        let kinds = self.doc.data.types.values().filter(|t| human(t).is_some()).count();
-        if human(t).is_some() && kinds > 1 && ui.add(act(format!("建物の人に、人のモデル{kinds}種を順番に割り当てる"))).clicked() {
-            let n = self.mix_people();
-            self.say(format!("{n}人に{kinds}種を割り当てました"));
-        }
     }
 }
 

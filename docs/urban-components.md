@@ -16,8 +16,8 @@
 リポジトリのルートで実行する。実在する地区のデータや追加の画像は不要。見本の出力先には未使用のファイル名を指定する。
 
 ```sh
-cargo build --locked --release
-target/release/light-bim urban-demo --out target/urban.lbim
+cargo build --locked --release --workspace
+target/release/light-bim-city urban-demo --out target/urban.lbim
 target/release/light-bim render --file target/urban.lbim --scene 運河の上から --samples 8 --out target/canal.png
 target/release/light-bim render --file target/urban.lbim --scene バス停と横断歩道 --samples 8 --out target/bus.png
 target/release/light-bim render --file target/urban.lbim --scene 橋の上 --samples 8 --out target/bridge.png
@@ -28,8 +28,8 @@ target/release/light-bim render --file target/urban.lbim --scene 橋の上 --sam
 ## 形状の共有と検査
 
 ```sh
-cargo test --locked --release --lib urban -- --nocapture --test-threads=1
-cargo test --locked --release
+cargo test --locked --release --workspace urban -- --nocapture --test-threads=1
+cargo test --locked --release --workspace
 ```
 
 - 符号だけの空の建物では形状を作らない。同じ寸法の16種類を1組と100組置き、向きを変えても通常表示の形状数とレンダリングの三角形数が増えないことを検査する。

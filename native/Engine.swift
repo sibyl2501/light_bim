@@ -204,9 +204,7 @@ final class Engine {
     func run(_ name: String) {
         // 開いている建物が替わる操作
         if ["New", "ViewIfc", "OpenIfc"].contains(name), !Launch.shared.leave("別の建物を開く") { return }
-        var j: JSON = ["do": "run", "name": name]
-        if name == "Paste" { j["text"] = NSPasteboard.general.string(forType: .string) ?? "" }
-        ask(j)
+        ask(["do": "run", "name": name])
         model.tick += 1
         canvas?.focus()
     }

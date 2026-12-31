@@ -1,6 +1,6 @@
 //! 画面を開かずに行うコマンド：読み込み、見本や一覧の作成、画像の作成
 
-use crate::app::Headless;
+use crate::app::{Action, Headless, Layout};
 use crate::build::Template;
 use crate::doc::{Id, Role};
 use crate::ifc_read::How;
@@ -146,18 +146,19 @@ pub fn catalog(path: &Path, only: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// 建物を開いた画面を画像にする。press に / で区切って書いた文字を、順に押してから撮る。
-/// 同じ文字がいくつもあるときは「文字#2」のように上からの番号（0から数える）を、文字のない場所は「@0.5,0.5」のように画面の割合を書く。
+/// 建物を開いた作図面を画像にする。press に / で区切って書いた操作を、順に行ってから撮る。
+/// 操作は「3D」「平面」や「全体表示」のような機能の名前か、「@0.5,0.5」のような、クリックする場所の画面の割合で書く。
 pub fn shot(file: &Path, out: &Path, press: &str) -> Result<()> {
     let mut ui = Headless::new(file, 1320.0, 820.0, 2.0)?;
     ui.settle()?;
+    let tabs = [("平面", Layout::Plan), ("3D", Layout::Space), ("並べる", Layout::Split)].map(|(n, l)| (n, Action::Layout(l)));
     for s in press.split('/').filter(|s| !s.is_empty()) {
         if let Some((x, y)) = s.strip_prefix('@').and_then(|p| p.split_once(',')) {
             ui.click(x.parse::<f32>()? * 1320.0, y.parse::<f32>()? * 820.0)?;
         } else {
-            let (text, n) = s.split_once('#').map_or((s, 0), |(t, n)| (t, n.parse().unwrap_or(0)));
-            let c = ui.find(text, n)?.center();
-            ui.click(c.x, c.y)?;
+            let all = tabs.into_iter().chain(Action::ALL.iter().map(|a| (a.1, a.0)));
+            let action = all.into_iter().find(|a| a.0 == s).with_context(|| format!("「{s}」という操作はない"))?.1;
+            ui.app().run(action);
         }
         ui.settle()?;
     }

@@ -49,10 +49,9 @@ pub(super) fn stairs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.key(Key::V)?;
     let id = ui.app().doc.data.elements.iter().find(|e| matches!(e.1.body, Body::Stair { .. })).map(|e| *e.0).context("階段がない")?;
     ui.app().selected = [id].into();
-    let set = |ui: &mut Headless, item: &str, v: serde_json::Value| ui.app().page("tool", None, Some((item.into(), v)));
-    set(ui, "部材/check:段数を自分で決める", true.into())?;
+    set(ui, "tool", "段数を自分で決める", 0, true.into())?;
     ensure!(flights(ui) == [(18, 18)], "自動で決まっていた段数から始まらない: {:?}", flights(ui));
-    set(ui, "部材/number:段数", 20.into())?;
+    set(ui, "tool", "段数", 0, 20.into())?;
     ensure!(flights(ui) == [(20, 20)], "段数を変えられない: {:?}", flights(ui));
     ui.settle()?;
     ui.save(&out.join("45b-stairs-edit.png"))?;

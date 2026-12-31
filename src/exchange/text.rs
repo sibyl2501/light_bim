@@ -75,12 +75,6 @@ pub fn japanese_font() -> Option<&'static [u8]> {
     *FONT.get_or_init(|| system_font("W3", &["C:/Windows/Fonts/YuGothM.ttc", "C:/Windows/Fonts/meiryo.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"]))
 }
 
-/// 太字の日本語フォント
-pub fn bold_font() -> Option<&'static [u8]> {
-    static FONT: OnceLock<Option<&'static [u8]>> = OnceLock::new();
-    *FONT.get_or_init(|| system_font("W6", &["C:/Windows/Fonts/YuGothB.ttc", "C:/Windows/Fonts/meiryob.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"]))
-}
-
 #[cfg(test)]
 mod tests {
     use super::Fixed;

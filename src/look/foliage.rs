@@ -27,7 +27,13 @@ impl Rng {
     }
 }
 
-/// 葉のある部品と人なら、細かい形を作る。x、y は幅と奥行きの半分、h は高さ（m）。原点は箱の中心。
+/// grow で細かい形を作れる部品か
+pub fn grows(part: Part) -> bool {
+    use Part::*;
+    matches!(part, Tree | Clump | Maple | Cherry | Rock | Person | Walker | Woman | Pine | Conifer | Shrub | Hedge | Planter)
+}
+
+/// 葉のある部品と人なら、細かい形を作る。種類を増やすときは grows にも加える。x、y は幅と奥行きの半分、h は高さ（m）。原点は箱の中心。
 pub fn grow(part: Part, x: f32, y: f32, h: f32) -> Option<Mesh> {
     let mut m = Mesh::default();
     let mut g = Rng(0x9E37_79B9 ^ part as u32);
@@ -85,20 +91,35 @@ pub fn grow(part: Part, x: f32, y: f32, h: f32) -> Option<Mesh> {
     Some(m)
 }
 
+/// 葉の素材の面だけを取り出す：三角形、素材の番号、1つ目の頂点の番号
+fn leaves(m: &Mesh) -> impl Iterator<Item = ([Vec3; 3], u8, u32)> + '_ {
+    let p = |i: u32| Vec3::from(m.pos[i as usize]);
+    m.idx.chunks_exact(3).filter(|t| m.mat.get(t[0] as usize).is_some_and(|k| crate::geometry::is_leaf(*k))).map(move |t| ([p(t[0]), p(t[1]), p(t[2])], m.mat[t[0] as usize], t[0]))
+}
+
+/// 三角形の面積
+fn size(t: &[Vec3; 3]) -> f32 {
+    (t[1] - t[0]).cross(t[2] - t[0]).length() * 0.5
+}
+
+/// 葉が塊で表されていて、clothe で葉を付ける形か。葉の面が細かければ、葉の形まで入っているとみなす。
+pub fn bare(m: &Mesh) -> bool {
+    let (n, area) = leaves(m).fold((0, 0.0), |(n, a), f| (n + 1, a + size(&f.0)));
+    m.uv.is_empty() && n > 0 && area / n as f32 >= 0.002
+}
+
 /// 葉の塊として取り込んだ木に、葉を1枚ずつ付ける。IFC の木は、球や多面体の塊で書かれていることが多い。
-/// 葉の素材の面が細かければ、葉の形まで入っているとみなして、そのまま返す。
+/// 付けなくてよい形（bare でないもの）は、そのまま返す。
 pub fn clothe(m: Mesh) -> Mesh {
     use crate::geometry::is_leaf;
     /// 1つの木に付ける葉の数の上限
     const MOST: f32 = 70_000.0;
-    let p = |i: u32| Vec3::from(m.pos[i as usize]);
     let green = |t: &[u32]| m.mat.get(t[0] as usize).is_some_and(|k| is_leaf(*k));
-    let faces: Vec<([Vec3; 3], u8, u32)> = m.idx.chunks_exact(3).filter(|t| green(t)).map(|t| ([p(t[0]), p(t[1]), p(t[2])], m.mat[t[0] as usize], t[0])).collect();
-    let size = |t: &[Vec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).length() * 0.5;
-    let area: f32 = faces.iter().map(|f| size(&f.0)).sum();
-    if faces.is_empty() || area / (faces.len() as f32) < 0.002 {
+    if !bare(&m) {
         return m;
     }
+    let faces: Vec<([Vec3; 3], u8, u32)> = leaves(&m).collect();
+    let area: f32 = faces.iter().map(|f| size(&f.0)).sum();
     // つながった面ごとに、塊の中心と大きさを求める
     let mut root: Vec<u32> = (0..m.pos.len() as u32).collect();
     fn find(root: &mut [u32], mut i: u32) -> u32 {
@@ -124,9 +145,6 @@ pub fn clothe(m: Mesh) -> Mesh {
     let count = (1.6 * area / (0.08 * 0.08 * 0.27)).clamp(400.0, MOST);
     let len = (1.6 * area / (count * 0.27)).sqrt().clamp(0.05, 0.17);
     let mut g = Rng(0x9E37_79B9 ^ faces.len() as u32);
-    if !m.uv.is_empty() {
-        return m;
-    }
     let mut out = Mesh { pos: m.pos.clone(), idx: m.idx.chunks_exact(3).filter(|t| !green(t)).flatten().copied().collect(), mat: m.mat.clone(), ..Default::default() };
     for (t, mat, v) in &faces {
         let own = find(&mut root, *v);
@@ -510,5 +528,16 @@ mod tests {
         assert!(a.cmpge(lo - 1e-5).all() && b.cmple(hi + 1e-5).all());
         // 葉の形まで入っているものは変えない
         assert_eq!(clothe(c.clone()).idx.len(), c.idx.len());
+    }
+
+    /// 細かい形の有無を、実際に作って調べた結果とそろえる
+    #[test]
+    fn detail_is_known_without_making_it() {
+        for p in crate::parts::PARTS {
+            let [x, y, h] = p.size.map(|v| v as f32 / 1000.0);
+            let s = crate::model::Shape { kind: crate::geometry::Kind::Part, params: vec![x, y, h, p.part as u8 as f32, 0.0] };
+            let built = crate::geometry::build(s.kind, &s.params);
+            assert_eq!(crate::render::has_detail(&s, &built), crate::render::detailed(&s, &built).is_some(), "{}", p.name);
+        }
     }
 }

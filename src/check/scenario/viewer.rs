@@ -15,7 +15,7 @@ pub(super) fn viewer(dir: &Path, out: &Path) -> Result<()> {
     m.rebuild(&doc.data, &mut Default::default());
     let ifc = dir.join("view-home.ifc");
     crate::export::write_ifc(&ifc, &doc.data, &m, "view-home", doc.uid)?;
-    let mut ui = Headless::new(&dir.join("start.lbim"), 1320.0, 820.0, 2.0)?;
+    let mut ui = canvas(&dir.join("start.lbim"))?;
     ui.key(Key::Escape)?;
     let i = crate::ifc_read::load(&ifc, How::View, &Default::default())?;
     ui.app().open_ifc(&dir.join("viewed.lbim"), i, How::View)?;
@@ -74,9 +74,10 @@ pub(super) fn viewer(dir: &Path, out: &Path) -> Result<()> {
     // 建物の上をクリックすると、IFC の情報が出る
     ui.app().look_from_name(&names[0]);
     ui.settle()?;
-    ui.click(560.0, 430.0)?;
+    let c = ui.app().screen(1).rect.center();
+    ui.click(c.x + 50.0, c.y + 13.0)?;
     ui.settle()?;
-    ensure!(ui.app().selected.len() == 1 && ui.find("IFCの部材", 0).is_ok(), "部材の情報が出ない: {} 個", ui.app().selected.len());
+    ensure!(ui.app().selected.len() == 1 && shows(&mut ui, "viewer", "IFCの部材")?, "部材の情報が出ない: {} 個", ui.app().selected.len());
     ui.save(&out.join("41-viewer-facts.png"))?;
     ui.key(Key::Escape)?;
     // 材料の仕上げを変えると、形を作り直さずに色が変わる
@@ -92,10 +93,8 @@ pub(super) fn viewer(dir: &Path, out: &Path) -> Result<()> {
     ui.app().run(Action::Undo);
     ensure!(ui.app().doc.data.paints[&id] == p, "元に戻らない");
     // 出典と説明が、敷地の欄に出る
-    reveal(&mut ui, "北の向き")?;
-    ensure!(ui.find("出典", 0).is_ok() && ui.find("IFC にあった敷地の説明", 0).is_ok(), "出典が出ない");
-    ui.save(&out.join("41-viewer-site.png"))?;
-    carried_finishes(&mut ui, dir, out, &ifc, id, &p)?;
+    ensure!(shows(&mut ui, "viewer", "出典")? && shows(&mut ui, "viewer", "IFC にあった敷地の説明")?, "出典が出ない");
+    carried_finishes(&mut ui, dir, &ifc, id, &p)?;
     // 周辺を置いて、消す
     let n = ui.app().doc.data.elements.len();
     for (k, (kind, name, _)) in Around::ALL.into_iter().enumerate() {
@@ -135,23 +134,8 @@ fn plain_space(ui: &mut Headless, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 右の欄をスクロールし、その文字を見える所に出す。画面の外の文字は探せないので、上の端まで戻してから、少しずつ下へ進める。
-pub(super) fn reveal(ui: &mut Headless, text: &str) -> Result<()> {
-    ui.hover(1200.0, 500.0)?;
-    (0..20).try_for_each(|_| ui.swipe(0.0, 600.0))?;
-    ui.settle()?;
-    for _ in 0..80 {
-        if ui.find(text, 0).is_ok_and(|r| r.bottom() < 760.0) {
-            break;
-        }
-        ui.swipe(0.0, -100.0)?;
-        ui.settle()?;
-    }
-    Ok(())
-}
-
 /// 選び直した仕上げを、同じ IFC には自動で、ほかの建物には選んだときだけ引き継ぐ
-pub(super) fn carried_finishes(ui: &mut Headless, dir: &Path, out: &Path, ifc: &Path, id: Id, p: &crate::paint::Paint) -> Result<()> {
+pub(super) fn carried_finishes(ui: &mut Headless, dir: &Path, ifc: &Path, id: Id, p: &crate::paint::Paint) -> Result<()> {
     use crate::paint::Rules;
     // 別のプロジェクトの、同じ名前の材料を持つ IFC
     let mut doc = crate::doc::Doc::open(&dir.join("view-other.lbim"))?;
@@ -170,12 +154,10 @@ pub(super) fn carried_finishes(ui: &mut Headless, dir: &Path, out: &Path, ifc: &
         doc.commit("読み込み", items);
         doc.data.paints.values().find(|q| (&q.name, q.rgb) == (&p.name, p.rgb)).map(|q| (q.choice, q.tint)).context("同じ材料がない")
     };
-    // 右の欄をスクロールし、見える所に出してから押す
-    let press = |ui: &mut Headless, text: &str| -> Result<()> {
-        reveal(ui, text)?;
-        let c = ui.find(text, 0)?.center();
-        ui.click(c.x, c.y)?;
-        ui.settle()
+    // 材料の欄の切り替えを変える。同じ名前の切り替えが材料ごとに並ぶので、材料の番号で区別する。
+    let turn = |ui: &mut Headless, name: &str, on: bool| -> Result<()> {
+        let row = rows(ui, "viewer")?.into_iter().find(|r| r["id"] == format!("材料{id}/check:{name}")).with_context(|| format!("材料の欄に「{name}」がない"))?;
+        change(ui, "viewer", &row, on.into())
     };
     ui.app().control.settings = Some(dir.join("rules/settings.txt"));
     let red = Some([180, 60, 40]);
@@ -183,25 +165,20 @@ pub(super) fn carried_finishes(ui: &mut Headless, dir: &Path, out: &Path, ifc: &
     let (same, far) = (read(ifc, "1")?, read(&other, "2")?);
     ensure!(same == (3, red) && far == (p.choice, p.tint), "仕上げの引き継ぎが違う: 同じ IFC {same:?}、ほかの建物 {far:?}");
     // 材料の欄で「ほかの建物にも使う」を選ぶ。初めは、色を引き継がない。
-    ui.app().open_paint(Some(id));
-    ui.settle()?;
-    press(ui, "ほかの建物にも使う")?;
-    ui.settle()?;
-    ui.save(&out.join("41-viewer-share.png"))?;
+    turn(ui, "ほかの建物にも使う", true)?;
     let far = read(&other, "3")?;
     ensure!(far == (3, p.rgb), "仕上げだけを引き継がない: {far:?}");
-    press(ui, "色も合わせる")?;
+    turn(ui, "色も合わせる", true)?;
     let far = read(&other, "4")?;
     ensure!(far == (3, red), "色まで引き継がない: {far:?}");
     // 引き継ぐと決めた材料は、選び直すと、ほかの建物の分も変わる
     ui.app().set_paint(id, crate::paint::Paint { choice: 5, tint: red, ..p.clone() });
     let far = read(&other, "5")?;
     ensure!(far == (5, red), "選び直した仕上げを引き継がない: {far:?}");
-    press(ui, "ほかの建物にも使う")?;
+    turn(ui, "ほかの建物にも使う", false)?;
     let far = read(&other, "6")?;
     ensure!(far == (p.choice, p.tint), "引き継ぎをやめられない: {far:?}");
     ui.app().control.settings = None;
-    ui.app().open_paint(None);
     (0..2).for_each(|_| ui.app().run(Action::Undo));
     ensure!(ui.app().doc.data.paints[&id] == *p, "仕上げが元に戻らない");
     Ok(())

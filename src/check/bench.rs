@@ -322,7 +322,11 @@ fn measure_work(file: &Path, save: bool) -> Result<()> {
         let d = (dir + right * ((i % 20) as f32 / 20.0 - 0.5) + up * ((i / 20) as f32 / 20.0 - 0.5)).normalize();
         std::hint::black_box(crate::pick::pick(&scene, &model, &look, look.cam.eye, d));
     }));
-    measure("レンダリングの準備", 3, &mut |_| drop(crate::render::World::new(&scene, &model, 0, crate::engine::NO_CLIP, 0.0)));
+    // アプリと同じように、GPU へ送るところまで行う。CPU だけで調べる World::new は、視点の候補を選ぶときに使う。
+    let gpu = Gpu::headless()?;
+    let stock = || crate::render::Stock::new(&scene, &model, 0, crate::engine::NO_CLIP, 0.0, crate::render::town::NONE);
+    measure("レンダリングの準備", 5, &mut |_| drop(stock().send(&gpu, None)));
+    measure("視点の候補を選ぶ準備", 3, &mut |_| drop(stock().make()));
     drop(doc);
     clear();
 

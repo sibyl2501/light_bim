@@ -1,11 +1,10 @@
 //! 建物を見るための画面。IFC を開いたときに使う。
 //!
-//! 設定の欄（Swift の画面では左、egui の画面では右）に、視点の候補、日時、材料と仕上げの対応、周辺、敷地、選んだ部材の情報を出す。
+//! 左の設定の欄に、視点の候補、日時、材料と仕上げの対応、周辺、敷地、選んだ部材の情報を出す。
 //! リアルな表示（`fine`、初めはオフ）にすると、3Dを空や影まで計算して描き、視点を止めたら、その場でレンダリングした画像に替える。
 
 use super::later::{Got, Later};
 use super::render::{Held, WorldKey};
-use super::theme::{INK, LINE, MUTED, act, heading, item, main_act, muted, row};
 use super::{Action, App, Layout, Tool};
 use crate::asset::{Content, Fact};
 use crate::camera::{Camera, FOV_Y};
@@ -16,7 +15,7 @@ use crate::render::{Render, Settings, Stock, Worker, World, town};
 use crate::samples::around::{self, Around};
 use crate::render::sights::{self, Sight};
 use anyhow::Result;
-use egui::{Color32, ComboBox, Rect, RichText, Sense, Slider, Stroke, Ui, pos2, vec2};
+use egui::{Color32, Rect, Ui, pos2};
 use glam::{DVec2, Vec3};
 use std::time::{Duration, Instant};
 
@@ -38,8 +37,6 @@ pub struct Viewer {
     /// リアルな表示と影に使う、日時、天気、敷地の位置
     pub light: Settings,
     live: Option<Live>,
-    /// 一覧で開いている材料
-    paint: Option<Id>,
     /// 選んだ部材の情報
     facts: Option<(Id, Vec<Fact>)>,
     /// 保存してある、仕上げの対応。材料の欄を開いたときに読む。
@@ -49,7 +46,7 @@ pub struct Viewer {
 
 impl Default for Viewer {
     fn default() -> Self {
-        Viewer { on: false, fine: false, shade: false, light: base(None), live: None, paint: None, facts: None, rules: None, around: Around::Garden }
+        Viewer { on: false, fine: false, shade: false, light: base(None), live: None, facts: None, rules: None, around: Around::Garden }
     }
 }
 
@@ -301,78 +298,6 @@ impl App {
         }
     }
 
-    // ---- egui の画面の右の欄 ----
-
-    /// 何も選んでいないときの欄
-    pub(super) fn viewer_panel(&mut self, ui: &mut Ui) {
-        ui.add_space(14.0);
-        ui.label(RichText::new(crate::export::name(&self.doc.path)).font(super::theme::bold(16.0)).color(INK));
-        if let Some(s) = self.doc.data.sites.values().next() {
-            let file = if s.file.is_empty() { String::new() } else { format!("{}　", s.file) };
-            let r = ui.label(muted(format!("{file}部材 {}", crate::text::number(self.doc.data.elements.len() as f64))));
-            let about: Vec<String> = origins(s).map(|(name, v)| format!("{name}：{v}")).collect();
-            if !about.is_empty() {
-                r.on_hover_text(about.join("\n"));
-            }
-        }
-        ui.horizontal(|ui| {
-            if ui.add(main_act("画像にする")).on_hover_text("レンダリングのタブで、大きさや時刻を決めて画像を作ります").clicked() {
-                self.run(Action::Render);
-            }
-            if ui.add(act("編集の道具を出す")).clicked() {
-                self.run(Action::Viewer);
-            }
-        });
-        ui.add_space(4.0);
-        ui.checkbox(&mut self.viewer.shade, "3Dに影を付ける").on_hover_text("日時の設定に合わせた影を付けます");
-        ui.checkbox(&mut self.viewer.fine, "3Dをリアルに表示する").on_hover_text(FINE_HELP);
-        heading(ui, "視点");
-        let mut light = self.viewer.light.clone();
-        self.view_list(ui, Some(&mut light));
-        if ui.add(act("候補を作り直す")).on_hover_text("外観と室内の視点を、今の建物と周辺に合わせて選び直します").clicked() {
-            self.suggest_views();
-        }
-        heading(ui, "日時と天気");
-        // 値の欄の幅を決めておかないと、1行がはみ出して右の欄が広がる
-        let slide = |ui: &mut Ui, s: Slider| {
-            (ui.spacing_mut().slider_width, ui.spacing_mut().interact_size.x) = (110.0, 48.0);
-            ui.add(s)
-        };
-        row(ui, "時刻", |ui| slide(ui, Slider::new(&mut light.hour, super::render::HOURS).step_by(0.25).custom_formatter(|v, _| format!("{}:{:02}", v as i32, (v.fract() * 60.0).round() as i32))));
-        row(ui, "月", |ui| slide(ui, Slider::new(&mut light.month, 1..=12).suffix(" 月")));
-        row(ui, "雲", |ui| slide(ui, Slider::new(&mut light.clouds, 0.0..=1.0).step_by(0.05).show_value(false)));
-        row(ui, "かすみ", |ui| slide(ui, Slider::new(&mut light.haze, 0.0..=6.0).step_by(0.1).show_value(false)));
-        row(ui, "明るさ", |ui| slide(ui, Slider::new(&mut light.exposure, -3.0..=3.0).step_by(0.1).show_value(false)));
-        row(ui, "鮮やかさ", |ui| slide(ui, Slider::new(&mut light.vivid, 0.0..=2.0).step_by(0.05).show_value(false)));
-        self.viewer.light = light;
-        self.around_panel(ui);
-        self.paint_list(ui, None);
-        self.site_panel(ui);
-        ui.add_space(12.0);
-    }
-
-    /// 周辺を置く、消す
-    fn around_panel(&mut self, ui: &mut Ui) {
-        heading(ui, "周辺");
-        let there = self.doc.data.groups.values().any(|g| g.name == around::NAME);
-        row(ui, "種類", |ui| {
-            let now = Around::ALL.iter().find(|a| a.0 == self.viewer.around).map_or("", |a| a.1);
-            ComboBox::from_id_salt("around").selected_text(now).show_ui(ui, |ui| {
-                for (a, name, note) in Around::ALL {
-                    ui.selectable_value(&mut self.viewer.around, a, name).on_hover_text(note);
-                }
-            });
-        });
-        ui.horizontal(|ui| {
-            if ui.add(act(if there { "置き直す" } else { "まとめて置く" })).on_hover_text("地面、道路、木などを、建物の大きさに合わせて置きます").clicked() {
-                self.put_around(self.viewer.around);
-            }
-            if there && ui.add(act("消す")).clicked() {
-                self.commit("周辺を消す", around::clear(&self.doc.data));
-            }
-        });
-    }
-
     pub fn put_around(&mut self, kind: Around) {
         let Some((lo, hi)) = self.building() else { return };
         let old = around::clear(&self.doc.data);
@@ -382,115 +307,6 @@ impl App {
         let mut items = around::make(&mut self.doc, mm(lo), mm(hi), base, kind, terrain);
         items.splice(0..0, old);
         self.commit("周辺を置く", items);
-    }
-
-    /// 敷地の位置と向き
-    fn site_panel(&mut self, ui: &mut Ui) {
-        let Some((id, s)) = self.doc.data.sites.iter().next().map(|(i, s)| (*i, s.clone())) else { return };
-        heading(ui, "敷地");
-        match (s.latitude, s.longitude) {
-            (Some(a), Some(b)) => {
-                ui.label(format!("緯度 {a:.4}°　経度 {b:.4}°"));
-            }
-            _ => {
-                ui.label(muted("IFC に位置がないので、東京として日差しを計算します"));
-            }
-        }
-        for (name, v) in origins(&s) {
-            ui.label(muted(name));
-            ui.label(v);
-        }
-        if let Some(v) = row(ui, "北の向き", |ui| super::theme::field(ui, ("north", id), s.north, "°", -180.0..=180.0)) {
-            self.viewer.light.north = v;
-            self.commit("北の向きを変更", vec![(id, Some(Item::Site(Site { north: v, ..s })))]);
-        }
-    }
-
-    /// 材料と仕上げの対応。only があれば、その材料だけを並べる。
-    fn paint_list(&mut self, ui: &mut Ui, only: Option<&[Id]>) {
-        let list: Vec<(Id, Paint)> = self.doc.data.paints.iter().filter(|p| only.is_none_or(|o| o.contains(p.0))).map(|(i, p)| (*i, p.clone())).collect();
-        if list.is_empty() {
-            return;
-        }
-        heading(ui, "材料と仕上げ");
-        if only.is_none() {
-            let known = self.project().is_some();
-            ui.label(muted(if known { "押すと、仕上げと色を選び直せます。同じプロジェクトの IFC を開き直したときも、選んだものを使います。" } else { "押すと、仕上げと色を選び直せます。" }));
-        }
-        for (id, p) in list {
-            let open = self.viewer.paint == Some(id);
-            let r = swatch(ui, open, &p);
-            if r.clicked() {
-                self.viewer.paint = (!open).then_some(id);
-            }
-            if open {
-                self.paint_editor(ui, id, &p);
-            }
-        }
-    }
-
-    /// 材料1つの、仕上げと色を選び直す欄
-    fn paint_editor(&mut self, ui: &mut Ui, id: Id, p: &Paint) {
-        let mut next = p.clone();
-        ui.add_space(4.0);
-        row(ui, "仕上げ", |ui| {
-            ComboBox::from_id_salt(("choice", id)).width(150.0).height(360.0).selected_text(label(p.choice)).show_ui(ui, |ui| {
-                for (c, n) in paint::choices() {
-                    ui.selectable_value(&mut next.choice, c, n);
-                }
-            });
-        });
-        let key = ui.scope_id().with(("paint", id));
-        row(ui, "色", |ui| {
-            let now = p.look().rgb.map(|v| (v * 255.0).round() as u8);
-            let mut c = ui.data(|d| d.get_temp::<[u8; 3]>(key)).unwrap_or(now);
-            if ui.color_edit_button_srgb(&mut c).changed() {
-                ui.data_mut(|d| d.insert_temp(key, c));
-            }
-            // 色を選んでいる間は記録せず、指を離したときに1回だけ記録する
-            if c != now && !ui.input(|i| i.pointer.any_down()) {
-                ui.data_mut(|d| d.remove::<[u8; 3]>(key));
-                next.tint = Some(c);
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            if p.rgb.is_some() && p.tint != p.rgb && ui.add(act("IFCの色に戻す")).clicked() {
-                next.tint = p.rgb;
-            }
-            if p.tint.is_some() && p.choice != paint::PLAIN && ui.add(act("仕上げの標準の色")).clicked() {
-                next.tint = None;
-            }
-            if ui.add(act("使っている部材を選ぶ")).clicked() {
-                let ids = self.painted(id, p.slot);
-                self.select(ids, false);
-            }
-        });
-        self.share_editor(ui, p);
-        ui.add_space(6.0);
-        if next != *p {
-            self.set_paint(id, next);
-        }
-    }
-
-    /// 選んだ仕上げを、ほかの建物にも使うか
-    fn share_editor(&mut self, ui: &mut Ui, p: &Paint) {
-        let Some(file) = self.rules_file() else { return };
-        let now = self.viewer.rules.get_or_insert_with(|| Rules::load(Some(&file))).shares(p);
-        let (mut on, mut color) = (now.is_some(), now == Some(true));
-        ui.checkbox(&mut on, "ほかの建物にも使う").on_hover_text(format!("これから開く IFC の「{}」にも、この仕上げを使います", p.name));
-        ui.horizontal(|ui| {
-            ui.add_space(20.0);
-            ui.add_enabled_ui(on, |ui| ui.checkbox(&mut color, "色も合わせる").on_hover_text("外すと、仕上げだけをそろえ、色はそれぞれの IFC のものを使います"));
-        });
-        let next = on.then_some(color);
-        if next != now {
-            self.edit_rules(|r| r.share(p, next));
-        }
-    }
-
-    /// 一覧の、材料の欄を開くか閉じる
-    pub fn open_paint(&mut self, id: Option<Id>) {
-        self.viewer.paint = id;
     }
 
     /// 仕上げの対応を変えて保存する。別の画面で加えた対応を消さないように、読み直してから変える。
@@ -558,62 +374,6 @@ impl App {
     pub(super) fn rules_file(&self) -> Option<std::path::PathBuf> {
         self.control.settings.as_ref().map(|s| s.with_file_name("finishes.json"))
     }
-
-    /// 部材を選んだときの欄：IFC の情報と、使っている材料
-    pub(super) fn viewer_selected(&mut self, ui: &mut Ui) {
-        ui.add_space(14.0);
-        let (n, one) = (self.selected.len(), self.selected.iter().next().copied());
-        let Some(id) = one.filter(|_| n == 1) else {
-            ui.label(RichText::new(format!("{} 個を選択中", crate::text::number(n as f64))).font(super::theme::bold(16.0)));
-            if ui.add(act("選択を解除")).clicked() {
-                self.selected.clear();
-            }
-            return;
-        };
-        ui.horizontal(|ui| {
-            if ui.add(act("選択を解除")).clicked() {
-                self.selected.clear();
-            }
-            if ui.add(act("編集の道具を出す")).clicked() {
-                self.run(Action::Viewer);
-            }
-        });
-        let Some(e) = self.doc.data.elements.get(&id).cloned() else { return };
-        self.facts_panel(ui, id);
-        let t = self.doc.data.types.get(&e.ty);
-        let used: Vec<u8> = match &e.body {
-            Body::Mesh { shape, .. } => self.doc.data.assets.get(shape).and_then(|a| if let Content::Shape(s) = &a.content { Some(s.mat.clone()) } else { None }).unwrap_or_default(),
-            _ => vec![],
-        };
-        let own = [t.and_then(|t| t.paint), t.and_then(|t| t.inner_paint)];
-        let list: Vec<Id> = self.doc.data.paints.iter().filter(|(i, p)| own.contains(&Some(**i)) || used.contains(&p.slot)).map(|p| *p.0).collect();
-        self.paint_list(ui, Some(&list));
-    }
-
-    /// IFC に入っていた部材の情報
-    pub(super) fn facts_panel(&mut self, ui: &mut Ui, id: Id) {
-        if self.viewer.facts.as_ref().is_none_or(|f| f.0 != id) {
-            let all = self.doc.data.assets.values().find_map(|a| if let Content::Facts(f) = &a.content { Some(f) } else { None });
-            self.viewer.facts = Some((id, all.map_or(vec![], |f| f.of(id))));
-        }
-        let Some((_, facts)) = &self.viewer.facts else { return };
-        if facts.is_empty() && self.viewer.on {
-            ui.label(muted("この部材には、IFC の情報がありません"));
-        }
-        for (k, (name, list)) in facts.iter().enumerate() {
-            heading(ui, name);
-            egui::Grid::new(("facts", k)).num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
-                for (n, v) in list {
-                    ui.allocate_ui_with_layout(vec2(96.0, 16.0), egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
-                        ui.set_width(96.0);
-                        ui.label(RichText::new(n).size(11.5).color(MUTED));
-                    });
-                    ui.add(egui::Label::new(RichText::new(v).size(12.0)).wrap());
-                    ui.end_row();
-                }
-            });
-        }
-    }
 }
 
 /// 出典と、IFC にあった説明のうち、中身のあるもの
@@ -623,16 +383,6 @@ fn origins(s: &Site) -> impl Iterator<Item = (&'static str, &str)> {
 
 fn label(c: Choice) -> &'static str {
     paint::choices().find(|x| x.0 == c).map_or("", |x| x.1)
-}
-
-/// 材料の行：色の見本、名前、仕上げ
-fn swatch(ui: &mut Ui, on: bool, p: &Paint) -> egui::Response {
-    let start = ui.cursor().min;
-    let r = item(ui, on, &format!("      {}", p.name), label(p.choice)).on_hover_text(&p.name).interact(Sense::click());
-    let rgb = p.look().rgb.map(|v| (v * 255.0).round() as u8);
-    let square = Rect::from_min_size(start + vec2(4.0, 4.0), vec2(13.0, 13.0));
-    ui.painter().rect(square, 0.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]), Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
-    r
 }
 
 impl App {
