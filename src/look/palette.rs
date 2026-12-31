@@ -342,8 +342,12 @@ fn gather(keys: &[Key], rows: &[Row], room: usize) -> (Vec<usize>, Vec<[f32; 3]>
     }
     let mut count = vec![1.0f32; keys.len()];
     // a と b をまとめたときの、ずれの増え方。目地の間隔が違うものは、色が少し違うものより後にする。
+    // 灰色が緑などに寄ると、明るさのずれより目立つので、色みの違いは重く数える。
+    const HUE: f32 = 6.0;
     let cost = |rgb: &[[f32; 3]], count: &[f32], a: usize, b: usize| {
-        let gap = (0..3).map(|k| (rgb[a][k] - rgb[b][k]).powi(2)).sum::<f32>() + if keys[a].2 == keys[b].2 { 0.0 } else { 0.0225 };
+        let d: [f32; 3] = std::array::from_fn(|k| rgb[a][k] - rgb[b][k]);
+        let mean = d.iter().sum::<f32>() / 3.0;
+        let gap = d.iter().map(|v| mean * mean + HUE * (v - mean).powi(2)).sum::<f32>() + if keys[a].2 == keys[b].2 { 0.0 } else { 0.0225 };
         gap * count[a] * count[b] / (count[a] + count[b])
     };
     // 組ごとに、自分より後ろの、いちばんまとめやすい相手を保存しておく
@@ -522,6 +526,8 @@ mod tests {
         let few = gather(&[of([226, 226, 222]), of([206, 200, 166]), of([214, 217, 212]), of([222, 222, 218]), of([196, 190, 182])], &s.rows, 3);
         assert_eq!(few.0, [0, 1, 0, 0, 4]);
         assert!((few.1[0][0] * 255.0 - 662.0 / 3.0).abs() < 0.01 && few.1[1][2] * 255.0 == 166.0);
+        // 灰色は、明るさの近い緑より、明るさの離れた灰色とまとまる
+        assert_eq!(gather(&[of([126, 128, 130]), of([112, 144, 128]), of([152, 154, 156])], &s.rows, 2).0, [0, 1, 0]);
         // 取り込んだ材料の行は、符号のために使わない
         let paint = |slot| Paint { name: "石".into(), slot, rgb: None, choice: 31, tint: Some([1, 2, 3]), rough: None, metal: None, images: None };
         let s = Skins::new(&types, &[(900, paint(128)), (901, paint(130))].into());

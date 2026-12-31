@@ -310,13 +310,20 @@ fn lamp_tone(floor: vec3f, room: vec3f, warm: f32) -> vec3f {
 // 遠くの建物の窓から漏れる明かり。q は部材の座標での位置。
 fn window_light(q: vec3f, item: u32) -> vec3f {
     let c = chamber(q, item);
-    // 階ごとに、明かりの多い階と少ない階がある
-    let busy = 0.08 + 0.42 * hash(vec3f(c.y, c.z, 2.0));
-    let k = hash(c);
-    if k > busy { return vec3f(0.0); }
     // 遠景では、近くの建物が1つの部材にまとまっているので、30m ごとの升でも分ける
     let block = floor(q.xy / 30.0);
-    return lamp_tone(vec3f(block.x, c.y, c.z + block.y * 17.0), c, 0.15) * (0.002 + 0.005 * hash(c + 3.0));
+    let floor_of = vec3f(block.x, c.y, c.z + block.y * 17.0);
+    // 階ごとに、ほとんどついた階、一部だけの階、ほとんど消えた階がある
+    let use_of = hash(floor_of + 2.0);
+    let busy = select(select(0.32, 0.88, use_of > 0.74), 0.05, use_of < 0.40);
+    if hash(c) > busy { return vec3f(0.0); }
+    // 階の中の高さ（0〜1）。天井に近いほど明るく、机や家具のある下の方は暗い。
+    let up = fract((q.z + half_of(item).z - 0.9) / 3.7);
+    // 床と天井裏の高さでは、外壁の帯に隠れて光らない。
+    let shade = (0.30 + 0.95 * smoothstep(0.20, 0.80, up)) * step(0.20, up) * step(up, 0.84);
+    // 同じ階の部屋は明るさをそろえ、ブラインドを下ろした部屋だけを暗くする
+    let blind = select(1.0, 0.45, hash(c + 5.0) < 0.25);
+    return lamp_tone(floor_of, c, 0.15) * (0.0012 + 0.0018 * hash(floor_of + 3.0)) * shade * blind;
 }
 
 // 想像の建物の面。p は建物の中心からの位置、n は面の向き。
