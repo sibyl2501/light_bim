@@ -8,7 +8,7 @@
 //!
 //! 読む順は、render（1フレームの全体）、cull（見える部材を選ぶ）、draw（GPU に描かせる）。
 
-use crate::camera::{Camera, FOV_Y};
+use crate::camera::Camera;
 use crate::daylight::{self, Daylight, Light};
 use crate::doc::Role;
 use crate::geometry::{Bounds, CLUSTER_BYTES};
@@ -666,7 +666,7 @@ impl Engine {
         let detail_px = if solid { BOX_PX } else { view.detail_px };
         // 画面上の半径 = 半径 × scale ÷ 距離。平行投影では距離によらない。
         let ortho = cam.ortho > 0.0;
-        let scale = if ortho { height / 2.0 / cam.ortho } else { height / 2.0 / (FOV_Y / 2.0).tan() };
+        let scale = if ortho { height / 2.0 / cam.ortho } else { height / 2.0 / cam.open };
         // 前のコマの深度は、部材と表示の条件が、描いたときと同じ場合だけ使える
         let map = view.depth_map.as_ref().filter(|m| {
             let (l, v) = &m.key;
@@ -942,7 +942,7 @@ impl Engine {
 
     /// 画面の外にあって、振り向いたときに要る形状。近くて大きいものほど後ろに並べる。
     fn ahead(&self, look: &Look, height: f32, ease: f32) -> Vec<u32> {
-        let scale = height / 2.0 / (FOV_Y / 2.0).tan();
+        let scale = height / 2.0 / look.cam.open;
         if look.cam.ortho > 0.0 || self.pool.used() as usize > self.roomy() {
             return vec![];
         }

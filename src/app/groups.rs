@@ -264,7 +264,7 @@ impl App {
     /// 保存した視点に切り替える
     pub fn go_view(&mut self, id: Id, shot: Option<&mut Settings>) {
         let Some(v) = self.doc.data.scenes.get(&id).cloned() else { return };
-        self.panes[1].cam = crate::camera::Camera { eye: v.eye.into(), yaw: v.yaw, pitch: v.pitch, ortho: 0.0, shift: 0.0 };
+        self.panes[1].cam = crate::camera::Camera { eye: v.eye.into(), yaw: v.yaw, pitch: v.pitch, ortho: 0.0, shift: 0.0, open: crate::camera::OPEN };
         (self.panes[1].fitted, self.panes[1].home) = (true, None);
         self.hidden = v.hidden;
         self.range = [Range::All, Range::Cut, Range::Only][v.range.min(2) as usize];

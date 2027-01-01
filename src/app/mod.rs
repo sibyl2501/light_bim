@@ -98,6 +98,8 @@ pub struct Cover {
     pub right: f32,
     pub top: f32,
     pub bottom: f32,
+    /// 欄を開いたときの、左と右の幅。見出しだけに縮めている間も変わらない。
+    pub sides: [f32; 2],
 }
 
 /// 作図面の1つ。panes の 0 が平面、1 が3D。
@@ -719,8 +721,9 @@ impl App {
 
     /// 作図面の上に重なる欄の大きさが変わった
     pub(super) fn set_cover(&mut self, c: Cover) {
-        if self.cover != c {
-            self.cover = c;
+        let old = std::mem::replace(&mut self.cover, c);
+        // 欄を見出しだけに縮めたか、開いただけなら、建物の位置を動かさない。空いた幅は、次に全体を表示するときに使う。
+        if (old.sides, old.top, old.bottom) != (c.sides, c.top, c.bottom) {
             (0..2).for_each(|p| self.refit(p));
         }
     }
@@ -746,7 +749,7 @@ impl App {
             let dir = Vec3::new(-0.55, -0.75, 0.38).normalize();
             let (front, right, up) = Camera::look(mid + dir, mid).axes();
             // 建物を囲む箱の8つの角が、端に1割の余白を残して入る距離
-            let open = (crate::camera::FOV_Y / 2.0).tan();
+            let open = self.panes[pane].cam.open;
             let t = open * 0.9;
             let r = (0..8).map(|n| {
                 let v = Vec3::new((n & 1) as f32, (n >> 1 & 1) as f32, (n >> 2) as f32) * size - size / 2.0;
@@ -755,6 +758,7 @@ impl App {
             let far = r.fold(5.0, f32::max);
             let mut cam = Camera::look(mid + dir * far, mid);
             cam.eye += (up * down - right * across) * 2.0 * far * open;
+            cam.open = open;
             cam
         };
         self.panes[pane].fitted = true;

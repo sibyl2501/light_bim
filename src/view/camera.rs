@@ -11,10 +11,14 @@ pub struct Camera {
     pub ortho: f32,
     /// 撮像面を上へずらす量。視線の長さを1としたときの値で、あおりに使う（`upright`）。
     pub shift: f32,
+    /// 縦の画角の半分の正接。3Dでは OPEN で、レンダリングの構図を決めるときだけ、レンズに合わせて変える。
+    pub open: f32,
 }
 
 /// 縦の画角（ラジアン。約57度）
 pub const FOV_Y: f32 = 1.0;
+/// 3Dの `Camera::open`。tan(FOV_Y / 2) の値で、tan は定数の計算に使えないので、数で書く。
+pub const OPEN: f32 = 0.546_302_5;
 /// 描く範囲の、いちばん手前までの距離（m）
 pub const NEAR: f32 = 0.05;
 /// 平行投影で見える奥行き（m）
@@ -23,13 +27,13 @@ const ORTHO_DEPTH: f32 = 1000.0;
 impl Camera {
     pub fn look(eye: Vec3, target: Vec3) -> Self {
         let d = (target - eye).normalize();
-        Camera { eye, yaw: d.y.atan2(d.x), pitch: d.z.asin(), ortho: 0.0, shift: 0.0 }
+        Camera { eye, yaw: d.y.atan2(d.x), pitch: d.z.asin(), ortho: 0.0, shift: 0.0, open: OPEN }
     }
 
     /// 真上から見た平面。北（+y）が画面の上になる。
     pub fn plan(center: Vec2, z: f32, half_height: f32) -> Self {
         use std::f32::consts::FRAC_PI_2;
-        Camera { eye: center.extend(z + 100.0), yaw: FRAC_PI_2, pitch: -FRAC_PI_2, ortho: half_height, shift: 0.0 }
+        Camera { eye: center.extend(z + 100.0), yaw: FRAC_PI_2, pitch: -FRAC_PI_2, ortho: half_height, shift: 0.0, open: OPEN }
     }
 
     /// 縦の線を平行にそろえた視点（建築写真のあおり）。視線を水平にし、撮像面を上下にずらして、画面の中央に同じ所を写す。
@@ -69,7 +73,7 @@ impl Camera {
         } else {
             // 透視投影。f が大きいほど（画角が狭いほど）大きく写る。遠方の限界は設けない。
             // shift は画面を上下にずらす量で、縦の線を平行に保ったまま、見える範囲を上下に動かす（あおり）。
-            let f = 1.0 / (FOV_Y / 2.0).tan();
+            let f = 1.0 / self.open;
             Mat4::from_cols(
                 Vec4::new(f / aspect, 0.0, 0.0, 0.0),
                 Vec4::new(0.0, f, 0.0, 0.0),
@@ -87,15 +91,15 @@ impl Camera {
             let (h, w) = (self.ortho, self.ortho * aspect);
             return [(d, 0.0), (-r, w), (r, w), (-u, h), (u, h)];
         }
-        // v と h は、縦と横の画角の半分。順に、手前、右、左、上、下の平面。
-        let v = FOV_Y / 2.0;
-        let h = (v.tan() * aspect).atan();
+        // v は縦の画角の半分の正接、h は横の画角の半分。順に、手前、右、左、上、下の平面。
+        let v = self.open;
+        let h = (v * aspect).atan();
         [
             (d, 0.0),
             (d * h.sin() - r * h.cos(), 0.0),
             (d * h.sin() + r * h.cos(), 0.0),
-            ((d * (v.tan() + self.shift) - u).normalize(), 0.0),
-            ((d * (v.tan() - self.shift) + u).normalize(), 0.0),
+            ((d * (v + self.shift) - u).normalize(), 0.0),
+            ((d * (v - self.shift) + u).normalize(), 0.0),
         ]
     }
 
@@ -106,7 +110,7 @@ impl Camera {
             let o = self.eye + r * (ndc.x * self.ortho * aspect) + u * (ndc.y * self.ortho);
             return (o, d);
         }
-        let t = (FOV_Y / 2.0).tan();
+        let t = self.open;
         (self.eye, (d + r * (ndc.x * t * aspect) + u * (ndc.y * t + self.shift)).normalize())
     }
 
@@ -126,21 +130,21 @@ mod tests {
     #[test]
     fn upright_keeps_the_center_and_vertical_lines() {
         for pitch in [-0.77f32, -0.3, 0.5] {
-            let cam = Camera { eye: Vec3::new(3.0, 1.0, 40.0), yaw: 0.7, pitch, ortho: 0.0, shift: 0.0 };
+            let cam = Camera { eye: Vec3::new(3.0, 1.0, 40.0), yaw: 0.7, pitch, ortho: 0.0, shift: 0.0, open: OPEN };
             let up = cam.upright();
             let at = |p: Vec3| up.project(p, 1.6).unwrap().0;
             assert!(at(cam.eye + cam.axes().0 * 30.0).length() < 1e-4);
             let foot = cam.eye + up.axes().0 * 30.0 + up.axes().1 * 9.0 - Vec3::Z * 12.0;
             assert!((at(foot).x - at(foot + Vec3::Z * 20.0).x).abs() < 1e-5);
         }
-        let steep = Camera { eye: Vec3::ZERO, yaw: 0.0, pitch: -1.2, ortho: 0.0, shift: 0.0 };
+        let steep = Camera { eye: Vec3::ZERO, yaw: 0.0, pitch: -1.2, ortho: 0.0, shift: 0.0, open: OPEN };
         assert_eq!(steep.upright(), steep);
     }
 
     #[test]
     fn frustum_ray_and_projection_agree() {
         for (ortho, shift) in [(0.0, 0.0), (6.0, 0.0), (0.0, -0.8), (0.0, 0.6)] {
-            let cam = Camera { eye: Vec3::new(3.0, 1.0, 2.0), yaw: 0.7, pitch: -0.4, ortho, shift };
+            let cam = Camera { eye: Vec3::new(3.0, 1.0, 2.0), yaw: 0.7, pitch: -0.4, ortho, shift, open: OPEN };
             let planes = cam.frustum(1.6);
             let mut inside = 0;
             for i in 0..8000 {

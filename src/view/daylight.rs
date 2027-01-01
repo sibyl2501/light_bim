@@ -6,7 +6,6 @@
 //!   隅は画面の深度から求めた分だけさらに暗くする（develop.wgsl）。
 //! - 露出と階調：レンダリングと同じ式を使う（look/tone.wgsl）。
 
-use crate::camera::FOV_Y;
 use crate::clock::Clock;
 use crate::derive::Model;
 use crate::engine::{ALL, Engine, FEW, Gpu, Look, NO_CLIP, Stats, View};
@@ -456,7 +455,7 @@ impl Engine {
         // 3. 視点と光の条件をまとめて送る。どのシェーダーも、同じ Setup を読む。
         let aspect = full.0 as f32 / full.1 as f32;
         let (dir, right, up) = look.cam.axes();
-        let t = (FOV_Y / 2.0).tan();
+        let t = look.cam.open;
         let (across, along) = sides(sun);
         let setup = Setup {
             sun: sun.into(),

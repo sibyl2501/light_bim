@@ -11,6 +11,11 @@ enum Settings {
         set { UserDefaults.standard.set(newValue, forKey: "look") }
     }
     /// 最近開いた建物の場所。新しい順。
+    /// 見出しだけに縮めている欄（Panel の名前）
+    static var rolled: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "rolled") ?? []) }
+        set { UserDefaults.standard.set(newValue.sorted(), forKey: "rolled") }
+    }
     static var recent: [String] {
         get { UserDefaults.standard.stringArray(forKey: "recent") ?? [] }
         set { UserDefaults.standard.set(newValue, forKey: "recent") }

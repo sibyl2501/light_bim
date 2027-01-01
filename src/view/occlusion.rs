@@ -2,7 +2,7 @@
 //! 部材がその奥に完全に隠れていれば描画を省く。
 //! 前の画面で判定するので、物陰から現れた部材の表示は1〜2フレーム遅れる。
 
-use crate::camera::{Camera, FOV_Y, NEAR};
+use crate::camera::{Camera, NEAR};
 use crate::engine::Look;
 use glam::Vec3;
 use std::sync::Arc;
@@ -44,7 +44,7 @@ impl DepthMap {
         let block = BLOCK as f32;
         let cam = key.0.cam;
         let (sw, sh) = (seen.0 as f32, seen.1 as f32);
-        let scale = sh / 2.0 / (FOV_Y / 2.0).tan() / block;
+        let scale = sh / 2.0 / cam.open / block;
         DepthMap {
             key,
             cam,
@@ -254,7 +254,7 @@ mod tests {
 
     /// 画面の左半分だけ、奥行き10mに壁がある
     fn map() -> DepthMap {
-        let cam = Camera { eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0, ortho: 0.0, shift: 0.0 };
+        let cam = Camera { eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0, ortho: 0.0, shift: 0.0, open: crate::camera::OPEN };
         let (w, h) = (100usize, 60usize);
         let depth = (0..w * h).map(|i| if i % w < w / 2 { 10.0 } else { 1e6 }).collect();
         DepthMap::new((Look::new(cam), 0), (800, 480), (800, 480), depth)

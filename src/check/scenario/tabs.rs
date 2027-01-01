@@ -65,6 +65,7 @@ pub(super) fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
         let r = ui.app().screen(0).rect;
         ensure!(r.contains(a.into()) && r.contains(b.into()), "{l:?} で全体が入らない: {a:?} {b:?} {r:?}");
     }
+    paper(ui, out)?;
     // レンダリングの画像の上をドラッグすると視点が回り、部材は選ばれない
     ui.app().run(Action::Render);
     ui.settle()?;
@@ -87,7 +88,7 @@ pub(super) fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.app().run(Action::Layout(Layout::Space));
     ui.settle()?;
     // 南の掃き出し窓の正面、4m手前に立つ
-    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(1.9, -4.0, 1.6), yaw: 90f32.to_radians(), pitch: 0.0, ortho: 0.0, shift: 0.0 };
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(1.9, -4.0, 1.6), yaw: 90f32.to_radians(), pitch: 0.0, ortho: 0.0, shift: 0.0, open: crate::camera::OPEN };
     ui.settle()?;
     let c = ui.app().screen(1).rect.center();
     ui.hover(c.x, c.y)?;
@@ -104,13 +105,13 @@ pub(super) fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ensure!(last > 1.5, "部屋の中に入れない: y = {last}");
     // 建物から遠く離れて空を指していても、数回の拡大で近づける
     let there = ui.app().panes[1].cam;
-    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(1.9, -600.0, 60.0), yaw: 90f32.to_radians(), pitch: 0.3, ortho: 0.0, shift: 0.0 };
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(1.9, -600.0, 60.0), yaw: 90f32.to_radians(), pitch: 0.3, ortho: 0.0, shift: 0.0, open: crate::camera::OPEN };
     ui.settle()?;
     ui.pinch(1.25)?;
     let far = ui.app().panes[1].cam.eye.y;
     ensure!((-500.0..-460.0).contains(&far), "遠くから近づくのが遅い: y = {far}");
     // 地面の近くで地平線を指しても、1回の操作で遠くまで移動しない
-    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(60.0, 60.0, 1.6), yaw: 45f32.to_radians(), pitch: -0.001, ortho: 0.0, shift: 0.0 };
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(60.0, 60.0, 1.6), yaw: 45f32.to_radians(), pitch: -0.001, ortho: 0.0, shift: 0.0, open: crate::camera::OPEN };
     ui.settle()?;
     let eye = ui.app().panes[1].cam.eye;
     ui.pinch(1.25)?;
@@ -230,4 +231,63 @@ pub(super) fn finishing(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()>
     ui.app().selected.clear();
     println!("仕上げと納まりの試験: 成功");
     Ok(())
+}
+
+/// 欄を縮めても建物が動かないことと、画像の大きさを変えたときに、その縦横の比で視点を作ること
+fn paper(ui: &mut Headless, out: &Path) -> Result<()> {
+    // 作図面の上に重なる欄：左、右、上、下と、開いたときの左、右
+    let cover = |ui: &mut Headless, l: f32, r: f32| ui.command(json!({"do": "cover", "by": [l, r, 40.0, 0.0, 136.0, 216.0]}));
+    for (l, pane) in [(Layout::Space, 1), (Layout::Plan, 0), (Layout::Split, 1)] {
+        cover(ui, 136.0, 216.0)?;
+        ui.app().run(Action::Layout(l));
+        ui.app().run(Action::Fit);
+        ui.settle()?;
+        let (cam, rect) = (ui.app().panes[pane].cam, ui.app().screen(pane).rect);
+        cover(ui, 0.0, 0.0)?;
+        ui.settle()?;
+        ensure!(ui.app().panes[pane].cam == cam && ui.app().screen(pane).rect == rect, "{l:?} で欄を縮めると、建物の位置が変わる");
+        ui.app().run(Action::Fit);
+        ui.settle()?;
+        ensure!(ui.app().panes[pane].cam != cam, "{l:?} で欄を縮めて全体を表示しても、空いた幅を使わない");
+    }
+    ui.command(json!({"do": "cover", "by": [0, 0, 0, 0, 0, 0]}))?;
+    ui.app().run(Action::Layout(Layout::Space));
+    ui.app().run(Action::Fit);
+    ui.settle()?;
+    ui.app().run(Action::Render);
+    ui.settle()?;
+    // 全体が入る視点のままなら、どの縦横の比でも、建物の全体が画像に入る
+    for (n, name) in [(1, "1920 × 1080"), (8, "A4 横"), (9, "A4 縦")] {
+        set(ui, "render", "大きさ", 0, json!(n))?;
+        ui.settle()?;
+        let (lo, hi) = (glam::Vec3::ZERO, glam::Vec3::new(26.0, 13.5, 10.0));
+        let s = ui.app().windows.studio.as_ref().unwrap().settings.clone();
+        let cam = crate::camera::Camera { open: s.open(), ..ui.app().panes[1].cam };
+        let most = (0..8).filter_map(|i| cam.project(lo + (hi - lo) * glam::Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2) as f32), s.aspect())).map(|p| p.0.abs().max_element()).fold(0.0, f32::max);
+        ensure!((0.5..1.0).contains(&most), "{name} の画像に、建物の全体が入らないか、小さすぎる: {most}");
+        ensure!(!shows(ui, "render", "3Dの視点に合わせる")?, "{name} で、3Dと違う視点だと表示される");
+    }
+    // 計算した後に大きさを変えたら、前の画像を引き伸ばさない
+    ui.app().panes[1].cam.yaw += 0.1;
+    set(ui, "render", "大きさ", 0, json!(0))?;
+    start_render(ui, 32)?;
+    finish_render(ui)?;
+    ui.settle()?;
+    let cam = ui.app().panes[1].cam;
+    let shown = |ui: &mut Headless| ui.app().windows.studio.as_ref().is_some_and(|s| s.shown);
+    ensure!(shown(ui), "計算した画像が表示されない");
+    ui.save(&out.join("23-wide.png"))?;
+    set(ui, "render", "大きさ", 0, json!(9))?;
+    ui.settle()?;
+    ensure!(!shown(ui), "大きさを A4 縦に変えると、前の画像が引き伸ばされる");
+    ensure!(ui.app().panes[1].cam == cam, "動かした視点が、大きさを変えると失われる");
+    ui.save(&out.join("23-a4-before.png"))?;
+    set(ui, "render", "大きさ", 0, json!(5))?;
+    start_render(ui, 32)?;
+    finish_render(ui)?;
+    ui.settle()?;
+    ui.save(&out.join("23-tall.png"))?;
+    set(ui, "render", "大きさ", 0, json!(0))?;
+    ui.app().run(Action::Layout(Layout::Space));
+    ui.settle()
 }

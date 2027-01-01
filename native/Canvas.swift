@@ -101,7 +101,7 @@ final class Canvas: NSView {
 
     @objc private func seen() { if window?.occlusionState.contains(.visible) == true { wake() } }
 
-    /// 上に浮かせた欄で隠れる幅（左、右、上、下）。全体表示のときに、隠れない範囲の中央に建物を置く。
+    /// 上に浮かせた欄で隠れる幅（左、右、上、下）と、欄を開いたときの左、右。全体表示のときに、隠れない範囲の中央に建物を置く。
     var cover: [CGFloat] = [] { didSet { if cover != oldValue { tell() } } }
     private func tell() { engine.ask(["do": "cover", "by": cover.map(Double.init)]) }
 

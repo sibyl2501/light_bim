@@ -2,6 +2,7 @@
 
 import AppKit
 import Observation
+import SwiftUI
 
 typealias JSON = [String: Any]
 
@@ -81,7 +82,22 @@ final class Model {
     var lastView: Int?
     var lastTable: Int?
     var rendered = false
+    /// 図面、表、レンダリングの画面に、ナビゲータとレイヤーを出すか
     var navigator = true
+    /// 見出しだけに縮めている欄（平面と3Dの画面）。次に起動したときも引き継ぐ。
+    var rolled = Settings.rolled { didSet { Settings.rolled = rolled } }
+    var modeling: Bool { ["Plan", "Space", "Split"].contains(layout) }
+    func rolled(_ p: Panel) -> Bool { modeling && rolled.contains(p.rawValue) }
+
+    /// 欄を縮めるか開く。1つでも開いていれば、すべて縮める。
+    func roll(_ list: [Panel]) {
+        let ids = Set(list.map(\.rawValue))
+        withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.18)) {
+            if ids.isSubset(of: rolled) { rolled.subtract(ids) } else { rolled.formUnion(ids) }
+        }
+    }
+    /// 右の欄。図面などの画面では、縮めても場所が空かないので、全体を消す。
+    func rollRight() { if modeling { roll([.navigator, .layers]) } else { navigator.toggle() } }
 
     var tools: [Item] = []
     var actions: [Item] = []

@@ -140,7 +140,7 @@ struct RowView: View {
                 if index.wrappedValue < 0 { Text(row.mixed ? "（複数）" : "—").tag(-1) }
                 options
             }
-        case "switch": Picker(row.label, selection: index) { options }.pickerStyle(.segmented)
+        case "switch": LabeledContent(row.label) { Segments(names: row.options, at: index) }.accessibilityRepresentation { Picker(row.label, selection: index) { options }.pickerStyle(.segmented) }
         case "slide": Slide(row: row, send: send)
         case "color": Swatch(label: row.label, rgb: row.value as? [Int] ?? [0, 0, 0]) { send($0) }
         case "buttons":
@@ -152,9 +152,16 @@ struct RowView: View {
         case "main": Button(row.label) { send(0) }.buttonStyle(.borderedProminent).controlSize(.regular)
         case "list": ForEach(Array(row.lines.enumerated()), id: \.offset) { i, l in line(i, l) }
         case "fold":
-            DisclosureGroup(isExpanded: Binding(get: { page.open[row.id] ?? (row.value as? Bool ?? false) }, set: { page.open[row.id] = $0 })) {
-                ForEach(row.rows) { RowView(row: $0, page: page) }
-            } label: { Text(row.label).lineLimit(1).truncationMode(.middle) }
+            // 中の項目も、ほかの項目と同じ行として並べる。DisclosureGroup に入れると、最初の項目の上端が欠ける。
+            let open = page.open[row.id] ?? (row.value as? Bool ?? false)
+            Button { withAnimation { page.open[row.id] = !open } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).rotationEffect(.degrees(open ? 90 : 0)).frame(width: 10)
+                    Text(row.label).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                }.contentShape(.rect)
+            }.buttonStyle(.plain).accessibilityValue(open ? "展開中" : "折りたたみ中")
+            if open { ForEach(row.rows) { RowView(row: $0, page: page) } }
         default: EmptyView()
         }
     }
@@ -177,6 +184,26 @@ struct RowView: View {
                 }.padding(.vertical, 1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityAddTraits(l.on ? .isSelected : [])
         }.listRowBackground(l.on ? Color.accentColor.opacity(0.2) : nil)
+    }
+}
+
+/// 2〜4個から1つを選ぶボタンの並び。標準の部品は両端が半円になるので、角の丸い長方形で描く。
+struct Segments: View {
+    let names: [String]
+    @Binding var at: Int
+    @Environment(\.isEnabled) private var enabled
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(names.enumerated()), id: \.offset) { i, n in
+                Button { at = i } label: {
+                    Text(n).lineLimit(1).minimumScaleFactor(0.8).multilineTextAlignment(.center)
+                        .padding(.horizontal, 9).frame(minWidth: 36, minHeight: 20).contentShape(.rect)
+                        .foregroundStyle(i == at ? Color(nsColor: .alternateSelectedControlTextColor) : .primary)
+                        .background(i == at ? Color.accentColor : .clear, in: .rect(cornerRadius: 5, style: .continuous))
+                }.buttonStyle(.plain)
+            }
+        }
+        .padding(2).background(.quaternary, in: .rect(cornerRadius: 7, style: .continuous)).opacity(enabled ? 1 : 0.5)
     }
 }
 

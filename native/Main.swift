@@ -353,7 +353,7 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
             flagged("平面で床を透かす", "xray"), flagged("3Dに影を付ける", "shade"), flagged("3Dをリアルに表示する", "fine"), act("見る画面", "Viewer"), line(),
             act("動きを再生／停止", "Play", "p", [.command, .option]), line(),
             sub("外観", [("macOSに合わせる", "auto"), ("ライト", "light"), ("ダーク", "dark")].map { n, k in let i = app(n, #selector(look(item:)), own: true); i.representedObject = k; return i }),
-            act("全体表示", "Fit", "0"), app("ナビゲータ", #selector(navigator), "0", [.command, .option], own: true), app("道具や機能を探す…", #selector(search), "k", own: true), line(),
+            act("全体表示", "Fit", "0"), app("左の欄", #selector(left), "9", [.command, .option], own: true), app("ナビゲータとレイヤー", #selector(navigator), "0", [.command, .option], own: true), app("左右の欄をまとめて縮める／開く", #selector(sides), f(4), [], own: true), app("道具や機能を探す…", #selector(search), "k", own: true), line(),
             app("フルスクリーン", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ])
         add("作成", [
@@ -381,7 +381,9 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
     @objc func table(_ i: NSMenuItem) { Engine.shared.ask(["do": "table", "n": i.tag]) }
     @objc func flag(_ i: NSMenuItem) { Engine.shared.ask(["do": i.representedObject as? String ?? ""]) }
     @objc func levels() { Engine.shared.ask(["do": "levels"]) }
-    @objc func navigator() { model.navigator.toggle() }
+    @objc func navigator() { model.rollRight() }
+    @objc func left() { model.roll([.tools]) }
+    @objc func sides() { model.roll(Panel.allCases) }
     @objc func haptic(_ i: NSMenuItem) { Settings.haptic.toggle() }
     @objc func open() {
         let p = NSOpenPanel()
@@ -399,7 +401,10 @@ final class Launch: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDel
         case #selector(flag(_:)): i.state = ["xray": m.xray, "shade": m.shade, "fine": m.fine][id] == true ? .on : .off
         case #selector(look(item:)): i.state = id == Settings.look ? .on : .off
         case #selector(haptic(_:)): i.state = Settings.haptic ? .on : .off
-        case #selector(navigator): i.state = m.navigator ? .on : .off
+        case #selector(navigator): i.state = (m.modeling ? !(m.rolled(.navigator) && m.rolled(.layers)) : m.navigator) ? .on : .off
+        // 図面、表、レンダリングの画面では、左の欄を縮められない
+        case #selector(left): i.state = m.rolled(.tools) ? .off : .on; return m.modeling
+        case #selector(sides): return m.modeling
         case #selector(run(_:)):
             let on = ["Tool(\(m.tool))", "Layout(\(m.layout))", "Range(\(m.range))", "Hand(\(m.hand))", "Speed(\(m.speed))", "Pace(\(m.pace))"]
             i.state = on.contains(id) ? .on : .off

@@ -115,7 +115,7 @@ pub(super) fn orbit(cam: &mut Camera, pivot: Vec3, delta: egui::Vec2) {
 
 /// 立ち位置を変えずに見回す。つかんだ所がカーソルと一緒に動く向きに回す。
 pub(super) fn look_around(cam: &mut Camera, delta: egui::Vec2, height: f32) {
-    let k = FOV_Y / height;
+    let k = 2.0 * cam.open.atan() / height;
     cam.yaw += delta.x * k;
     cam.pitch = (cam.pitch + delta.y * k).clamp(-1.55, 1.55);
 }

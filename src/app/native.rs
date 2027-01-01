@@ -447,10 +447,10 @@ impl App {
                 }
             }
             "dark" => a.darken(v["on"].as_bool().unwrap_or(false)),
-            // 作図面の上に浮かせた欄で隠れる幅：左、右、上、下
+            // 作図面の上に浮かせた欄で隠れる幅：左、右、上、下と、欄を開いたときの左、右
             "cover" => {
                 let n = |k: usize| v["by"][k].as_f64().unwrap_or(0.0) as f32;
-                a.set_cover(super::Cover { left: n(0), right: n(1), top: n(2), bottom: n(3) });
+                a.set_cover(super::Cover { left: n(0), right: n(1), top: n(2), bottom: n(3), sides: [n(4), n(5)] });
             }
             "front" => a.front(v["on"].as_bool().unwrap_or(true)),
             // 部材の位置を画面の座標で返す（動作の確認用）

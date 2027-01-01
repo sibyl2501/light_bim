@@ -235,7 +235,7 @@ fn finish_render(ui: &mut Headless) -> Result<Vec<f32>> {
 /// 下書きの品質のレンダリングが、最後まで進む
 fn quick_render(ui: &mut Headless, out: &Path) -> Result<()> {
     // レンダリング：下書きの品質で最後まで進める
-    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(12.5, -11.0, 1.6), yaw: 118f32.to_radians(), pitch: 0.07, ortho: 0.0, shift: 0.0 };
+    ui.app().panes[1].cam = crate::camera::Camera { eye: glam::Vec3::new(12.5, -11.0, 1.6), yaw: 118f32.to_radians(), pitch: 0.07, ortho: 0.0, shift: 0.0, open: crate::camera::OPEN };
     // 開始を押すまでは計算しない
     ui.app().run(Action::Render);
     ui.settle()?;

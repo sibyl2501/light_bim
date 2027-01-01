@@ -140,7 +140,7 @@ impl App {
         }
 
         // 建物を描き、その上に下絵、通り芯、寸法、作図中の線を順に重ねる
-        self.paint(ui, renderer, pane, rect, rect);
+        self.paint(ui, renderer, pane, rect);
         if pane == 1 {
             self.live(ui, renderer, rect);
         }
@@ -289,7 +289,7 @@ impl App {
                     cam.eye += (up * delta.y - right * delta.x) * k;
                 }
                 // 「標準」では、つかんだ所がカーソルと一緒に動く速さで動かす
-                Some(Drag::Pan(depth)) => cam.eye += (up * delta.y - right * delta.x) * gain * depth * 2.0 * (crate::camera::FOV_Y / 2.0).tan() / rect.height(),
+                Some(Drag::Pan(depth)) => cam.eye += (up * delta.y - right * delta.x) * gain * depth * 2.0 * cam.open / rect.height(),
                 _ => {}
             }
         }
@@ -357,8 +357,8 @@ impl App {
         self.panes[pane].cam = cam;
     }
 
-    /// 条件が変わったときだけ rect の大きさで描き直し、to の位置に画像として貼る
-    pub(super) fn paint(&mut self, ui: &Ui, renderer: &mut egui_wgpu::Renderer, pane: usize, rect: Rect, to: Rect) {
+    /// 条件が変わったときだけ rect の大きさで描き直し、画像として貼る
+    pub(super) fn paint(&mut self, ui: &Ui, renderer: &mut egui_wgpu::Renderer, pane: usize, rect: Rect) {
         let ppp = ui.ctx().pixels_per_point();
         let size = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
         let look = self.look(pane);
@@ -406,7 +406,7 @@ impl App {
             ui.ctx().request_repaint_after(left);
         }
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        ui.painter_at(rect).image(*id, to, uv, Color32::WHITE);
+        ui.painter_at(rect).image(*id, rect, uv, Color32::WHITE);
     }
 
     /// 平面に描く通り芯と、その名前、間隔の寸法。3Dでは建物が見やすいように、描かない。
@@ -666,8 +666,8 @@ impl App {
             Layout::Split => {
                 let id = ui.scope_id().with("split");
                 let mut k: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.46);
-                // 欄で隠れていない範囲を、k の割合で分ける
-                let free = Rect::from_min_max(pos2(rect.left() + self.cover.left, rect.top()), pos2(rect.right() - self.cover.right, rect.bottom()));
+                // 欄で隠れていない範囲を、k の割合で分ける。欄を縮めても境目が動かないように、開いたときの幅で計算する。
+                let free = Rect::from_min_max(pos2(rect.left() + self.cover.sides[0], rect.top()), pos2(rect.right() - self.cover.sides[1], rect.bottom()));
                 let x = free.left() + free.width() * k;
                 let bar = Rect::from_min_max(pos2(x - 3.0, rect.top()), pos2(x + 3.0, rect.bottom()));
                 self.viewport(ui, renderer, 0, Rect::from_min_max(rect.min, pos2(x - 1.0, rect.bottom())));

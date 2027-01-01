@@ -1,9 +1,10 @@
 //! 「レンダリング」のタブ。3Dの視点で始め、計算している間は視点を固定する。
 
-use super::App;
+use super::{App, Sight};
 use super::later::{Got, Later};
 use super::theme::CANVAS;
 use super::viewport::Drag;
+use crate::camera::{Camera, OPEN};
 use crate::render::{Render, Settings, Stock, Tone, Worker, World, town};
 use egui::{Color32, Frame, Rect, Sense, Ui, pos2, vec2};
 use glam::Vec2;
@@ -18,11 +19,11 @@ pub struct Studio {
     pub(super) world: Held,
     pub render: Option<Worker>,
     /// 今の計算の元になった視点と条件
-    made: Option<(crate::camera::Camera, Settings)>,
+    made: Option<(Camera, Settings)>,
     image: Option<egui::TextureId>,
     /// 条件が最後に変わった時刻。操作が落ち着いてから計算を始める。
     changed: Instant,
-    last: Option<(crate::camera::Camera, Settings, WorldKey)>,
+    last: Option<(Camera, Settings, WorldKey)>,
     /// 計算が終わったことを、画面の側で確かめたか
     told: bool,
     /// 計算の終わった画像を、このタブで見たか
@@ -34,14 +35,18 @@ pub struct Studio {
     /// 残り時間を見積もるための、少し前からの進み具合：(時刻, 終わった標本の数)
     pace: VecDeque<(Instant, f32)>,
     /// 開始のボタンが押されて、まだ計算を始めていない（Swift の画面）。中身は、押したときの視点。
-    go: Option<crate::camera::Camera>,
+    go: Option<Camera>,
     /// 今の画像が、今の視点や設定と違う
     stale: bool,
     /// 計算を始めたときの、モデルの更新の回数（隠すか出しただけの回数を除く）
     base: u32,
     error: Option<String>,
+    /// 計算した画像を表示しているか。視点か構図が変わって、3Dの表示に替えている間は false。
+    pub shown: bool,
+    /// 全体が入る視点を、この画面で最後に求めたときの、画像の縦横の比と視点
+    framed: Option<(f32, Camera)>,
     /// ほかのタブを見ている間に保存しておく、この画像の視点
-    pub(super) sight: Option<super::Sight>,
+    pub(super) sight: Option<Sight>,
 }
 
 /// 形状を作り直す必要があるかの判断に使う値：モデルの更新の回数、隠す分類、表示する高さの範囲、街の外側の種類
@@ -87,7 +92,7 @@ impl Studio {
         crate::render::sights::locate(&mut settings, site);
         Studio {
             settings,
-            world: None, render: None, made: None, image: None, changed: now, last: None, told: false, seen: false, kept: false, free: false, pace: VecDeque::new(), go: None, stale: true, base: 0, error: None, sight: None,
+            world: None, render: None, made: None, image: None, changed: now, last: None, told: false, seen: false, kept: false, free: false, pace: VecDeque::new(), go: None, stale: true, base: 0, error: None, shown: false, framed: None, sight: None,
         }
     }
 
@@ -262,8 +267,22 @@ impl App {
         let k = (area.width() / size.x).min(area.height() / size.y).max(0.01);
         let rect = Rect::from_center_size(area.center(), size * k);
         self.panes[1].rect = rect;
-        if !self.panes[1].fitted {
+        let (aspect, open) = (s.settings.aspect(), s.settings.open());
+        // 構図に関わる設定が、計算したときから変わったか。変わっていれば、前の画像は引き伸ばさずに、3Dの表示に替える。
+        let framing = |s: &Settings| (s.aspect(), s.lens, s.upright);
+        let same = s.made.as_ref().is_some_and(|m| framing(&m.1) == framing(&s.settings));
+        let p = &self.panes[1];
+        // 全体が入る視点のまま動かしていなければ、この画像の縦横の比に合わせて求め直す
+        let shown = s.made.as_ref().is_some_and(|m| m.0 == p.cam) && same;
+        let home = p.home == Some(p.cam) && s.framed != Some((aspect, p.cam));
+        if !p.fitted || home && !shown && !s.busy() {
+            // 縦長なら、標準のレンズで上下に写る範囲が広がる（`Settings::open`）
+            self.panes[1].cam.open = OPEN / aspect.min(1.0);
             self.fit_pane(1, super::Cover::default());
+            let p = &mut self.panes[1];
+            p.cam.open = OPEN;
+            p.home = Some(p.cam);
+            s.framed = Some((aspect, p.cam));
         }
         let r = ui.interact(rect, ui.scope_id().with("picture"), Sense::click_and_drag());
         // 計算している間は視点を固定する。動かすと画像と視点が合わなくなるので、先に中止してもらう。
@@ -274,7 +293,10 @@ impl App {
                 self.say("計算している間は、視点を動かせません。動かすときは「中止」を押してください");
             }
         } else {
+            // カーソルの指す所を正しく求めるため、操作の間だけ、画像と同じ画角にする
+            self.panes[1].cam.open = open;
             self.navigate(ui, &r, 1);
+            self.panes[1].cam.open = OPEN;
         }
         // ここでは部材を選ばないので、範囲選択の代わりに視点を平行に動かす
         if matches!(self.panes[1].drag, Some(Drag::Box(_))) {
@@ -290,21 +312,23 @@ impl App {
         self.progress(s, ui.ctx(), renderer);
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0.0, Color32::from_gray(200));
-        let current = s.made.as_ref().is_some_and(|m| m.0 == self.panes[1].cam);
+        let current = same && s.made.as_ref().is_some_and(|m| m.0 == self.panes[1].cam);
+        s.shown = false;
         match (s.image, &s.render) {
             (Some(id), Some(r)) if r.done() > 0 && current => {
                 // 3Dは画像に隠れるので、影の画像などのメモリを空ける
                 self.engine.dim();
+                s.shown = true;
                 p.image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             _ => {
-                // レンズで変わる画角に合わせて、3Dの表示を拡大か縮小して重ねる。縦の線をそろえる設定も反映する。
-                let k = (crate::camera::FOV_Y / 2.0).tan() * s.settings.lens / 12.0;
+                // 画像と同じ画角で、3Dを描く。縦の線をそろえる設定も反映する。
                 let cam = self.panes[1].cam;
+                self.panes[1].cam.open = open;
                 if s.settings.upright {
-                    self.panes[1].cam = cam.upright();
+                    self.panes[1].cam = self.panes[1].cam.upright();
                 }
-                self.paint(ui, renderer, 1, rect, Rect::from_center_size(rect.center(), rect.size() * k));
+                self.paint(ui, renderer, 1, rect);
                 self.panes[1].cam = cam;
             }
         }
@@ -475,7 +499,8 @@ impl App {
         if let Some(space) = self.parked.filter(|_| !busy) {
             let now = self.sight();
             // 3Dを一度も表示していなければ、どちらも全体表示とみなして比べる
-            let same = if space.fitted { space.same(&now) } else { now.home == Some(now.cam) };
+            // 全体表示のままなら、画像の縦横の比に合わせた分の違いは、同じ視点とみなす
+            let same = space.same(&now) || now.home == Some(now.cam) && (!space.fitted || space.home == Some(space.cam) && Sight { cam: now.cam, ..space }.same(&now));
             if !same {
                 match p.buttons(&["3Dの視点に合わせる", "3Dをこの視点にする"]) {
                     Some(0) => self.see(space),

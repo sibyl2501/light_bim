@@ -7,7 +7,7 @@ use super::later::{Got, Later};
 use super::render::{Held, WorldKey};
 use super::{Action, App, Layout, Tool};
 use crate::asset::{Content, Fact};
-use crate::camera::{Camera, FOV_Y};
+use crate::camera::{Camera, OPEN};
 use crate::doc::*;
 use crate::engine::NO_CLIP;
 use crate::paint::{self, Choice, Paint, Rules};
@@ -129,7 +129,8 @@ impl App {
         let k = (PIXELS / (size.x * size.y)).sqrt().min(1.0);
         let size = [(size.x * k).round() as u32, (size.y * k).round() as u32];
         let shape = (self.engine.scene.state(), look.hidden, look.clip, self.viewer.light.town);
-        let lens = 12.0 / (FOV_Y / 2.0).tan();
+        // 縦に長い画面でも、ふだんの3Dと同じ縦の画角にする（`Settings::open` の逆の計算）
+        let lens = 12.0 / OPEN / (size[0] as f32 / size[1] as f32).min(1.0);
         let light = Settings { width: size[0], height: size[1], samples: SAMPLES, lens, upright: false, blur: 0.0, ..self.viewer.light.clone() };
         let now: Key = (look.cam, size, light, shape);
         if l.last.as_ref() != Some(&now) {

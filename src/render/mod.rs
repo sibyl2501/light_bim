@@ -49,7 +49,7 @@ pub struct Settings {
     pub samples: u32,
     /// 反射を追う回数
     pub bounces: u32,
-    /// レンズの焦点距離（縦24mmの撮像面に換算、mm）
+    /// レンズの焦点距離（画像の短い辺を24mmとした撮像面に換算、mm）
     pub lens: f32,
     /// 縦の線を平行にそろえる（建築写真のあおり）
     pub upright: bool,
@@ -98,6 +98,16 @@ impl Settings {
     /// 太陽の (高度, 方位)（度）
     pub fn sun(&self) -> (f64, f64) {
         sun::position(self.latitude, self.longitude, 9.0, sun::day_of_year(self.month, self.day), self.hour)
+    }
+
+    /// 縦の画角の半分の正接。縦長の画像では、カメラを縦に構えたときと同じように、短い辺（横）を24mmとみなし、その分だけ上下を広く写す。
+    pub fn open(&self) -> f32 {
+        12.0 / self.lens.max(5.0) / self.aspect().min(1.0)
+    }
+
+    /// 画像の、高さに対する幅の比
+    pub fn aspect(&self) -> f32 {
+        self.width as f32 / self.height as f32
     }
 
     /// 夜の度合い。太陽の高度が6度より高ければ 0、地平線の6度下より低ければ 1。
@@ -808,7 +818,7 @@ impl Render {
         let (table, sunlight) = sun::sky(altitude, s.haze);
         let cam = if s.upright { cam.upright() } else { *cam };
         let (dir, right, up) = cam.axes();
-        let t = 12.0 / s.lens.max(5.0);
+        let t = s.open();
         let aspect = s.width as f32 / s.height as f32;
         let Sent { buffers: [nodes, items, triangles, places, maps, texels], tlas, lawn } = world.buffers(gpu);
         // 2. シェーダーに渡す設定
@@ -1091,7 +1101,10 @@ mod tests {
             assert_eq!(before.is_some_and(|b| Arc::ptr_eq(&b, &made.base)), reused, "形状を使い回したか");
             // 芝の葉の色は、三角形の番号で少しずつ変えている。隠した形の分だけ番号がずれるので、そのときは白い模型で比べる。
             let set = Settings { white: hidden != 0, ..set.clone() };
-            assert!(shot(&made, &set) == shot(&fresh(&s, &m, hidden, clip), &set), "画像が違う：{hidden} {clip}");
+            // 専用の回路の構造は作るたびに少し変わり、高さで切った面の縁では、同じものを2回作っても1〜2画素が変わる。0.1% までの違いは許す。
+            let (a, b) = (shot(&made, &set), shot(&fresh(&s, &m, hidden, clip), &set));
+            let wrong = a.iter().zip(&b).filter(|p| p.0 != p.1).count();
+            assert!(a.len() == b.len() && wrong <= a.len() / 1000, "画像が違う：{hidden} {clip}　{wrong} / {} 画素", a.len());
             last = Some(made);
         }
         // 形を変えた後は、作り直す
@@ -1225,7 +1238,7 @@ mod tests {
         scene.set_chunk(0, vec![(i, 1)]);
         let world = World::new(&scene, &Model::default(), 0, NO_CLIP, -5.0).unwrap();
         let set = settings();
-        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -1.5, ortho: 0.0, shift: 0.0 };
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -1.5, ortho: 0.0, shift: 0.0, open: crate::camera::OPEN };
         let gpu = Gpu::headless().unwrap();
         let mut r = Render::new(&gpu, &world, &cam, &set);
         r.run(&gpu).unwrap();
@@ -1249,7 +1262,7 @@ mod tests {
         scene.set_chunk(0, vec![(i, 1)]);
         let world = World::new(&scene, &Model::default(), 0, NO_CLIP, -5.0).unwrap();
         let set = Settings { samples: 40, ..settings() };
-        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -0.8, ortho: 0.0, shift: 0.0 };
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -0.8, ortho: 0.0, shift: 0.0, open: crate::camera::OPEN };
         let gpu = Gpu::headless().unwrap();
         let mut a = Render::new(&gpu, &world, &cam, &set);
         let b = Render::new(&gpu, &world, &cam, &set);
@@ -1300,7 +1313,7 @@ mod tests {
         scene.set_chunk(0, vec![(i, 1)]);
         let mut world = World::new(&scene, &Model::default(), 0, NO_CLIP, -5.0).unwrap();
         let set = Settings { samples: 600, bounces: 1, lamps: true, hour: 0.0, ..settings() };
-        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -1.5, ortho: 0.0, shift: 0.0 };
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), yaw: 0.0, pitch: -1.5, ortho: 0.0, shift: 0.0, open: crate::camera::OPEN };
         let gpu = Gpu::headless().unwrap();
         let y = |c: &[f32]| 0.2126 * c[0] as f64 + 0.7152 * c[1] as f64 + 0.0722 * c[2] as f64;
         let mut mean = |lights: Vec<Light>| {
@@ -1348,7 +1361,7 @@ mod tests {
             if e == 0 { m * 2f32.powi(-24) } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) }
         };
         let look = crate::engine::Look::new(cam);
-        let (t, aspect) = (12.0 / set.lens, set.width as f32 / set.height as f32);
+        let (t, aspect) = (set.open(), set.width as f32 / set.height as f32);
         let (dir, right, up) = cam.axes();
         let (mut same, mut all) = (0, 0);
         for y in (4..set.height).step_by(7) {

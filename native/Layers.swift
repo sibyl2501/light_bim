@@ -33,6 +33,9 @@ struct Layer: Identifiable, Equatable {
 /// レイヤーの一覧
 struct LayerPane: View {
     let model: Model
+    /// 見出しだけに縮めているかと、開いているときの一覧の高さ
+    let rolled: Bool
+    let height: CGFloat
     @State private var layers: [Layer] = []
     @State private var open: Set<String> = []
     /// マウスを重ねている行
@@ -45,21 +48,18 @@ struct LayerPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("レイヤー").fontWeight(.semibold).foregroundStyle(.secondary)
-                Spacer()
+            PanelHead(panel: .layers, title: "レイヤー", model: model) {
                 // すべて表示しているときは、すべて隠すボタンに変わる
                 Button(all ? "すべて非表示" : "すべて表示") { send(["do": all ? "layers.none" : "layers.all"]) }.controlSize(.small).buttonStyle(.borderless).disabled(layers.isEmpty)
-            }.padding(.horizontal, 12).frame(height: 26)
-            Divider()
+            }
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(layers) { l in
                         row(l, shown: true)
                         if open.contains(l.id) { ForEach(l.parts) { row($0, shown: l.on) } }
                     }
-                }.padding(.vertical, 4)
-            }
+                }.padding(.bottom, 4)
+            }.rolled(rolled, height: height)
         }
         .onAppear(perform: load)
         .onChange(of: key) { load() }

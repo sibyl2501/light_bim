@@ -30,15 +30,20 @@ extension View {
 /// ウィンドウの全体。作図面を敷き、その上に、左の道具か設定、中央のタブ、右のナビゲータとレイヤーを浮かせる。下に帯。
 struct RootView: View {
     let model: Model
-    private var modeling: Bool { ["Plan", "Space", "Split"].contains(model.layout) }
+    private var modeling: Bool { model.modeling }
     private var leading: CGFloat { (side == nil ? ToolPalette.width : SidePage.width) + GAP * 2 }
-    private var trailing: CGFloat { model.navigator ? SIDE + GAP * 2 : 0 }
+    private var trailing: CGFloat { modeling || model.navigator ? SIDE + GAP * 2 : 0 }
+    /// 平面と3Dで、欄に隠れる幅：左、右、上、下と、欄を開いたときの左、右。縮めた欄は、タブと同じ高さに収まるので数えない。
+    private var cover: [CGFloat] {
+        let right = model.rolled(.navigator) && model.rolled(.layers)
+        return [model.rolled(.tools) ? 0 : leading, right ? 0 : trailing, TabStrip.height + GAP, moving ? MotionBar.height + GAP * 2 : 0, leading, trailing]
+    }
     private var moving: Bool { model.motion != nil && ["Space", "Render"].contains(model.layout) }
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
                 // 平面と3Dは欄の下まで描く。図面、表、レンダリングは、内容が隠れないように欄を避ける。
-                CanvasView(cover: modeling ? [leading, trailing, TabStrip.height + GAP, moving ? MotionBar.height + GAP * 2 : 0] : [0, 0, 0, 0])
+                CanvasView(cover: modeling ? cover : Array(repeating: 0, count: 6))
                     .padding(modeling ? EdgeInsets() : around)
                 // 表を出している間も作図面は残し、戻ったときにすぐ描けるようにする
                 if model.layout == "Tables" { TablePage(model: model).clipShape(.rect(cornerRadius: ROUND, style: .continuous)).padding(around) }
@@ -55,7 +60,16 @@ struct RootView: View {
 
     private var panels: some View {
         HStack(alignment: .top, spacing: GAP) {
-            if let p = side { SidePage(page: p, model: model).id(p.name).floating() } else { ToolPalette(model: model).floating() }
+            VStack(spacing: 0) {
+                if let p = side {
+                    if modeling { PanelHead(panel: .tools, title: "表示の設定", model: model).frame(width: SidePage.width) }
+                    SidePage(page: p, model: model).id(p.name).rolled(model.rolled(.tools))
+                } else {
+                    let now = model.rolled(.tools) ? model.tool : nil
+                    PanelHead(panel: .tools, title: now.map { model.name(of: $0) } ?? "道具", icon: now, model: model).frame(width: ToolPalette.width)
+                    ToolPalette(model: model).rolled(model.rolled(.tools))
+                }
+            }.floating()
             VStack(alignment: .leading, spacing: 0) {
                 TabStrip(model: model)
                 Spacer(minLength: 0)
@@ -63,13 +77,7 @@ struct RootView: View {
                     MotionBar(motion: m, busy: model.layout == "Render" && model.work?.busy == true).glassEffect(.regular, in: .capsule)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-            if model.navigator {
-                // 図の一覧とレイヤー。境目をドラッグして高さを変えられる。
-                VSplitView {
-                    Navigator(model: model).frame(minHeight: 120, idealHeight: 420)
-                    LayerPane(model: model).frame(minHeight: 120, idealHeight: 300)
-                }.frame(width: SIDE).floating()
-            }
+            if modeling || model.navigator { RightPanel(model: model).frame(width: SIDE) }
         }.padding(GAP)
     }
 
@@ -99,7 +107,84 @@ struct RootView: View {
         ToolbarSpacer(.fixed)
         ToolbarItemGroup {
             Button("検索", systemImage: "magnifyingglass") { Launch.shared.search() }.help("道具や機能を名前で探す　⌘K")
-            Button("ナビゲータ", systemImage: "sidebar.right") { model.navigator.toggle() }.help("ナビゲータの表示を切り替える　⌥⌘0")
+            Button("ナビゲータ", systemImage: "sidebar.right") { model.rollRight() }.help(modeling ? "ナビゲータとレイヤーを縮めるか開く　⌥⌘0" : "ナビゲータの表示を切り替える　⌥⌘0")
+        }
+    }
+}
+
+// ---- 縦に縮められる欄 ----
+
+/// 平面と3Dの上に浮かせる欄のうち、見出しだけに縮められるもの
+enum Panel: String, CaseIterable { case tools, navigator, layers }
+
+extension View {
+    /// 欄の中身を、縮めている間は高さ 0 にする。中身は残すので、開くとスクロールの位置や開閉が元のまま戻る。
+    func rolled(_ on: Bool, height: CGFloat? = nil) -> some View {
+        frame(height: on ? 0 : height, alignment: .top).clipped().disabled(on).allowsHitTesting(!on).accessibilityHidden(on)
+    }
+}
+
+/// 欄の見出し。クリックすると、見出しだけを残して縮めるか、元に戻す。平面と3D以外の画面では縮められない。
+struct PanelHead<Extra: View>: View {
+    let panel: Panel
+    let title: String
+    var icon: String?
+    let model: Model
+    @ViewBuilder var extra: Extra
+    @State private var over = false
+    private var on: Bool { model.rolled(panel) }
+    var body: some View {
+        HStack(spacing: 0) {
+            Button { model.roll([panel]); Engine.shared.canvas?.focus() } label: {
+                HStack(spacing: 5) {
+                    if model.modeling { Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).rotationEffect(.degrees(on ? -90 : 0)).frame(width: 10) }
+                    if let icon, ICONS[icon] != nil { ToolIcon(id: icon).stroke(style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round)).frame(width: 15, height: 15) }
+                    Text(title).fontWeight(.semibold).lineLimit(1)
+                    Spacer(minLength: 0)
+                }.foregroundStyle(over || icon != nil ? .primary : .secondary).padding(.leading, 11).frame(maxHeight: .infinity).contentShape(.rect)
+            }
+            .buttonStyle(.plain).disabled(!model.modeling).onHover { over = $0 && model.modeling }
+            .help(model.modeling ? "クリックで\(on ? "開く" : "縮める")" : "")
+            .accessibilityLabel(title).accessibilityValue(on ? "縮小中" : "展開中")
+            if !on { extra.padding(.trailing, 12) }
+        }.frame(height: PANEL_HEAD)
+    }
+}
+extension PanelHead where Extra == EmptyView {
+    init(panel: Panel, title: String, icon: String? = nil, model: Model) { self.init(panel: panel, title: title, icon: icon, model: model) { EmptyView() } }
+}
+/// 見出しの高さ。隣のタブの高さに収める。
+let PANEL_HEAD: CGFloat = 30
+
+/// 図の一覧とレイヤー。両方を開いている間は、境目をドラッグして高さの割合を変えられる。片方を縮めると、もう片方が広がる。
+struct RightPanel: View {
+    let model: Model
+    @AppStorage("side.split") private var part = 0.58
+    /// ドラッグを始めたときの、上の欄の高さ
+    @State private var from: CGFloat?
+    var body: some View {
+        GeometryReader { g in
+            let (top, low) = (model.rolled(.navigator), model.rolled(.layers))
+            let room = max(g.size.height - PANEL_HEAD * 2 - 1, 0)
+            let edge = min(120, room / 2)
+            let upper = min(max(room * part, edge), room - edge)
+            VStack(spacing: 0) {
+                PanelHead(panel: .navigator, title: "ナビゲータ", model: model)
+                Navigator(model: model).rolled(top, height: low ? room : upper)
+                Divider()
+                LayerPane(model: model, rolled: low, height: top ? room : room - upper)
+                    .overlay(alignment: .top) {
+                        if !top, !low {
+                            Color.clear.frame(height: 7).contentShape(.rect).offset(y: -3).pointerStyle(.rowResize)
+                                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { d in
+                                    let start = from ?? upper
+                                    from = start
+                                    if room > 0 { part = min(max(start + d.translation.height, edge), room - edge) / room }
+                                }.onEnded { _ in from = nil })
+                                .accessibilityHidden(true)
+                        }
+                    }
+            }.floating()
         }
     }
 }
@@ -133,7 +218,7 @@ struct ToolPalette: View {
                         ForEach(group.1, id: \.self) { id in ToolTile(id: id, item: model.tools.first { $0.id == id }, on: model.tool == id) }
                     }
                 }
-            }.padding(.horizontal, 7).padding(.vertical, 8)
+            }.padding(.horizontal, 7).padding(.bottom, 8)
     }
 }
 

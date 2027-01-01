@@ -306,8 +306,8 @@ pub fn render(file: &Path, out: &Path, args: &[String]) -> Result<()> {
     let saved = get("--scene").map(|n| doc.data.scenes.values().find(|s| s.name == n).ok_or_else(|| anyhow::anyhow!("「{n}」という視点はない"))).transpose()?;
     let v: Vec<f32> = get("--view").unwrap_or("-9,-13,2,55,2").split(',').filter_map(|v| v.parse().ok()).collect();
     ensure!(v.len() == 5, "--view は5つの数で指定する");
-    let cam = crate::camera::Camera { eye: glam::Vec3::new(v[0], v[1], v[2]), yaw: v[3].to_radians(), pitch: v[4].to_radians(), ortho: 0.0, shift: 0.0 };
-    let cam = saved.map_or(cam, |s| crate::camera::Camera { eye: s.eye.into(), yaw: s.yaw, pitch: s.pitch, ortho: 0.0, shift: 0.0 });
+    let cam = crate::camera::Camera { eye: glam::Vec3::new(v[0], v[1], v[2]), yaw: v[3].to_radians(), pitch: v[4].to_radians(), ortho: 0.0, shift: 0.0, open: crate::camera::OPEN };
+    let cam = saved.map_or(cam, |s| crate::camera::Camera { eye: s.eye.into(), yaw: s.yaw, pitch: s.pitch, ortho: 0.0, shift: 0.0, open: crate::camera::OPEN });
     let base = saved.and_then(|s| s.shot.clone());
     let set = Settings {
         width: num("--width", 1280.0) as u32, height: num("--height", 720.0) as u32, samples: num("--samples", 128.0) as u32,
