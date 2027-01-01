@@ -230,7 +230,7 @@ flowchart LR
 | 部材を作る、直す | `make/` 以下。`presets.rs` 初めから入れておく符号、`template.rs` 新しい建物の作成、`build.rs` 一括配置と小屋組、`edit.rs` 延長・切断・分割、`group.rs` グループ、`trim.rs` 端の納まり |
 | 見本の建物 | `samples/` 以下。建物ごとのファイルと、`frames.rs` 躯体だけの見本、`around.rs` 取り込んだ建物の周辺 |
 | 街並み | `crates/city/src/` 以下。本体とは別のクレートで、`light-bim-city` というコマンドになる。`main.rs` 引数の受け付けと、緯度と経度の変換、`site.rs` 仕上げの指定と部材の配置、`soup.rs` 面から三角形の立体を作る処理、`night.rs` 夜の照明。ほかは次のフォルダに分けてある |
-| 　元のデータ | `crates/city/src/load/`：`gml.rs` 3D都市モデル（CityGML）、`osm.rs` OpenStreetMap、`land.rs` 標高と道路、`source.rs` 読み込みの手順 |
+| 　元のデータ | `crates/city/src/load/`：`gml.rs` 3D都市モデル（CityGML）、`osm.rs` OpenStreetMap、`land.rs` 標高と道路、`aerial.rs` 空中写真から読む屋上の色、`source.rs` 読み込みの手順 |
 | 　道路、川、鉄道 | `crates/city/src/road/`：`roads.rs` 中心線から作る道路、`street.rs` 街路樹、白線、人、車、`deck.rs` 歩行者デッキと高架、`overpass.rs` 歩道橋、`viaduct.rs` 高速道路、`bridge.rs` 川を渡る橋、`river.rs` 水面と護岸、`train.rs` 電車 |
 | 　建物の外観と躯体 | `crates/city/src/building/`：`shell.rs` 外形と窓割り、`frame.rs` 躯体、`landmark.rs` 図面と写真を参照した建物、`small.rs` 小さいビルの外壁、店先、看板、`window.rs` 小さいビルの窓、`classic.rs` 歴史的建築、`station.rs` 大阪駅、`canopy.rs` 公園の大屋根、`wheel.rs` 観覧車、`tower.rs` 1棟ずつのファイルと図面 |
 | 　屋上 | `crates/city/src/roof/`：`rooftop.rs` 主な建物の塔屋、設備、ゴンドラ、`gear.rs` どの建物の屋上にも置く物（面積から種類と数を決める）、`garden.rs` 屋上の広場、`photo.rs` 空中写真から読み取った配置 |

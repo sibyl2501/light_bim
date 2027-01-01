@@ -28,7 +28,7 @@ use glam::{DVec2, DVec3, dvec2};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SOURCE: &str = "3D都市モデル（Project PLATEAU）大阪市（2025年度）、地理院タイル（標高タイル）、© OpenStreetMap contributors（ODbL）を加工して作成。橋の長さと幅は大阪市の公開資料（橋の紹介、施設一覧表）による。窓割りと外壁の色は推定。梅田、中之島、その間の街を合わせたもの";
+const SOURCE: &str = "3D都市モデル（Project PLATEAU）大阪市（2025年度）、地理院タイル（標高タイル、写真）、© OpenStreetMap contributors（ODbL）を加工して作成。橋の長さと幅は大阪市の公開資料（橋の紹介、施設一覧表）による。窓割りと外壁の色は推定。梅田、中之島、その間の街を合わせたもの";
 
 /// 川と高速道路を作る、原点からの距離
 const REACH: f64 = 1500.0;
@@ -233,11 +233,11 @@ impl Ramps {
 }
 
 /// 梅田のデータのフォルダと、中之島のデータのフォルダから、つながった街並みを out に作る。
-/// more は、範囲の外の道路のために加える、地図のデータのフォルダ。
-pub fn command(umeda: &Path, island: &Path, more: Option<&Path>, out: &Path) -> Result<()> {
+/// more は、範囲の外の道路のために加える、地図のデータのフォルダ。photo は、屋上の色を読む空中写真のフォルダ。
+pub fn command(umeda: &Path, island: &Path, more: Option<&Path>, photo: Option<&Path>, out: &Path) -> Result<()> {
     ensure!(!out.exists(), "{} がすでにある", out.display());
     let time = std::time::Instant::now();
-    let source = Source::load(&[island, umeda].into_iter().chain(more).collect::<Vec<_>>(), HERE)?;
+    let source = Source::load(&[island, umeda].into_iter().chain(more).chain(photo).collect::<Vec<_>>(), HERE)?;
     let mut doc = common::create(out, HERE, SOURCE, &[("T.P. -2m", -2000.0), ("水面", river::LEVEL * 1000.0), ("地面", 3000.0), ("歩行者デッキ", umeda::DECK * 1000.0)])?;
 
     // 範囲ごとに確定する。同じ名前の符号は、後の範囲でも共有される。
@@ -259,11 +259,11 @@ pub fn command(umeda: &Path, island: &Path, more: Option<&Path>, out: &Path) -> 
         let items = nakanoshima::raise(&mut doc, &source, p, &over, &mut stock)?;
         doc.commit(&format!("{}の街並みを配置", p.name), items);
     }
-    let mut items = umeda::items(&mut doc, &Source::load(&[umeda], umeda::HERE)?, false, &mut stock)?;
+    let mut items = umeda::items(&mut doc, &Source::load(&[umeda].into_iter().chain(photo).collect::<Vec<_>>(), umeda::HERE)?, false, &mut stock)?;
     shift(&mut items, station(), "梅田");
     doc.commit("梅田の街並みを配置", items);
     let areas: Vec<(DVec2, DVec2)> = places.iter().map(|p| (p.lo, p.hi)).chain([(ISLAND.lo, ISLAND.hi), (lo, hi)]).collect();
-    let items = around(&mut doc, &source, &ramps, &walks, &Far { dem: &dem, water: &water, bridges: &nakanoshima::crossings(&source.map.ways, &water, &dem), areas: &areas, at: MIDDLE, reach: FAR, tall: 14.0, skyline: SKYLINE });
+    let items = around(&mut doc, &source, &ramps, &walks, &Far { dem: &dem, roofs: &source.roofs, water: &water, bridges: &nakanoshima::crossings(&source.map.ways, &water, &dem), areas: &areas, at: MIDDLE, reach: FAR, tall: 14.0, skyline: SKYLINE });
     doc.commit("高架の道路と、範囲の外の街を配置", items);
     common::finish(doc, out, time)
 }

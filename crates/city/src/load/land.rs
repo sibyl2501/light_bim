@@ -32,7 +32,7 @@ pub struct Dem {
 }
 
 /// 経度と緯度から、タイル全体での画素の位置を求める（ウェブメルカトル）
-fn pixel(zoom: u32, lat: f64, lon: f64) -> DVec2 {
+pub fn pixel(zoom: u32, lat: f64, lon: f64) -> DVec2 {
     let n = (1u32 << zoom) as f64 * TILE as f64;
     let y = (1.0 - lat.to_radians().tan().asinh() / std::f64::consts::PI) / 2.0;
     DVec2::new((lon + 180.0) / 360.0 * n, y * n)

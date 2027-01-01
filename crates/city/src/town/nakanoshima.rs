@@ -4,6 +4,7 @@
 //! 橋と川は river.rs、中央公会堂、図書館、日銀旧館は classic.rs で作る。
 //! 窓割り、外壁の色、夜の照明は、実測ではなく、見た目が近くなるように選んだもの。
 
+use crate::aerial::{self, Roofs};
 use crate::bridge::{self, Bridge, Form, Kind, Lamp, Mark, PLAIN, Rail, Works};
 use crate::classic::{self, Classic};
 use crate::common::{self, Area, Crowd, Gather, Set};
@@ -370,13 +371,15 @@ pub fn raise(doc: &mut Doc, source: &Source, place: &Place, over: Over, stock: &
     let high = Viaduct::new(&map.ways, place.reach, |p| land.dem.z(p));
     println!("{}  建物 {}  橋 {}  道路の面 {}", place.name, plans.len(), bridges.len(), land.roads.list.len());
     let area = Area { land: &land, net: &net, plans: &plans, map: &map, taken: &taken };
-    let town = Town { place, area, water: &water, bridges: &bridges, high: &high, own: &own, over };
+    let town = Town { place, area, roofs: &source.roofs, water: &water, bridges: &bridges, high: &high, own: &own, over };
     Ok(town.compose(doc, &city.buildings, &city.lots, stock))
 }
 
 struct Town<'a> {
     place: &'a Place,
     area: Area<'a>,
+    /// 建物ごとの屋上の色
+    roofs: &'a Roofs,
     water: &'a [Region],
     bridges: &'a [Bridge],
     high: &'a Viaduct,
@@ -402,7 +405,7 @@ impl Town<'_> {
         self.life(&mut s, &mut night);
         common::lights(&mut s, &night);
         if self.place.alone {
-            Far { dem: &self.area.land.dem, water: self.water, bridges: self.bridges, areas: &[(LO, HI)], at: DVec2::ZERO, reach: FAR, tall: 40.0, skyline: SKYLINE }.build(&mut s, all, lots, &self.area.map.ways);
+            Far { dem: &self.area.land.dem, roofs: self.roofs, water: self.water, bridges: self.bridges, areas: &[(LO, HI)], at: DVec2::ZERO, reach: FAR, tall: 40.0, skyline: SKYLINE }.build(&mut s, all, lots, &self.area.map.ways);
         }
         if self.place.river {
             self.shots(&mut s);
@@ -557,13 +560,14 @@ impl Town<'_> {
 
     /// 建物の外壁、躯体、窓の明かり
     fn buildings(&self, s: &mut Yard, night: &mut Night, stock: &mut Stock) {
-        let top = s.ty(plain("屋上", Role::Roof, Material::Concrete, 14, [150, 150, 146], METAL));
         let mut total = frame::Count::default();
         let mut roof = rooftop::Maker::default();
         let mut small = Maker::new(self.area.land, self.area.plans, self.place.signs, stock);
         for (seed, set) in common::sets(self.area.plans, |p| TOWERS.iter().find(|t| p.name.starts_with(t.0)).map(|t| t.0)).into_iter().enumerate() {
             let set = Set { seed, ..set };
             let (main, foot, high) = (set.main, set.foot, set.high);
+            let tint = self.roofs.tint(main, high - foot);
+            let top = s.ty(aerial::top(tint));
             if set.of.len() == 1 && small.takes(main, high - foot, self.place.known.iter().any(|k| main.name.contains(k.0)) || main.name.contains("こども本の森")) {
                 let i = self.area.plans.iter().position(|p| std::ptr::eq(p, main)).expect("一覧にある建物");
                 let floors = small::levels(small.kind(main, i), main.storeys, foot, high);
@@ -594,7 +598,7 @@ impl Town<'_> {
             let body = set.body(self.area.land, &levels, uses);
             let (n, bones) = frame::build(s, &body);
             total += n;
-            let bare = roof.build(s, night, &rooftop::Site::of(&set), &body, bones.as_ref());
+            let bare = roof.build(s, night, &rooftop::Site::of(&set, tint), &body, bones.as_ref());
             small.crest(s, &set, Some(bare));
             lamps(night, &body, seed);
         }

@@ -1,5 +1,6 @@
 //! 1つの街並みの元のデータ（3D都市モデル、標高、地図）を、フォルダからまとめて読む。
 
+use crate::aerial::Roofs;
 use crate::land::{self, Dem};
 use crate::{Frame, gml, osm};
 use anyhow::{Context, Result, ensure};
@@ -7,11 +8,13 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// 街を作る元のデータ：3D都市モデル、地図、標高タイルの場所
+/// 街を作る元のデータ：3D都市モデル、地図、空中写真、標高タイルの場所
 pub struct Source {
     pub frame: Frame,
     pub city: gml::Model,
     pub map: osm::Map,
+    /// 建物ごとの屋上の色
+    pub roofs: Roofs,
     tiles: Vec<(u32, u32, PathBuf)>,
 }
 
@@ -48,7 +51,9 @@ impl Source {
         let place = dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join("、");
         ensure!(!city.buildings.is_empty() && !map.ways.is_empty(), "{place} に、建物の CityGML か OpenStreetMap の JSON がない");
         println!("読み込み {:.1}秒  建物 {}（PLATEAU）{}（OpenStreetMap）  道路の輪郭 {}  樹木 {}", time.elapsed().as_secs_f32(), city.buildings.len(), map.buildings.len(), city.lots.len(), map.trees.len());
-        Ok(Source { frame, city, map, tiles: tiles.into_iter().map(|((x, y), p)| (x, y, p)).collect() })
+        let photos: Vec<PathBuf> = files.iter().filter(|p| named(p, ".jpg")).cloned().collect();
+        let roofs = Roofs::load(frame, &photos, &city.buildings)?;
+        Ok(Source { frame, city, map, roofs, tiles: tiles.into_iter().map(|((x, y), p)| (x, y, p)).collect() })
     }
 
     pub fn dem(&self) -> Result<Dem> {

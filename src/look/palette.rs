@@ -340,14 +340,15 @@ type Key = (u32, Option<[u8; 3]>, [u32; 2], u32);
 
 /// 見た目の種類が room を超えるとき、同じ仕上げの中で近い色どうしをまとめる。
 /// それぞれが使う見た目の番号と、その色（組の平均）を返す。まとめたときの色のずれの2乗の合計が、いちばん小さくなる組から順にまとめる。
-fn gather(keys: &[Key], rows: &[Row], room: usize) -> (Vec<usize>, Vec<[f32; 3]>) {
+/// size は見た目ごとの重み。重いものどうしはまとまりにくく、軽いものとまとめたときは、重いものの色が残る。
+fn gather(keys: &[Key], size: &[f32], rows: &[Row], room: usize) -> (Vec<usize>, Vec<[f32; 3]>) {
     let mut of: Vec<usize> = (0..keys.len()).collect();
     let mut rgb: Vec<[f32; 3]> = keys.iter().map(|k| k.1.map_or(rows[k.0 as usize].rgb, |c| c.map(|v| v as f32 / 255.0))).collect();
     let mut left = keys.len();
     if left <= room {
         return (of, rgb);
     }
-    let mut count = vec![1.0f32; keys.len()];
+    let mut count = size.to_vec();
     // a と b をまとめたときの、ずれの増え方。目地の間隔が違うものは、色が少し違うものより後にする。
     // 灰色が緑などに寄ると、明るさのずれより目立つので、色みの違いは重く数える。
     const HUE: f32 = 6.0;
@@ -421,14 +422,18 @@ impl Skins {
             (*id, base, (!plain).then(|| (base, t.tint, joint.map(f32::to_bits), inner)))
         }).collect();
         let mut keys: Vec<Key> = vec![];
+        let mut size: Vec<f32> = vec![];
         let mut index: BTreeMap<Key, usize> = BTreeMap::new();
-        for k in looks.iter().filter_map(|l| l.2) {
-            index.entry(k).or_insert_with(|| {
+        // looks は types と同じ順に並んでいる
+        for (k, t) in looks.iter().zip(types.values()).filter_map(|(l, t)| Some((l.2?, t))) {
+            let i = *index.entry(k).or_insert_with(|| {
                 keys.push(k);
+                size.push(0.0);
                 keys.len() - 1
             });
+            size[i] = size[i].max(spread(t));
         }
-        let (same, colors) = gather(&keys, &out.rows, free.len());
+        let (same, colors) = gather(&keys, &size, &out.rows, free.len());
         let mut at: Vec<Option<u32>> = vec![None; keys.len()];
         let mut free = free.into_iter();
         for (i, (base, _, joint, inner)) in keys.iter().enumerate().filter(|(i, _)| same[*i] == *i) {
@@ -458,6 +463,16 @@ impl Skins {
     /// 前と表の位置が変わった符号
     pub fn moved<'a>(&'a self, old: &'a Skins) -> impl Iterator<Item = Id> + 'a {
         self.of.iter().filter(|(i, at)| old.of.get(*i).is_some_and(|o| o != *at)).map(|(i, _)| *i)
+    }
+}
+
+/// 色をまとめるときの重み。屋根と地面は、街を見渡したときに広い面で見えるので、ほかの色と混ざりにくくする。
+/// 実際の面積は使わない。面積で決めると、部材を1つ置いただけで、ほかの部材の色が変わることがあるため。
+fn spread(t: &Type) -> f32 {
+    match t.role {
+        Role::Roof | Role::Site => 8.0,
+        Role::Wall => 2.0,
+        _ => 1.0,
     }
 }
 
@@ -526,15 +541,19 @@ mod tests {
         let near = |s: &Skins, few: i32| types.iter().all(|(i, t)| s.of(*i) as usize >= FREE && (s.rgb(*i)[0] * 255.0 - t.tint.unwrap()[0] as f32).abs() <= few as f32);
         assert!(near(&s, 4) && s.rows.len() == SLOTS && s.of.values().collect::<std::collections::HashSet<_>>().len() == SLOTS - FREE);
         // 仕上げの種類だけで行が足りないときは、色を変えない見た目にする
-        let few = gather(&[(1, None, [0; 2], 1), (1, None, [0; 2], 2), (1, None, [0; 2], 3)], &s.rows, 2);
+        let few = gather(&[(1, None, [0; 2], 1), (1, None, [0; 2], 2), (1, None, [0; 2], 3)], &[1.0; 3], &s.rows, 2);
         assert_eq!(few.0, [0, 1, 2]);
         // 白に近い色どうしは1つにまとまり、離れた色は、数が少なくても混ざらない
         let of = |c: [u8; 3]| (1, Some(c), [0; 2], 0);
-        let few = gather(&[of([226, 226, 222]), of([206, 200, 166]), of([214, 217, 212]), of([222, 222, 218]), of([196, 190, 182])], &s.rows, 3);
+        let few = gather(&[of([226, 226, 222]), of([206, 200, 166]), of([214, 217, 212]), of([222, 222, 218]), of([196, 190, 182])], &[1.0; 5], &s.rows, 3);
         assert_eq!(few.0, [0, 1, 0, 0, 4]);
         assert!((few.1[0][0] * 255.0 - 662.0 / 3.0).abs() < 0.01 && few.1[1][2] * 255.0 == 166.0);
         // 灰色は、明るさの近い緑より、明るさの離れた灰色とまとまる
-        assert_eq!(gather(&[of([126, 128, 130]), of([112, 144, 128]), of([152, 154, 156])], &s.rows, 2).0, [0, 1, 0]);
+        assert_eq!(gather(&[of([126, 128, 130]), of([112, 144, 128]), of([152, 154, 156])], &[1.0; 3], &s.rows, 2).0, [0, 1, 0]);
+        // 重いものどうしは、色が近くても残り、軽いものが先にまとまる。まとめた色は、重いものに近い。
+        let few = gather(&[of([150, 150, 146]), of([140, 140, 136]), of([120, 120, 116])], &[8.0, 8.0, 1.0], &s.rows, 2);
+        assert_eq!(few.0, [0, 1, 1]);
+        assert!((few.1[1][0] * 255.0 - (140.0 * 8.0 + 120.0) / 9.0).abs() < 0.01);
         // 取り込んだ材料の行は、符号のために使わない
         let paint = |slot| Paint { name: "石".into(), slot, rgb: None, choice: 31, tint: Some([1, 2, 3]), rough: None, metal: None, images: None };
         let s = Skins::new(&types, &[(900, paint(128)), (901, paint(130))].into());

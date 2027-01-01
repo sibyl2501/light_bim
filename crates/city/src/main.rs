@@ -3,7 +3,7 @@
 //! 街並みを、公開されている3D都市モデル、標高、地図のデータから組み立てる。架空の都市は、地形だけに標高データを使う。
 //!
 //! ファイルは役割ごとのフォルダに分けてある。
-//! - load/：元のデータの読み込み。gml.rs 3D都市モデル、osm.rs OpenStreetMap、land.rs 標高と道路、source.rs 読み込みの手順
+//! - load/：元のデータの読み込み。gml.rs 3D都市モデル、osm.rs OpenStreetMap、land.rs 標高と道路、aerial.rs 空中写真の屋上の色、source.rs 読み込みの手順
 //! - road/：道路、川、鉄道。roads.rs 車道と歩道、street.rs 街路樹、白線、人、車、deck.rs 歩行者デッキと高架、overpass.rs 歩道橋、
 //!   viaduct.rs 高速道路、bridge.rs 川を渡る橋、river.rs 水面と護岸、train.rs 電車
 //! - building/：建物の外観と躯体。shell.rs 外形と窓割り、frame.rs 躯体、landmark.rs 図面と写真を参照した建物、small.rs 小さいビル、
@@ -37,7 +37,7 @@ mod soup;
 mod town;
 
 // どのフォルダにあっても、crate::soup のように短く書けるようにする
-use load::{gml, land, osm, source};
+use load::{aerial, gml, land, osm, source};
 use road::{bridge, deck, overpass, river, roads, street, train, viaduct};
 use building::{canopy, classic, frame, landmark, shell, small, station, tower, wheel, window};
 use roof::{garden, gear, photo, rooftop};
@@ -54,7 +54,7 @@ const USAGE: &str = "使い方: light-bim-city コマンド [設定]
   kasumigaseki  公開データから霞が関の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/kasumigaseki.lbim
   umeda         公開データから梅田の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/umeda.lbim
   nakanoshima   公開データから淀屋橋と中之島の街並みを組み立てる  --dir <元のデータのフォルダ>  --out target/nakanoshima.lbim
-  osaka         公開データから梅田、中之島、その間のつながった街並みを組み立てる  --umeda <梅田のデータのフォルダ>  --nakanoshima <中之島のデータのフォルダ>  --roads <範囲の外の道路のデータのフォルダ（なくてもよい）>  --out target/osaka.lbim
+  osaka         公開データから梅田、中之島、その間のつながった街並みを組み立てる  --umeda <梅田のデータのフォルダ>  --nakanoshima <中之島のデータのフォルダ>  --roads <範囲の外の道路のデータのフォルダ（なくてもよい）>  --photo <空中写真のフォルダ（なければ、屋上は1色）>  --out target/osaka.lbim
   tokyo3        箱根の地形の上に、ビルが地下へ下がる架空の街（第3新東京市）を作る  --dir <標高タイルのフォルダ>  --out target/tokyo3.lbim
   urban-demo    道路と水辺の部品を並べた架空の街区を作る  --out target/urban.lbim";
 
@@ -76,7 +76,7 @@ fn main() -> Result<()> {
             }
         }
         // 梅田と中之島は、元のデータのフォルダが別なので、2つとも指定する
-        Some("osaka") => town::osaka::command(&folder("--umeda")?, &folder("--nakanoshima")?, args.text("--roads").map(Path::new), &out("target/osaka.lbim")),
+        Some("osaka") => town::osaka::command(&folder("--umeda")?, &folder("--nakanoshima")?, args.text("--roads").map(Path::new), args.text("--photo").map(Path::new), &out("target/osaka.lbim")),
         _ => bail!("{USAGE}"),
     }
 }

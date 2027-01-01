@@ -34,6 +34,8 @@ const CENTRAL: f64 = 12_000.0;
 pub struct Site<'a> {
     name: &'a str,
     wall: Type,
+    /// 空中写真から読んだ屋上の色。写真がない街と、配置まで読み取った建物では None。
+    tint: Option<[u8; 3]>,
     seed: usize,
     /// 外壁の側でパラペットまで作ってある屋根の、上端の高さ
     raised: Vec<f64>,
@@ -44,7 +46,8 @@ pub struct Site<'a> {
 }
 
 impl<'a> Site<'a> {
-    pub fn of(set: &Set<'a>) -> Site<'a> {
+    /// tint は、空中写真から読んだ屋上の色
+    pub fn of(set: &Set<'a>, tint: Option<[u8; 3]>) -> Site<'a> {
         let (mut raised, mut keep, mut slant) = (vec![], vec![], vec![]);
         for p in &set.of {
             match &p.body {
@@ -67,7 +70,7 @@ impl<'a> Site<'a> {
         } else if name.contains("取引所") {
             keep.push(round(319.6, -231.4, 18.6));
         }
-        Site { name, wall: coat_of(&set.main.skin), seed: set.seed, raised, keep: region::union(&keep), slant }
+        Site { name, wall: coat_of(&set.main.skin), tint, seed: set.seed, raised, keep: region::union(&keep), slant }
     }
 }
 
@@ -539,15 +542,15 @@ impl Maker {
         let Some(main) = (0..list.len()).filter(|i| list[*i].z > high - 18.0).max_by(|i, j| size(&list[*i]).total_cmp(&size(&list[*j]))) else { return vec![] };
         let mut p = Parts::default();
         let survey = photo::find(site.name, b);
-        p.base = survey.and_then(|v| v.floor);
+        p.base = survey.and_then(|v| v.floor).or(site.tint);
         let mut laid = survey.map(|v| photo::lay(self, s, night, &mut p, &list, b, &site.slant, v));
         for (i, r) in list.iter().enumerate().filter(|(_, r)| size(r) > 60e6) {
             self.roofs += 1;
             let garden = garden::find(site.name, r.z - foot);
             // 外壁の側でパラペットを作っていなければ、ここで加える
             rim(&mut p, r, &keep, !site.raised.iter().any(|t| (t - r.z - crate::shell::PARAPET.1).abs() < 0.45));
-            // 小さい建物の一部は、目地のない塗膜防水にする
-            let paint = survey.is_none() && gross < CENTRAL && pick(site.seed, 720) < 0.5;
+            // 目地のない防水にするか。写真の色があれば色で決め、なければ、小さい建物の一部だけをそうする。
+            let paint = survey.is_none() && site.tint.map_or(gross < CENTRAL && pick(site.seed, 720) < 0.5, |t| !crate::aerial::paved(t));
             if i < main {
                 // 塔屋の上や、頂部の狭い段
                 floor(&mut p, &r.open, r.z, b.angle, paint);
@@ -856,17 +859,19 @@ fn rim(p: &mut Parts, r: &Roof, keep: &[Region], bare: bool) {
     p.trim.append(cap);
 }
 
-/// 防水の保護コンクリート、伸縮目地、排水溝。paint なら、目地のない塗膜防水。
+/// 防水の保護コンクリート、伸縮目地、排水溝。paint なら、目地のない塗膜防水やシート防水。
 fn floor(p: &mut Parts, open: &[Region], z: f64, angle: f64, paint: bool) {
     let inner = region::grow(open, -crate::shell::PARAPET.0 * 1000.0);
     let slab = region::grow(&inner, -650.0);
     sheet(&mut p.joint, &region::minus(&region::grow(&inner, -250.0), &region::grow(&inner, -480.0)), z + 0.03);
+    let own = match p.base {
+        Some(t) => p.tint(t),
+        None if paint => &mut p.coat,
+        None => &mut p.slab,
+    };
+    sheet(own, &slab, z + 0.05);
     if paint {
-        return sheet(&mut p.coat, &slab, z + 0.05);
-    }
-    match p.base {
-        Some(t) => sheet(p.tint(t), &slab, z + 0.05),
-        None => sheet(&mut p.slab, &slab, z + 0.05),
+        return;
     }
     let a = DVec2::from_angle(angle);
     let (lo, hi) = bounds(slab.iter().flat_map(|r| region::points(&r.outline)).map(|q| dvec2(q.dot(a), q.dot(a.perp())) / 1000.0));

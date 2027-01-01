@@ -3,6 +3,7 @@
 //! 建物の外形は PLATEAU による。PLATEAU の測量より新しい建物と、道路の車線、線路、デッキは OpenStreetMap から作る。
 //! 窓割り、外壁の色、看板、車、人は、実測ではなく、見た目が近くなるように選んだもの。
 
+use crate::aerial::{self, Roofs};
 use crate::canopy;
 use crate::common::{self, Area, Crowd, Gather, Set};
 use crate::deck::{self, rings, within};
@@ -333,7 +334,7 @@ pub fn items(doc: &mut Doc, source: &Source, alone: bool, stock: &mut Stock) -> 
 
 /// 建物、道路、地面を求めて、make に渡す
 fn raise<T>(source: &Source, alone: bool, make: impl FnOnce(&Town) -> T) -> Result<T> {
-    let Source { city, map, .. } = source;
+    let Source { city, map, roofs, .. } = source;
     let net = Net::new(&map.ways, &city.lots);
     let above = Above::new(&map.ways, &net);
     let guests = if alone { vec![] } else { common::guests(&city.buildings, LO, HI) };
@@ -345,7 +346,7 @@ fn raise<T>(source: &Source, alone: bool, make: impl FnOnce(&Town) -> T) -> Resu
     let paved = net.paved(&city.lots, &solid, LO, HI, false);
     let land = Land::new(bare.dem, paved, LO, HI);
     println!("梅田  建物 {}  道路の面 {}", plans.len(), land.roads.list.len());
-    Ok(make(&Town { area: Area { land: &land, net: &net, plans: &plans, map, taken: &guests }, above: &above }))
+    Ok(make(&Town { area: Area { land: &land, net: &net, plans: &plans, map, taken: &guests }, roofs, above: &above }))
 }
 
 /// 1棟として扱う建物の組と、その階の構成
@@ -359,6 +360,8 @@ struct Block<'a> {
 
 struct Town<'a> {
     area: Area<'a>,
+    /// 建物ごとの屋上の色
+    roofs: &'a Roofs,
     above: &'a Above,
 }
 
@@ -493,8 +496,6 @@ impl Town<'_> {
 
     /// 建物の外壁、躯体、内装、屋上の照明
     fn buildings(&self, s: &mut Yard, night: &mut Night, stock: &mut Stock) {
-        use Material::Concrete as RC;
-        let top = s.ty(plain("屋上", Role::Roof, RC, 14, [150, 150, 146], METAL));
         let mut total = frame::Count::default();
         let mut fitter = Fitter::default();
         let mut small = Maker::new(self.area.land, self.area.plans, true, stock);
@@ -502,6 +503,8 @@ impl Town<'_> {
         for block in self.blocks() {
             let set = &block.set;
             let (of, main, foot, high, seed) = (&set.of, set.main, set.foot, set.high, set.seed);
+            let tint = self.roofs.tint(main, high - foot);
+            let top = s.ty(aerial::top(tint));
             // 小さな建物と低い建物には、躯体を作らない
             let framed = set.size > 60.0 && !block.levels.is_empty();
             let known = block.known.is_some() || KNOWN.iter().any(|k| main.name.contains(k.0));
@@ -531,7 +534,7 @@ impl Town<'_> {
                 small.crest(s, set, None);
             }
             if framed {
-                let (site, whole) = (rooftop::Site::of(set), set.clone());
+                let (site, whole) = (rooftop::Site::of(set, tint), set.clone());
                 let body = self.body(block);
                 let (n, bones) = frame::build(s, &body);
                 if !little {
@@ -785,7 +788,7 @@ impl Town<'_> {
 
     /// 範囲の外の街
     fn distance(&self, s: &mut Yard, all: &[gml::Building], lots: &[Rings]) {
-        Far { dem: &self.area.land.dem, water: &[], bridges: &[], areas: &[(LO, HI)], at: DVec2::ZERO, reach: FAR, tall: 40.0, skyline: &[] }.build(s, all, lots, &self.area.map.ways);
+        Far { dem: &self.area.land.dem, roofs: self.roofs, water: &[], bridges: &[], areas: &[(LO, HI)], at: DVec2::ZERO, reach: FAR, tall: 40.0, skyline: &[] }.build(s, all, lots, &self.area.map.ways);
     }
 
     /// 保存した視点：位置（m）、向きと仰角（度）、時刻やレンズ

@@ -1,6 +1,7 @@
 //! 細かく作る範囲の外の街。川を除いた地面、道路と車線、建物の外形を作る。長さは m。
 //! 道路は、幅の広い道だけに歩道とガードレールを付け、細い道は敷地の全体を車道にする。
 
+use crate::aerial::{self, Roofs};
 use crate::bridge::Bridge;
 use crate::common;
 use crate::deck::{rings, within};
@@ -21,9 +22,12 @@ use light_bim::geometry::BASE;
 use light_bim::region::{self, Region, Ring};
 use glam::{DVec2, dvec2};
 use rayon::prelude::*;
+use std::collections::BTreeMap;
 
 pub struct Far<'a> {
     pub dem: &'a Dem,
+    /// 建物ごとの屋上の色
+    pub roofs: &'a Roofs,
     pub water: &'a [Region],
     /// ほかで作った、川に架かる橋。道路だけを、橋の路面の高さで通す。
     pub bridges: &'a [Bridge],
@@ -137,7 +141,10 @@ impl Far<'_> {
         let inner = |p: DVec2| self.inner(p);
         use Material::Concrete as RC;
         const TINTS: [[u8; 3]; 5] = [[186, 182, 174], [168, 156, 140], [204, 202, 196], [150, 154, 158], [140, 130, 120]];
-        let mut sets: Vec<(Soup, Soup)> = TINTS.iter().map(|_| Default::default()).collect();
+        // 外壁は色ごとに、屋上は空中写真から読んだ色ごとにまとめる
+        let mut sets: Vec<Soup> = TINTS.iter().map(|_| Soup::default()).collect();
+        let mut roofs: BTreeMap<Option<[u8; 3]>, Soup> = BTreeMap::new();
+        let top = |t: Option<[u8; 3]>| t.map_or_else(|| plain("遠景 屋上", Role::Roof, RC, 14, [148, 148, 144], METAL), aerial::finish);
         // 屋上の物。遠くから見えるように、箱だけにする。
         let gears: Vec<Vec<gear::Place>> = all.par_iter().enumerate().map(|(i, b)| {
             let foot = b.footprint();
@@ -165,32 +172,35 @@ impl Far<'_> {
                     let id = s.ty(coat(k));
                     s.lump(id, m, 0.0);
                 }
-                let id = s.ty(plain("遠景 屋上", Role::Roof, RC, 14, [148, 148, 144], METAL));
+                let id = s.ty(top(self.roofs.of(b)));
                 s.lump(id, &shell.top, 0.0);
                 continue;
             }
-            let own = &mut sets[(pick(i, 81) * TINTS.len() as f64) as usize];
+            let wall = &mut sets[(pick(i, 81) * TINTS.len() as f64) as usize];
+            let roof = roofs.entry(self.roofs.of(b)).or_default();
             if high - low > self.tall {
                 let shell = shell::from_faces(&b.faces, &fit(Style { floor: 4.0, band: 2.9, ..RIBBON }, b.storeys, high - low), low, None);
-                own.0.append(shell.wall);
-                own.1.append(shell.top);
+                wall.append(shell.wall);
+                roof.append(shell.top);
             } else {
                 for f in &b.faces {
                     let n = normal(&f.rings[0]).normalize_or_zero();
                     if n.z > -0.9 && f.side != gml::Side::Ground {
-                        if n.z > 0.05 { &mut own.1 } else { &mut own.0 }.face(&f.rings, BASE);
+                        if n.z > 0.05 { &mut *roof } else { &mut *wall }.face(&f.rings, BASE);
                     }
                 }
             }
         }
-        let top = s.ty(plain("遠景 屋上", Role::Roof, RC, 14, [148, 148, 144], METAL));
-        for (c, (wall, roof)) in TINTS.iter().zip(&sets) {
+        for (c, wall) in TINTS.iter().zip(&sets) {
             let id = s.ty(plain(&format!("遠景 外壁 {:02x}{:02x}{:02x}", c[0], c[1], c[2]), Role::Wall, RC, 14, *c, METAL));
             for t in wall.tiles(220.0) {
                 s.lump(id, &t, 0.0);
             }
+        }
+        for (c, roof) in &roofs {
+            let id = s.ty(top(*c));
             for t in roof.tiles(220.0) {
-                s.lump(top, &t, 0.0);
+                s.lump(id, &t, 0.0);
             }
         }
         // 外壁と道路と同じ色を使って、色の種類を増やさない
@@ -208,10 +218,11 @@ impl Far<'_> {
             m
         };
         for (t, m) in [
-            (plain("遠景 地面", Role::Site, RC, 14, [146, 143, 136], METAL), self.ground(&land)),
+            // 屋上の灰色と混ざらないように、少し暗くする
+            (plain("遠景 地面", Role::Site, RC, 14, [130, 128, 122], METAL), self.ground(&land)),
             (plain("遠景 道路", Role::Site, RC, 33, [72, 73, 76], METAL), of(&[Use::Carriage, Use::Crossing])),
-            // 歩道と橋には、外壁と同じ色を使って、色の種類を増やさない
-            (plain("遠景 歩道", Role::Site, RC, 14, TINTS[1], METAL), of(&[Use::Walk, Use::Island])),
+            // 歩道には保護コンクリート、橋には外壁と同じ色を使って、色の種類を増やさない
+            (plain("遠景 歩道", Role::Site, RC, 14, [150, 150, 146], METAL), of(&[Use::Walk, Use::Island])),
             (plain("遠景 橋", Role::Beam, RC, 14, TINTS[0], METAL), self.bridges(&net, lots)),
             (plain("道路 白線", Role::Site, Material::Panel, 1, [222, 222, 218], METAL), net.lines(&land)),
         ] {

@@ -301,6 +301,11 @@ const SURVEYS: [Survey; 32] = [
 ];
 
 /// 建物 name で、点 at が輪郭の中にある読み取り
+/// 屋上の配置を写真から読み取ってある建物か。outline は m。
+pub fn known(name: &str, outline: &[DVec2]) -> bool {
+    SURVEYS.iter().any(|s| s.name == name && crate::land::inside(s.at.into(), outline))
+}
+
 pub fn find(name: &str, b: &Body) -> Option<&'static Survey> {
     SURVEYS.iter().find(|s| s.name == name && b.prisms.iter().any(|p| Region { outline: p.ring.clone(), holes: vec![] }.contains(DVec2::from(s.at) * 1000.0)))
 }
