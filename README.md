@@ -12,7 +12,7 @@ IFC の建物をリアルに見ることと、木造・RC・鉄骨の建物を�
 | [コードの読み方](docs/reading-guide.md) | 処理の流れの図、読む順番、ファイルの分担 |
 | [設計案](docs/design.md) | 目標、メモリの使い方、UIの方針 |
 | [改善点の一覧](docs/improvements.md) | 見つかった問題と対応の状況 |
-| [検証の記録](docs/verification/README.md) | 機能を加えたり速くしたりしたときに、調べたことと測った結果（43件） |
+| [検証の記録](docs/verification/README.md) | 機能を加えたり速くしたりしたときに、調べたことと測った結果（45件） |
 | [幾何カーネルの計画](docs/kernel-plan.md)、[検証](docs/kernel-verification.md) | 立体の足し引きをする計算の仕組みと、正しさ、速さ |
 | [テクスチャのメモリを減らす案](docs/texture-memory.md) | 画質を保ったまま、画像の転送に使うメモリを減らす方法の検討 |
 
@@ -247,7 +247,7 @@ scripts/bundle.sh desktop && open ~/Desktop/LightBIM.app
 | `examples/` | テクスチャのメモリを測る試験用のコード |
 | `docs/` | 文書、画像、検証の記録、処理の重さの記録（`work.tsv`） |
 
-処理の流れの図、読む順番、ファイルの分担、単位などの約束は [コードの読み方](docs/reading-guide.md) にまとめた。
+処理の流れの図、読む順番、ファイルの分担、単位などの約束は [コードの読み方](docs/reading-guide.md) にまとめた。コーディングエージェントに作業を頼むときの決まりは [AGENTS.md](AGENTS.md) にある（`CLAUDE.md` は、これを読み込むだけのファイル）。
 
 ## テスト
 
