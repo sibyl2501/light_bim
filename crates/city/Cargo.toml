@@ -3,6 +3,7 @@ name = "light-bim-city"
 version = "0.1.0"
 edition = "2024"
 description = "公開データから街並みの建物ファイルを組み立てるコマンド"
+license = "MIT"
 publish = false
 
 [dependencies]

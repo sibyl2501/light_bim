@@ -9,6 +9,10 @@ exclude = ["crates/kernel"]
 name = "light-bim"
 version = "0.1.0"
 edition = "2024"
+description = "IFC の建物を見ることと、建物を組み立てることができる macOS 用の BIM"
+license = "MIT"
+repository = "https://github.com/sibyl2501/light_bim"
+publish = false
 
 # cdylib は起動用のアプリが読み込む本体（liblight_bim.dylib）
 [lib]

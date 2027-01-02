@@ -3,6 +3,7 @@ name = "bim-kernel"
 version = "0.1.0"
 edition = "2024"
 description = "平面だけで囲まれた立体を、誤差なしで足し引きする幾何カーネル"
+license = "MIT"
 publish = false
 
 [dependencies]

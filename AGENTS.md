@@ -1,6 +1,6 @@
 # AGENTS.md
 
-コーディングエージェント（Codex、Claude Code など）が、このリポジトリで作業するときの手引き。機能と使い方は [README.md](README.md)、処理の流れとファイルの分担は [docs/reading-guide.md](docs/reading-guide.md) にある。同じ内容はここに書かず、作業を誤りやすい点だけを書く。
+コーディングエージェント（Codex、Claude Code など）が、このリポジトリで作業するときの手引き。概要は [README.md](README.md)、操作の方法は [docs/usage.md](docs/usage.md)、処理の流れとファイルの分担は [docs/reading-guide.md](docs/reading-guide.md) にある。同じ内容はここに書かず、作業を誤りやすい点だけを書く。
 
 ## 概要
 
@@ -33,6 +33,7 @@ sh scripts/check.sh
 | 画面操作の1題材 | `cargo run --release -- ui-test --only basics` |
 | 処理の重さ | `cargo run --release -- work` |
 
+- Rust の版は `rust-toolchain.toml` で固定している。手元と GitHub で同じ版を使うためで、ほかの変更のついでに上げない
 - 題材の名前の一覧は、`src/check/scenario/mod.rs` の `--only` の処理にある
 - `ui-test` は GPU を使う。画像が `target/ui` に残るので、見た目を変えたときは画像も見る
 - `work` は、実行した命令の数が `docs/work.tsv` の記録より5%以上増えると失敗する。原因を調べずに `--save` で記録を更新しない
@@ -62,6 +63,7 @@ sh scripts/check.sh
 
 ## 文書とコミット
 
+- 操作、メニュー、コマンドを変えたときは、[docs/usage.md](docs/usage.md) も直す
 - ファイルを足す、移す、分けるときは、[ファイルの地図](docs/reading-guide.md#ファイルの地図) も直す
 - 機能を加えたり速くしたりしたときは、`docs/verification/` に次の番号で記録を足し、一覧（`README.md`）にも加える。以前の記録の数値は書き換えない
 - 速さや正しさは、測った値と条件を書く。測っていないことは、そう書く
