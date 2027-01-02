@@ -224,7 +224,7 @@ impl Bridge {
         let local = |p: DVec2| dvec2((p - self.span.a).dot(d), (p - self.span.a).dot(d.perp()));
         let hits = (0..self.ring.len()).filter_map(|i| {
             let (p, q) = (local(self.ring[i]), local(self.ring[(i + 1) % self.ring.len()]));
-            ((p.x > s) != (q.x > s)).then(|| p.y + (q.y - p.y) * (s - p.x) / (q.x - p.x))
+            ((p.x > s) != (q.x > s)).then_some(p.y + (q.y - p.y) * (s - p.x) / (q.x - p.x))
         });
         hits.fold((f64::MAX, f64::MIN), |(l, h), y| (l.min(y), h.max(y)))
     }

@@ -27,14 +27,15 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      # 版は rust-toolchain.toml で決める
+      - run: rustup toolchain install && rustc --version
       # 使っているライブラリのビルド結果を保存し、次から使い回す
       - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             target
-          key: cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
       - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
       - run: cargo test --release --locked --workspace
       - run: cargo test --release

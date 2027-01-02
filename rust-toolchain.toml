@@ -1,0 +1,6 @@
+# 手元と GitHub の自動確認で、同じ版の Rust を使う。rustup が、この版を自動で選ぶ（なければ取得する）。
+# 版を上げるときは channel を書き換え、sh scripts/check.sh で、新しい指摘と処理の重さを確かめる。
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["clippy", "rustfmt", "rust-src"]
