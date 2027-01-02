@@ -85,6 +85,77 @@ pub struct Model {
     time: f64,
 }
 
+/// 変わった部材の番号と、変更前、変更後の内容
+type Move<'a> = (Id, Option<&'a Element>, Option<&'a Element>);
+
+/// 変更の並びから集めた、部材そのもの以外の変わったもの。これらを使っている部材も、立体を求め直す。
+struct Altered<'a> {
+    /// 断面や材料の変わった符号と、変更前の内容（新しく加えた符号なら None）。色だけの変更は含めない
+    types: HashMap<Id, Option<&'a Type>>,
+    /// 高さの変わった階
+    levels: HashSet<Id>,
+    /// 差し替わった素材（取り込んだ立体など）
+    assets: HashSet<Id>,
+}
+
+/// `reindex` で調べた、影響の及ぶ範囲
+struct Reach {
+    /// 立体を求め直す部材
+    touched: IdSet,
+    /// 影響を調べる平面の区画と、その中で変わった部材の高さの範囲
+    hit: CellMap<(f64, f64)>,
+    /// 変わった屋根の、平面での範囲。上端を屋根に合わせている壁も求め直すために使う
+    roofs: Vec<(DVec2, DVec2)>,
+    /// 大半の部材が変わるので、隣を探さずに全部材を求め直すか
+    most: bool,
+}
+
+impl<'a> Altered<'a> {
+    fn new(changes: &'a [Change]) -> Self {
+        let (mut types, mut levels, mut assets) = (HashMap::new(), HashSet::new(), HashSet::new());
+        for c in changes {
+            match (&c.before, &c.after) {
+                (Some(Item::Type(a)), Some(Item::Type(b))) => {
+                    // カーテンウォールは、枠の色とガラスの種類も形に含まれる
+                    let glazing = a.role == Role::Curtain && (a.finish, a.inner) != (b.finish, b.inner);
+                    if glazing || (a.role, a.material, a.section, a.part) != (b.role, b.material, b.section, b.part) {
+                        types.insert(c.id, Some(a));
+                    }
+                }
+                (Some(Item::Type(a)), _) => drop(types.insert(c.id, Some(a))),
+                (_, Some(Item::Type(_))) => drop(types.insert(c.id, None)),
+                (Some(Item::Level(a)), Some(Item::Level(b))) if a.z == b.z => {}
+                (Some(Item::Level(_)), _) | (_, Some(Item::Level(_))) => drop(levels.insert(c.id)),
+                (Some(Item::Asset(_)), _) | (_, Some(Item::Asset(_))) => drop(assets.insert(c.id)),
+                _ => {}
+            }
+        }
+        Altered { types, levels, assets }
+    }
+
+    /// 形や位置の変わる部材と、変更前後の内容。direct は部材そのものを変更した番号で、残りは、符号、階、素材を変えたために形が変わる部材。
+    fn moves<'b>(&self, data: &'b Data, changes: &'b [Change], direct: &IdSet) -> Vec<Move<'b>> {
+        let Altered { types, levels, assets } = self;
+        let mut moves: Vec<Move> = changes
+            .iter()
+            .filter(|c| direct.contains(&c.id))
+            .map(|c| (c.id, c.before.as_ref().and_then(Item::element), c.after.as_ref().and_then(Item::element)))
+            .collect();
+        if !types.is_empty() || !levels.is_empty() || !assets.is_empty() {
+            let hit: Vec<(&Id, &Element)> = data
+                .elements
+                .par_iter()
+                .filter(|(id, e)| {
+                    let shape = matches!(&e.body, Body::Mesh { shape, .. } if assets.contains(shape));
+                    (shape || types.contains_key(&e.ty) || e.points().iter().any(|p| levels.contains(&p.level))) && !direct.contains(*id)
+                })
+                .collect();
+            moves.extend(hit.into_iter().map(|(id, e)| (*id, Some(e), Some(e))));
+        }
+        moves
+    }
+}
+
 impl Model {
     /// 別のスレッドの計算に渡す、今の状態の写し。大きな表は共有するので、すぐに作れる。編集を反映するための表は含まない。
     pub fn share(&self) -> Arc<Model> {
@@ -252,24 +323,7 @@ impl Model {
     /// 5. touched の部材を place で求め直す
     pub fn update(&mut self, data: &Data, scene: &mut Scene, changes: &[Change]) {
         // 形の変わる符号（変更前の内容）、色だけが変わる符号、高さの変わる階、差し替わった素材
-        let (mut types, mut levels, mut assets) = (HashMap::new(), HashSet::new(), HashSet::new());
-        for c in changes {
-            match (&c.before, &c.after) {
-                (Some(Item::Type(a)), Some(Item::Type(b))) => {
-                    // カーテンウォールは、枠の色とガラスの種類も形に含まれる
-                    let glazing = a.role == Role::Curtain && (a.finish, a.inner) != (b.finish, b.inner);
-                    if glazing || (a.role, a.material, a.section, a.part) != (b.role, b.material, b.section, b.part) {
-                        types.insert(c.id, Some(a));
-                    }
-                }
-                (Some(Item::Type(a)), _) => drop(types.insert(c.id, Some(a))),
-                (_, Some(Item::Type(_))) => drop(types.insert(c.id, None)),
-                (Some(Item::Level(a)), Some(Item::Level(b))) if a.z == b.z => {}
-                (Some(Item::Level(_)), _) | (_, Some(Item::Level(_))) => drop(levels.insert(c.id)),
-                (Some(Item::Asset(_)), _) | (_, Some(Item::Asset(_))) => drop(assets.insert(c.id)),
-                _ => {}
-            }
-        }
+        let altered = Altered::new(changes);
         // 仕上げの変わった符号は、表の位置が変わったときだけ部材に書き込む
         let paints: HashSet<Id> = if changes.iter().any(|c| matches!((&c.before, &c.after), (Some(Item::Type(_) | Item::Paint(_)), _) | (_, Some(Item::Type(_) | Item::Paint(_))))) {
             let old = self.dress(data, scene);
@@ -277,71 +331,11 @@ impl Model {
         } else {
             HashSet::new()
         };
-        // 変更前の断面は、索引から外す位置を決めるのに使う
-        let size = |ty: Id| match types.get(&ty) {
-            Some(before) => before.map(|t: &Type| t.section.size()),
-            None => data.types.get(&ty).map(|t| t.section.size()),
-        }.unwrap_or_default();
         // direct は、部材そのものを変更した番号。残りの moves は、符号、階、素材を変えたために形が変わる部材。
         let direct: IdSet = changes.iter().filter(|c| matches!((&c.before, &c.after), (Some(Item::Element(_)), _) | (_, Some(Item::Element(_))))).map(|c| c.id).collect();
-        let mut moves: Vec<(Id, Option<&Element>, Option<&Element>)> = changes
-            .iter()
-            .filter(|c| direct.contains(&c.id))
-            .map(|c| (c.id, c.before.as_ref().and_then(Item::element), c.after.as_ref().and_then(Item::element)))
-            .collect();
-        if !types.is_empty() || !levels.is_empty() || !assets.is_empty() {
-            let hit: Vec<(&Id, &Element)> = data
-                .elements
-                .par_iter()
-                .filter(|(id, e)| {
-                    let shape = matches!(&e.body, Body::Mesh { shape, .. } if assets.contains(shape));
-                    (shape || types.contains_key(&e.ty) || e.points().iter().any(|p| levels.contains(&p.level))) && !direct.contains(*id)
-                })
-                .collect();
-            moves.extend(hit.into_iter().map(|(id, e)| (*id, Some(e), Some(e))));
-        }
+        let moves = altered.moves(data, changes, &direct);
 
-        let mut touched: IdSet = IdSet::with_capacity_and_hasher(moves.len() * 2, Build::default());
-        // 影響を調べる区画と、その中で変わった部材の高さの範囲
-        let mut hit: CellMap<(f64, f64)> = CellMap::default();
-        // 屋根が変わったら、上端を屋根に合わせている壁も求め直す
-        let mut roofs = vec![];
-        // 大半の部材が変わるなら、隣を探さずに全部材を求め直す
-        let solid = |m: &(Id, Option<&Element>, Option<&Element>)| [m.1, m.2].into_iter().flatten().any(|e| !e.is_line());
-        let most = moves.iter().filter(|m| solid(m)).count() * 3 > data.elements.len();
-        if most {
-            touched.extend(data.elements.keys());
-        }
-        let plan = Arc::make_mut(&mut self.plan);
-        for m in &moves {
-            let (id, before, after) = m;
-            // 平面の線には立体がないので、索引だけを直す
-            if solid(m) {
-                touched.insert(*id);
-            }
-            // 高さだけが変わった部材は、平面の索引はそのままでよい
-            let still = !direct.contains(id) && after.is_some_and(|e| !types.contains_key(&e.ty));
-            if still && most && plan.roofs.is_empty() {
-                continue;
-            }
-            let (old, new) = (before.map(|e| cells(e, size(e.ty))).unwrap_or_default(), after.map(|e| cells(e, section_size(e, data))).unwrap_or_default());
-            replace(&mut plan.cells, *id, &old, &new);
-            replace(&mut plan.spots, *id, &before.map(spots).unwrap_or_default(), &after.map(spots).unwrap_or_default());
-            // 階の高さが変わったときは、前の高さが分からないので、全部の高さを対象にする
-            let tall = |e: &Element, h: f64| if levels.is_empty() { span(e, h, data) } else { (f64::MIN, f64::MAX) };
-            let (was, now) = (before.map(|e| tall(e, size(e.ty).1)), after.map(|e| tall(e, section_size(e, data).1)));
-            for (cells, z) in [(old, was), (new, now)] {
-                for (c, z) in cells.into_iter().filter_map(|c| Some((c, z?))) {
-                    let h = hit.entry(c).or_insert(z);
-                    *h = (h.0.min(z.0), h.1.max(z.1));
-                }
-            }
-            roofs.extend(plan.roofs.remove(id));
-            if let Some(c) = after.and_then(|e| Cover::new(e, data)) {
-                roofs.push(c.bounds());
-                plan.roofs.insert(*id, c.bounds());
-            }
-        }
+        let Reach { mut touched, hit, roofs, most } = self.reindex(data, &moves, &direct, &altered);
         if !roofs.is_empty() {
             touched.extend(data.elements.iter().filter_map(|(id, e)| {
                 let Body::Wall { a, b, attach: true, .. } = &e.body else { return None };
@@ -372,6 +366,59 @@ impl Model {
         if !paints.is_empty() {
             self.repaint(data, scene, &paints, &touched);
         }
+    }
+
+    /// 変わった部材 moves について、平面の区画の索引（self.plan）を直し、影響の及ぶ範囲を調べる。
+    /// 変更前の位置も範囲に入れるのは、部材がなくなった所で、隣の部材が元の長さに戻るため。
+    fn reindex(&mut self, data: &Data, moves: &[Move], direct: &IdSet, altered: &Altered) -> Reach {
+        let Altered { types, levels, .. } = altered;
+        // 変更前の断面は、索引から外す位置を決めるのに使う
+        let size = |ty: Id| match types.get(&ty) {
+            Some(before) => before.map(|t: &Type| t.section.size()),
+            None => data.types.get(&ty).map(|t| t.section.size()),
+        }.unwrap_or_default();
+        let mut touched: IdSet = IdSet::with_capacity_and_hasher(moves.len() * 2, Build::default());
+        // 影響を調べる区画と、その中で変わった部材の高さの範囲
+        let mut hit: CellMap<(f64, f64)> = CellMap::default();
+        // 屋根が変わったら、上端を屋根に合わせている壁も求め直す
+        let mut roofs = vec![];
+        // 大半の部材が変わるなら、隣を探さずに全部材を求め直す
+        let solid = |m: &Move| [m.1, m.2].into_iter().flatten().any(|e| !e.is_line());
+        let most = moves.iter().filter(|m| solid(m)).count() * 3 > data.elements.len();
+        if most {
+            touched.extend(data.elements.keys());
+        }
+        let plan = Arc::make_mut(&mut self.plan);
+        for m in moves {
+            let (id, before, after) = m;
+            // 平面の線には立体がないので、索引だけを直す
+            if solid(m) {
+                touched.insert(*id);
+            }
+            // 高さだけが変わった部材は、平面の索引はそのままでよい
+            let still = !direct.contains(id) && after.is_some_and(|e| !types.contains_key(&e.ty));
+            if still && most && plan.roofs.is_empty() {
+                continue;
+            }
+            let (old, new) = (before.map(|e| cells(e, size(e.ty))).unwrap_or_default(), after.map(|e| cells(e, section_size(e, data))).unwrap_or_default());
+            replace(&mut plan.cells, *id, &old, &new);
+            replace(&mut plan.spots, *id, &before.map(spots).unwrap_or_default(), &after.map(spots).unwrap_or_default());
+            // 階の高さが変わったときは、前の高さが分からないので、全部の高さを対象にする
+            let tall = |e: &Element, h: f64| if levels.is_empty() { span(e, h, data) } else { (f64::MIN, f64::MAX) };
+            let (was, now) = (before.map(|e| tall(e, size(e.ty).1)), after.map(|e| tall(e, section_size(e, data).1)));
+            for (cells, z) in [(old, was), (new, now)] {
+                for (c, z) in cells.into_iter().filter_map(|c| Some((c, z?))) {
+                    let h = hit.entry(c).or_insert(z);
+                    *h = (h.0.min(z.0), h.1.max(z.1));
+                }
+            }
+            roofs.extend(plan.roofs.remove(id));
+            if let Some(c) = after.and_then(|e| Cover::new(e, data)) {
+                roofs.push(c.bounds());
+                plan.roofs.insert(*id, c.bounds());
+            }
+        }
+        Reach { touched, hit, roofs, most }
     }
 
     /// 形はそのままで、色だけを変える
@@ -469,32 +516,9 @@ impl Model {
         order.sort_by_key(|g| g.0);
         // 部材が動いたり消えたりすると、その奥の部材が見えるようになる。
         // 前にあった範囲を Scene に渡し、その範囲だけ、隠れた部材の判定をやり直せるようにする。
-        let vacated: Vec<Vec<(Vec3, Vec3)>> = if ids.len() > 4096 {
-            vec![]
-        } else {
-            // 形か位置の変わった部材が、前にあった範囲
-            let next: IdMap<&Instance> = order.iter().flat_map(|g| &g.1).map(|(i, id)| (*id, i)).collect();
-            order
-                .iter()
-                .filter(|(c, _)| *c < scene.chunks.len())
-                .map(|(c, _)| {
-                    let old = scene.chunk_range(*c).filter(|k| ids.contains(&scene.ids[*k])).map(|k| (&scene.instances[k], scene.ids[k]));
-                    let moved = old.filter(|(i, id)| next.get(id).is_none_or(|n| (n.center, n.shape, n.half, n.rot) != (i.center, i.shape, i.half, i.rot)));
-                    moved.map(|(i, _)| (Vec3::from(i.center) - i.world_half(), Vec3::from(i.center) + i.world_half())).collect()
-                })
-                .collect()
-        };
+        let vacated = if ids.len() > 4096 { vec![] } else { vacated(scene, ids, &order) };
         // 変わったまとまりごとに、求め直した部材と、影響を受けなかった部材を合わせ、視野判定の組の順に並べる
-        let ready: Vec<_> = order
-            .into_par_iter()
-            .map(|(c, mut items)| {
-                if c < scene.chunks.len() {
-                    items.extend(scene.chunk_range(c).filter(|k| !ids.contains(&scene.ids[*k])).map(|k| (scene.instances[k], scene.ids[k])));
-                }
-                items.sort_by_key(|i| group_key(&i.0));
-                (c, items)
-            })
-            .collect();
+        let ready = merged(scene, ids, order);
         for (c, items) in ready {
             scene.set_chunk(c, items);
         }
@@ -630,6 +654,37 @@ impl Model {
         out.sort();
         out
     }
+}
+
+/// 形か位置の変わった部材が、前にあった範囲（最小と最大の角）。まとまりごとに分けて返す。
+/// `Scene::vacate` に渡すと、engine.rs がその範囲だけ、隠れた部材の判定をやり直す。これがないと、消した壁の奥の部材が、しばらく画面に出ない。
+fn vacated(scene: &Scene, ids: &IdSet, order: &[(usize, Vec<(Instance, Id)>)]) -> Vec<Vec<(Vec3, Vec3)>> {
+    // 形か位置の変わった部材が、前にあった範囲
+    let next: IdMap<&Instance> = order.iter().flat_map(|g| &g.1).map(|(i, id)| (*id, i)).collect();
+    order
+        .iter()
+        .filter(|(c, _)| *c < scene.chunks.len())
+        .map(|(c, _)| {
+            let old = scene.chunk_range(*c).filter(|k| ids.contains(&scene.ids[*k])).map(|k| (&scene.instances[k], scene.ids[k]));
+            let moved = old.filter(|(i, id)| next.get(id).is_none_or(|n| (n.center, n.shape, n.half, n.rot) != (i.center, i.shape, i.half, i.rot)));
+            moved.map(|(i, _)| (Vec3::from(i.center) - i.world_half(), Vec3::from(i.center) + i.world_half())).collect()
+        })
+        .collect()
+}
+
+/// まとまりごとに、求め直した部材と、影響を受けなかった部材を合わせる。
+/// 並べる順（`group_key`）は、engine.rs の `cull` が32個ずつまとめて視野の外かを調べる組に合わせてある。
+fn merged(scene: &Scene, ids: &IdSet, order: Vec<(usize, Vec<(Instance, Id)>)>) -> Vec<(usize, Vec<(Instance, Id)>)> {
+    order
+        .into_par_iter()
+        .map(|(c, mut items)| {
+            if c < scene.chunks.len() {
+                items.extend(scene.chunk_range(c).filter(|k| !ids.contains(&scene.ids[*k])).map(|k| (scene.instances[k], scene.ids[k])));
+            }
+            items.sort_by_key(|i| group_key(&i.0));
+            (c, items)
+        })
+        .collect()
 }
 
 /// 高さを決める点を、同じ高さのまま別の階の基準に付け替える

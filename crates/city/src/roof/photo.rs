@@ -329,67 +329,159 @@ fn count(room: f64, one: f64) -> usize {
     ((room + 0.6) / one).floor().max(0.0) as usize
 }
 
+/// 置く先の屋根。物の位置は、e の向きに回した座標で調べる。
+struct Tops<'a> {
+    list: &'a [Roof],
+    /// 屋根ごとの、縁から 0.7m 内側の範囲（mm）
+    inside: Vec<Vec<Region>>,
+    /// 並べる向きの角度（ラジアン）と、その向きの単位ベクトル
+    e: f64,
+    u: DVec2,
+}
+
+impl Tops<'_> {
+    /// c を中心とする大きさ d の範囲。ほかの物との重なりを調べるのに使う。
+    fn rect(&self, c: DVec2, d: DVec2) -> Rect {
+        Rect { c: dvec2(c.dot(self.u), c.dot(self.u.perp())), h: d / 2.0 }
+    }
+
+    /// 同じ範囲を、街の座標（mm）の輪郭にしたもの
+    fn ring(&self, c: DVec2, d: DVec2) -> Region {
+        Region { outline: [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|q| ((c + self.u.rotate(d * DVec2::from(q))) * 1000.0).into()).to_vec(), holes: vec![] }
+    }
+
+    /// c を中心とする大きさ d の物が、全体で載る屋根の番号
+    fn level(&self, c: DVec2, d: DVec2) -> Option<usize> {
+        // 物の幅と奥行きをそれぞれ4等分した、5×5 の点で調べる。値は物の大きさに対する割合。
+        const T: [f64; 5] = [-0.5, -0.25, 0.0, 0.25, 0.5];
+        (0..self.list.len()).find(|i| T.iter().all(|x| T.iter().all(|y| frame::within((c + self.u.rotate(d * dvec2(*x, *y))) * 1000.0, &self.inside[*i]))))
+    }
+}
+
+impl Laid {
+    /// r の範囲に、置いた物がないか
+    fn free(&self, r: &Rect) -> bool {
+        self.used.iter().all(|o| !r.meets(o, 0.05))
+    }
+
+    /// 緊急救助用スペースなどの、印のある台。tint は床の色、round は円い印にするか。
+    fn pad(&mut self, p: &mut Parts, night: &mut Night, on: &Tops, (c, d): (DVec2, DVec2), tint: Tint, round: bool) {
+        let list = on.list;
+        let area = on.ring(c, d);
+        let under: Vec<(usize, f64)> = (0..list.len()).map(|i| (i, frame::area(&region::meet(&list[i].open, std::slice::from_ref(&area))))).filter(|q| q.1 > 1.0).collect();
+        let Some(top) = under.iter().map(|q| list[q.0].z).max_by(f64::total_cmp) else { return };
+        let Some(most) = under.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else { return };
+        let z = list[most.0].z;
+        // 元のデータに台の形があれば、その上に載せる。なければ、脚で浮かせる。
+        let up = if frame::area(&list[most.0].open) < d.x * d.y * 2.6 { 1.6 } else { 4.4 } + (top - z);
+        rescue(p, night, c, on.u, z, Pad { size: d, top: up, tint, round, sign: Sign::H });
+        self.used.push(on.rect(c, d + 0.6));
+        self.roofs.extend(under.iter().map(|q| q.0));
+    }
+
+    /// 同じ設備を、範囲 d の中に並べられるだけ並べる
+    fn units(&mut self, m: &mut Maker, s: &mut Yard, on: &Tops, (c, d): (DVec2, DVec2), unit: Unit) {
+        let list = on.list;
+        let one = unit.size().truncate() + dvec2(0.4, 0.5);
+        // 多く並ぶ方の向きにする
+        let fit = |t: bool| { let o = if t { dvec2(one.y, one.x) } else { one }; (o, count(d.x, o.x), count(d.y, o.y)) };
+        let turn = { let (p, q) = (fit(false), fit(true)); q.1 * q.2 > p.1 * p.2 };
+        let (o, nx, ny) = fit(turn);
+        for i in 0..nx * ny {
+            let q = dvec2((i % nx) as f64 - (nx - 1) as f64 / 2.0, (i / nx) as f64 - (ny - 1) as f64 / 2.0);
+            // 余った長さは、間隔に回す
+            let step = o.max(d / dvec2(nx as f64, ny as f64));
+            let at = c + on.u.rotate(q * step);
+            let r = on.rect(at, o - 0.1);
+            let Some(k) = on.level(at, o - 0.3).filter(|_| self.free(&r)) else { continue };
+            m.put(s, unit, at.extend(list[k].z + 0.07), on.e + if turn { FRAC_PI_2 } else { 0.0 });
+            self.used.push(r);
+            self.roofs.push(k);
+        }
+    }
+
+    /// 植え込み。土と縁、その上の低い木を置く。seed は、木の種類と向きを選ぶ乱数の種。
+    fn plant(&mut self, on: &Tops, (c, d): (DVec2, DVec2), seed: usize, soil: &mut Soup, curb: &mut Soup, spots: &mut Vec<Spot>) {
+        for (k, r) in on.list.iter().enumerate() {
+            let bed = region::meet(&on.inside[k], &[on.ring(c, d)]);
+            if frame::area(&bed) < 6.0 {
+                continue;
+            }
+            sheet(soil, &bed, r.z + 0.36);
+            deck::guard(curb, &bed, r.z, 0.4, 0.15, |_| false);
+            for (i, q) in deck::posts(&bed, on.e, 2.6, |_| true).into_iter().enumerate() {
+                let i = i + seed;
+                spots.push(Spot { of: if pick(i, 741) < 0.2 { Thing::Yard } else { Thing::Hedge }, at: q.extend(r.z + 0.34), angle: on.e.to_degrees() + if pick(i, 742) < 0.5 { 0.0 } else { 90.0 } });
+            }
+            let (lo, hi) = bounds(bed.iter().flat_map(|r| region::points(&r.outline)).map(|q| dvec2(q.dot(on.u), q.dot(on.u.perp())) / 1000.0));
+            self.used.push(Rect { c: (lo + hi) / 2.0, h: (hi - lo) / 2.0 });
+            self.roofs.push(k);
+        }
+    }
+
+    /// 屋上の駐車場。区画の白線と車を置く。
+    fn cars(&mut self, on: &Tops, (c, d): (DVec2, DVec2), line: &mut Soup, spots: &mut Vec<Spot>) {
+        // 幅 2.5m、奥行き 5m の区画を、6m の車路の両側に並べる
+        for j in 0..count(d.y, 8.0) {
+            let (y, side) = (-d.y / 2.0 + 8.0 * j as f64 + if j % 2 == 0 { 2.5 } else { 2.5 + 3.0 }, if j % 2 == 0 { 0.0 } else { 180.0 });
+            for i in 0..count(d.x, 2.5) {
+                let at = c + on.u.rotate(dvec2(-d.x / 2.0 + 2.5 * (i as f64 + 0.5), y));
+                let Some(k) = on.level(at, dvec2(2.5, 5.0)).filter(|_| self.free(&on.rect(at, dvec2(2.4, 5.0)))) else { continue };
+                let z = on.list[k].z;
+                for x in [-1.25, 1.25] {
+                    line.block(at.extend(z), on.u, dvec3(x - 0.05, -2.5, 0.07), dvec3(x + 0.05, 2.5, 0.08), BASE);
+                }
+                if pick(j * 100 + i, 743) < 0.55 {
+                    spots.push(Spot { of: Thing::Car, at: at.extend(z + 0.07), angle: on.e.to_degrees() + side });
+                }
+                self.roofs.push(k);
+            }
+        }
+    }
+
+    /// 屋上を覆う、格子の枠とその柱
+    fn grid(&mut self, on: &Tops, (c, d): (DVec2, DVec2), frame_: &mut Soup) {
+        let Some(k) = on.level(c, d) else { return };
+        let o = c.extend(on.list[k].z);
+        let h = d / 2.0;
+        for (n, axis, from, to) in [(count(d.x, 2.0), true, h.x, h.y), (count(d.y, 2.0), false, h.y, h.x)] {
+            for i in 0..=n {
+                let t = -from + from * 2.0 * i as f64 / n as f64;
+                let (lo, hi) = if axis { (dvec3(t - 0.06, -to, 3.0), dvec3(t + 0.06, to, 3.25)) } else { (dvec3(-to, t - 0.06, 2.8), dvec3(to, t + 0.06, 3.0)) };
+                frame_.block(o, on.u, lo, hi, BASE);
+            }
+        }
+        for q in deck::posts(&[on.ring(c, d - 0.4)], on.e, 6.0, |_| true) {
+            frame_.block(q.extend(on.list[k].z), on.u, dvec3(-0.1, -0.1, 0.05), dvec3(0.1, 0.1, 2.8), BASE);
+        }
+        self.used.push(on.rect(c, d));
+        self.roofs.push(k);
+    }
+}
+
 /// 読み取った物を屋上に置く。slant は、緩く傾いた屋根の面。
 #[allow(clippy::too_many_arguments)]
 pub fn lay(m: &mut Maker, s: &mut Yard, night: &mut Night, p: &mut Parts, list: &[Roof], b: &Body, slant: &[Vec<DVec3>], survey: &Survey) -> Laid {
     let mut out = Laid::default();
     let e = survey.turn.map_or_else(|| east(b.angle), f64::to_radians);
     let (u, a) = (DVec2::from_angle(e), DVec2::from_angle(b.angle));
-    // 置く間は、u の向きに合わせた座標で比べる
-    let rect = |c: DVec2, d: DVec2| Rect { c: dvec2(c.dot(u), c.dot(u.perp())), h: d / 2.0 };
-    let ring = |c: DVec2, d: DVec2| Region { outline: [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|q| ((c + u.rotate(d * DVec2::from(q))) * 1000.0).into()).to_vec(), holes: vec![] };
-    let inside: Vec<Vec<Region>> = list.iter().map(|r| region::grow(&r.open, -700.0)).collect();
-    // c を中心とする大きさ d の物が、全体で載る屋根
-    let level = |c: DVec2, d: DVec2| {
-        // 物の幅と奥行きをそれぞれ4等分した、5×5 の点で調べる。値は物の大きさに対する割合。
-        const T: [f64; 5] = [-0.5, -0.25, 0.0, 0.25, 0.5];
-        (0..list.len()).find(|i| T.iter().all(|x| T.iter().all(|y| frame::within((c + u.rotate(d * dvec2(*x, *y))) * 1000.0, &inside[*i]))))
-    };
-    let free = |out: &Laid, r: &Rect| out.used.iter().all(|o| !r.meets(o, 0.05));
+    let on = Tops { list, inside: list.iter().map(|r| region::grow(&r.open, -700.0)).collect(), e, u };
     let (mut soil, mut curb, mut line, mut frame_, mut spots) = (Soup::default(), Soup::default(), Soup::default(), Soup::default(), vec![]);
     for (n, Item(of, c, d)) in survey.items.iter().enumerate() {
         let (c, d) = (DVec2::from(*c), DVec2::from(*d));
         match *of {
-            Pad(tint, round) => {
-                let area = ring(c, d);
-                let under: Vec<(usize, f64)> = (0..list.len()).map(|i| (i, frame::area(&region::meet(&list[i].open, std::slice::from_ref(&area))))).filter(|q| q.1 > 1.0).collect();
-                let Some(top) = under.iter().map(|q| list[q.0].z).max_by(f64::total_cmp) else { continue };
-                let Some(most) = under.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
-                let z = list[most.0].z;
-                // 元のデータに台の形があれば、その上に載せる。なければ、脚で浮かせる。
-                let up = if frame::area(&list[most.0].open) < d.x * d.y * 2.6 { 1.6 } else { 4.4 } + (top - z);
-                rescue(p, night, c, u, z, Pad { size: d, top: up, tint, round, sign: Sign::H });
-                out.used.push(rect(c, d + 0.6));
-                out.roofs.extend(under.iter().map(|q| q.0));
-            }
-            Rows(unit) => {
-                let one = unit.size().truncate() + dvec2(0.4, 0.5);
-                // 多く並ぶ方の向きにする
-                let fit = |t: bool| { let o = if t { dvec2(one.y, one.x) } else { one }; (o, count(d.x, o.x), count(d.y, o.y)) };
-                let turn = { let (p, q) = (fit(false), fit(true)); q.1 * q.2 > p.1 * p.2 };
-                let (o, nx, ny) = fit(turn);
-                for i in 0..nx * ny {
-                    let q = dvec2((i % nx) as f64 - (nx - 1) as f64 / 2.0, (i / nx) as f64 - (ny - 1) as f64 / 2.0);
-                    // 余った長さは、間隔に回す
-                    let step = o.max(d / dvec2(nx as f64, ny as f64));
-                    let at = c + u.rotate(q * step);
-                    let r = rect(at, o - 0.1);
-                    let Some(k) = level(at, o - 0.3).filter(|_| free(&out, &r)) else { continue };
-                    m.put(s, unit, at.extend(list[k].z + 0.07), e + if turn { FRAC_PI_2 } else { 0.0 });
-                    out.used.push(r);
-                    out.roofs.push(k);
-                }
-            }
+            Pad(tint, round) => out.pad(p, night, &on, (c, d), tint, round),
+            Rows(unit) => out.units(m, s, &on, (c, d), unit),
             Block(tall, tint) => {
-                let r = rect(c, d);
-                let Some(k) = level(c, d).filter(|_| free(&out, &r)) else { continue };
+                let r = on.rect(c, d);
+                let Some(k) = on.level(c, d).filter(|_| out.free(&r)) else { continue };
                 louver_box(p, c, u, d / 2.0, list[k].z, tall, tint);
                 out.used.push(r);
                 out.roofs.push(k);
             }
             Paint(tint) => {
                 for (k, r) in list.iter().enumerate() {
-                    let area = region::meet(&region::grow(&r.open, -1100.0), &[ring(c, d)]);
+                    let area = region::meet(&region::grow(&r.open, -1100.0), &[on.ring(c, d)]);
                     // 目地の上に重ねる
                     sheet(p.tint(tint), &area, r.z + 0.07 + 0.004 * n as f64);
                     // 庭や広場が大きな割合を占める屋根には、推定の設備を置かない
@@ -408,58 +500,9 @@ pub fn lay(m: &mut Maker, s: &mut Yard, night: &mut Night, p: &mut Parts, list: 
                     out.roofs.extend((0..list.len()).filter(|i| frame::within(mid * 1000.0, &list[*i].open)));
                 }
             }
-            Plant => {
-                for (k, r) in list.iter().enumerate() {
-                    let bed = region::meet(&inside[k], &[ring(c, d)]);
-                    if frame::area(&bed) < 6.0 {
-                        continue;
-                    }
-                    sheet(&mut soil, &bed, r.z + 0.36);
-                    deck::guard(&mut curb, &bed, r.z, 0.4, 0.15, |_| false);
-                    for (i, q) in deck::posts(&bed, e, 2.6, |_| true).into_iter().enumerate() {
-                        let i = i + n * 1000 + survey.name.len();
-                        spots.push(Spot { of: if pick(i, 741) < 0.2 { Thing::Yard } else { Thing::Hedge }, at: q.extend(r.z + 0.34), angle: e.to_degrees() + if pick(i, 742) < 0.5 { 0.0 } else { 90.0 } });
-                    }
-                    let (lo, hi) = bounds(bed.iter().flat_map(|r| region::points(&r.outline)).map(|q| dvec2(q.dot(u), q.dot(u.perp())) / 1000.0));
-                    out.used.push(Rect { c: (lo + hi) / 2.0, h: (hi - lo) / 2.0 });
-                    out.roofs.push(k);
-                }
-            }
-            Cars => {
-                // 幅 2.5m、奥行き 5m の区画を、6m の車路の両側に並べる
-                for j in 0..count(d.y, 8.0) {
-                    let (y, side) = (-d.y / 2.0 + 8.0 * j as f64 + if j % 2 == 0 { 2.5 } else { 2.5 + 3.0 }, if j % 2 == 0 { 0.0 } else { 180.0 });
-                    for i in 0..count(d.x, 2.5) {
-                        let at = c + u.rotate(dvec2(-d.x / 2.0 + 2.5 * (i as f64 + 0.5), y));
-                        let Some(k) = level(at, dvec2(2.5, 5.0)).filter(|_| free(&out, &rect(at, dvec2(2.4, 5.0)))) else { continue };
-                        let z = list[k].z;
-                        for x in [-1.25, 1.25] {
-                            line.block(at.extend(z), u, dvec3(x - 0.05, -2.5, 0.07), dvec3(x + 0.05, 2.5, 0.08), BASE);
-                        }
-                        if pick(j * 100 + i, 743) < 0.55 {
-                            spots.push(Spot { of: Thing::Car, at: at.extend(z + 0.07), angle: e.to_degrees() + side });
-                        }
-                        out.roofs.push(k);
-                    }
-                }
-            }
-            Grid => {
-                let Some(k) = level(c, d) else { continue };
-                let o = c.extend(list[k].z);
-                let h = d / 2.0;
-                for (n, axis, from, to) in [(count(d.x, 2.0), true, h.x, h.y), (count(d.y, 2.0), false, h.y, h.x)] {
-                    for i in 0..=n {
-                        let t = -from + from * 2.0 * i as f64 / n as f64;
-                        let (lo, hi) = if axis { (dvec3(t - 0.06, -to, 3.0), dvec3(t + 0.06, to, 3.25)) } else { (dvec3(-to, t - 0.06, 2.8), dvec3(to, t + 0.06, 3.0)) };
-                        frame_.block(o, u, lo, hi, BASE);
-                    }
-                }
-                for q in deck::posts(&[ring(c, d - 0.4)], e, 6.0, |_| true) {
-                    frame_.block(q.extend(list[k].z), u, dvec3(-0.1, -0.1, 0.05), dvec3(0.1, 0.1, 2.8), BASE);
-                }
-                out.used.push(rect(c, d));
-                out.roofs.push(k);
-            }
+            Plant => out.plant(&on, (c, d), n * 1000 + survey.name.len(), &mut soil, &mut curb, &mut spots),
+            Cars => out.cars(&on, (c, d), &mut line, &mut spots),
+            Grid => out.grid(&on, (c, d), &mut frame_),
         }
     }
     use Material::{Concrete as RC, Steel as ST};

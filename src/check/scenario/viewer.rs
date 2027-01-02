@@ -31,25 +31,6 @@ pub(super) fn viewer(dir: &Path, out: &Path) -> Result<()> {
     plain_space(&mut ui, out)?;
     // リアルな表示にして視点を止めておくと、高画質の計算が始まる
     ui.app().toggle_fine();
-    let wait = |ui: &mut Headless, n: u32| -> Result<f32> {
-        let t = std::time::Instant::now();
-        // ほかの処理がGPUを使っていると遅くなるので、かかった時間ではなく、進んでいるかで判定する
-        let mut last = (None, t);
-        while ui.app().live_done().is_none_or(|d| d < n) {
-            let now = ui.app().live_done();
-            if now != last.0 {
-                last = (now, std::time::Instant::now());
-            }
-            ensure!(last.1.elapsed().as_secs() < 30, "高画質の表示が進まない: {now:?}");
-            ui.step(vec![])?;
-            std::thread::sleep(std::time::Duration::from_millis(8));
-        }
-        for _ in 0..30 {
-            ui.step(vec![])?;
-            std::thread::sleep(std::time::Duration::from_millis(16));
-        }
-        Ok(t.elapsed().as_secs_f32())
-    };
     ui.settle()?;
     let first = std::time::Instant::now();
     while ui.app().live_done().is_none_or(|d| d < 6) && first.elapsed().as_secs() < 40 {
@@ -112,6 +93,27 @@ pub(super) fn viewer(dir: &Path, out: &Path) -> Result<()> {
     ensure!(ui.app().doc.data.elements.len() == n, "周辺が残っている");
     println!("見る画面の試験: 視点 {scenes}（{}）  材料 {paints}  高画質の画像が出るまで {time:.1}秒、視点を変えた後 {again:.1}秒  メモリ {:.0}MB", names.join("、"), crate::bench::mb(crate::bench::footprint().0));
     Ok(())
+}
+
+/// 高画質の表示で、終わった標本の数が n になるまで待つ。戻り値は、かかった時間（秒）。
+fn wait(ui: &mut Headless, n: u32) -> Result<f32> {
+    let t = std::time::Instant::now();
+    // ほかの処理がGPUを使っていると遅くなるので、かかった時間ではなく、進んでいるかで判定する
+    let mut last = (None, t);
+    while ui.app().live_done().is_none_or(|d| d < n) {
+        let now = ui.app().live_done();
+        if now != last.0 {
+            last = (now, std::time::Instant::now());
+        }
+        ensure!(last.1.elapsed().as_secs() < 30, "高画質の表示が進まない: {now:?}");
+        ui.step(vec![])?;
+        std::thread::sleep(std::time::Duration::from_millis(8));
+    }
+    for _ in 0..30 {
+        ui.step(vec![])?;
+        std::thread::sleep(std::time::Duration::from_millis(16));
+    }
+    Ok(t.elapsed().as_secs_f32())
 }
 
 /// 初めの3Dは簡単な陰影で描き、高画質の計算をしない。影は切り替えられ、消すと元の画像に戻る。

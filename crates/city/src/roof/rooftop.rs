@@ -141,55 +141,12 @@ impl Unit {
     fn solid(self) -> (Soup, Soup) {
         let (h, tall) = (self.size().truncate() / 2.0, self.size().z);
         let (mut m, mut rough) = (Soup::default(), Soup::default());
-        let cube = |m: &mut Soup, lo: [f64; 3], hi: [f64; 3], mat: u8| m.block(DVec3::ZERO, DVec2::X, lo.into(), hi.into(), mat);
         cube(&mut rough, [-h.x, -h.y, 0.0], [h.x, h.y, tall], BASE);
-        // 台と脚
-        let feet = |m: &mut Soup, z: f64| {
-            for x in [-h.x + 0.2, 0.0, h.x - 0.2] {
-                cube(m, [x - 0.12, -h.y + 0.1, 0.0], [x + 0.12, h.y - 0.1, z], STONE);
-            }
-        };
         match self {
-            Unit::Tower => {
-                feet(&mut m, 0.45);
-                // 水槽と、両脇の壁、上の床
-                cube(&mut m, [-h.x, -h.y, 0.45], [h.x, h.y, 0.95], BASE);
-                cube(&mut m, [-h.x + 0.35, -h.y + 0.02, 0.95], [h.x - 0.35, h.y - 0.02, 3.5], DARK);
-                for y in [-1.0, 1.0] {
-                    cube(&mut m, [-h.x, (y * h.y).min(y * (h.y - 0.08)), 0.95], [h.x, (y * h.y).max(y * (h.y - 0.08)), 3.5], BASE);
-                }
-                cube(&mut m, [-h.x, -h.y, 3.5], [h.x, h.y, 3.75], BASE);
-                // 空気を取り入れる羽板
-                for x in [-1.0, 1.0] {
-                    for k in 0..9 {
-                        let z = 1.02 + k as f64 * 0.275;
-                        cube(&mut m, [(x * h.x).min(x * (h.x - 0.3)), -h.y + 0.08, z], [(x * h.x).max(x * (h.x - 0.3)), h.y - 0.08, z + 0.05], GALV);
-                    }
-                    cube(&mut m, [(x * h.x).min(x * (h.x - 0.1)), -0.06, 0.95], [(x * h.x).max(x * (h.x - 0.1)), 0.06, 3.5], BASE);
-                }
-                fan(&mut m, dvec3(0.0, 0.0, 3.75), 1.45, 0.65);
-                ladder(&mut m, dvec3(1.0, -h.y - 0.05, 0.0), DVec2::X, 4.4);
-                rail(&mut m, &[dvec2(-h.x, -h.y), dvec2(h.x, -h.y), dvec2(h.x, h.y), dvec2(-h.x, h.y)], 3.75, 0.9, true, GALV);
-            }
-            Unit::Air => {
-                feet(&mut m, 0.3);
-                cube(&mut m, [-h.x, -h.y, 0.3], [h.x, h.y, 2.55], BASE);
-                cube(&mut m, [-h.x - 0.05, -h.y - 0.05, 2.55], [h.x + 0.05, h.y + 0.05, 2.62], BASE);
-                // 板の継ぎ目と点検扉
-                for k in 1..5 {
-                    let x = -h.x + k as f64 * 1.2;
-                    cube(&mut m, [x - 0.02, -h.y - 0.012, 0.3], [x + 0.02, h.y + 0.012, 2.55], GALV);
-                }
-                for x in [-1.8, 0.6] {
-                    cube(&mut m, [x - 0.4, -h.y - 0.03, 0.5], [x + 0.4, -h.y, 2.2], WHITE);
-                    cube(&mut m, [x + 0.25, -h.y - 0.08, 1.2], [x + 0.3, -h.y - 0.03, 1.5], DARK);
-                }
-                // 端の外気の取入れ口
-                louver(&mut m, dvec3(h.x, 0.0, 0.7), DVec2::Y, (-0.9, 0.9), 1.6);
-                cube(&mut m, [h.x, -1.0, 2.35], [h.x + 0.7, 1.0, 2.45], GALV);
-            }
+            Unit::Tower => tower(&mut m, h),
+            Unit::Air => air(&mut m, h),
             Unit::Chiller => {
-                feet(&mut m, 0.2);
+                feet(&mut m, h, 0.2);
                 cube(&mut m, [-h.x, -h.y, 0.2], [h.x, h.y, 2.2], BASE);
                 for y in [-1.0, 1.0] {
                     louver(&mut m, dvec3(0.0, y * h.y, 0.9), DVec2::X * -y, (-h.x + 0.1, h.x - 0.1), 1.2);
@@ -199,7 +156,7 @@ impl Unit {
                 }
             }
             Unit::Fan => {
-                feet(&mut m, 0.25);
+                feet(&mut m, h, 0.25);
                 cube(&mut m, [-h.x, -h.y, 0.25], [h.x, 0.1, 1.75], BASE);
                 cube(&mut m, [-0.3, -h.y - 0.2, 0.6], [0.3, -h.y, 1.1], DARK);
                 // 斜めに切った吐出し口
@@ -208,7 +165,7 @@ impl Unit {
                 cube(&mut m, [-0.55, h.y - 0.1, 1.7], [0.55, h.y + 0.45, 1.76], GALV);
             }
             Unit::Engine => {
-                feet(&mut m, 0.3);
+                feet(&mut m, h, 0.3);
                 cube(&mut m, [-h.x, -h.y, 0.3], [h.x, h.y, 3.2], BASE);
                 for y in [-1.0, 1.0] {
                     louver(&mut m, dvec3(2.0, y * h.y, 0.9), DVec2::X * -y, (-1.4, 1.4), 1.7);
@@ -217,30 +174,9 @@ impl Unit {
                 m.append(moved(&stack(0.32, 3.4), dvec3(-2.9, 0.0, 3.2)));
                 cube(&mut m, [-1.9, -0.5, 3.2], [1.6, 0.5, 3.9], GALV);
             }
-            Unit::Crane => {
-                // 走行台、旋回する柱、止めてある腕、吊り下げるかご
-                cube(&mut m, [-1.3, -0.9, 0.25], [1.3, 0.9, 0.95], BASE);
-                for (x, y) in [(-1.0, -0.75), (1.0, -0.75), (-1.0, 0.75), (1.0, 0.75)] {
-                    cube(&mut m, [x - 0.22, y - 0.1, 0.16], [x + 0.22, y + 0.1, 0.4], DARK);
-                }
-                cube(&mut m, [-0.9, -0.7, 0.95], [0.5, 0.7, 2.1], BASE);
-                cube(&mut m, [-0.95, -0.72, 1.3], [-0.9, 0.72, 1.9], DARK);
-                m.column(dvec3(0.0, 0.0, 2.1), 0.32, 1.1, BASE);
-                cube(&mut m, [-1.8, -0.28, 3.1], [4.4, 0.28, 3.65], BASE);
-                cube(&mut m, [4.4, -0.2, 3.16], [h.x, 0.2, 3.56], GALV);
-                cube(&mut m, [-2.4, -0.45, 2.85], [-1.5, 0.45, 3.75], DARK);
-                cube(&mut m, [h.x - 0.25, -0.9, 3.4], [h.x - 0.05, 0.9, 3.55], BASE);
-                // かごは、腕の先の下の床に置いておく
-                let (x0, x1) = (h.x - 2.8, h.x - 0.1);
-                cube(&mut m, [x0, -0.4, 0.15], [x1, 0.4, 0.25], GALV);
-                cube(&mut m, [x0, -0.4, 0.25], [x1, -0.36, 1.2], FRAME_SILVER);
-                cube(&mut m, [x0, 0.36, 0.25], [x1, 0.4, 1.2], FRAME_SILVER);
-                for x in [x0 + 0.2, x1 - 0.2] {
-                    cube(&mut m, [x - 0.012, -0.012, 0.25], [x + 0.012, 0.012, 3.4], DARK);
-                }
-            }
+            Unit::Crane => crane(&mut m, h),
             Unit::Blower => {
-                feet(&mut m, 0.15);
+                feet(&mut m, h, 0.15);
                 cube(&mut m, [-h.x, -h.y, 0.15], [h.x, 0.1, 0.95], BASE);
                 louver(&mut m, dvec3(0.0, -h.y, 0.3), DVec2::X, (-0.35, 0.35), 0.5);
                 cube(&mut m, [-0.25, 0.1, 0.35], [0.25, 0.7, 0.8], GALV);
@@ -262,6 +198,84 @@ impl Unit {
             }
         }
         (m, rough)
+    }
+}
+
+/// 冷却塔：水槽、両側の羽板、上のファン、はしごと手すり。h は幅と奥行きの半分（m）。
+fn tower(m: &mut Soup, h: DVec2) {
+    feet(m, h, 0.45);
+    // 水槽と、両脇の壁、上の床
+    cube(m, [-h.x, -h.y, 0.45], [h.x, h.y, 0.95], BASE);
+    cube(m, [-h.x + 0.35, -h.y + 0.02, 0.95], [h.x - 0.35, h.y - 0.02, 3.5], DARK);
+    for y in [-1.0, 1.0] {
+        cube(m, [-h.x, (y * h.y).min(y * (h.y - 0.08)), 0.95], [h.x, (y * h.y).max(y * (h.y - 0.08)), 3.5], BASE);
+    }
+    cube(m, [-h.x, -h.y, 3.5], [h.x, h.y, 3.75], BASE);
+    // 空気を取り入れる羽板
+    for x in [-1.0, 1.0] {
+        for k in 0..9 {
+            let z = 1.02 + k as f64 * 0.275;
+            cube(m, [(x * h.x).min(x * (h.x - 0.3)), -h.y + 0.08, z], [(x * h.x).max(x * (h.x - 0.3)), h.y - 0.08, z + 0.05], GALV);
+        }
+        cube(m, [(x * h.x).min(x * (h.x - 0.1)), -0.06, 0.95], [(x * h.x).max(x * (h.x - 0.1)), 0.06, 3.5], BASE);
+    }
+    fan(m, dvec3(0.0, 0.0, 3.75), 1.45, 0.65);
+    ladder(m, dvec3(1.0, -h.y - 0.05, 0.0), DVec2::X, 4.4);
+    rail(m, &[dvec2(-h.x, -h.y), dvec2(h.x, -h.y), dvec2(h.x, h.y), dvec2(-h.x, h.y)], 3.75, 0.9, true, GALV);
+}
+
+/// 空調機：継ぎ目と点検扉のある箱と、端の外気の取入れ口
+fn air(m: &mut Soup, h: DVec2) {
+    feet(m, h, 0.3);
+    cube(m, [-h.x, -h.y, 0.3], [h.x, h.y, 2.55], BASE);
+    cube(m, [-h.x - 0.05, -h.y - 0.05, 2.55], [h.x + 0.05, h.y + 0.05, 2.62], BASE);
+    // 板の継ぎ目と点検扉
+    for k in 1..5 {
+        let x = -h.x + k as f64 * 1.2;
+        cube(m, [x - 0.02, -h.y - 0.012, 0.3], [x + 0.02, h.y + 0.012, 2.55], GALV);
+    }
+    for x in [-1.8, 0.6] {
+        cube(m, [x - 0.4, -h.y - 0.03, 0.5], [x + 0.4, -h.y, 2.2], WHITE);
+        cube(m, [x + 0.25, -h.y - 0.08, 1.2], [x + 0.3, -h.y - 0.03, 1.5], DARK);
+    }
+    // 端の外気の取入れ口
+    louver(m, dvec3(h.x, 0.0, 0.7), DVec2::Y, (-0.9, 0.9), 1.6);
+    cube(m, [h.x, -1.0, 2.35], [h.x + 0.7, 1.0, 2.45], GALV);
+}
+
+/// 外壁の清掃用のゴンドラ
+fn crane(m: &mut Soup, h: DVec2) {
+    // 走行台、旋回する柱、止めてある腕、吊り下げるかご
+    cube(m, [-1.3, -0.9, 0.25], [1.3, 0.9, 0.95], BASE);
+    for (x, y) in [(-1.0, -0.75), (1.0, -0.75), (-1.0, 0.75), (1.0, 0.75)] {
+        cube(m, [x - 0.22, y - 0.1, 0.16], [x + 0.22, y + 0.1, 0.4], DARK);
+    }
+    cube(m, [-0.9, -0.7, 0.95], [0.5, 0.7, 2.1], BASE);
+    cube(m, [-0.95, -0.72, 1.3], [-0.9, 0.72, 1.9], DARK);
+    m.column(dvec3(0.0, 0.0, 2.1), 0.32, 1.1, BASE);
+    cube(m, [-1.8, -0.28, 3.1], [4.4, 0.28, 3.65], BASE);
+    cube(m, [4.4, -0.2, 3.16], [h.x, 0.2, 3.56], GALV);
+    cube(m, [-2.4, -0.45, 2.85], [-1.5, 0.45, 3.75], DARK);
+    cube(m, [h.x - 0.25, -0.9, 3.4], [h.x - 0.05, 0.9, 3.55], BASE);
+    // かごは、腕の先の下の床に置いておく
+    let (x0, x1) = (h.x - 2.8, h.x - 0.1);
+    cube(m, [x0, -0.4, 0.15], [x1, 0.4, 0.25], GALV);
+    cube(m, [x0, -0.4, 0.25], [x1, -0.36, 1.2], FRAME_SILVER);
+    cube(m, [x0, 0.36, 0.25], [x1, 0.4, 1.2], FRAME_SILVER);
+    for x in [x0 + 0.2, x1 - 0.2] {
+        cube(m, [x - 0.012, -0.012, 0.25], [x + 0.012, 0.012, 3.4], DARK);
+    }
+}
+
+/// 直方体。lo と hi は、対角の頂点の位置（m）。
+fn cube(m: &mut Soup, lo: [f64; 3], hi: [f64; 3], mat: u8) {
+    m.block(DVec3::ZERO, DVec2::X, lo.into(), hi.into(), mat);
+}
+
+/// 設備を載せる3本の台。z は台の高さ（m）。
+fn feet(m: &mut Soup, h: DVec2, z: f64) {
+    for x in [-h.x + 0.2, 0.0, h.x - 0.2] {
+        cube(m, [x - 0.12, -h.y + 0.1, 0.0], [x + 0.12, h.y - 0.1, z], STONE);
     }
 }
 
@@ -681,36 +695,13 @@ impl Maker {
     #[allow(clippy::too_many_arguments)]
     fn guess(&mut self, s: &mut Yard, p: &mut Parts, f: &mut Field, b: &Body, heart: &Rect, away: DVec2, z: f64, gross: f64) {
         let tall = z - b.floors[0] / 1000.0;
-        let turn = |t: bool| b.angle + if t { FRAC_PI_2 } else { 0.0 };
+        let turn = |t| turned(b, t);
 
         // 冷却塔の置場。百貨店や店の多い建物では、増やす。
         let shops = b.uses.iter().filter(|u| matches!(u, Use::Depart | Use::Shop | Use::Food | Use::Store)).count() as f64 / b.uses.len().max(1) as f64;
         let central = gross > CENTRAL;
-        let mut cells = if central { (gross * (1.0 + shops) / 13_000.0).round().clamp(2.0, 12.0) as usize } else { 0 };
-        let mut yard = None;
-        while cells >= 2 && yard.is_none() {
-            let rows = if cells > 4 { 2 } else { 1 };
-            let cols = cells.div_ceil(rows);
-            let size = dvec2(cols as f64 * 4.5 + 3.0, rows as f64 * 6.8 + 2.4);
-            yard = f.find(size, heart.c + away * (heart.h.dot(away.abs()) + size.max_element() / 2.0 + 3.0), 2.0).map(|y| (y, rows, cols, size));
-            cells -= 1;
-        }
-        if let Some(((r, t), rows, cols, size)) = yard {
-            coat(p, f, &r, z);
-            let (o, d) = (f.world(r.c), DVec2::from_angle(turn(t)));
-            fence(p, o, d, size / 2.0, z, 4.8);
-            for i in 0..rows * cols {
-                let q = dvec2((i % cols) as f64 - (cols - 1) as f64 / 2.0, (i / cols) as f64 - (rows - 1) as f64 / 2.0) * dvec2(4.5, 6.8);
-                self.put(s, Unit::Tower, (o + d.rotate(q)).extend(z + 0.1), turn(t));
-            }
-            // 冷却塔の間を通る主管を、塔屋まで延ばす
-            let from = o + d.rotate(dvec2(size.x / 2.0 - 0.8, 0.0));
-            let start = o - d.rotate(dvec2(size.x / 2.0 - 0.8, 0.0));
-            for y in [-0.35, 0.35] {
-                let off = d.perp() * y;
-                tube(&mut p.pipe, (start + off).extend(z + 0.75), (from + off).extend(z + 0.75), 0.21, BASE);
-                route(&mut p.pipe, &mut p.metal, f, if (heart.c - f.local(from)).length() < (heart.c - f.local(start)).length() { from + off } else { start + off }, heart, z + 0.75, 0.21);
-            }
+        if central {
+            self.cooling(s, p, f, b, heart, away, z, (gross * (1.0 + shops) / 13_000.0).round().clamp(2.0, 12.0) as usize);
         }
         // 残りの設備は、塔屋のまわりから順に置く
         let near = |k: usize| heart.c + heart.h * dvec2([1.3, -1.3, 0.2, -0.4][k % 4], [1.5, -1.5, -1.6, 1.6][k % 4]);
@@ -760,8 +751,46 @@ impl Maker {
             }
         }
         // 広い屋上に空きが多ければ、設備の列を足す
+        self.fill(s, p, f, b, heart, away, z, if central { 8 } else { 1 });
+    }
+
+    /// 囲いの中に並べた冷却塔と、塔屋へ延びる主管。cells は並べる数の上限で、場所が足りなければ減らし、2台も入らなければ置かない。
+    #[allow(clippy::too_many_arguments)]
+    fn cooling(&mut self, s: &mut Yard, p: &mut Parts, f: &mut Field, b: &Body, heart: &Rect, away: DVec2, z: f64, mut cells: usize) {
+        let turn = |t| turned(b, t);
+        let mut yard = None;
+        while cells >= 2 && yard.is_none() {
+            let rows = if cells > 4 { 2 } else { 1 };
+            let cols = cells.div_ceil(rows);
+            let size = dvec2(cols as f64 * 4.5 + 3.0, rows as f64 * 6.8 + 2.4);
+            yard = f.find(size, heart.c + away * (heart.h.dot(away.abs()) + size.max_element() / 2.0 + 3.0), 2.0).map(|y| (y, rows, cols, size));
+            cells -= 1;
+        }
+        if let Some(((r, t), rows, cols, size)) = yard {
+            coat(p, f, &r, z);
+            let (o, d) = (f.world(r.c), DVec2::from_angle(turn(t)));
+            fence(p, o, d, size / 2.0, z, 4.8);
+            for i in 0..rows * cols {
+                let q = dvec2((i % cols) as f64 - (cols - 1) as f64 / 2.0, (i / cols) as f64 - (rows - 1) as f64 / 2.0) * dvec2(4.5, 6.8);
+                self.put(s, Unit::Tower, (o + d.rotate(q)).extend(z + 0.1), turn(t));
+            }
+            // 冷却塔の間を通る主管を、塔屋まで延ばす
+            let from = o + d.rotate(dvec2(size.x / 2.0 - 0.8, 0.0));
+            let start = o - d.rotate(dvec2(size.x / 2.0 - 0.8, 0.0));
+            for y in [-0.35, 0.35] {
+                let off = d.perp() * y;
+                tube(&mut p.pipe, (start + off).extend(z + 0.75), (from + off).extend(z + 0.75), 0.21, BASE);
+                route(&mut p.pipe, &mut p.metal, f, if (heart.c - f.local(from)).length() < (heart.c - f.local(start)).length() { from + off } else { start + off }, heart, z + 0.75, 0.21);
+            }
+        }
+    }
+
+    /// 広い屋上で、物が載る面積が36%になるまで、設備の列を足す。most は足す列の数の上限。
+    #[allow(clippy::too_many_arguments)]
+    fn fill(&mut self, s: &mut Yard, p: &mut Parts, f: &mut Field, b: &Body, heart: &Rect, away: DVec2, z: f64, most: usize) {
+        let turn = |t| turned(b, t);
         let whole = f.room.iter().map(Region::area).sum::<f64>() / 1e6;
-        for i in 0..if central { 8 } else { 1 } {
+        for i in 0..most {
             if f.used.iter().map(|r| r.h.element_product() * 4.0).sum::<f64>() > whole * 0.36 {
                 break;
             }
@@ -923,6 +952,11 @@ fn walkway(p: &mut Parts, night: &mut Night, roof: &Roof, f: &mut Field, heart: 
             lay(f.world(o + d * HALF), f.world(o + d * far));
         }
     }
+}
+
+/// 設備を置く角度（ラジアン）。t なら、建物の向きから90度回す。
+fn turned(b: &Body, t: bool) -> f64 {
+    b.angle + if t { FRAC_PI_2 } else { 0.0 }
 }
 
 /// 設備の下の、塗膜防水の区画と、低い基礎の縁

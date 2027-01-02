@@ -10,7 +10,7 @@ use rayon::prelude::*;
 
 /// 影の画像の形式。深度だけを16ビットで持つ。
 pub(super) const SHADOW: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
-/// 太陽の影の画像の1辺の画素数と枚数
+/// 太陽の影の画像の1辺の画素数と枚数。視点に近い範囲から順に写す。画素数を増やすと影の輪郭が細かくなり、描く手間とメモリが増える。
 const MAP: u32 = 2048;
 pub(super) const MAPS: usize = 4;
 /// 1枚ごとに、写す範囲の幅を何倍にするか

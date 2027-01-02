@@ -515,70 +515,15 @@ impl App {
                 self.panes[1].cam = cam;
             }
         }
-        let o = &mut s.settings;
         p.heading("画像");
-        // 画像の大きさ。番号 own は「数値で決める」を表す。
-        let own = SIZES.len();
-        let mut at = SIZES.iter().position(|v| (v.1, v.2) == (o.width, o.height)).filter(|_| !s.free).unwrap_or(own);
-        if p.choose("大きさ", &mut at, &SIZES.iter().map(|v| v.0).chain(["数値で決める"]).enumerate().collect::<Vec<_>>()) {
-            s.free = at == own;
-            if let Some(v) = SIZES.get(at) {
-                (o.width, o.height) = (v.1, v.2);
-            }
-        }
-        p.enabled(!busy);
-        if at == own {
-            let (mut w, mut h) = (o.width as f64, o.height as f64);
-            if p.numbers("幅と高さ", [&mut w, &mut h], ["幅（画素）", "高さ（画素）"], SIDE.0..=SIDE.1) {
-                // 大きすぎるときは、変えた方を上限に収める
-                if w as u32 != o.width { w = w.min(PIXELS / h) } else { h = h.min(PIXELS / w) }
-                (o.width, o.height) = (w as u32, h as u32);
-            }
-            p.enabled(!busy);
-            p.help("それぞれ 5000 まで、合わせて1200万画素までです");
-        }
+        size_rows(p, &mut s, busy);
+        let o = &mut s.settings;
         p.choose("品質", &mut o.samples, &QUALITY.map(|q| (q.1, q.0)));
         p.check("ノイズを除去する", &mut o.denoise);
         p.heading("カメラ");
-        let shown = format!("{:.0} mm", o.lens);
-        p.slide("レンズ", &mut o.lens, 12.0..=85.0, 1.0, &shown, true);
-        p.enabled(!busy);
-        let shown = format!("{:+.1} 段", o.exposure);
-        p.slide("明るさ", &mut o.exposure, -3.0..=3.0, 0.1, &shown, true);
-        dusk_row(p, o);
-        vivid_row(p, &mut o.vivid);
-        p.slide("ぼけ", &mut o.blur, 0.0..=1.0, 0.05, "", true);
-        if o.blur > 0.0 {
-            let mut f = o.focus as f64;
-            if p.number("ピント", &mut f, "m", 0.0..=200.0) {
-                o.focus = f as f32;
-            }
-            p.help("ピントを合わせる距離。0 にすると、画面の中央に写る物に合わせます");
-        }
-        p.check("縦の線を平行にそろえる", &mut o.upright);
-        p.help("見上げたときに、柱や壁が内側へ傾かないようにします。見下ろすと、像が縦に伸びます");
-        p.enabled(!busy);
+        camera_rows(p, o, busy);
         p.fold("日時と場所", false, |p| {
-            let mut season = SEASONS.iter().position(|q| (q.1, q.2) == (o.month, o.day)).unwrap_or(usize::MAX);
-            if p.switch("季節", &mut season, &SEASONS.iter().map(|q| q.0).enumerate().collect::<Vec<_>>()) {
-                (o.month, o.day) = (SEASONS[season].1, SEASONS[season].2);
-            }
-            let mut city = CITIES.iter().position(|c| (c.1, c.2) == (o.latitude, o.longitude)).unwrap_or(usize::MAX);
-            if p.choose("場所", &mut city, &CITIES.iter().map(|c| c.0).enumerate().collect::<Vec<_>>()) {
-                (o.latitude, o.longitude) = (CITIES[city].1, CITIES[city].2);
-            }
-            o.month = p.whole("月", o.month as i64, "月", 1..=12).map_or(o.month, |n| n as u32);
-            o.day = p.whole("日", o.day as i64, "日", 1..=31).map_or(o.day, |n| n as u32);
-            hour_row(p, &mut o.hour);
-            let mut north = o.north;
-            if p.number("北の向き", &mut north, "°", -180.0..=180.0) {
-                o.north = north as _;
-            }
-            p.help("建物の上（+y）が、真北から東へ傾いている角度");
-            haze_row(p, &mut o.haze);
-            p.slide("雲", &mut o.clouds, 0.0..=1.0, 0.05, "", true);
-            let (alt, az) = o.sun();
-            p.note(&if alt > 0.0 { format!("太陽の高度 {alt:.1}°　方位 {az:.1}°（北から東回り）") } else { "太陽は沈んでいます".into() });
+            date_rows(p, o);
         });
         p.fold("見せ方", false, |p| {
             p.slide("光のにじみ", &mut o.glow, 0.0..=1.0, 0.05, "", true);
@@ -600,6 +545,82 @@ impl App {
         });
         self.windows.studio = Some(s);
     }
+}
+
+/// 画像の大きさの項目。`width` と `height`（画素）は、出来上がる画像の大きさと、3Dのタブに表示する構図の縦横の比になる。
+fn size_rows(p: &mut super::page::Page, s: &mut Studio, busy: bool) {
+    let o = &mut s.settings;
+    // 画像の大きさ。番号 own は「数値で決める」を表す。
+    let own = SIZES.len();
+    let mut at = SIZES.iter().position(|v| (v.1, v.2) == (o.width, o.height)).filter(|_| !s.free).unwrap_or(own);
+    if p.choose("大きさ", &mut at, &SIZES.iter().map(|v| v.0).chain(["数値で決める"]).enumerate().collect::<Vec<_>>()) {
+        s.free = at == own;
+        if let Some(v) = SIZES.get(at) {
+            (o.width, o.height) = (v.1, v.2);
+        }
+    }
+    p.enabled(!busy);
+    if at == own {
+        let (mut w, mut h) = (o.width as f64, o.height as f64);
+        if p.numbers("幅と高さ", [&mut w, &mut h], ["幅（画素）", "高さ（画素）"], SIDE.0..=SIDE.1) {
+            // 大きすぎるときは、変えた方を上限に収める
+            if w as u32 != o.width { w = w.min(PIXELS / h) } else { h = h.min(PIXELS / w) }
+            (o.width, o.height) = (w as u32, h as u32);
+        }
+        p.enabled(!busy);
+        p.help("それぞれ 5000 まで、合わせて1200万画素までです");
+    }
+}
+
+/// カメラの項目。
+///
+/// - `lens`（レンズ、mm）、`upright`（縦の線をそろえる）：写る範囲と、縦の線の傾きが変わる。前の画像とは構図が合わなくなるので、`picture` が3Dの表示に替える
+/// - `blur`（ぼけ）、`focus`（ピント）：trace.wgsl が、視線の出発点を開口の中でずらすときの半径と、ぼけない距離になる。次に計算した画像から変わる
+/// - `exposure`（明るさ）、`vivid`（鮮やかさ）、`dusk`（夜は暗く写す）：仕上げの finish.wgsl だけで使うので、計算をやり直さずに画像へ反映される
+fn camera_rows(p: &mut super::page::Page, o: &mut Settings, busy: bool) {
+    let shown = format!("{:.0} mm", o.lens);
+    p.slide("レンズ", &mut o.lens, 12.0..=85.0, 1.0, &shown, true);
+    p.enabled(!busy);
+    let shown = format!("{:+.1} 段", o.exposure);
+    p.slide("明るさ", &mut o.exposure, -3.0..=3.0, 0.1, &shown, true);
+    dusk_row(p, o);
+    vivid_row(p, &mut o.vivid);
+    p.slide("ぼけ", &mut o.blur, 0.0..=1.0, 0.05, "", true);
+    if o.blur > 0.0 {
+        let mut f = o.focus as f64;
+        if p.number("ピント", &mut f, "m", 0.0..=200.0) {
+            o.focus = f as f32;
+        }
+        p.help("ピントを合わせる距離。0 にすると、画面の中央に写る物に合わせます");
+    }
+    p.check("縦の線を平行にそろえる", &mut o.upright);
+    p.help("見上げたときに、柱や壁が内側へ傾かないようにします。見下ろすと、像が縦に伸びます");
+    p.enabled(!busy);
+}
+
+/// 日時と場所の項目。月、日、時刻、緯度、経度、北の向きから太陽の高度と方位が決まり（`Settings::sun`）、影の向きと長さ、空の色、日なたの明るさが変わる。
+/// `haze`（かすみ）は空の色と遠くの物の白っぽさ、`clouds`（雲）は空の雲の量になる。
+fn date_rows(p: &mut super::page::Page, o: &mut Settings) {
+    let mut season = SEASONS.iter().position(|q| (q.1, q.2) == (o.month, o.day)).unwrap_or(usize::MAX);
+    if p.switch("季節", &mut season, &SEASONS.iter().map(|q| q.0).enumerate().collect::<Vec<_>>()) {
+        (o.month, o.day) = (SEASONS[season].1, SEASONS[season].2);
+    }
+    let mut city = CITIES.iter().position(|c| (c.1, c.2) == (o.latitude, o.longitude)).unwrap_or(usize::MAX);
+    if p.choose("場所", &mut city, &CITIES.iter().map(|c| c.0).enumerate().collect::<Vec<_>>()) {
+        (o.latitude, o.longitude) = (CITIES[city].1, CITIES[city].2);
+    }
+    o.month = p.whole("月", o.month as i64, "月", 1..=12).map_or(o.month, |n| n as u32);
+    o.day = p.whole("日", o.day as i64, "日", 1..=31).map_or(o.day, |n| n as u32);
+    hour_row(p, &mut o.hour);
+    let mut north = o.north;
+    if p.number("北の向き", &mut north, "°", -180.0..=180.0) {
+        o.north = north as _;
+    }
+    p.help("建物の上（+y）が、真北から東へ傾いている角度");
+    haze_row(p, &mut o.haze);
+    p.slide("雲", &mut o.clouds, 0.0..=1.0, 0.05, "", true);
+    let (alt, az) = o.sun();
+    p.note(&if alt > 0.0 { format!("太陽の高度 {alt:.1}°　方位 {az:.1}°（北から東回り）") } else { "太陽は沈んでいます".into() });
 }
 
 /// かすみのつまみ

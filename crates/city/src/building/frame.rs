@@ -393,6 +393,74 @@ fn stage<T: Copy>(list: &[T], t: f64) -> T {
     list[((t * list.len() as f64) as usize).min(list.len() - 1)]
 }
 
+/// 躯体の符号と、柱の並べ方。建物の高さと広さから、よく使われる断面を選ぶ。
+struct Kinds {
+    /// 柱と大梁の符号。下の階から順に、大きい断面から並べる。
+    cols: Vec<Id>,
+    beams: Vec<Id>,
+    pad: Id,
+    floor: Id,
+    wall: Id,
+    stair: Id,
+    /// 柱の間隔と、いちばん大きい柱の幅（mm）
+    pitch: f64,
+    width: f64,
+}
+
+impl Kinds {
+    /// tall は建物の高さ（mm）、whole は1階の面積（m²）。高さ 100m と 45m を境に、柱と大梁の断面を変える。
+    fn new(s: &mut Yard, tall: f64, whole: f64) -> Kinds {
+        // 符号
+        let steel = |name: &str, role, section, grade: &str| Type { name: name.into(), role, material: Material::Steel, section, grade: grade.into(), finish: 14, tint: Some(COAT), ..Default::default() };
+        let rc = |name: &str, role, section, grade: &str| Type { name: name.into(), role, material: Material::Concrete, section, grade: grade.into(), ..Default::default() };
+        let tube = |b: f64, t: f64| Section::Tube { b, h: b, t };
+        let h = |h: f64, b: f64, tw: f64, tf: f64| Section::H { h, b, tw, tf };
+        // 柱と大梁の断面は、下の階から順に並べる。pitch は柱の間隔、width は柱の幅（いちばん大きいもの）。
+        let steels = |list: &[(f64, f64)], grade: &str| list.iter().map(|(b, t)| Type { filled: true, ..steel(&format!("躯体 柱 CFT □-{b}×{t}"), Role::Column, tube(*b, *t), grade) }).collect::<Vec<_>>();
+        let girders = |list: &[(f64, f64, f64, f64)]| list.iter().map(|(a, b, w, f)| steel(&format!("躯体 大梁 H-{a}×{b}"), Role::Girder, h(*a, *b, *w, *f), if *a > 600.0 { "SN490B" } else { "SN400B" })).collect::<Vec<_>>();
+        let (cols, beams, pitch, width) = if tall > 100_000.0 {
+            (steels(&[(1000.0, 40.0), (1000.0, 32.0), (900.0, 28.0), (800.0, 25.0)], "SBC385"), girders(&[(900.0, 350.0, 16.0, 28.0), (900.0, 300.0, 16.0, 25.0), (800.0, 300.0, 14.0, 26.0)]), 9600.0, 1000.0)
+        } else if tall > 45_000.0 {
+            (steels(&[(800.0, 28.0), (800.0, 22.0), (700.0, 22.0)], "BCP325"), girders(&[(800.0, 300.0, 14.0, 26.0), (700.0, 300.0, 13.0, 24.0)]), 9000.0, 800.0)
+        } else if whole > 500.0 {
+            (vec![Type { core: Some(h(500.0, 300.0, 16.0, 25.0)), ..rc("躯体 柱 SRC 850×850", Role::Column, Section::Rect { b: 850.0, h: 850.0 }, "Fc30") }], girders(&[(700.0, 300.0, 13.0, 24.0)]), 8400.0, 850.0)
+        } else {
+            ([(450.0, 19.0), (450.0, 16.0)].map(|(b, t)| steel(&format!("躯体 柱 □-{b}×{t}"), Role::Column, tube(b, t), "BCR295")).to_vec(), girders(&[(500.0, 200.0, 10.0, 16.0)]), 6800.0, 450.0)
+        };
+        let cols: Vec<Id> = cols.into_iter().map(|t| s.ty(t)).collect();
+        let beams: Vec<Id> = beams.into_iter().map(|t| s.ty(t)).collect();
+        let pad = s.ty(rc(&format!("躯体 基礎 フーチング {}角", width * 2.4), Role::Footing, Section::Rect { b: width * 2.4, h: width * 2.4 }, "Fc30"));
+        let floor = s.ty(rc("躯体 床 合成スラブ 厚180", Role::Floor, Section::Plate { t: SLAB }, "Fc24"));
+        let wall = s.ty(rc("躯体 コアの壁 RC 厚250", Role::Wall, Section::Plate { t: WALL }, "Fc36"));
+        let stair = s.ty(steel("躯体 階段 鉄骨", Role::Stair, Section::Plate { t: 150.0 }, "SS400"));
+        Kinds { cols, beams, pad, floor, wall, stair, pitch, width }
+    }
+}
+
+/// 屋根のスラブの上面の高さ（mm）。防水や仕上げの厚さ ROOF だけ、外形の上端より低い。
+fn slab_top(p: &Prism) -> f64 {
+    p.z.1 - ROOF
+}
+
+/// 水平なスラブを加える。4m² 以下の切れ端は除く。
+fn plate(s: &mut Yard, floor: Id, list: &[Region], z: f64, n: &mut Count) {
+    for r in list.iter().filter(|r| r.area() > 4e6) {
+        let at = s.b.point(DVec3::new(0.0, 0.0, z));
+        s.b.add(floor, light_bim::doc::Body::Slab { at, outline: r.outline.clone(), holes: r.holes.clone(), slope: [0.0; 2] });
+        n.slabs += 1;
+    }
+}
+
+/// 位置 p で k 階まで続く柱やコアの、上端の高さ（mm）。上の階がない所では、屋根の下まで伸ばす。
+fn top_at(b: &Body, p: DVec2, k: usize) -> f64 {
+    let up = b.prisms.iter().filter(|q| region::inside(p, &q.ring)).map(slab_top).fold(f64::MIN, f64::max);
+    if up > b.floors[k - 1] + HEAD && b.floors.get(k).is_none_or(|f| up < *f + HEAD) { up - SLAB } else {
+        let z = b.floors[k.min(b.floors.len() - 1)] - SLAB;
+        // 上の階の床がない所では、屋根より上へ出さない
+        if up > b.floors[k - 1] { z.min(up) } else { z }
+    }
+}
+
 /// 躯体の部材を加え、部材の数と、内装を決めるのに使う位置を返す
 pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
     let mut n = Count::default();
@@ -419,31 +487,8 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
     let voids: Vec<Ring> = holes.iter().map(|v| box_(v, 0.0)).collect();
     let base = b.floors[0];
     let tall = b.prisms.iter().map(|p| p.z.1).fold(f64::MIN, f64::max) - base;
-    let slab_top = |p: &Prism| p.z.1 - ROOF;
 
-    // 符号
-    let steel = |name: &str, role, section, grade: &str| Type { name: name.into(), role, material: Material::Steel, section, grade: grade.into(), finish: 14, tint: Some(COAT), ..Default::default() };
-    let rc = |name: &str, role, section, grade: &str| Type { name: name.into(), role, material: Material::Concrete, section, grade: grade.into(), ..Default::default() };
-    let tube = |b: f64, t: f64| Section::Tube { b, h: b, t };
-    let h = |h: f64, b: f64, tw: f64, tf: f64| Section::H { h, b, tw, tf };
-    // 柱と大梁の断面は、下の階から順に並べる。pitch は柱の間隔、width は柱の幅（いちばん大きいもの）。
-    let steels = |list: &[(f64, f64)], grade: &str| list.iter().map(|(b, t)| Type { filled: true, ..steel(&format!("躯体 柱 CFT □-{b}×{t}"), Role::Column, tube(*b, *t), grade) }).collect::<Vec<_>>();
-    let girders = |list: &[(f64, f64, f64, f64)]| list.iter().map(|(a, b, w, f)| steel(&format!("躯体 大梁 H-{a}×{b}"), Role::Girder, h(*a, *b, *w, *f), if *a > 600.0 { "SN490B" } else { "SN400B" })).collect::<Vec<_>>();
-    let (cols, beams, pitch, width) = if tall > 100_000.0 {
-        (steels(&[(1000.0, 40.0), (1000.0, 32.0), (900.0, 28.0), (800.0, 25.0)], "SBC385"), girders(&[(900.0, 350.0, 16.0, 28.0), (900.0, 300.0, 16.0, 25.0), (800.0, 300.0, 14.0, 26.0)]), 9600.0, 1000.0)
-    } else if tall > 45_000.0 {
-        (steels(&[(800.0, 28.0), (800.0, 22.0), (700.0, 22.0)], "BCP325"), girders(&[(800.0, 300.0, 14.0, 26.0), (700.0, 300.0, 13.0, 24.0)]), 9000.0, 800.0)
-    } else if whole > 500.0 {
-        (vec![Type { core: Some(h(500.0, 300.0, 16.0, 25.0)), ..rc("躯体 柱 SRC 850×850", Role::Column, Section::Rect { b: 850.0, h: 850.0 }, "Fc30") }], girders(&[(700.0, 300.0, 13.0, 24.0)]), 8400.0, 850.0)
-    } else {
-        ([(450.0, 19.0), (450.0, 16.0)].map(|(b, t)| steel(&format!("躯体 柱 □-{b}×{t}"), Role::Column, tube(b, t), "BCR295")).to_vec(), girders(&[(500.0, 200.0, 10.0, 16.0)]), 6800.0, 450.0)
-    };
-    let cols: Vec<Id> = cols.into_iter().map(|t| s.ty(t)).collect();
-    let beams: Vec<Id> = beams.into_iter().map(|t| s.ty(t)).collect();
-    let pad = s.ty(rc(&format!("躯体 基礎 フーチング {}角", width * 2.4), Role::Footing, Section::Rect { b: width * 2.4, h: width * 2.4 }, "Fc30"));
-    let floor = s.ty(rc("躯体 床 合成スラブ 厚180", Role::Floor, Section::Plate { t: SLAB }, "Fc24"));
-    let wall = s.ty(rc("躯体 コアの壁 RC 厚250", Role::Wall, Section::Plate { t: WALL }, "Fc36"));
-    let stair = s.ty(steel("躯体 階段 鉄骨", Role::Stair, Section::Plate { t: 150.0 }, "SS400"));
+    let of = Kinds::new(s, tall, whole);
 
     // 床と屋根のスラブ
     let shut: Vec<Ring> = cores.iter().map(|c| c.rect(Core::size(c.lifts) / -2.0 - 700.0, Core::size(c.lifts) / 2.0 + 700.0)).collect();
@@ -451,21 +496,39 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
         let d = Core::size(c.lifts) / 2.0;
         [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].iter().map(|q| rises(c.p(d.x * q.0, d.y * q.1), &inner, b)).min().unwrap_or(0)
     }).collect();
-    let plate = |s: &mut Yard, list: &[Region], z: f64, n: &mut Count| {
-        for r in list.iter().filter(|r| r.area() > 4e6) {
-            let at = s.b.point(DVec3::new(0.0, 0.0, z));
-            s.b.add(floor, light_bim::doc::Body::Slab { at, outline: r.outline.clone(), holes: r.holes.clone(), slope: [0.0; 2] });
-            n.slabs += 1;
-        }
-    };
     for (k, z) in b.floors.iter().enumerate() {
         let mut cut: Vec<Ring> = vec![];
         if k > 0 {
             cut.extend(cores.iter().zip(&height).filter(|(_, h)| k < **h).flat_map(|(c, _)| c.holes()));
             cut.extend(holes.iter().zip(&voids).filter(|(v, _)| k > v.floors.0 && k <= v.floors.1).map(|(_, r)| r.clone()));
         }
-        plate(s, &region::minus(&inner[k], &region::union(&cut)), *z, &mut n);
+        plate(s, of.floor, &region::minus(&inner[k], &region::union(&cut)), *z, &mut n);
     }
+    roofs(s, b, of.floor, &inner, &holes, &voids, &mut n);
+
+    // 柱
+    let mut blocked = shut.clone();
+    blocked.extend(holes.iter().filter(|v| !v.gate).map(|v| box_(v, -300.0)));
+    let (posts, links, grid) = columns(b, &inner, of.pitch, &blocked);
+    let turn = snap(b.angle.to_degrees(), 0.01);
+    stand(s, b, &of, &posts, &holes, &voids, (tall, turn), &mut n);
+
+    // 大梁：格子の隣の柱どうしと、外周の柱どうし。コアに当たる所は、コアの壁で止める。
+    span_beams(s, b, &of, (&posts, links), &inner, (&holes, &voids, &cores), tall, &mut n);
+
+    // コア
+    for (c, k) in cores.iter().zip(&height).filter(|c| *c.1 > 1) {
+        core(s, c, &b.floors[..*k], top_at(b, c.at, *k), (of.wall, of.floor, of.stair), &mut n);
+    }
+    let list = cores.into_iter().zip(height).filter(|c| c.1 > 1).map(|(c, k)| { let top = top_at(b, c.at, k); (c, k, top) }).collect();
+    let voids = voids.into_iter().zip(&holes).map(|(r, v)| (r, v.floors)).collect();
+    (n, Some(Bones { a, inner, outer, cores: list, posts, voids, grid, escalator: moving }))
+}
+
+/// 屋根のスラブ。元のデータでは三角形などに分かれているので、ほぼ同じ高さの面を1枚にまとめる。
+/// holes は上下の階を貫く開口、voids はその輪郭（mm）。屋根まで抜ける開口（`sky`）の所は張らない。
+fn roofs(s: &mut Yard, b: &Body, floor: Id, inner: &[Vec<Region>], holes: &[Void], voids: &[Ring], n: &mut Count) {
+    let base = b.floors[0];
     // 屋根：元のデータでは三角形などに分かれているので、ほぼ同じ高さの面を1枚にまとめる
     let mut roofs: std::collections::BTreeMap<i64, Vec<&Prism>> = Default::default();
     for p in &b.prisms {
@@ -475,32 +538,23 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
         let z = list.iter().map(|p| slab_top(p)).fold(f64::MAX, f64::min);
         let mut above: Vec<Ring> = b.prisms.iter().filter(|q| (q.z.1 / 600.0).round() as i64 > *key && q.z.0 <= z + 1900.0).map(|q| q.ring.clone()).collect();
         // すぐ近くの高さに階の床がある所では、屋根のスラブを省く
-        above.extend(b.floors.iter().zip(&inner).filter(|(f, _)| (**f - z).abs() < 1500.0).flat_map(|(_, r)| r.iter().map(|r| r.outline.clone())));
-        above.extend(holes.iter().zip(&voids).filter(|(v, _)| v.sky).map(|(_, r)| r.clone()));
+        above.extend(b.floors.iter().zip(inner).filter(|(f, _)| (**f - z).abs() < 1500.0).flat_map(|(_, r)| r.iter().map(|r| r.outline.clone())));
+        above.extend(holes.iter().zip(voids).filter(|(v, _)| v.sky).map(|(_, r)| r.clone()));
         let whole = region::grow(&region::union(&list.iter().map(|p| p.ring.clone()).collect::<Vec<_>>()), SEAM);
         let open = region::minus(&region::grow(&whole, -SEAM - EDGE), &region::union(&above));
         if z > base + HEAD {
-            plate(s, &open.into_iter().filter(|r| r.area() > 12e6).collect::<Vec<_>>(), z, &mut n);
+            plate(s, floor, &open.into_iter().filter(|r| r.area() > 12e6).collect::<Vec<_>>(), z, n);
         }
     }
+}
 
-    // 柱
-    let mut blocked = shut.clone();
-    blocked.extend(holes.iter().filter(|v| !v.gate).map(|v| box_(v, -300.0)));
-    let (posts, links, grid) = columns(b, &inner, pitch, &blocked);
-    let turn = snap(b.angle.to_degrees(), 0.01);
-    let roof = |p: DVec2, k: usize| {
-        // 上の階がない所では、屋根の下まで伸ばす
-        let up = b.prisms.iter().filter(|q| region::inside(p, &q.ring)).map(slab_top).fold(f64::MIN, f64::max);
-        if up > b.floors[k - 1] + HEAD && b.floors.get(k).is_none_or(|f| up < *f + HEAD) { up - SLAB } else {
-            let z = b.floors[k.min(b.floors.len() - 1)] - SLAB;
-            // 上の階の床がない所では、屋根より上へ出さない
-            if up > b.floors[k - 1] { z.min(up) } else { z }
-        }
-    };
-    for (p, k) in &posts {
-        let mut runs = vec![(base - 600.0, roof(*p, *k))];
-        for (v, _) in holes.iter().zip(&voids).filter(|(v, r)| v.gate && region::inside(*p, r)) {
+/// 基礎と柱。柱は、数階ごとに継ぎ、上の階ほど細い断面（`Kinds::cols`）に変える。turn は建物の向き（度）。
+#[allow(clippy::too_many_arguments)]
+fn stand(s: &mut Yard, b: &Body, of: &Kinds, posts: &[(DVec2, usize)], holes: &[Void], voids: &[Ring], (tall, turn): (f64, f64), n: &mut Count) {
+    let (base, width) = (b.floors[0], of.width);
+    for (p, k) in posts {
+        let mut runs = vec![(base - 600.0, top_at(b, *p, *k))];
+        for (v, _) in holes.iter().zip(voids).filter(|(v, r)| v.gate && region::inside(*p, r)) {
             // 開口の中には立てず、その下の床までと、上の床の梁の下からにする
             let (low, high) = (b.floors[v.floors.0] - SLAB, b.floors.get(v.floors.1 + 1).map_or(f64::MAX, |z| z - SLAB - 900.0));
             runs = runs.iter().flat_map(|(a, z)| [(*a, z.min(low)), (a.max(high), *z)]).filter(|(a, z)| z - a > 500.0).collect();
@@ -510,15 +564,20 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
             s.b.add(ty, light_bim::doc::Body::Member { a: lo, b: hi, roll: turn, align: Align::Center, bulge: 0.0, arch: 0.0 });
         };
         // 基礎は、柱の下端から下へ、柱の幅の1.5倍の厚さにする
-        post(s, pad, base - 600.0 - width * 1.5, base - 600.0);
+        post(s, of.pad, base - 600.0 - width * 1.5, base - 600.0);
         n.pads += 1;
         for (z0, z1) in runs.into_iter().flat_map(|r| joints(&b.floors, r)) {
-            post(s, stage(&cols, ((z0 + z1) / 2.0 - base) / tall), z0, z1);
+            post(s, stage(&of.cols, ((z0 + z1) / 2.0 - base) / tall), z0, z1);
             n.columns += 1;
         }
     }
+}
 
-    // 大梁：格子の隣の柱どうしと、外周の柱どうし。コアに当たる所は、コアの壁で止める。
+/// 大梁。格子の隣の柱どうしと、外周の柱どうし（links）を、階ごとに結ぶ。
+/// 柱の面、コアの壁、開口の縁で止めるので、梁が部屋の中へ突き出したり、吹き抜けを横切ったりしない。
+#[allow(clippy::too_many_arguments)]
+fn span_beams(s: &mut Yard, b: &Body, of: &Kinds, (posts, links): (&[(DVec2, usize)], Vec<(usize, usize)>), inner: &[Vec<Region>], (holes, voids, cores): (&[Void], &[Ring], &[Core]), tall: f64, n: &mut Count) {
+    let (a, base, width, pitch) = (DVec2::from_angle(b.angle), b.floors[0], of.width, of.pitch);
     let mut pairs = links;
     for (i, p) in posts.iter().enumerate() {
         for d in [a, a.perp()] {
@@ -551,7 +610,7 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
             for k in 1..p.1.min(q.1) {
                 // 通り抜ける開口に入る分は、開口の縁で止める
                 let (mut from, mut to) = (from, to);
-                for (_, r) in holes.iter().zip(&voids).filter(|(v, _)| v.gate && k > v.floors.0 && k <= v.floors.1) {
+                for (_, r) in holes.iter().zip(voids).filter(|(v, _)| v.gate && k > v.floors.0 && k <= v.floors.1) {
                     let out: Vec<f64> = (0..=60).map(|m| m as f64 / 60.0).filter(|t| !region::inside(from.lerp(to, *t), r)).collect();
                     (from, to) = match (out.first(), out.last()) {
                         (Some(a), Some(b)) => (from.lerp(to, *a), from.lerp(to, *b)),
@@ -562,24 +621,16 @@ pub fn build(s: &mut Yard, b: &Body) -> (Count, Option<Bones>) {
                     continue;
                 }
                 let clear = (0..=6).all(|m| within(from.lerp(to, 0.03 + 0.94 * m as f64 / 6.0), &inner[k]))
-                    && !holes.iter().zip(&voids).any(|(v, r)| k > v.floors.0 && k <= v.floors.1 && region::inside((from + to) / 2.0, r));
+                    && !holes.iter().zip(voids).any(|(v, r)| k > v.floors.0 && k <= v.floors.1 && region::inside((from + to) / 2.0, r));
                 if clear {
                     let z = b.floors[k] - SLAB;
                     let (lo, hi) = (s.b.point(from.extend(z)), s.b.point(to.extend(z)));
-                    s.b.add(stage(&beams, (b.floors[k] - base) / tall), light_bim::doc::Body::Member { a: lo, b: hi, roll: 0.0, align: Align::Top, bulge: 0.0, arch: 0.0 });
+                    s.b.add(stage(&of.beams, (b.floors[k] - base) / tall), light_bim::doc::Body::Member { a: lo, b: hi, roll: 0.0, align: Align::Top, bulge: 0.0, arch: 0.0 });
                     n.beams += 1;
                 }
             }
         }
     }
-
-    // コア
-    for (c, k) in cores.iter().zip(&height).filter(|c| *c.1 > 1) {
-        core(s, c, &b.floors[..*k], roof(c.at, *k), (wall, floor, stair), &mut n);
-    }
-    let list = cores.into_iter().zip(height).filter(|c| c.1 > 1).map(|(c, k)| { let top = roof(c.at, k); (c, k, top) }).collect();
-    let voids = voids.into_iter().zip(&holes).map(|(r, v)| (r, v.floors)).collect();
-    (n, Some(Bones { a, inner, outer, cores: list, posts, voids, grid, escalator: moving }))
 }
 
 /// コアの壁と階段。top は壁の上端の高さ。

@@ -226,77 +226,10 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn snap_from(&self, pane: usize, screen: &Screen, cursor: Pos2, free: bool, lock: bool, last: Option<DVec3>, moving: bool) -> Option<Snap> {
         let plan = pane == 0;
-        let data = &self.doc.data;
         let z = if plan { self.work_z() } else { last.map_or(self.work_z(), |p| p.z) };
         let raw = screen.on_plane(cursor, z);
-        let look = self.look(pane);
-        let mut best: Option<(f32, Snap)> = None;
-        if !free {
-            // 点を1つ調べ、これまでの候補より良ければ best に入れる。
-            // penalty は種類ごとの優先度で、小さいほど選ばれやすい（通り芯の交点 0、端点 0.5、中点 3 など）。
-            let mut node = |p: DVec3, label: &str, penalty: f32| {
-                let Some((s, depth)) = screen.at(p) else { return };
-                // 透視図では、同じくらいの近さなら手前の点を優先する
-                let off = s.distance(cursor);
-                let score = off + penalty + if plan { 0.0 } else { depth * 0.02 };
-                if off < 11.0 && best.as_ref().is_none_or(|b| score < b.0) {
-                    let p = if plan { DVec3::new(p.x, p.y, z) } else { p };
-                    best = Some((score, Snap { p, label: label.into(), guides: vec![] }));
-                }
-            };
-            let (xs, ys): (Vec<_>, Vec<_>) = data.grids.values().partition(|g| g.along_y);
-            for x in &xs {
-                for y in &ys {
-                    node(DVec3::new(x.pos, y.pos, z), &format!("通り芯 {}・{}", x.name, y.name), 0.0);
-                }
-            }
-            let seen = |z: f64| z / 1000.0 >= look.clip.x as f64 - 0.01 && z / 1000.0 <= look.clip.y as f64 + 0.01;
-            // 平面では、カーソルの近くにある部材だけを調べる
-            let near = raw.filter(|_| plan).and_then(|c| self.model.near(c.truncate(), self.reach(screen, cursor, 12.0)));
-            for e in self.listed(&near, moving) {
-                let role = data.types.get(&e.ty).map_or(0, |t| t.role as u32);
-                if self.model.veiled.contains(&e.ty) {
-                    continue;
-                }
-                match &e.body {
-                    // 平面では床を透かして見せるので、床の角にはいつでも合わせられる
-                    Body::Slab { at, outline, slope: [0.0, 0.0], .. } => {
-                        let z = data.z(at);
-                        if seen(z) && (plan || look.hidden >> role & 1 == 0) {
-                            outline.iter().for_each(|p| node(DVec3::new(p[0], p[1], z), "床の角", 1.0));
-                        }
-                    }
-                    Body::Member { a, b, .. } | Body::Wall { a, b, .. } | Body::Stair { a, b, .. } | Body::Curtain { a, b, .. } | Body::Shell { a, b, .. } | Body::Line { a, b, .. } if look.hidden >> role & 1 == 0 && (plan || !e.is_line()) => {
-                        let (a, b) = (data.at(a), data.at(b));
-                        for p in [a, b] {
-                            if seen(p.z) {
-                                node(p, "端点", 0.5);
-                            }
-                        }
-                        let mut m = (a + b) / 2.0;
-                        if let Some(p) = e.path().filter(|p| p.theta != 0.0) {
-                            m = p.point(p.len() / 2.0).extend(m.z);
-                            if let Some(c) = p.center().filter(|_| seen(a.z)) {
-                                node(c.extend(a.z), "円弧の中心", 2.0);
-                            }
-                        }
-                        if seen(m.z) && a.truncate().distance(b.truncate()) > 1.0 {
-                            node(m, "中点", 3.0);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if let Some(c) = raw.filter(|_| plan) {
-                for n in self.underlay_near(c.truncate(), self.reach(screen, cursor, 11.0)).0 {
-                    node(n.extend(z), "下図の端点", 1.0);
-                }
-            }
-            for (i, p) in self.input.points.iter().enumerate() {
-                node(*p, if i == 0 { "始点" } else { "入力した点" }, 0.0);
-            }
-        }
-        if let Some((_, s)) = best {
+        let best = if free { None } else { self.near_point(pane, screen, cursor, z, moving) };
+        if let Some(s) = best {
             if !lock || last.is_none() {
                 return Some(s);
             }
@@ -308,6 +241,120 @@ impl App {
 
         // 線へのスナップ。2本見つかれば交点に合わせる。
         let at = raw.truncate();
+        let lines = self.near_lines(pane, screen, cursor, at, z, last, lock, moving);
+        let step = self.opt.step.max(1.0);
+        let guide = |l: &Line, p: DVec2| {
+            let from = last.map(|q| q.truncate()).filter(|q| (p - *q).perp_dot(l.d).abs() < 1.0).unwrap_or(p - l.d * 3000.0);
+            (from.extend(z), p.extend(z))
+        };
+        if let Some(first) = lines.first() {
+            let second = lines.iter().skip(1).find(|l| l.d.perp_dot(first.d).abs() > 0.05);
+            if let Some(l) = second {
+                // first の線の上を、l と交わる所まで進む長さ
+                let t = (l.p - first.p).perp_dot(l.d) / first.d.perp_dot(l.d);
+                let p = first.p + first.d * t;
+                let near = screen.at(p.extend(z)).is_some_and(|s| s.0.distance(cursor) < 14.0);
+                if near {
+                    let guides = vec![guide(first, p), guide(l, p)];
+                    return Some(Snap { p: p.extend(z), label: format!("{} と {} の交点", first.label, l.label), guides });
+                }
+            }
+            // 線の上では、前の点（なければ線の基点）からの距離を刻みに合わせる
+            let origin = last.map(|q| q.truncate()).filter(|q| (first.p - *q).perp_dot(first.d).abs() < 1.0).unwrap_or(first.p);
+            let t = ((at - origin).dot(first.d) / step).round() * step;
+            let p = origin + first.d * t;
+            return Some(Snap { p: p.extend(z), label: first.label.clone(), guides: vec![guide(first, p)] });
+        }
+        let base = last.map_or(DVec2::ZERO, |l| l.truncate());
+        let p = base + ((at - base) / step).round() * step;
+        Some(Snap { p: p.extend(z), label: format!("{step}mm 刻み"), guides: vec![] })
+    }
+
+    /// 通り芯の交点、部材の端点と中点、床の角、下図の端点、入力した点のうち、カーソルから11画素以内で最も合う点。
+    ///
+    /// 返した `Snap` は `input.snap` に入り、画面ではカーソルの印と、種類の名前（label）になる。クリックすると、その p が部材の端の位置（mm）になる。
+    /// - `z`：点を置く高さ。平面では、見つけた点の高さもこの値にそろえる
+    /// - `moving`：選択中の部材を動かしている途中か。自分自身の端点に吸い付かないように、相手から外す
+    fn near_point(&self, pane: usize, screen: &Screen, cursor: Pos2, z: f64, moving: bool) -> Option<Snap> {
+        let plan = pane == 0;
+        let data = &self.doc.data;
+        let raw = screen.on_plane(cursor, z);
+        let look = self.look(pane);
+        let mut best: Option<(f32, Snap)> = None;
+        // 点を1つ調べ、これまでの候補より良ければ best に入れる。
+        // penalty は種類ごとの優先度で、小さいほど選ばれやすい（通り芯の交点 0、端点 0.5、中点 3 など）。
+        let mut node = |p: DVec3, label: &str, penalty: f32| {
+            let Some((s, depth)) = screen.at(p) else { return };
+            // 透視図では、同じくらいの近さなら手前の点を優先する
+            let off = s.distance(cursor);
+            let score = off + penalty + if plan { 0.0 } else { depth * 0.02 };
+            if off < 11.0 && best.as_ref().is_none_or(|b| score < b.0) {
+                let p = if plan { DVec3::new(p.x, p.y, z) } else { p };
+                best = Some((score, Snap { p, label: label.into(), guides: vec![] }));
+            }
+        };
+        let (xs, ys): (Vec<_>, Vec<_>) = data.grids.values().partition(|g| g.along_y);
+        for x in &xs {
+            for y in &ys {
+                node(DVec3::new(x.pos, y.pos, z), &format!("通り芯 {}・{}", x.name, y.name), 0.0);
+            }
+        }
+        let seen = |z: f64| z / 1000.0 >= look.clip.x as f64 - 0.01 && z / 1000.0 <= look.clip.y as f64 + 0.01;
+        // 平面では、カーソルの近くにある部材だけを調べる
+        let near = raw.filter(|_| plan).and_then(|c| self.model.near(c.truncate(), self.reach(screen, cursor, 12.0)));
+        for e in self.listed(&near, moving) {
+            let role = data.types.get(&e.ty).map_or(0, |t| t.role as u32);
+            if self.model.veiled.contains(&e.ty) {
+                continue;
+            }
+            match &e.body {
+                // 平面では床を透かして見せるので、床の角にはいつでも合わせられる
+                Body::Slab { at, outline, slope: [0.0, 0.0], .. } => {
+                    let z = data.z(at);
+                    if seen(z) && (plan || look.hidden >> role & 1 == 0) {
+                        outline.iter().for_each(|p| node(DVec3::new(p[0], p[1], z), "床の角", 1.0));
+                    }
+                }
+                Body::Member { a, b, .. } | Body::Wall { a, b, .. } | Body::Stair { a, b, .. } | Body::Curtain { a, b, .. } | Body::Shell { a, b, .. } | Body::Line { a, b, .. } if look.hidden >> role & 1 == 0 && (plan || !e.is_line()) => {
+                    let (a, b) = (data.at(a), data.at(b));
+                    for p in [a, b] {
+                        if seen(p.z) {
+                            node(p, "端点", 0.5);
+                        }
+                    }
+                    let mut m = (a + b) / 2.0;
+                    if let Some(p) = e.path().filter(|p| p.theta != 0.0) {
+                        m = p.point(p.len() / 2.0).extend(m.z);
+                        if let Some(c) = p.center().filter(|_| seen(a.z)) {
+                            node(c.extend(a.z), "円弧の中心", 2.0);
+                        }
+                    }
+                    if seen(m.z) && a.truncate().distance(b.truncate()) > 1.0 {
+                        node(m, "中点", 3.0);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(c) = raw.filter(|_| plan) {
+            for n in self.underlay_near(c.truncate(), self.reach(screen, cursor, 11.0)).0 {
+                node(n.extend(z), "下図の端点", 1.0);
+            }
+        }
+        for (i, p) in self.input.points.iter().enumerate() {
+            node(*p, if i == 0 { "始点" } else { "入力した点" }, 0.0);
+        }
+        best.map(|b| b.1)
+    }
+
+    /// カーソルの近くを通る線を、近い順に集める。前の点からの水平・垂直・45°、通り芯、部材の軸線、下図の線を調べる。
+    ///
+    /// 呼び出し元（`snap_from`）が、2本の交点か、最も近い線の上の点を選ぶ。選んだ線は `Snap::guides` として、画面に案内の線で表れる。
+    /// - `at`：カーソルの位置（mm）
+    /// - `last`：前に入力した点。水平・垂直・45°の線は、ここから引く
+    /// - `lock`：Shift で向きを固定しているか。固定中は、離れていても最も近い向きの線を使う
+    fn near_lines(&self, pane: usize, screen: &Screen, cursor: Pos2, at: DVec2, z: f64, last: Option<DVec3>, lock: bool, moving: bool) -> Vec<Line> {
+        let (plan, data) = (pane == 0, &self.doc.data);
         let off = |p: DVec2, d: DVec2| {
             let foot = p + d * (at - p).dot(d);
             screen.at(foot.extend(z)).map_or(f32::MAX, |s| s.0.distance(cursor))
@@ -357,32 +404,7 @@ impl App {
             }
         }
         lines.sort_by(|a, b| a.off.total_cmp(&b.off));
-        let step = self.opt.step.max(1.0);
-        let guide = |l: &Line, p: DVec2| {
-            let from = last.map(|q| q.truncate()).filter(|q| (p - *q).perp_dot(l.d).abs() < 1.0).unwrap_or(p - l.d * 3000.0);
-            (from.extend(z), p.extend(z))
-        };
-        if let Some(first) = lines.first() {
-            let second = lines.iter().skip(1).find(|l| l.d.perp_dot(first.d).abs() > 0.05);
-            if let Some(l) = second {
-                // first の線の上を、l と交わる所まで進む長さ
-                let t = (l.p - first.p).perp_dot(l.d) / first.d.perp_dot(l.d);
-                let p = first.p + first.d * t;
-                let near = screen.at(p.extend(z)).is_some_and(|s| s.0.distance(cursor) < 14.0);
-                if near {
-                    let guides = vec![guide(first, p), guide(l, p)];
-                    return Some(Snap { p: p.extend(z), label: format!("{} と {} の交点", first.label, l.label), guides });
-                }
-            }
-            // 線の上では、前の点（なければ線の基点）からの距離を刻みに合わせる
-            let origin = last.map(|q| q.truncate()).filter(|q| (first.p - *q).perp_dot(first.d).abs() < 1.0).unwrap_or(first.p);
-            let t = ((at - origin).dot(first.d) / step).round() * step;
-            let p = origin + first.d * t;
-            return Some(Snap { p: p.extend(z), label: first.label.clone(), guides: vec![guide(first, p)] });
-        }
-        let base = last.map_or(DVec2::ZERO, |l| l.truncate());
-        let p = base + ((at - base) / step).round() * step;
-        Some(Snap { p: p.extend(z), label: format!("{step}mm 刻み"), guides: vec![] })
+        lines
     }
 
     /// 番号の一覧にある部材。一覧がなければ全部材。moving なら、選択中の部材を除く。
@@ -706,45 +728,9 @@ impl App {
             Tool::Room if self.opt.room_auto => 1,
             Tool::Turn => if self.opt.turn_points { 3 } else { 1 },
             Tool::Spread => 4,
-            Tool::Dim => {
-                let [a, b] = self.input.points[..] else {
-                    if self.input.points.last().is_none_or(|l| l.distance(p) > 1.0) {
-                        self.input.points.push(p);
-                    }
-                    return;
-                };
-                let d = self.dimension(a.truncate(), b.truncate(), p.truncate());
-                let id = self.doc.new_id();
-                self.commit("寸法を記入", vec![(id, Some(Item::Dim(d)))]);
-                self.input.points.clear();
-                return;
-            }
+            Tool::Dim => return self.click_dimension(p),
             Tool::Beam | Tool::Wall | Tool::Curtain | Tool::Railing | Tool::Line if self.opt.arc => 3,
-            _ if self.polygon() => {
-                if self.opt.arc && self.tool != Tool::Roof && !self.input.points.is_empty() {
-                    let Some(end) = self.input.arc_end else {
-                        self.input.arc_end = Some(p);
-                        return;
-                    };
-                    let from = self.input.points[self.input.points.len() - 1];
-                    self.input.arc_end = None;
-                    let z = self.input.points[0].z;
-                    self.input.points.extend(arc_points(from.truncate(), end.truncate(), p.truncate()).into_iter().map(|q| q.extend(z)));
-                    if self.input.points.len() > 3 && self.input.points[0].distance(end) < 1.0 {
-                        self.input.points.pop();
-                        return self.finish();
-                    }
-                    return;
-                }
-                let close = self.input.points.len() >= 3 && self.input.points[0].distance(p) < 1.0;
-                if !close {
-                    if self.input.points.last().is_none_or(|l| l.distance(p) > 1.0) {
-                        self.input.points.push(p);
-                    }
-                    return;
-                }
-                return self.finish();
-            }
+            _ if self.polygon() => return self.click_polygon(p),
             _ => 2,
         };
         // まだ足りなければ、点を加えて次のクリックを待つ
@@ -772,12 +758,7 @@ impl App {
         }
         // 階段の通る床に、穴をあける
         if self.tool == Tool::Stair && self.opt.stair_void {
-            // 上る高さは、作った階段の最も高い点で決まる
-            let high = items.iter().filter_map(|(_, i)| if let Some(Item::Element(e)) = i { Some(e) } else { None });
-            let zs: Vec<f64> = high.filter(|e| matches!(e.body, Body::Stair { .. } | Body::Spiral { .. })).flat_map(|e| e.points()).map(|p| self.doc.data.z(p)).collect();
-            let (low, top) = zs.iter().fold((f64::MAX, f64::MIN), |(l, h), z| (l.min(*z), h.max(*z)));
-            let rings = stair_void(&self.doc.data, &items, top);
-            items.extend(cut_floors(&mut self.doc, &rings, low + 1500.0, top));
+            items.extend(self.stair_holes(&items));
         }
         self.reveal(&items);
         self.commit(label, items);
@@ -791,6 +772,62 @@ impl App {
         if self.tool == Tool::Move || matches!(self.tool, Tool::Turn | Tool::Mirror) && !self.opt.keep {
             self.tool = Tool::Select;
         }
+    }
+
+    /// 寸法の道具でのクリック。1点目と2点目で測る範囲を、3点目で寸法線を置く位置を決める。
+    /// できた `Dim` は、平面と、平面図・伏図の PDF と DXF に、寸法線と数字で表れる。
+    fn click_dimension(&mut self, p: DVec3) {
+        let [a, b] = self.input.points[..] else {
+            if self.input.points.last().is_none_or(|l| l.distance(p) > 1.0) {
+                self.input.points.push(p);
+            }
+            return;
+        };
+        let d = self.dimension(a.truncate(), b.truncate(), p.truncate());
+        let id = self.doc.new_id();
+        self.commit("寸法を記入", vec![(id, Some(Item::Dim(d)))]);
+        self.input.points.clear();
+    }
+
+    /// 床や部屋などの輪郭を描くときのクリック。始点をもう一度指すと輪郭を閉じ、`finish` で部材にする。
+    ///
+    /// 「次の辺を円弧にする」（`opt.arc`）を選んでいれば、先に終点（`input.arc_end`）、次に通過点を受け取り、円弧を短い辺の並びに直して加える。
+    /// 入力した点（`input.points`）は、画面では作図中の線として表れる。
+    fn click_polygon(&mut self, p: DVec3) {
+        if self.opt.arc && self.tool != Tool::Roof && !self.input.points.is_empty() {
+            let Some(end) = self.input.arc_end else {
+                self.input.arc_end = Some(p);
+                return;
+            };
+            let from = self.input.points[self.input.points.len() - 1];
+            self.input.arc_end = None;
+            let z = self.input.points[0].z;
+            self.input.points.extend(arc_points(from.truncate(), end.truncate(), p.truncate()).into_iter().map(|q| q.extend(z)));
+            if self.input.points.len() > 3 && self.input.points[0].distance(end) < 1.0 {
+                self.input.points.pop();
+                return self.finish();
+            }
+            return;
+        }
+        let close = self.input.points.len() >= 3 && self.input.points[0].distance(p) < 1.0;
+        if !close {
+            if self.input.points.last().is_none_or(|l| l.distance(p) > 1.0) {
+                self.input.points.push(p);
+            }
+            return;
+        }
+        self.finish();
+    }
+
+    /// 作った階段 items が通る床に、穴をあける変更。low は上り始め、top は上り終わりの高さ（mm）で、この間にある床だけが対象になる。
+    /// 画面では床に開口ができ、床の面積と体積もその分減る。
+    fn stair_holes(&mut self, items: &Items) -> Items {
+        // 上る高さは、作った階段の最も高い点で決まる
+        let high = items.iter().filter_map(|(_, i)| if let Some(Item::Element(e)) = i { Some(e) } else { None });
+        let zs: Vec<f64> = high.filter(|e| matches!(e.body, Body::Stair { .. } | Body::Spiral { .. })).flat_map(|e| e.points()).map(|p| self.doc.data.z(p)).collect();
+        let (low, top) = zs.iter().fold((f64::MAX, f64::MIN), |(l, h), z| (l.min(*z), h.max(*z)));
+        let rings = stair_void(&self.doc.data, items, top);
+        cut_floors(&mut self.doc, &rings, low + 1500.0, top)
     }
 
     /// 2点 a, b と、寸法線を置く位置から寸法を決める。

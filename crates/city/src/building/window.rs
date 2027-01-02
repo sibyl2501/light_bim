@@ -76,6 +76,8 @@ pub struct Unit {
 
 /// 壁の面から窓枠までの奥行き
 pub const REVEAL: f64 = 0.1;
+/// 壁の面から、日よけの布までの距離（m）
+const CLOTH: f64 = REVEAL + 0.12;
 
 impl Tone {
     /// 名前と、光る面の色。天井の照明は面が小さいので、いちばん明るい値にする。
@@ -131,14 +133,15 @@ impl Unit {
         plain(&self.name(), Role::Wall, Material::Panel, if self.tone == Tone::None { 1 } else { 41 }, tint, METAL)
     }
 
+    /// 枠の見付け（正面から見た幅、m）
+    fn edge(&self) -> f64 {
+        if matches!(self.form, Form::Front) { 0.06 } else { 0.045 }
+    }
+
     /// 細かい形と、画面で使う粗い形。原点は開口の左下で、x は壁に沿う向き、y は室内へ向かう向き。
     fn solid(&self) -> (Soup, Soup) {
         let (w, h) = (self.wide as f64 / 10.0, self.high as f64 / 10.0);
         let (mut fine, mut rough) = (Soup::default(), Soup::default());
-        let block = |s: &mut Soup, x: (f64, f64), y: (f64, f64), z: (f64, f64), mat: u8| s.block(DVec3::ZERO, DVec2::X, dvec3(x.0, y.0, z.0), dvec3(x.1, y.1, z.1), mat);
-        // 外を向いた面、下を向いた面
-        let front = |s: &mut Soup, x: (f64, f64), z: (f64, f64), y: f64, mat: u8| s.face(&[vec![dvec3(x.0, y, z.0), dvec3(x.1, y, z.0), dvec3(x.1, y, z.1), dvec3(x.0, y, z.1)]], mat);
-        let under = |s: &mut Soup, x: (f64, f64), y: (f64, f64), z: f64, mat: u8| s.face(&[vec![dvec3(x.0, y.1, z), dvec3(x.1, y.1, z), dvec3(x.1, y.0, z), dvec3(x.0, y.0, z)]], mat);
         let y0 = REVEAL;
         if self.form == Form::Shutter {
             front(&mut rough, (0.0, w), (0.0, h), y0, GALV);
@@ -149,87 +152,11 @@ impl Unit {
             front(&mut fine, (0.0, w), (0.0, h), y0 + 0.01, DARK);
             return (fine, rough);
         }
-        // 枠と、下の水切り
-        let f = if matches!(self.form, Form::Front) { 0.06 } else { 0.045 };
-        let edge = (y0, y0 + 0.07);
-        for s in [&mut fine, &mut rough] {
-            for x in [(0.0, f), (w - f, w)] {
-                block(s, x, edge, (0.0, h), self.frame);
-            }
-            for z in [(0.0, f), (h - f, h)] {
-                block(s, (f, w - f), edge, z, self.frame);
-            }
-        }
-        if !matches!(self.form, Form::Front | Form::Terrace) {
-            block(&mut fine, (-0.03, w + 0.03), (-0.035, y0), (-0.025, 0.012), self.frame);
-        }
-        // 方立と召し合わせ
-        let stiles: Vec<f64> = match self.form {
-            Form::Slide | Form::Terrace if w > 2.5 => vec![0.25, 0.5, 0.75],
-            Form::Slide | Form::Terrace => vec![0.5],
-            Form::Fixed | Form::Front if w > 1.3 => {
-                let n = (w / 1.2).ceil();
-                (1..n as usize).map(|k| k as f64 / n).collect()
-            }
-            _ => vec![],
-        };
-        for t in &stiles {
-            for s in [&mut fine, &mut rough] {
-                block(s, (w * t - 0.022, w * t + 0.022), (y0 + 0.005, y0 + 0.065), (f, h - f), self.frame);
-            }
-        }
-        if matches!(self.form, Form::Fixed | Form::Front) && h > 2.3 {
-            // 上の欄間
-            block(&mut fine, (f, w - f), (y0 + 0.005, y0 + 0.065), (h - 0.55, h - 0.505), self.frame);
-        }
-        if self.form == Form::Front {
-            for x in [-0.09, 0.09] {
-                block(&mut fine, (w * 0.5 + x - 0.012, w * 0.5 + x + 0.012), (y0 - 0.05, y0 - 0.026), (0.8, 1.4), CHROME);
-            }
-        }
-        let glass = match (self.form, self.inside) {
-            (Form::Front, _) => GLASS,
-            (_, Inside::Stair) => FROST,
-            _ => LOWE,
-        };
-        for s in [&mut fine, &mut rough] {
-            front(s, (f, w - f), (f, h - f), y0 + 0.035, glass);
-        }
-        // 日よけ。住宅と客室はカーテン、ほかはブラインド
-        let at = y0 + 0.12;
-        let cloth = if self.tone != Tone::None && self.cover == Cover::Shut { BASE } else { LINEN };
-        let home = matches!(self.inside, Inside::Room);
-        let drop: f64 = match self.cover {
-            Cover::Open => 0.0,
-            Cover::Half => [0.3, 0.45, 0.62, 0.75][self.look as usize % 4],
-            Cover::Shut => 1.0,
-        };
-        // ひだのある布。x の範囲を、折れた細い面に分ける。
-        let folds = |s: &mut Soup, x: (f64, f64)| {
-            let n = ((x.1 - x.0) / 0.11).ceil().max(2.0) as usize * 2;
-            let p = |k: usize| dvec3(x.0 + (x.1 - x.0) * k as f64 / n as f64, at + if k % 2 == 0 { 0.0 } else { 0.045 }, 0.0);
-            for k in 0..n {
-                let (a, b) = (p(k), p(k + 1));
-                s.face(&[vec![a, b, b + DVec3::Z * h, a + DVec3::Z * h]], cloth);
-            }
-        };
-        match (self.cover, home) {
-            (Cover::Open, true) => [(f, w * 0.13), (w * 0.87, w - f)].into_iter().for_each(|x| folds(&mut fine, x)),
-            (Cover::Half, true) => folds(&mut fine, (f, w * drop.max(0.4))),
-            (Cover::Shut, true) => folds(&mut fine, (f, w - f)),
-            (Cover::Open, false) => {}
-            (_, false) => {
-                front(&mut fine, (f, w - f), (h * (1.0 - drop), h), at, cloth);
-                block(&mut fine, (f, w - f), (at - 0.01, at + 0.012), ((h * (1.0 - drop)).max(0.02), (h * (1.0 - drop)).max(0.02) + 0.025), FRAME_WHITE);
-            }
-        }
-        if self.cover != Cover::Open {
-            let x = if home && self.cover == Cover::Half { (f, w * drop.max(0.4)) } else { (f, w - f) };
-            front(&mut rough, x, (if home { 0.0 } else { h * (1.0 - drop) }, h), at, cloth);
-        }
+        self.sash(&mut fine, &mut rough);
+        self.blind(&mut fine, &mut rough);
         if self.deep == 0 || self.cover == Cover::Shut {
             if self.deep > 0 {
-                front(&mut fine, (0.0, w), (0.0, h), at + 0.06, DARK);
+                front(&mut fine, (0.0, w), (0.0, h), CLOTH + 0.06, DARK);
             }
             return (fine, rough);
         }
@@ -246,17 +173,116 @@ impl Unit {
         fine.face(&[vec![dvec3(w, y1, 0.0), dvec3(w, y0, 0.0), dvec3(w, y0, h), dvec3(w, y1, h)]], WHITE);
         fine.face(&[vec![dvec3(0.0, y0, 0.0), dvec3(w, y0, 0.0), dvec3(w, y1, 0.0), dvec3(0.0, y1, 0.0)]], if self.inside == Inside::Dining { WOOD } else { STONE });
         under(&mut fine, (0.0, w), (y0, y1), h, WHITE);
+        self.furniture(&mut fine, y1);
+        // 照明
+        if self.tone != Tone::None {
+            self.lamps(&mut fine, &mut rough, y1);
+        }
+        (fine, rough)
+    }
+
+    /// 枠、方立、引手とガラス。ガラスの材料は、店先は透明、階段室はすり、ほかは空を映す Low-E にする。
+    fn sash(&self, fine: &mut Soup, rough: &mut Soup) {
+        let (w, h, y0) = (self.wide as f64 / 10.0, self.high as f64 / 10.0, REVEAL);
+        // 枠と、下の水切り
+        let f = self.edge();
+        let edge = (y0, y0 + 0.07);
+        // Rust の文法：&mut *fine は、受け取った可変の参照を、この繰り返しの間だけ借り直す書き方。fine をそのまま配列に入れると参照が移り、この後で使えなくなる。
+        for s in [&mut *fine, &mut *rough] {
+            for x in [(0.0, f), (w - f, w)] {
+                block(s, x, edge, (0.0, h), self.frame);
+            }
+            for z in [(0.0, f), (h - f, h)] {
+                block(s, (f, w - f), edge, z, self.frame);
+            }
+        }
+        if !matches!(self.form, Form::Front | Form::Terrace) {
+            block(fine, (-0.03, w + 0.03), (-0.035, y0), (-0.025, 0.012), self.frame);
+        }
+        // 方立と召し合わせ
+        let stiles: Vec<f64> = match self.form {
+            Form::Slide | Form::Terrace if w > 2.5 => vec![0.25, 0.5, 0.75],
+            Form::Slide | Form::Terrace => vec![0.5],
+            Form::Fixed | Form::Front if w > 1.3 => {
+                let n = (w / 1.2).ceil();
+                (1..n as usize).map(|k| k as f64 / n).collect()
+            }
+            _ => vec![],
+        };
+        for t in &stiles {
+            for s in [&mut *fine, &mut *rough] {
+                block(s, (w * t - 0.022, w * t + 0.022), (y0 + 0.005, y0 + 0.065), (f, h - f), self.frame);
+            }
+        }
+        if matches!(self.form, Form::Fixed | Form::Front) && h > 2.3 {
+            // 上の欄間
+            block(fine, (f, w - f), (y0 + 0.005, y0 + 0.065), (h - 0.55, h - 0.505), self.frame);
+        }
+        if self.form == Form::Front {
+            for x in [-0.09, 0.09] {
+                block(fine, (w * 0.5 + x - 0.012, w * 0.5 + x + 0.012), (y0 - 0.05, y0 - 0.026), (0.8, 1.4), CHROME);
+            }
+        }
+        let glass = match (self.form, self.inside) {
+            (Form::Front, _) => GLASS,
+            (_, Inside::Stair) => FROST,
+            _ => LOWE,
+        };
+        for s in [&mut *fine, &mut *rough] {
+            front(s, (f, w - f), (f, h - f), y0 + 0.035, glass);
+        }
+    }
+
+    /// 日よけ。住宅と客室はカーテン、ほかはブラインドにする。`cover` が下ろし方、`look` が途中まで下ろす長さを決める。
+    /// 明かりのついた窓で全部を下ろすと、布を部材の色で塗る材料（BASE）にするので、夜は布の全面が光って見える。
+    fn blind(&self, fine: &mut Soup, rough: &mut Soup) {
+        let (w, h, f) = (self.wide as f64 / 10.0, self.high as f64 / 10.0, self.edge());
+        let cloth = if self.tone != Tone::None && self.cover == Cover::Shut { BASE } else { LINEN };
+        let home = matches!(self.inside, Inside::Room);
+        let drop: f64 = match self.cover {
+            Cover::Open => 0.0,
+            Cover::Half => [0.3, 0.45, 0.62, 0.75][self.look as usize % 4],
+            Cover::Shut => 1.0,
+        };
+        // ひだのある布。x の範囲を、折れた細い面に分ける。
+        let folds = |s: &mut Soup, x: (f64, f64)| {
+            let n = ((x.1 - x.0) / 0.11).ceil().max(2.0) as usize * 2;
+            let p = |k: usize| dvec3(x.0 + (x.1 - x.0) * k as f64 / n as f64, CLOTH + if k % 2 == 0 { 0.0 } else { 0.045 }, 0.0);
+            for k in 0..n {
+                let (a, b) = (p(k), p(k + 1));
+                s.face(&[vec![a, b, b + DVec3::Z * h, a + DVec3::Z * h]], cloth);
+            }
+        };
+        match (self.cover, home) {
+            (Cover::Open, true) => [(f, w * 0.13), (w * 0.87, w - f)].into_iter().for_each(|x| folds(fine, x)),
+            (Cover::Half, true) => folds(fine, (f, w * drop.max(0.4))),
+            (Cover::Shut, true) => folds(fine, (f, w - f)),
+            (Cover::Open, false) => {}
+            (_, false) => {
+                front(fine, (f, w - f), (h * (1.0 - drop), h), CLOTH, cloth);
+                block(fine, (f, w - f), (CLOTH - 0.01, CLOTH + 0.012), ((h * (1.0 - drop)).max(0.02), (h * (1.0 - drop)).max(0.02) + 0.025), FRAME_WHITE);
+            }
+        }
+        if self.cover != Cover::Open {
+            let x = if home && self.cover == Cover::Half { (f, w * drop.max(0.4)) } else { (f, w - f) };
+            front(rough, x, (if home { 0.0 } else { h * (1.0 - drop) }, h), CLOTH, cloth);
+        }
+    }
+
+    /// 家具や棚。y1 は、室内の奥の壁までの距離（m）。`look` から作る乱数で、位置と大きさを変える。
+    fn furniture(&self, fine: &mut Soup, y1: f64) {
+        let (w, h, y0) = (self.wide as f64 / 10.0, self.high as f64 / 10.0, REVEAL);
         let wide = self.deep > 9;
         let r = |k: usize| pick(self.look as usize * 17 + k, 501);
         let mid = (y0 + y1) / 2.0;
         // 家具。窓台より下は見えないので、開口の下端を机や棚の高さとみなす。
         match self.inside {
             Inside::Office => {
-                block(&mut fine, (w * (0.05 + 0.4 * r(0)), w * (0.35 + 0.5 * r(1)).min(0.95)), (y1 - 0.12, y1), (0.0, h * (0.3 + 0.35 * r(2))), FRAME_SILVER);
+                block(fine, (w * (0.05 + 0.4 * r(0)), w * (0.35 + 0.5 * r(1)).min(0.95)), (y1 - 0.12, y1), (0.0, h * (0.3 + 0.35 * r(2))), FRAME_SILVER);
                 for k in 0..if wide { ((w / 1.2) as usize).max(1) } else { 0 } {
                     let x = (k as f64 + 0.25 + 0.3 * r(3 + k)) * 1.2;
                     if x + 0.55 < w {
-                        block(&mut fine, (x, x + 0.52), (mid - 0.02, mid + 0.02), (0.05, 0.38), DARK);
+                        block(fine, (x, x + 0.52), (mid - 0.02, mid + 0.02), (0.05, 0.38), DARK);
                     }
                 }
             }
@@ -266,7 +292,7 @@ impl Unit {
                 let goods = if bar { [DARK, FRAME_BRONZE, CERAMIC, GLASS, WOOD] } else { [CANVAS, DENIM, PAPER, CERAMIC, WOOD] };
                 for j in 0..if h > 2.0 { 3 } else { 2 } {
                     let z = h * (0.18 + 0.24 * j as f64);
-                    block(&mut fine, (w * 0.06, w * 0.94), (y1 - 0.24, y1), (z - 0.03, z), WOOD);
+                    block(fine, (w * 0.06, w * 0.94), (y1 - 0.24, y1), (z - 0.03, z), WOOD);
                     let mut x = w * 0.08;
                     for k in 0..14 {
                         // 瓶は細く、商品の箱は幅が広い
@@ -274,56 +300,73 @@ impl Unit {
                         if x + size > w * 0.92 {
                             break;
                         }
-                        block(&mut fine, (x, x + if bar { 0.075 } else { size * 0.8 }), (y1 - 0.2, y1 - 0.08), (z, z + if bar { 0.24 } else { 0.1 } + 0.1 * r(90 + j * 24 + k)), goods[(r(160 + j * 24 + k) * 5.0) as usize]);
+                        block(fine, (x, x + if bar { 0.075 } else { size * 0.8 }), (y1 - 0.2, y1 - 0.08), (z, z + if bar { 0.24 } else { 0.1 } + 0.1 * r(90 + j * 24 + k)), goods[(r(160 + j * 24 + k) * 5.0) as usize]);
                         x += size;
                     }
                 }
                 if wide {
                     // 手前のカウンターか陳列台
-                    block(&mut fine, (w * 0.1, w * (0.55 + 0.3 * r(1))), (mid - 0.2, mid + 0.2), (0.0, if h > 2.2 { 0.95 } else { 0.18 }), if self.inside == Inside::Dining { WOOD } else { WHITE });
+                    block(fine, (w * 0.1, w * (0.55 + 0.3 * r(1))), (mid - 0.2, mid + 0.2), (0.0, if h > 2.2 { 0.95 } else { 0.18 }), if self.inside == Inside::Dining { WOOD } else { WHITE });
                 }
             }
             Inside::Room => {
-                block(&mut fine, (w * (0.1 + 0.4 * r(0)), w * (0.4 + 0.4 * r(1)).min(0.94)), (y1 - 0.1, y1), (0.0, h * (0.35 + 0.3 * r(2))), WOOD);
+                block(fine, (w * (0.1 + 0.4 * r(0)), w * (0.4 + 0.4 * r(1)).min(0.94)), (y1 - 0.1, y1), (0.0, h * (0.35 + 0.3 * r(2))), WOOD);
             }
             Inside::Stair if h > 2.0 => {
                 // 玄関：エレベーターの扉、集合郵便受け、鉢植えの代わりの箱
                 let x = w * (0.3 + 0.3 * r(0));
-                block(&mut fine, (x - 0.5, x + 0.5), (y1 - 0.05, y1), (0.0, 2.05), FRAME_SILVER);
-                block(&mut fine, (x - 0.008, x + 0.008), (y1 - 0.06, y1 - 0.05), (0.0, 2.05), DARK);
+                block(fine, (x - 0.5, x + 0.5), (y1 - 0.05, y1), (0.0, 2.05), FRAME_SILVER);
+                block(fine, (x - 0.008, x + 0.008), (y1 - 0.06, y1 - 0.05), (0.0, 2.05), DARK);
                 if wide && w > 1.6 {
-                    block(&mut fine, (w - 0.3, w - 0.02), (mid - 0.45, mid + 0.35), (0.75, 1.65), CHROME);
+                    block(fine, (w - 0.3, w - 0.02), (mid - 0.45, mid + 0.35), (0.75, 1.65), CHROME);
                 }
             }
             Inside::Stair => {}
         }
-        // 照明
-        if self.tone != Tone::None {
-            let lamps: &[f64] = if wide { &[0.35, 0.8] } else { &[0.55] };
-            for s in [&mut fine, &mut rough] {
-                match self.inside {
-                    Inside::Office | Inside::Shop | Inside::Stair => {
-                        for t in lamps {
-                            let y = y0 + 0.07 + (y1 - y0 - 0.07) * t;
-                            under(s, (w * 0.06, w * 0.94), (y - 0.075, y + 0.075), h - 0.015, BASE);
-                        }
+    }
+
+    /// 照明。材料を BASE（部材の色で塗る面）にするので、`ty` で発光する仕上げと明かりの色を付けた窓だけが、夜に光って見える。
+    fn lamps(&self, fine: &mut Soup, rough: &mut Soup, y1: f64) {
+        let (w, h, y0) = (self.wide as f64 / 10.0, self.high as f64 / 10.0, REVEAL);
+        let (wide, mid) = (self.deep > 9, (y0 + y1) / 2.0);
+        let lamps: &[f64] = if wide { &[0.35, 0.8] } else { &[0.55] };
+        for s in [&mut *fine, &mut *rough] {
+            match self.inside {
+                Inside::Office | Inside::Shop | Inside::Stair => {
+                    for t in lamps {
+                        let y = y0 + 0.07 + (y1 - y0 - 0.07) * t;
+                        under(s, (w * 0.06, w * 0.94), (y - 0.075, y + 0.075), h - 0.015, BASE);
                     }
-                    Inside::Dining => {
-                        // 天井から下げた、小さな灯り
-                        let n = (w / 0.75).round().max(1.0);
-                        for k in 0..n as usize {
-                            let x = w * (k as f64 + 0.5) / n;
-                            block(s, (x - 0.09, x + 0.09), (mid - 0.09, mid + 0.09), (h * 0.74, h * 0.74 + 0.15), BASE);
-                            under(s, (x - 0.09, x + 0.09), (mid - 0.09, mid + 0.09), h * 0.74, BASE);
-                            block(s, (x - 0.008, x + 0.008), (mid - 0.008, mid + 0.008), (h * 0.74 + 0.15, h), DARK);
-                        }
-                    }
-                    Inside::Room => under(s, (w * 0.5 - 0.27, w * 0.5 + 0.27), (mid - 0.2, mid + 0.2), h - 0.05, BASE),
                 }
+                Inside::Dining => {
+                    // 天井から下げた、小さな灯り
+                    let n = (w / 0.75).round().max(1.0);
+                    for k in 0..n as usize {
+                        let x = w * (k as f64 + 0.5) / n;
+                        block(s, (x - 0.09, x + 0.09), (mid - 0.09, mid + 0.09), (h * 0.74, h * 0.74 + 0.15), BASE);
+                        under(s, (x - 0.09, x + 0.09), (mid - 0.09, mid + 0.09), h * 0.74, BASE);
+                        block(s, (x - 0.008, x + 0.008), (mid - 0.008, mid + 0.008), (h * 0.74 + 0.15, h), DARK);
+                    }
+                }
+                Inside::Room => under(s, (w * 0.5 - 0.27, w * 0.5 + 0.27), (mid - 0.2, mid + 0.2), h - 0.05, BASE),
             }
         }
-        (fine, rough)
     }
+}
+
+/// 直方体。x、y、z は、それぞれの向きの範囲（m）。
+fn block(s: &mut Soup, x: (f64, f64), y: (f64, f64), z: (f64, f64), mat: u8) {
+    s.block(DVec3::ZERO, DVec2::X, dvec3(x.0, y.0, z.0), dvec3(x.1, y.1, z.1), mat);
+}
+
+/// 外を向いた長方形の面
+fn front(s: &mut Soup, x: (f64, f64), z: (f64, f64), y: f64, mat: u8) {
+    s.face(&[vec![dvec3(x.0, y, z.0), dvec3(x.1, y, z.0), dvec3(x.1, y, z.1), dvec3(x.0, y, z.1)]], mat);
+}
+
+/// 下を向いた長方形の面
+fn under(s: &mut Soup, x: (f64, f64), y: (f64, f64), z: f64, mat: u8) {
+    s.face(&[vec![dvec3(x.0, y.1, z), dvec3(x.1, y.1, z), dvec3(x.1, y.0, z), dvec3(x.0, y.0, z)]], mat);
 }
 
 /// これまでに作った窓。同じ窓は、同じ立体を置く。

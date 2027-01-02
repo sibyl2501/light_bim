@@ -584,26 +584,7 @@ impl Gear {
                 self.house.block(p.c, a, dvec3(-h.x, -h.y, 0.0), dvec3(h.x, h.y, 0.32), BASE);
                 m.block(p.c, a, dvec3(-h.x - 0.04, -h.y - 0.04, 0.32), dvec3(h.x + 0.04, h.y + 0.04, 0.4), FRAME_SILVER);
             }
-            Thing::Solar(n) => {
-                let up = p.u.cross(p.v);
-                // 平らな屋上では、南に近い向きへ10度傾けて架台に載せる
-                let flat = up.z > FLAT;
-                let (u, v) = if flat && p.v.y < 0.0 { (-p.u, -p.v) } else { (p.u, p.v) };
-                let (sin, cos) = if flat { 10f64.to_radians().sin_cos() } else { (0.0, 1.0) };
-                let (v2, n2) = (v * cos + up * sin, up * cos - v * sin);
-                let o = p.c - u * h.x - v2 * h.y + up * if flat { 0.4 } else { 0.09 };
-                for i in 0..n {
-                    self.panel.slab(o + u * (PANEL.x * i as f64 + 0.015), u * (PANEL.x - 0.03), v2 * (PANEL.y - 0.03), n2 * 0.04, BASE);
-                }
-                for y in [0.25, 0.75] {
-                    let q = o + v2 * PANEL.y * y - n2 * 0.05;
-                    m.slab(q, u * size.x, v2 * 0.05, n2 * 0.045, GALV);
-                    for x in (0..=n).step_by(2).filter(|_| flat) {
-                        let q = q + u * (PANEL.x * x as f64).min(size.x - 0.05);
-                        m.slab(q.with_z(p.c.z), u * 0.05, v * 0.05, DVec3::Z * (q.z - p.c.z), GALV);
-                    }
-                }
-            }
+            Thing::Solar(n) => self.solar(p, n),
             Thing::Line => {
                 for x in [-h.x, h.x] {
                     m.block(p.c, a, dvec3(x - 0.2, -h.y, 0.0), dvec3(x + 0.2, h.y, 0.08), STONE);
@@ -641,6 +622,30 @@ impl Gear {
             Thing::Vent => {
                 tube(m, p.c - DVec3::Z * 0.15, p.c + DVec3::Z * 0.55, 0.045, GALV);
                 m.block(p.c, a, dvec3(-0.11, -0.05, 0.52), dvec3(0.11, 0.05, 0.62), GALV);
+            }
+        }
+    }
+
+    /// 太陽光パネル n 枚と、その架台。傾いた屋根では面に沿わせ、平らな屋上では南へ10度傾ける。
+    fn solar(&mut self, p: &Place, n: usize) {
+        let (size, m) = (p.of.size(), &mut self.metal);
+        let h = size / 2.0;
+        let up = p.u.cross(p.v);
+        // 平らな屋上では、南に近い向きへ10度傾けて架台に載せる
+        let flat = up.z > FLAT;
+        let (u, v) = if flat && p.v.y < 0.0 { (-p.u, -p.v) } else { (p.u, p.v) };
+        let (sin, cos) = if flat { 10f64.to_radians().sin_cos() } else { (0.0, 1.0) };
+        let (v2, n2) = (v * cos + up * sin, up * cos - v * sin);
+        let o = p.c - u * h.x - v2 * h.y + up * if flat { 0.4 } else { 0.09 };
+        for i in 0..n {
+            self.panel.slab(o + u * (PANEL.x * i as f64 + 0.015), u * (PANEL.x - 0.03), v2 * (PANEL.y - 0.03), n2 * 0.04, BASE);
+        }
+        for y in [0.25, 0.75] {
+            let q = o + v2 * PANEL.y * y - n2 * 0.05;
+            m.slab(q, u * size.x, v2 * 0.05, n2 * 0.045, GALV);
+            for x in (0..=n).step_by(2).filter(|_| flat) {
+                let q = q + u * (PANEL.x * x as f64).min(size.x - 0.05);
+                m.slab(q.with_z(p.c.z), u * 0.05, v * 0.05, DVec3::Z * (q.z - p.c.z), GALV);
             }
         }
     }

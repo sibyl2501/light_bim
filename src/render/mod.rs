@@ -813,50 +813,13 @@ impl Render {
         use wgpu::BufferUsages as U;
         let device = &gpu.device;
         let s = settings;
-        // 1. 空の明るさの表と、画面の端の向き。t は、視線の長さを1としたときの、画面の縦の半分。
-        let (altitude, azimuth) = s.sun();
+        // 1. 空の明るさの表と視点
+        let altitude = s.sun().0;
         let (table, sunlight) = sun::sky(altitude, s.haze);
         let cam = if s.upright { cam.upright() } else { *cam };
-        let (dir, right, up) = cam.axes();
-        let t = s.open();
-        let aspect = s.width as f32 / s.height as f32;
         let Sent { buffers: [nodes, items, triangles, places, maps, texels], tlas, lawn } = world.buffers(gpu);
         // 2. シェーダーに渡す設定
-        let setup = Setup {
-            eye: cam.eye.into(),
-            frame: 0,
-            front: (dir + up * cam.shift).into(),
-            bounces: s.bounces,
-            right: (right * t * aspect).into(),
-            lights: if s.lamps { world.lights.len() as u32 } else { 0 },
-            up: (up * t).into(),
-            white: s.white as u32,
-            sun: sun::direction(altitude, azimuth, s.north).into(),
-            // 太陽の見かけの半径（ラジアン）。かすみが濃いほど光が散るので、太陽を大きくして影の縁をぼかす。
-            sun_size: 0.0047 * (1.0 + s.haze as f32),
-            sunlight,
-            ground: world.ground,
-            clip: world.clip.into(),
-            size: [s.width, s.height],
-            row: 0,
-            rows: 0,
-            ground_look: world.ground_look,
-            lamp_gain: if s.lamps { 1.0 } else { 0.0 },
-            exposure: 2f32.powf(s.exposure),
-            denoise: s.denoise as u32,
-            passes: SMOOTH as u32,
-            clouds: s.clouds,
-            lawn,
-            // ぼけの強さ 1 を、開口の半径 8cm とする
-            lens: s.blur * 0.08,
-            focus: if s.focus > 0.0 { s.focus } else { 8.0 },
-            glow: s.glow,
-            mapped: world.base.mapped,
-            vivid: s.vivid,
-            dusk: s.tone().dusk,
-            pad: 0,
-            core: world.core,
-        };
+        let setup = setup(world, &cam, s, sunlight, lawn);
         // 3. 入力のバッファと、計算の途中の値を置くバッファ。大きさが 0 のバッファは作れないので、照明がなくても1つは入れる。
         let lights = if world.lights.is_empty() { vec![bytemuck::Zeroable::zeroed()] } else { world.lights.clone() };
         let pixels = s.width as u64 * s.height as u64;
@@ -1019,6 +982,59 @@ impl Render {
         gpu.wait()?;
         self.seconds = self.started.elapsed().as_secs_f32();
         Ok(())
+    }
+}
+
+/// 視点と設定の欄の値を、trace.wgsl と finish.wgsl が読む `Setup` にまとめる。画像で変わるものは次のとおり。
+///
+/// - `front`、`right`、`up`：画素ごとの視線の向き。`lens` の値は `s.open()` を通ってここに入り、写る範囲の広さになる
+/// - `sun`、`sun_size`、`sunlight`、`clouds`：影の向き、影の縁のぼけ、日なたの明るさ、空の雲
+/// - `bounces`：光が跳ね返る回数の上限。少ないと、室内の奥や隅が暗くなる
+/// - `lights`、`lamp_gain`：調べる照明の数と明るさ。「照明を点ける」を外すと、どちらも 0 になる
+/// - `lens`、`focus`：ぼけの大きさと、ピントの合う距離
+/// - `white`：素材の色と模様を使わず、どの部材も白く塗る
+/// - `exposure`、`vivid`、`dusk`、`glow`、`denoise`：finish.wgsl だけが使う。変えても、計算済みの光（total）はそのまま使える
+/// - `row`、`rows`、`frame`：いま計算している行と標本の番号。worker.rs が進めるので、ここでは 0 にしておく
+fn setup(world: &World, cam: &Camera, s: &Settings, sunlight: [f32; 3], lawn: u32) -> Setup {
+    let (altitude, azimuth) = s.sun();
+    let (dir, right, up) = cam.axes();
+    // t は、視線の長さを1としたときの、画面の縦の半分
+    let t = s.open();
+    let aspect = s.width as f32 / s.height as f32;
+    Setup {
+        eye: cam.eye.into(),
+        frame: 0,
+        front: (dir + up * cam.shift).into(),
+        bounces: s.bounces,
+        right: (right * t * aspect).into(),
+        lights: if s.lamps { world.lights.len() as u32 } else { 0 },
+        up: (up * t).into(),
+        white: s.white as u32,
+        sun: sun::direction(altitude, azimuth, s.north).into(),
+        // 太陽の見かけの半径（ラジアン）。かすみが濃いほど光が散るので、太陽を大きくして影の縁をぼかす。
+        sun_size: 0.0047 * (1.0 + s.haze as f32),
+        sunlight,
+        ground: world.ground,
+        clip: world.clip.into(),
+        size: [s.width, s.height],
+        row: 0,
+        rows: 0,
+        ground_look: world.ground_look,
+        lamp_gain: if s.lamps { 1.0 } else { 0.0 },
+        exposure: 2f32.powf(s.exposure),
+        denoise: s.denoise as u32,
+        passes: SMOOTH as u32,
+        clouds: s.clouds,
+        lawn,
+        // ぼけの強さ 1 を、開口の半径 8cm とする
+        lens: s.blur * 0.08,
+        focus: if s.focus > 0.0 { s.focus } else { 8.0 },
+        glow: s.glow,
+        mapped: world.base.mapped,
+        vivid: s.vivid,
+        dusk: s.tone().dusk,
+        pad: 0,
+        core: world.core,
     }
 }
 

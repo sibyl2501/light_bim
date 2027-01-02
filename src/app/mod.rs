@@ -61,6 +61,7 @@ pub use models::{guess, standing};
 pub use pace::Pace;
 use tools::{FLOORS, Snap, UPSIDE_DOWN, set_ends};
 
+/// 平面と3Dの画像の形式。描いた光の強さを、画面の色（sRGB）に直して保存する。
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 /// 開いている補助画面
@@ -267,10 +268,13 @@ pub struct App {
     /// 部品の一覧を絞り込む言葉
     filter: String,
     pub selected: Selection,
+    /// カーソルの下の部材。画面では淡い赤になる。
     hovered: Option<Id>,
+    /// 3Dで見せる高さの範囲。`look` が `Look::clip` に直す。
     range: Range,
     /// 隠している分類（ビットごと）
     pub hidden: u32,
+    /// 平面で、床と屋根の面を隠し、輪郭だけを破線で描くか
     xray: bool,
     pub windows: Windows,
     /// 選択表示が変わるたびに増える番号
@@ -833,23 +837,8 @@ impl App {
             Action::Undo => self.travel(false),
             Action::Redo => self.travel(true),
             // ---- 選択した部材 ----
-            Action::Delete => {
-                let items = self.selected.iter().map(|i| (*i, None)).collect();
-                self.commit("削除", items);
-                self.selected.clear();
-            }
-            Action::SelectAll => {
-                let look = self.look(if self.layout == Layout::Plan { 0 } else { 1 });
-                let s = &self.engine.scene;
-                self.selected = (0..s.chunks.len()).flat_map(|c| s.chunk_range(c)).filter(|k| {
-                    let i = &s.instances[*k];
-                    {
-                        // 中央か下端が範囲に入っていれば選ぶ。平面では、下の階の柱や壁を除き、この階に立つものを選ぶ。
-                        let inside = |z: f32| z >= look.clip.x && z <= look.clip.y;
-                        look.hidden >> i.category() & 1 == 0 && (inside(i.center[2]) || inside(i.center[2] - i.world_half().z))
-                    }
-                }).map(|k| s.ids[k]).collect();
-            }
+            Action::Delete => self.delete_selected(),
+            Action::SelectAll => self.select_all(),
             Action::SelectSame => {
                 let e = &self.doc.data.elements;
                 let types: HashSet<Id> = self.selected.iter().filter_map(|i| Some(e.get(i)?.ty)).collect();
@@ -865,76 +854,13 @@ impl App {
             Action::Ungroup => self.ungroup(true),
             Action::SaveView => self.save_view(None),
             Action::CopyUp if self.selected.is_empty() => self.say("先に部材を選択してください"),
-            Action::CopyUp => {
-                // ねじりの中心は、床や通り芯の中央を初めの値にする
-                let c = |along| {
-                    let p = build::grid_positions(&self.doc.data, along);
-                    p.first().zip(p.last()).map_or(0.0, |(a, b)| (a + b) / 2.0)
-                };
-                self.windows.copy_up = Some((1, 1, Twist { center: DVec2::new(c(true), c(false)), ..Twist::NONE }));
-            }
-            Action::Attach | Action::Reverse => {
-                let walls: Vec<(Id, Element)> = self.selected.iter().filter_map(|i| Some((*i, self.doc.data.elements.get(i)?.clone()))).filter(|e| matches!(e.1.body, Body::Wall { .. })).collect();
-                if walls.is_empty() {
-                    return self.say("先に壁を選択してください");
-                }
-                if a == Action::Reverse {
-                    let items = walls.iter().map(|(i, e)| (*i, Some(Item::Element(edit::reverse(e))))).collect();
-                    return self.commit("壁の内と外を入れ替え", items);
-                }
-                let on = walls.iter().any(|(_, e)| matches!(e.body, Body::Wall { attach: false, .. }));
-                let items = walls.into_iter().map(|(i, mut e)| {
-                    if let Body::Wall { attach, .. } = &mut e.body {
-                        *attach = on;
-                    }
-                    (i, Some(Item::Element(e)))
-                }).collect();
-                self.commit(if on { "壁の上端を屋根に合わせる" } else { "壁の上端を階の高さに戻す" }, items);
-                self.say(if on { "壁の上端を屋根に合わせました" } else { "壁の上端を階の高さに戻しました" });
-            }
+            Action::CopyUp => self.ask_copy_up(),
+            Action::Attach | Action::Reverse => self.change_walls(a == Action::Reverse),
             // ---- 複数の部材や部屋をまとめて作る ----
-            Action::AutoRooms => {
-                let made = crate::region::missing_rooms(&self.doc.data, self.level);
-                let n = made.len();
-                let items = made.into_iter().map(|r| (self.doc.new_id(), Some(Item::Room(r)))).collect();
-                self.commit("部屋をまとめて作成", items);
-                self.say(if n == 0 { "壁に囲まれていて、まだ部屋のない範囲はありません".into() } else { format!("{n}室を作りました") });
-            }
-            Action::RoomTrims => {
-                let items = crate::trim::room_edges(&mut self.doc, self.level);
-                let made = items.iter().filter(|i| i.1.is_some()).count();
-                if made == 0 {
-                    return self.say("この階に、壁に囲まれた部屋がありません。先に部屋ツール（Z）で部屋を作ってください");
-                }
-                self.commit("幅木と廻り縁を作成", items);
-                self.say(format!("幅木と廻り縁を{made}本作りました。壁を動かした後は、もう一度実行すると作り直します"));
-            }
-            Action::FloorPosts => {
-                let ids: Vec<Id> = self.selected.iter().copied().collect();
-                let items = crate::trim::floor_posts(&mut self.doc, &ids);
-                if items.is_empty() {
-                    return self.say("先に、水平な床を選択してください");
-                }
-                let n = items.len();
-                self.commit("束と大引を配置", items);
-                self.say(format!("束と大引を{n}本置きました"));
-            }
-            Action::GridColumns | Action::GridBeams | Action::GridSlabs => {
-                let tool = match a { Action::GridColumns => Tool::Column, Action::GridBeams => Tool::Beam, _ => Tool::Slab };
-                let Some(ty) = self.current_type(tool) else { return };
-                // すでに同じ位置にある部材とは重ねない
-                let exists: Vec<Body> = self.doc_bodies(tool);
-                let mut items = on_grid(&mut self.doc, ty, z, top, tool);
-                if tool == Tool::Column {
-                    let Some(ends) = self.ends(self.opt.post, DVec3::new(0.0, 0.0, z)) else { return self.say(UPSIDE_DOWN) };
-                    set_ends(&mut items, ends);
-                }
-                let all = items.len();
-                items.retain(|(_, i)| !matches!(i, Some(Item::Element(e)) if exists.iter().any(|b| same_place(b, &e.body))));
-                let (n, skipped) = (items.len(), all - items.len());
-                self.commit(["通り芯に柱を配置", "通り芯に梁を配置", "通り芯に床を配置"][(tool != Tool::Column) as usize + (tool == Tool::Slab) as usize], items);
-                self.say(if skipped > 0 { format!("{n}個を配置しました（{skipped}か所はすでに部材があります）") } else { format!("{n}個を配置しました") });
-            }
+            Action::AutoRooms => self.fill_rooms(),
+            Action::RoomTrims => self.trim_rooms(),
+            Action::FloorPosts => self.support_floors(),
+            Action::GridColumns | Action::GridBeams | Action::GridSlabs => self.fill_grid(match a { Action::GridColumns => Tool::Column, Action::GridBeams => Tool::Beam, _ => Tool::Slab }, z, top),
             // ---- 画面の切り替えと表示の範囲 ----
             Action::Layout(l) => self.go(l),
             Action::Range(r) => self.range = r,
@@ -949,13 +875,7 @@ impl App {
                     self.input.points.clear();
                 }
             }
-            Action::Grids => {
-                let spans = |along| {
-                    let p = build::grid_positions(&self.doc.data, along);
-                    build::format_spans(&p.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>())
-                };
-                self.windows.grids = Some((spans(true), spans(false), true));
-            }
+            Action::Grids => self.ask_grids(),
             Action::Quantities => {
                 self.kind = None;
                 self.go(Layout::Tables);
@@ -975,37 +895,162 @@ impl App {
             Action::LoadModel => self.pick_model(),
             Action::Drawings => self.go(Layout::Sheets),
             Action::Render => self.go(Layout::Render),
-            Action::Ifc => {
-                let name = crate::export::name(&self.doc.path);
-                if let Some(p) = rfd::FileDialog::new().add_filter("IFC", &["ifc"]).set_file_name(format!("{name}.ifc")).save_file() {
-                    self.export_ifc(p);
-                }
-            }
+            Action::Ifc => self.ask_ifc(),
             Action::Check => self.windows.checks = Some(self.model.check(&self.doc.data)),
             // ---- ファイル ----
             Action::New => self.windows.new = true,
-            Action::Open => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("light-bim", &["lbim"]).pick_file() {
-                    if let Err(e) = self.open(&p, None) {
-                        self.say(format!("{e:#}"));
-                    }
-                }
-            }
-            Action::SaveCopy => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("light-bim", &["lbim"]).set_file_name("写し.lbim").save_file() {
-                    // 開いているファイル自身を上書きすると、保存の処理と競合する
-                    let same = p.canonicalize().ok().is_some_and(|a| self.doc.path.canonicalize().ok() == Some(a));
-                    let result = if same { Err(anyhow::anyhow!("開いているファイルとは別の名前にしてください")) } else { self.doc.copy_to(&p) };
-                    self.say(match result {
-                        Ok(()) => format!("写しを保存しました：{}", p.display()),
-                        Err(e) => format!("{e:#}"),
-                    });
-                }
-            }
+            Action::Open => self.ask_open(),
+            Action::SaveCopy => self.ask_copy(),
             // ---- 設定 ----
             Action::Hand(h) => self.set_hand(h),
             Action::Pace(p) => self.set_pace(p),
             Action::Speed(s) => self.set_speed(s),
+        }
+    }
+
+    /// 選んだ部材を削除する。内容を None にした項目を `commit` に渡すと、部材が画面、図面、ファイルから消え、元に戻す履歴に1件加わる。
+    fn delete_selected(&mut self) {
+        let items = self.selected.iter().map(|i| (*i, None)).collect();
+        self.commit("削除", items);
+        self.selected.clear();
+    }
+
+    /// いま見えている階と分類の部材を、すべて選ぶ。
+    /// `look.clip`（表示する高さの範囲）と `look.hidden`（レイヤーで隠した分類）で絞るので、画面に出ていない部材は選ばれない。
+    /// 選んだ番号は `selected` に入り、画面では選択の色になって、設定の欄（⌘T）と移動や複写の対象になる。
+    fn select_all(&mut self) {
+        let look = self.look(if self.layout == Layout::Plan { 0 } else { 1 });
+        let s = &self.engine.scene;
+        self.selected = (0..s.chunks.len()).flat_map(|c| s.chunk_range(c)).filter(|k| {
+            let i = &s.instances[*k];
+            {
+                // 中央か下端が範囲に入っていれば選ぶ。平面では、下の階の柱や壁を除き、この階に立つものを選ぶ。
+                let inside = |z: f32| z >= look.clip.x && z <= look.clip.y;
+                look.hidden >> i.category() & 1 == 0 && (inside(i.center[2]) || inside(i.center[2] - i.world_half().z))
+            }
+        }).map(|k| s.ids[k]).collect();
+    }
+
+    /// 「上の階へ」の小さなウィンドウを開く。値は `windows.copy_up` に入り、asks.rs が階数、回数、ねじりの入力欄として表示する。
+    fn ask_copy_up(&mut self) {
+        // ねじりの中心は、床や通り芯の中央を初めの値にする
+        let c = |along| {
+            let p = build::grid_positions(&self.doc.data, along);
+            p.first().zip(p.last()).map_or(0.0, |(a, b)| (a + b) / 2.0)
+        };
+        self.windows.copy_up = Some((1, 1, Twist { center: DVec2::new(c(true), c(false)), ..Twist::NONE }));
+    }
+
+    /// 選んだ壁をまとめて変える。reverse なら、壁の内と外（塗り分けた仕上げの表と裏）を入れ替える。
+    /// そうでなければ、`attach`（上端を屋根に合わせるか）を切り替える。この値は joint.rs が読み、壁の上端の形が、屋根の勾配に沿うか、水平になるかが決まる。
+    fn change_walls(&mut self, reverse: bool) {
+        let walls: Vec<(Id, Element)> = self.selected.iter().filter_map(|i| Some((*i, self.doc.data.elements.get(i)?.clone()))).filter(|e| matches!(e.1.body, Body::Wall { .. })).collect();
+        if walls.is_empty() {
+            return self.say("先に壁を選択してください");
+        }
+        if reverse {
+            let items = walls.iter().map(|(i, e)| (*i, Some(Item::Element(edit::reverse(e))))).collect();
+            return self.commit("壁の内と外を入れ替え", items);
+        }
+        let on = walls.iter().any(|(_, e)| matches!(e.body, Body::Wall { attach: false, .. }));
+        let items = walls.into_iter().map(|(i, mut e)| {
+            if let Body::Wall { attach, .. } = &mut e.body {
+                *attach = on;
+            }
+            (i, Some(Item::Element(e)))
+        }).collect();
+        self.commit(if on { "壁の上端を屋根に合わせる" } else { "壁の上端を階の高さに戻す" }, items);
+        self.say(if on { "壁の上端を屋根に合わせました" } else { "壁の上端を階の高さに戻しました" });
+    }
+
+    /// この階で壁に囲まれていて、まだ部屋のない範囲を、すべて部屋にする。部屋は平面の塗りと室名、面積表と仕上表に表れる。
+    fn fill_rooms(&mut self) {
+        let made = crate::region::missing_rooms(&self.doc.data, self.level);
+        let n = made.len();
+        let items = made.into_iter().map(|r| (self.doc.new_id(), Some(Item::Room(r)))).collect();
+        self.commit("部屋をまとめて作成", items);
+        self.say(if n == 0 { "壁に囲まれていて、まだ部屋のない範囲はありません".into() } else { format!("{n}室を作りました") });
+    }
+
+    /// この階の部屋の壁に沿って、幅木と廻り縁を作る。前に作ったものは消して作り直すので、知らせに出す数は、新しく作った分だけを数える。
+    fn trim_rooms(&mut self) {
+        let items = crate::trim::room_edges(&mut self.doc, self.level);
+        let made = items.iter().filter(|i| i.1.is_some()).count();
+        if made == 0 {
+            return self.say("この階に、壁に囲まれた部屋がありません。先に部屋ツール（Z）で部屋を作ってください");
+        }
+        self.commit("幅木と廻り縁を作成", items);
+        self.say(format!("幅木と廻り縁を{made}本作りました。壁を動かした後は、もう一度実行すると作り直します"));
+    }
+
+    /// 選んだ水平な床の下に、束と大引を並べる。
+    fn support_floors(&mut self) {
+        let ids: Vec<Id> = self.selected.iter().copied().collect();
+        let items = crate::trim::floor_posts(&mut self.doc, &ids);
+        if items.is_empty() {
+            return self.say("先に、水平な床を選択してください");
+        }
+        let n = items.len();
+        self.commit("束と大引を配置", items);
+        self.say(format!("束と大引を{n}本置きました"));
+    }
+
+    /// 通り芯の交点や区画に、柱、梁、床をまとめて置く。
+    ///
+    /// - `z`、`top`：いまの階の床の高さと、上の階の高さ（mm）。柱の下端と上端、梁と床の高さになる
+    /// - `ty`：道具で選んでいる符号。断面と材料はこの符号から決まり、画面での太さと色になる
+    fn fill_grid(&mut self, tool: Tool, z: f64, top: f64) {
+        let Some(ty) = self.current_type(tool) else { return };
+        // すでに同じ位置にある部材とは重ねない
+        let exists: Vec<Body> = self.doc_bodies(tool);
+        let mut items = on_grid(&mut self.doc, ty, z, top, tool);
+        if tool == Tool::Column {
+            let Some(ends) = self.ends(self.opt.post, DVec3::new(0.0, 0.0, z)) else { return self.say(UPSIDE_DOWN) };
+            set_ends(&mut items, ends);
+        }
+        let all = items.len();
+        items.retain(|(_, i)| !matches!(i, Some(Item::Element(e)) if exists.iter().any(|b| same_place(b, &e.body))));
+        let (n, skipped) = (items.len(), all - items.len());
+        self.commit(["通り芯に柱を配置", "通り芯に梁を配置", "通り芯に床を配置"][(tool != Tool::Column) as usize + (tool == Tool::Slab) as usize], items);
+        self.say(if skipped > 0 { format!("{n}個を配置しました（{skipped}か所はすでに部材があります）") } else { format!("{n}個を配置しました") });
+    }
+
+    /// 通り芯の間隔を決めるウィンドウを開く。今の間隔を `910*4` のような文字に直し、入力欄の初めの値にする。
+    fn ask_grids(&mut self) {
+        let spans = |along| {
+            let p = build::grid_positions(&self.doc.data, along);
+            build::format_spans(&p.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>())
+        };
+        self.windows.grids = Some((spans(true), spans(false), true));
+    }
+
+    /// 保存する場所を尋ねて、IFC を書き出す。取り消したときは何もしない。
+    fn ask_ifc(&mut self) {
+        let name = crate::export::name(&self.doc.path);
+        if let Some(p) = rfd::FileDialog::new().add_filter("IFC", &["ifc"]).set_file_name(format!("{name}.ifc")).save_file() {
+            self.export_ifc(p);
+        }
+    }
+
+    /// 建物のファイルを選んで開く。開けなかった理由は、画面の下の知らせに出す。
+    fn ask_open(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().add_filter("light-bim", &["lbim"]).pick_file() {
+            if let Err(e) = self.open(&p, None) {
+                self.say(format!("{e:#}"));
+            }
+        }
+    }
+
+    /// 建物のファイルの写しを、選んだ場所に保存する。
+    fn ask_copy(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().add_filter("light-bim", &["lbim"]).set_file_name("写し.lbim").save_file() {
+            // 開いているファイル自身を上書きすると、保存の処理と競合する
+            let same = p.canonicalize().ok().is_some_and(|a| self.doc.path.canonicalize().ok() == Some(a));
+            let result = if same { Err(anyhow::anyhow!("開いているファイルとは別の名前にしてください")) } else { self.doc.copy_to(&p) };
+            self.say(match result {
+                Ok(()) => format!("写しを保存しました：{}", p.display()),
+                Err(e) => format!("{e:#}"),
+            });
         }
     }
 

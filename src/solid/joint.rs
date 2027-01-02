@@ -29,6 +29,7 @@ use std::collections::HashSet;
 
 /// 位置が一致するとみなす誤差（mm）
 pub const EPS: f64 = 1.0;
+/// 平面の索引の、1区画の1辺（mm）。取り合いを調べる相手（`Joiner`）と、吸着先の候補（`Model::near`）を、近くの区画だけから探すために使う。結果は変わらず、探す速さだけが変わる。
 pub const CELL: f64 = 2000.0;
 
 /// 仕口を考慮した立体。寸法は m。

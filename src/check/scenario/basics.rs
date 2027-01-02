@@ -4,76 +4,9 @@ use super::*;
 
 /// 柱、梁、壁、床を描き、複写、元に戻す操作、3Dでの操作、符号の変更を試す。戻り値は、最後の操作の前の部材の数。
 pub(super) fn frame(ui: &mut Headless, out: &Path) -> Result<usize> {
-    // 柱：通り芯の交点の近くをクリックすると、交点に立つ
-    ui.key(Key::C)?;
-    let p = plan(ui, 0.0, 0.0);
-    ui.click(p[0] + 5.0, p[1] - 4.0)?;
-    ensure!(count(ui, Role::Column) == 1, "柱が置かれない");
-    let e = ui.app().doc.data.elements.values().next().unwrap().clone();
-    ensure!(e.points()[0].xy() == glam::DVec2::ZERO, "通り芯に吸着しない: {:?}", e.points()[0]);
+    columns(ui)?;
 
-    // 上下端のずれ：階を基準にしたまま、下端を50mm上げ、上端を200mm下げる
-    ui.app().opt.post = [50.0, -200.0];
-    let p = plan(ui, 3000.0, 3000.0);
-    click(ui, p)?;
-    let d = &ui.app().doc.data;
-    let post = d.elements.values().find(|e| e.points()[0].xy() == glam::DVec2::splat(3000.0)).cloned().context("ずれを付けた柱が置かれない")?;
-    let [a, b] = post.points()[..] else { bail!("柱に上下端がない") };
-    ensure!((a.dz, b.dz) == (50.0, -200.0) && Some(b.level) == d.level_above(a.level, 1), "柱の上下端: {a:?} {b:?}");
-    // 上端が下端より低くなるときは置かない
-    ui.app().opt.post = [0.0, -4000.0];
-    let p = plan(ui, 9000.0, 3000.0);
-    click(ui, p)?;
-    ensure!(count(ui, Role::Column) == 2, "上下が逆の柱が置かれた");
-    ui.app().run(Action::GridColumns);
-    ensure!(count(ui, Role::Column) == 2, "上下が逆の柱が一括で置かれた");
-    ui.app().run(Action::Undo);
-    ensure!(count(ui, Role::Column) == 1, "柱を元に戻せない");
-
-    // ずれを付けて一括で配置しても、すでにある柱とは重ならない
-    ui.app().opt.post = [0.0, 100.0];
-    ui.app().run(Action::GridColumns);
-    ensure!(count(ui, Role::Column) == 12, "ずれを付けた柱の一括配置: {}", count(ui, Role::Column));
-    ui.app().run(Action::Undo);
-    ui.app().opt.post = [0.0; 2];
-
-    // 一括配置：すでにある1本は重ならない
-    ui.app().run(Action::GridColumns);
-    ensure!(count(ui, Role::Column) == 12, "柱の一括配置: {}", count(ui, Role::Column));
-
-    // 梁：始点をクリックし、右へ向けて数値を打つ
-    ui.key(Key::B)?;
-    ui.app().opt.upper = true;
-    let (a, b) = (plan(ui, 0.0, 0.0), plan(ui, 4000.0, 100.0));
-    click(ui, a)?;
-    ui.hover(b[0], b[1])?;
-    ui.text("6000")?;
-    ui.save(&out.join("02-beam.png"))?;
-    ui.key(Key::Enter)?;
-    let d = &ui.app().doc.data;
-    let beam = d.elements.values().find(|e| d.types[&e.ty].role == Role::Girder).cloned();
-    let Some(Body::Member { a, b, .. }) = beam.map(|b| b.body) else { anyhow::bail!("梁が置かれない") };
-    ensure!((b.x - a.x, b.y - a.y, d.z(&b)) == (6000.0, 0.0, 3500.0), "梁の位置: {a:?} {b:?}");
-    // 続けて次の梁を描ける。Esc で終える。
-    let c = plan(ui, 6000.0, 6000.0);
-    click(ui, c)?;
-    ui.key(Key::Escape)?;
-    ensure!(count(ui, Role::Girder) == 2, "続けて描けない");
-    ui.app().run(Action::GridBeams);
-    ensure!(count(ui, Role::Girder) == 17, "梁の一括配置: {}", count(ui, Role::Girder));
-
-    // 壁と開口
-    ui.key(Key::K)?;
-    let (a, b) = (plan(ui, 0.0, 0.0), plan(ui, 0.0, 6000.0));
-    click(ui, a)?;
-    click(ui, b)?;
-    ui.key(Key::Escape)?;
-    ui.key(Key::O)?;
-    let p = plan(ui, 0.0, 3000.0);
-    click(ui, p)?;
-    let d = &ui.app().doc.data;
-    let holes: usize = d.elements.values().map(|e| if let Body::Wall { openings, .. } = &e.body { openings.len() } else { 0 }).sum();
-    ensure!(holes == 1, "開口があかない");
+    beams_and_walls(ui, out)?;
 
     // 床：長方形
     ui.key(Key::F)?;
@@ -94,32 +27,7 @@ pub(super) fn frame(ui: &mut Headless, out: &Path) -> Result<usize> {
     ensure!(count(ui, Role::Floor) == 2, "多角形の床が閉じない");
     ui.app().run(Action::LevelDown);
 
-    // 範囲選択 → 上の階へ複写 → 元に戻す → やり直す
-    ui.key(Key::Escape)?;
-    ui.key(Key::V)?;
-    ui.app().run(Action::Layout(Layout::Plan));
-    ui.settle()?;
-    let (a, b) = (plan(ui, -2500.0, 14500.0), plan(ui, 20500.0, -2500.0));
-    ui.drag(a, b, PointerButton::Primary)?;
-    ensure!(ui.app().selected.len() >= 13, "範囲選択: {}", ui.app().selected.len());
-    ui.app().run(Action::Layout(Layout::Split));
-    let n = ui.app().doc.data.elements.len();
-    let ids: Vec<_> = ui.app().selected.iter().copied().collect();
-    let items = {
-        let level = ui.app().level;
-        crate::build::copy_levels(&mut ui.app().doc, &ids, 1, 1, level, Twist::NONE)
-    };
-    ui.app().commit("上の階へ複写", items);
-    let m = ui.app().doc.data.elements.len();
-    ensure!(m == n + ids.len(), "複写: {n} → {m}");
-    ui.modifiers = Modifiers::COMMAND;
-    ui.key(Key::Z)?;
-    ensure!(ui.app().doc.data.elements.len() == n, "元に戻らない");
-    ui.modifiers = Modifiers::COMMAND | Modifiers::SHIFT;
-    ui.key(Key::Z)?;
-    ui.modifiers = Modifiers::NONE;
-    ensure!(ui.app().doc.data.elements.len() == m, "やり直せない");
-    ui.save(&out.join("04-copied.png"))?;
+    copy_up(ui, out)?;
 
     // 3D：柱の頭どうしを結んで斜材を架ける
     ui.app().run(Action::Layout(Layout::Space));
@@ -173,6 +81,116 @@ pub(super) fn frame(ui: &mut Headless, out: &Path) -> Result<usize> {
     Ok(before)
 }
 
+/// 柱を1本ずつ、または一括で置く。`opt.post` は、階の高さからの下端と上端のずれ（mm）で、置いた柱の高さになる。
+fn columns(ui: &mut Headless) -> Result<()> {
+    // 柱：通り芯の交点の近くをクリックすると、交点に立つ
+    ui.key(Key::C)?;
+    let p = plan(ui, 0.0, 0.0);
+    ui.click(p[0] + 5.0, p[1] - 4.0)?;
+    ensure!(count(ui, Role::Column) == 1, "柱が置かれない");
+    let e = ui.app().doc.data.elements.values().next().unwrap().clone();
+    ensure!(e.points()[0].xy() == glam::DVec2::ZERO, "通り芯に吸着しない: {:?}", e.points()[0]);
+
+    // 上下端のずれ：階を基準にしたまま、下端を50mm上げ、上端を200mm下げる
+    ui.app().opt.post = [50.0, -200.0];
+    let p = plan(ui, 3000.0, 3000.0);
+    click(ui, p)?;
+    let d = &ui.app().doc.data;
+    let post = d.elements.values().find(|e| e.points()[0].xy() == glam::DVec2::splat(3000.0)).cloned().context("ずれを付けた柱が置かれない")?;
+    let [a, b] = post.points()[..] else { bail!("柱に上下端がない") };
+    ensure!((a.dz, b.dz) == (50.0, -200.0) && Some(b.level) == d.level_above(a.level, 1), "柱の上下端: {a:?} {b:?}");
+    // 上端が下端より低くなるときは置かない
+    ui.app().opt.post = [0.0, -4000.0];
+    let p = plan(ui, 9000.0, 3000.0);
+    click(ui, p)?;
+    ensure!(count(ui, Role::Column) == 2, "上下が逆の柱が置かれた");
+    ui.app().run(Action::GridColumns);
+    ensure!(count(ui, Role::Column) == 2, "上下が逆の柱が一括で置かれた");
+    ui.app().run(Action::Undo);
+    ensure!(count(ui, Role::Column) == 1, "柱を元に戻せない");
+
+    // ずれを付けて一括で配置しても、すでにある柱とは重ならない
+    ui.app().opt.post = [0.0, 100.0];
+    ui.app().run(Action::GridColumns);
+    ensure!(count(ui, Role::Column) == 12, "ずれを付けた柱の一括配置: {}", count(ui, Role::Column));
+    ui.app().run(Action::Undo);
+    ui.app().opt.post = [0.0; 2];
+
+    // 一括配置：すでにある1本は重ならない
+    ui.app().run(Action::GridColumns);
+    ensure!(count(ui, Role::Column) == 12, "柱の一括配置: {}", count(ui, Role::Column));
+    Ok(())
+}
+
+/// 梁は、方向を指して長さを打つ。壁には開口をあける。
+fn beams_and_walls(ui: &mut Headless, out: &Path) -> Result<()> {
+    // 梁：始点をクリックし、右へ向けて数値を打つ
+    ui.key(Key::B)?;
+    ui.app().opt.upper = true;
+    let (a, b) = (plan(ui, 0.0, 0.0), plan(ui, 4000.0, 100.0));
+    click(ui, a)?;
+    ui.hover(b[0], b[1])?;
+    ui.text("6000")?;
+    ui.save(&out.join("02-beam.png"))?;
+    ui.key(Key::Enter)?;
+    let d = &ui.app().doc.data;
+    let beam = d.elements.values().find(|e| d.types[&e.ty].role == Role::Girder).cloned();
+    let Some(Body::Member { a, b, .. }) = beam.map(|b| b.body) else { anyhow::bail!("梁が置かれない") };
+    ensure!((b.x - a.x, b.y - a.y, d.z(&b)) == (6000.0, 0.0, 3500.0), "梁の位置: {a:?} {b:?}");
+    // 続けて次の梁を描ける。Esc で終える。
+    let c = plan(ui, 6000.0, 6000.0);
+    click(ui, c)?;
+    ui.key(Key::Escape)?;
+    ensure!(count(ui, Role::Girder) == 2, "続けて描けない");
+    ui.app().run(Action::GridBeams);
+    ensure!(count(ui, Role::Girder) == 17, "梁の一括配置: {}", count(ui, Role::Girder));
+
+    // 壁と開口
+    ui.key(Key::K)?;
+    let (a, b) = (plan(ui, 0.0, 0.0), plan(ui, 0.0, 6000.0));
+    click(ui, a)?;
+    click(ui, b)?;
+    ui.key(Key::Escape)?;
+    ui.key(Key::O)?;
+    let p = plan(ui, 0.0, 3000.0);
+    click(ui, p)?;
+    let d = &ui.app().doc.data;
+    let holes: usize = d.elements.values().map(|e| if let Body::Wall { openings, .. } = &e.body { openings.len() } else { 0 }).sum();
+    ensure!(holes == 1, "開口があかない");
+    Ok(())
+}
+
+/// 範囲選択した部材を上の階へ複写し、元に戻して、やり直す
+fn copy_up(ui: &mut Headless, out: &Path) -> Result<()> {
+    // 範囲選択 → 上の階へ複写 → 元に戻す → やり直す
+    ui.key(Key::Escape)?;
+    ui.key(Key::V)?;
+    ui.app().run(Action::Layout(Layout::Plan));
+    ui.settle()?;
+    let (a, b) = (plan(ui, -2500.0, 14500.0), plan(ui, 20500.0, -2500.0));
+    ui.drag(a, b, PointerButton::Primary)?;
+    ensure!(ui.app().selected.len() >= 13, "範囲選択: {}", ui.app().selected.len());
+    ui.app().run(Action::Layout(Layout::Split));
+    let n = ui.app().doc.data.elements.len();
+    let ids: Vec<_> = ui.app().selected.iter().copied().collect();
+    let items = {
+        let level = ui.app().level;
+        crate::build::copy_levels(&mut ui.app().doc, &ids, 1, 1, level, Twist::NONE)
+    };
+    ui.app().commit("上の階へ複写", items);
+    let m = ui.app().doc.data.elements.len();
+    ensure!(m == n + ids.len(), "複写: {n} → {m}");
+    ui.modifiers = Modifiers::COMMAND;
+    ui.key(Key::Z)?;
+    ensure!(ui.app().doc.data.elements.len() == n, "元に戻らない");
+    ui.modifiers = Modifiers::COMMAND | Modifiers::SHIFT;
+    ui.key(Key::Z)?;
+    ui.modifiers = Modifiers::NONE;
+    ensure!(ui.app().doc.data.elements.len() == m, "やり直せない");
+    ui.save(&out.join("04-copied.png"))?;
+    Ok(())
+}
+
 /// 割付、小屋組、円弧、多角形の床、寄棟、ヴォールト
 pub(super) fn curves(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     // 空の建物に、割付・移動・小屋組を試す
@@ -207,6 +225,25 @@ pub(super) fn curves(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.app().run(Action::Fit);
     ui.save(&out.join("09-roof.png"))?;
 
+    curved_parts(ui, dir, out)?;
+    // ヴォールト
+    ui.app().open(&dir.join("vault.lbim"), Some(Template::Empty))?;
+    ui.settle()?;
+    ui.key(Key::Y)?;
+    ui.app().opt.roof = RoofKind::Vault;
+    ui.app().opt.vault_rise = 3500.0;
+    for (x, y) in [(0.0, 0.0), (18000.0, 12000.0)] {
+        let p = plan(ui, x, y);
+        click(ui, p)?;
+    }
+    ensure!(count(ui, Role::Girder) == 11, "ヴォールトの梁: {}", count(ui, Role::Girder));
+    ui.key(Key::Escape)?;
+    ui.save(&out.join("14-vault.png"))?;
+    Ok(())
+}
+
+/// 円弧の壁と梁、円い床、カーテンウォール、L字の寄棟。`opt.arc` がオンの間は、3点目で円弧の膨らみが決まる。
+fn curved_parts(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     // 曲線：円弧の壁に窓、円弧の梁、円形の床、カーテンウォール
     ui.app().open(&dir.join("curves.lbim"), Some(Template::Empty))?;
     ui.app().run(Action::Layout(Layout::Plan));
@@ -280,19 +317,6 @@ pub(super) fn curves(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.key(Key::Escape)?;
     ui.key(Key::V)?;
     ui.save(&out.join("13-curves.png"))?;
-    // ヴォールト
-    ui.app().open(&dir.join("vault.lbim"), Some(Template::Empty))?;
-    ui.settle()?;
-    ui.key(Key::Y)?;
-    ui.app().opt.roof = RoofKind::Vault;
-    ui.app().opt.vault_rise = 3500.0;
-    for (x, y) in [(0.0, 0.0), (18000.0, 12000.0)] {
-        let p = plan(ui, x, y);
-        click(ui, p)?;
-    }
-    ensure!(count(ui, Role::Girder) == 11, "ヴォールトの梁: {}", count(ui, Role::Girder));
-    ui.key(Key::Escape)?;
-    ui.save(&out.join("14-vault.png"))?;
     Ok(())
 }
 
@@ -460,6 +484,39 @@ pub(super) fn editing(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ensure!(walls(ui).len() == 7, "分割できない");
     ui.app().run(Action::Undo);
     ensure!(walls(ui).len() == 6, "分割を戻せない");
+    rooms_follow(ui, out)?;
+
+    // 床に穴をあけ、階段の上にもあける
+    ui.key(Key::F)?;
+    ui.app().opt.shape = crate::app::Shape::Rect;
+    clicks(ui, &[(0.0, 0.0), (12000.0, 6000.0)])?;
+    ui.app().run(Action::LevelUp);
+    ui.settle()?;
+    clicks(ui, &[(0.0, 0.0), (12000.0, 6000.0)])?;
+    ui.key(Key::U)?;
+    clicks(ui, &[(5000.0, 3500.0), (8000.0, 4800.0)])?;
+    let holes = |ui: &mut Headless| ui.app().doc.data.elements.values().map(|e| if let Body::Slab { holes, .. } = &e.body { holes.len() } else { 0 }).sum::<usize>();
+    let n = holes(ui);
+    ensure!(n == 1, "床の穴: {n}");
+    ui.app().run(Action::LevelDown);
+    ui.settle()?;
+    ui.key(Key::T)?;
+    ui.app().opt.stair_shape = crate::build::StairShape::Straight;
+    clicks(ui, &[(5000.0, 1200.0), (9500.0, 1200.0)])?;
+    ensure!(holes(ui) == 2, "階段の上に穴があかない: {}", holes(ui));
+
+    gables(ui, out)?;
+    // 表
+    ui.app().run(Action::Tables);
+    ui.save(&out.join("23-tables.png"))?;
+    let app = ui.app();
+    let warnings = app.model.check(&app.doc.data);
+    println!("編集の試験: {} 部材  点検 {}件", ui.app().doc.data.elements.len(), warnings.len());
+    Ok(())
+}
+
+/// 壁に囲まれた部屋を作り、壁を動かすと、部屋の輪郭と面積も一緒に変わること
+fn rooms_follow(ui: &mut Headless, out: &Path) -> Result<()> {
     // 部屋：壁の内側をクリックし、残りはまとめて作る
     ui.key(Key::Z)?;
     ui.app().opt.room_auto = true;
@@ -482,26 +539,11 @@ pub(super) fn editing(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ensure!(areas(ui)[0] != 2000 || areas(ui)[1] != 2400, "壁を動かしても部屋が変わらない: {:?}", areas(ui));
     ui.app().run(Action::Undo);
     ensure!(areas(ui) == [2000, 2400, 2800], "部屋が一緒に戻らない: {:?}", areas(ui));
+    Ok(())
+}
 
-    // 床に穴をあけ、階段の上にもあける
-    ui.key(Key::F)?;
-    ui.app().opt.shape = crate::app::Shape::Rect;
-    clicks(ui, &[(0.0, 0.0), (12000.0, 6000.0)])?;
-    ui.app().run(Action::LevelUp);
-    ui.settle()?;
-    clicks(ui, &[(0.0, 0.0), (12000.0, 6000.0)])?;
-    ui.key(Key::U)?;
-    clicks(ui, &[(5000.0, 3500.0), (8000.0, 4800.0)])?;
-    let holes = |ui: &mut Headless| ui.app().doc.data.elements.values().map(|e| if let Body::Slab { holes, .. } = &e.body { holes.len() } else { 0 }).sum::<usize>();
-    let n = holes(ui);
-    ensure!(n == 1, "床の穴: {n}");
-    ui.app().run(Action::LevelDown);
-    ui.settle()?;
-    ui.key(Key::T)?;
-    ui.app().opt.stair_shape = crate::build::StairShape::Straight;
-    clicks(ui, &[(5000.0, 1200.0), (9500.0, 1200.0)])?;
-    ensure!(holes(ui) == 2, "階段の上に穴があかない: {}", holes(ui));
-
+/// 切妻屋根の妻壁が屋根まで延び、勾配を変えると作り直されること。壁に層を付けた見た目の画像も残す。
+fn gables(ui: &mut Headless, out: &Path) -> Result<()> {
     // 2階の壁に切妻屋根を架けると、妻壁が三角になる
     ui.app().run(Action::LevelUp);
     ui.settle()?;
@@ -539,11 +581,5 @@ pub(super) fn editing(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.app().run(Action::Fit);
     ui.save(&out.join("22-gable.png"))?;
     ui.app().selected.clear();
-    // 表
-    ui.app().run(Action::Tables);
-    ui.save(&out.join("23-tables.png"))?;
-    let app = ui.app();
-    let warnings = app.model.check(&app.doc.data);
-    println!("編集の試験: {} 部材  点検 {}件", ui.app().doc.data.elements.len(), warnings.len());
     Ok(())
 }

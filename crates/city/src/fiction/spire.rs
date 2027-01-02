@@ -124,138 +124,167 @@ impl Spire {
 /// 種類 kind の塔。h は平面の大きさの半分で、どの部分もこの中に収まる。高さは tall + MAST まで。
 pub fn spire(kind: usize, h: DVec2, tall: f64, seed: usize) -> Spire {
     let mut s = Spire::default();
-    let m = h.min_element();
-    let whole = rect((-h.x, h.x), (-h.y, h.y));
     match kind {
         // 面取りの大きい八角の塔。正面に縦の窓の帯を通し、頂部を細くする。
-        0 => {
-            let (body, neck) = (octagon(h, m * 0.55), octagon(h * 0.78, m * 0.42));
-            s.tier(body.clone(), (0.0, tall * 0.9), white(BLANK));
-            loft(&mut s.white, &body, tall * 0.9, &neck, tall * 0.93);
-            s.tier(neck, (tall * 0.93, tall), pale(SLIT));
-            for side in [-1.0, 1.0] {
-                s.pane(side, h.x + 0.05, (-1.6, 1.6), (10.0, tall * 0.88), 4.2);
-            }
-            s.masts(DVec2::ZERO, tall, seed, 3);
-        }
+        0 => octagonal(&mut s, h, tall, seed),
         // 白い太い枠の間に、鏡面のガラスを張る。枠は、中ほどでくびれる。
-        1 => {
-            let (t, waist) = (m * 0.26, (tall * 0.34, tall * 0.5));
-            s.tier(rect((1.4 - h.x, h.x - 1.4), (t - h.y, h.y - t)), (0.0, tall - 5.0), SHADE);
-            for side in [-1.0, 1.0] {
-                s.pane(side, h.x - 1.3, (t - h.y, h.y - t), (6.0, tall - 9.0), 7.0);
-                for (z, deep) in [((0.0, waist.0), 0.0), (waist, 1.0), ((waist.1, tall), 0.0)] {
-                    let (y0, y1) = if side > 0.0 { (h.y - t, h.y - 0.5) } else { (0.5 - h.y, t - h.y) };
-                    s.tier(rect((deep - h.x, h.x - deep), (y0, y1)), z, white(BLANK));
-                }
-                // 枠の外側に並ぶ、小さな箱
-                for k in 0..(tall / 16.0) as usize {
-                    if pick(seed * 31 + k * 2 + (side > 0.0) as usize, 711) < 0.55 {
-                        let (z, d) = (12.0 + k as f64 * 15.0, dvec2(0.0, side));
-                        s.white.block((d * (h.y - 0.5)).extend(z), -d.perp(), dvec3(-h.x * 0.45, -0.5, 0.0), dvec3(h.x * 0.45, 0.5, 5.0), BASE);
-                    }
-                }
-            }
-            // 左右の枠を、頂部と足元でつなぐ
-            s.white.block(DVec3::Z * (tall - 9.0), DVec2::X, dvec3(-h.x, t - h.y, 0.0), dvec3(h.x, h.y - t, 7.0), BASE);
-            s.masts(dvec2(0.0, h.y - t), tall, seed, 4);
-        }
+        1 => framed(&mut s, h, tall, seed),
         // 片側へ傾いた屋根。高い方の壁を縦に見せる。
-        2 => {
-            let low = tall * 0.8;
-            s.tier(whole.clone(), (0.0, low), white(SLOT));
-            let p = |x: f64, y: f64, z: f64| dvec3(x * h.x, y * h.y, z);
-            for y in [-1.0, 1.0] {
-                let mut q = vec![p(-1.0, y, low), p(1.0, y, low), p(1.0, y, tall)];
-                if y > 0.0 {
-                    q.reverse();
-                }
-                s.white.face(&[q], BASE);
-            }
-            s.white.face(&[vec![p(1.0, -1.0, low), p(1.0, 1.0, low), p(1.0, 1.0, tall), p(1.0, -1.0, tall)]], BASE);
-            s.mirror.face(&[vec![p(1.0, -1.0, tall), p(1.0, 1.0, tall), p(-1.0, 1.0, low), p(-1.0, -1.0, low)]], BASE);
-            for y in [-1.0, 1.0] {
-                strut(&mut s.white, p(-1.0, y * 0.94, low), p(1.0, y * 0.94, tall), dvec3(low - tall, 0.0, 2.0 * h.x).normalize(), 1.2, 0.5);
-            }
-            s.masts(dvec2(h.x - 3.2, 0.0), tall - 3.0, seed, 2);
-        }
+        2 => sloped(&mut s, h, tall, seed),
         // 下の3分の1が片側へ張り出し、斜めの面で上の細い塔につながる。側面に筋交い。
-        3 => {
-            let x = -h.x * 0.05;
-            let (upper, foot, knee) = (rect((x, h.x), (-h.y * 0.86, h.y * 0.86)), rect((-h.x, h.x), (-h.y, h.y)), (tall * 0.3, tall * 0.46));
-            s.tier(foot.clone(), (0.0, knee.0), white(SLIT));
-            loft(&mut s.white, &foot, knee.0, &upper, knee.1);
-            s.tier(upper, (knee.1, tall), white(BLANK));
-            for y in [-1.0, 1.0] {
-                let n = ((tall - knee.1) / 15.0).round() as usize;
-                for k in 0..n {
-                    let z = |k: usize| knee.1 + (tall - knee.1) * k as f64 / n as f64;
-                    let (a, b) = if k % 2 == 0 { (x + 0.8, h.x - 0.8) } else { (h.x - 0.8, x + 0.8) };
-                    strut(&mut s.dark, dvec3(a, y * h.y * 0.86, z(k)), dvec3(b, y * h.y * 0.86, z(k + 1)), DVec3::Y * y, 0.6, 0.35);
-                }
-            }
-            s.pane(1.0, h.x + 0.05, (-h.y * 0.5, h.y * 0.5), (knee.1 + 4.0, tall - 6.0), 8.4);
-            s.masts(dvec2(h.x * 0.45, 0.0), tall, seed, 3);
-        }
+        3 => cantilevered(&mut s, h, tall, seed),
         // 細い横長の窓が並ぶ、角を落とした塔
-        4 => {
-            s.tier(octagon(h, 2.6), (0.0, tall * 0.94), white(SLIT));
-            s.tier(octagon(h - 2.2, 2.2), (tall * 0.94, tall), SHADE);
-            for side in [-1.0, 1.0] {
-                s.white.block(dvec3(0.0, side * (h.y - 0.05), 0.0), DVec2::X, dvec3(-2.2, -0.4, 0.0), dvec3(2.2, 0.05, tall * 0.94), BASE);
-            }
-            s.masts(dvec2(h.x * 0.3, 0.0), tall, seed, 2);
-        }
+        4 => slitted(&mut s, h, tall, seed),
         // 青いガラスの板のような塔。片側に、白い設備の棟が付く。
-        5 => {
-            s.tier(rect((-h.x, h.x), (-h.y, h.y - 5.0)), (0.0, tall - 6.0), GLASS);
-            s.tier(rect((-h.x * 0.8, h.x * 0.8), (h.y - 5.0, h.y)), (0.0, tall), white(BLANK));
-            s.tier(rect((2.0 - h.x, h.x - 2.0), (2.0 - h.y, h.y - 5.0)), (tall - 6.0, tall - 1.0), SHADE);
-            s.masts(dvec2(0.0, h.y - 2.5), tall, seed, 2);
-        }
+        5 => glazed(&mut s, h, tall, seed),
         // 高さの違う2枚の薄い板を、途中の階でつなぐ
-        6 => {
-            let t = h.y * 0.62;
-            s.tier(rect((-h.x, h.x), (-h.y, t - h.y)), (0.0, tall * 0.9), white(SLIT));
-            s.tier(rect((-h.x * 0.86, h.x), (h.y - t, h.y)), (0.0, tall), pale(SLOT));
-            for (z0, z1) in [(0.0, 0.08), (0.42, 0.47), (0.72, 0.77)] {
-                s.tier(rect((-h.x * 0.6, h.x * 0.6), (t - h.y, h.y - t)), (tall * z0, tall * z1), SHADE);
-            }
-            for side in [-1.0, 1.0] {
-                s.pane(side, h.x * if side > 0.0 { 1.0 } else { 0.86 } + 0.05, (h.y - t + 1.0, h.y - 1.0), (tall * 0.12, tall - 5.0), 8.4);
-            }
-            s.masts(dvec2(0.0, h.y - t / 2.0), tall, seed, 3);
-        }
+        6 => paired(&mut s, h, tall, seed),
         // 外側に筋交いの見える八角の塔
-        7 => {
-            let c = m * 0.4;
-            s.tier(octagon(h - 0.5, c), (0.0, tall * 0.92), pale(Style { band: 2.4, ..SLIT }));
-            s.braces(h - 0.5, c, (4.0, tall * 0.9), 21.0);
-            let ring = octagon(h - 0.2, c);
-            loft(&mut s.white, &octagon(h - 0.5, c), tall * 0.92, &ring, tall * 0.94);
-            s.tier(ring, (tall * 0.94, tall), white(BLANK));
-            s.masts(DVec2::ZERO, tall, seed, 5);
-        }
+        7 => braced(&mut s, h, tall, seed),
         // 街の中心の双塔。縦の線をそろえ、頂部を3段に細くする。
-        _ => {
-            const RIB: Style = Style { floor: 4.2, ground: 8.4, bay: 3.4, pier: 1.7, band: 1.3, deep: 0.7, ..FINS };
-            let c = m * 0.3;
-            let (a, b) = (tall * 0.88, tall * 0.95);
-            // 一定の高さごとに、設備の階の白い帯を通す
-            for k in 0..6 {
-                let (z0, z1) = (a * k as f64 / 6.0, a * (k + 1) as f64 / 6.0);
-                s.tier(octagon(h, c), (z0, z1 - 5.0), white(RIB));
-                s.tier(octagon(h - 0.4, c), (z1 - 5.0, z1), SHADE);
-            }
-            s.tier(octagon(h - 2.6, c), (a, b), white(RIB));
-            s.tier(octagon(h - 5.6, c), (b, tall), pale(BLANK));
-            for side in [-1.0, 1.0] {
-                s.pane(side, h.x + 0.75, (-1.5, 1.5), (12.0, a - 6.0), 8.4);
-            }
-            s.masts(DVec2::ZERO, tall, seed, 4);
-        }
+        _ => twin(&mut s, h, tall, seed),
     }
     s
+}
+
+/// 八角の塔
+fn octagonal(s: &mut Spire, h: DVec2, tall: f64, seed: usize) {
+    let m = h.min_element();
+    let (body, neck) = (octagon(h, m * 0.55), octagon(h * 0.78, m * 0.42));
+    s.tier(body.clone(), (0.0, tall * 0.9), white(BLANK));
+    loft(&mut s.white, &body, tall * 0.9, &neck, tall * 0.93);
+    s.tier(neck, (tall * 0.93, tall), pale(SLIT));
+    for side in [-1.0, 1.0] {
+        s.pane(side, h.x + 0.05, (-1.6, 1.6), (10.0, tall * 0.88), 4.2);
+    }
+    s.masts(DVec2::ZERO, tall, seed, 3);
+}
+
+/// 太い枠の間に鏡面のガラスを張った塔
+fn framed(s: &mut Spire, h: DVec2, tall: f64, seed: usize) {
+    let m = h.min_element();
+    let (t, waist) = (m * 0.26, (tall * 0.34, tall * 0.5));
+    s.tier(rect((1.4 - h.x, h.x - 1.4), (t - h.y, h.y - t)), (0.0, tall - 5.0), SHADE);
+    for side in [-1.0, 1.0] {
+        s.pane(side, h.x - 1.3, (t - h.y, h.y - t), (6.0, tall - 9.0), 7.0);
+        for (z, deep) in [((0.0, waist.0), 0.0), (waist, 1.0), ((waist.1, tall), 0.0)] {
+            let (y0, y1) = if side > 0.0 { (h.y - t, h.y - 0.5) } else { (0.5 - h.y, t - h.y) };
+            s.tier(rect((deep - h.x, h.x - deep), (y0, y1)), z, white(BLANK));
+        }
+        // 枠の外側に並ぶ、小さな箱
+        for k in 0..(tall / 16.0) as usize {
+            if pick(seed * 31 + k * 2 + (side > 0.0) as usize, 711) < 0.55 {
+                let (z, d) = (12.0 + k as f64 * 15.0, dvec2(0.0, side));
+                s.white.block((d * (h.y - 0.5)).extend(z), -d.perp(), dvec3(-h.x * 0.45, -0.5, 0.0), dvec3(h.x * 0.45, 0.5, 5.0), BASE);
+            }
+        }
+    }
+    // 左右の枠を、頂部と足元でつなぐ
+    s.white.block(DVec3::Z * (tall - 9.0), DVec2::X, dvec3(-h.x, t - h.y, 0.0), dvec3(h.x, h.y - t, 7.0), BASE);
+    s.masts(dvec2(0.0, h.y - t), tall, seed, 4);
+}
+
+/// 片側へ傾いた屋根の塔
+fn sloped(s: &mut Spire, h: DVec2, tall: f64, seed: usize) {
+    let low = tall * 0.8;
+    s.tier(rect((-h.x, h.x), (-h.y, h.y)), (0.0, low), white(SLOT));
+    let p = |x: f64, y: f64, z: f64| dvec3(x * h.x, y * h.y, z);
+    for y in [-1.0, 1.0] {
+        let mut q = vec![p(-1.0, y, low), p(1.0, y, low), p(1.0, y, tall)];
+        if y > 0.0 {
+            q.reverse();
+        }
+        s.white.face(&[q], BASE);
+    }
+    s.white.face(&[vec![p(1.0, -1.0, low), p(1.0, 1.0, low), p(1.0, 1.0, tall), p(1.0, -1.0, tall)]], BASE);
+    s.mirror.face(&[vec![p(1.0, -1.0, tall), p(1.0, 1.0, tall), p(-1.0, 1.0, low), p(-1.0, -1.0, low)]], BASE);
+    for y in [-1.0, 1.0] {
+        strut(&mut s.white, p(-1.0, y * 0.94, low), p(1.0, y * 0.94, tall), dvec3(low - tall, 0.0, 2.0 * h.x).normalize(), 1.2, 0.5);
+    }
+    s.masts(dvec2(h.x - 3.2, 0.0), tall - 3.0, seed, 2);
+}
+
+/// 足元が片側へ張り出した塔
+fn cantilevered(s: &mut Spire, h: DVec2, tall: f64, seed: usize) {
+    let x = -h.x * 0.05;
+    let (upper, foot, knee) = (rect((x, h.x), (-h.y * 0.86, h.y * 0.86)), rect((-h.x, h.x), (-h.y, h.y)), (tall * 0.3, tall * 0.46));
+    s.tier(foot.clone(), (0.0, knee.0), white(SLIT));
+    loft(&mut s.white, &foot, knee.0, &upper, knee.1);
+    s.tier(upper, (knee.1, tall), white(BLANK));
+    for y in [-1.0, 1.0] {
+        let n = ((tall - knee.1) / 15.0).round() as usize;
+        for k in 0..n {
+            let z = |k: usize| knee.1 + (tall - knee.1) * k as f64 / n as f64;
+            let (a, b) = if k % 2 == 0 { (x + 0.8, h.x - 0.8) } else { (h.x - 0.8, x + 0.8) };
+            strut(&mut s.dark, dvec3(a, y * h.y * 0.86, z(k)), dvec3(b, y * h.y * 0.86, z(k + 1)), DVec3::Y * y, 0.6, 0.35);
+        }
+    }
+    s.pane(1.0, h.x + 0.05, (-h.y * 0.5, h.y * 0.5), (knee.1 + 4.0, tall - 6.0), 8.4);
+    s.masts(dvec2(h.x * 0.45, 0.0), tall, seed, 3);
+}
+
+/// 横長の窓が並ぶ塔
+fn slitted(s: &mut Spire, h: DVec2, tall: f64, seed: usize) {
+    s.tier(octagon(h, 2.6), (0.0, tall * 0.94), white(SLIT));
+    s.tier(octagon(h - 2.2, 2.2), (tall * 0.94, tall), SHADE);
+    for side in [-1.0, 1.0] {
+        s.white.block(dvec3(0.0, side * (h.y - 0.05), 0.0), DVec2::X, dvec3(-2.2, -0.4, 0.0), dvec3(2.2, 0.05, tall * 0.94), BASE);
+    }
+    s.masts(dvec2(h.x * 0.3, 0.0), tall, seed, 2);
+}
+
+/// 青いガラスの塔
+fn glazed(s: &mut Spire, h: DVec2, tall: f64, seed: usize) {
+    s.tier(rect((-h.x, h.x), (-h.y, h.y - 5.0)), (0.0, tall - 6.0), GLASS);
+    s.tier(rect((-h.x * 0.8, h.x * 0.8), (h.y - 5.0, h.y)), (0.0, tall), white(BLANK));
+    s.tier(rect((2.0 - h.x, h.x - 2.0), (2.0 - h.y, h.y - 5.0)), (tall - 6.0, tall - 1.0), SHADE);
+    s.masts(dvec2(0.0, h.y - 2.5), tall, seed, 2);
+}
+
+/// 2枚の薄い板をつないだ塔
+fn paired(s: &mut Spire, h: DVec2, tall: f64, seed: usize) {
+    let t = h.y * 0.62;
+    s.tier(rect((-h.x, h.x), (-h.y, t - h.y)), (0.0, tall * 0.9), white(SLIT));
+    s.tier(rect((-h.x * 0.86, h.x), (h.y - t, h.y)), (0.0, tall), pale(SLOT));
+    for (z0, z1) in [(0.0, 0.08), (0.42, 0.47), (0.72, 0.77)] {
+        s.tier(rect((-h.x * 0.6, h.x * 0.6), (t - h.y, h.y - t)), (tall * z0, tall * z1), SHADE);
+    }
+    for side in [-1.0, 1.0] {
+        s.pane(side, h.x * if side > 0.0 { 1.0 } else { 0.86 } + 0.05, (h.y - t + 1.0, h.y - 1.0), (tall * 0.12, tall - 5.0), 8.4);
+    }
+    s.masts(dvec2(0.0, h.y - t / 2.0), tall, seed, 3);
+}
+
+/// 筋交いの見える八角の塔
+fn braced(s: &mut Spire, h: DVec2, tall: f64, seed: usize) {
+    let m = h.min_element();
+    let c = m * 0.4;
+    s.tier(octagon(h - 0.5, c), (0.0, tall * 0.92), pale(Style { band: 2.4, ..SLIT }));
+    s.braces(h - 0.5, c, (4.0, tall * 0.9), 21.0);
+    let ring = octagon(h - 0.2, c);
+    loft(&mut s.white, &octagon(h - 0.5, c), tall * 0.92, &ring, tall * 0.94);
+    s.tier(ring, (tall * 0.94, tall), white(BLANK));
+    s.masts(DVec2::ZERO, tall, seed, 5);
+}
+
+/// 街の中心に2本立てる塔
+fn twin(s: &mut Spire, h: DVec2, tall: f64, seed: usize) {
+    let m = h.min_element();
+    const RIB: Style = Style { floor: 4.2, ground: 8.4, bay: 3.4, pier: 1.7, band: 1.3, deep: 0.7, ..FINS };
+    let c = m * 0.3;
+    let (a, b) = (tall * 0.88, tall * 0.95);
+    // 一定の高さごとに、設備の階の白い帯を通す
+    for k in 0..6 {
+        let (z0, z1) = (a * k as f64 / 6.0, a * (k + 1) as f64 / 6.0);
+        s.tier(octagon(h, c), (z0, z1 - 5.0), white(RIB));
+        s.tier(octagon(h - 0.4, c), (z1 - 5.0, z1), SHADE);
+    }
+    s.tier(octagon(h - 2.6, c), (a, b), white(RIB));
+    s.tier(octagon(h - 5.6, c), (b, tall), pale(BLANK));
+    for side in [-1.0, 1.0] {
+        s.pane(side, h.x + 0.75, (-1.5, 1.5), (12.0, a - 6.0), 8.4);
+    }
+    s.masts(DVec2::ZERO, tall, seed, 4);
 }
 
 #[cfg(test)]

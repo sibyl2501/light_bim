@@ -1,14 +1,70 @@
 //! トラックパッドの指の操作
 
 use super::*;
+use crate::app::{Hand, Pace, Tool};
+use glam::DVec2;
+
+/// 点の並び v を、d だけずらしたもの。動かした後の壁の両端と比べる。
+fn up(v: &[DVec2], d: DVec2) -> Vec<DVec2> {
+    v.iter().map(|p| *p + d).collect()
+}
 
 /// トラックパッドの指の操作
 pub(super) fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
-    use crate::app::{Hand, Pace, Tool};
-    use glam::DVec2;
     ui.app().open(&dir.join("trackpad.lbim"), Some(Template::Empty))?;
     ui.app().run(Action::Layout(Layout::Plan));
     ui.settle()?;
+    plane_gestures(ui)?;
+
+    // 壁を2枚描く
+    (ui.app().opt.arc, ui.app().opt.offset) = (false, 0.0);
+    ui.key(Key::K)?;
+    for (a, b) in [((0.0, 0.0), (6000.0, 0.0)), ((12_000.0, 0.0), (12_000.0, 6000.0))] {
+        clicks(ui, &[a, b])?;
+        ui.key(Key::Escape)?;
+    }
+    ui.key(Key::V)?;
+    let all: Vec<Id> = ui.app().doc.data.elements.keys().copied().collect();
+    ensure!(all.len() == 2, "壁が2枚にならない: {}", all.len());
+    let level = |ui: &mut Headless| *all.iter().find(|i| (ends(ui, **i)[0].y - ends(ui, **i)[1].y).abs() < 1.0).unwrap();
+    let wall = level(ui);
+    let home = ends(ui, wall);
+
+    move_wall(ui, out, wall, &home)?;
+
+    copy_wall(ui, wall, &home)?;
+
+    // 端をつかむと、端だけが動く
+    ui.app().selected = [wall].into();
+    ui.step(vec![])?;
+    let (a, b) = (plan(ui, 6000.0, 0.0), plan(ui, 6000.0, 6000.0));
+    ui.drag(a, b, PointerButton::Primary)?;
+    ensure!(ends(ui, wall) == vec![home[0], DVec2::new(6000.0, 6000.0)], "端点だけを動かせない: {:?}", ends(ui, wall));
+    ui.app().run(Action::Undo);
+
+    // 平面で寄って、戻る
+    let a = plan(ui, 3000.0, 0.0);
+    ui.hover(a[0], a[1])?;
+    let cam = ui.app().panes[0].cam;
+    ui.smart_tap()?;
+    ensure!(ui.app().panes[0].cam.ortho < cam.ortho * 0.9, "指した部材に寄らない");
+    ui.smart_tap()?;
+    ensure!(ui.app().panes[0].cam == cam, "元の視点に戻らない");
+
+    space_gestures(ui, wall, &home)?;
+
+    kept_settings(ui, dir, wall, &home)?;
+    batched(ui, wall)?;
+    // 「表示」のメニューの項目と同じ操作で、画面の動きを選べる
+    act(ui, "Pace(Half)")?;
+    ensure!(ui.app().control.pace == Pace::Half, "画面の動きを選べない");
+    act(ui, "Pace(Auto)")?;
+    println!("トラックパッドの試験: 成功");
+    Ok(())
+}
+
+/// 平面での2本指の移動、ピンチ、ホイールと、「拡大と移動の速さ」の設定。速さを上げると、同じ指の動きで画面が大きく動くこと。
+fn plane_gestures(ui: &mut Headless) -> Result<()> {
     let c = ui.app().screen(0).rect.center();
     let far = DVec3::new(6000.0, 6000.0, 0.0);
     let seen = |ui: &mut Headless| ui.app().screen(0).at(far).map(|p| p.0).unwrap();
@@ -42,21 +98,11 @@ pub(super) fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     ensure!(ui.app().panes[0].cam.ortho < scale * 0.95, "ホイールで拡大しない");
     ui.app().run(Action::Fit);
     ui.settle()?;
+    Ok(())
+}
 
-    // 壁を2枚描く
-    (ui.app().opt.arc, ui.app().opt.offset) = (false, 0.0);
-    ui.key(Key::K)?;
-    for (a, b) in [((0.0, 0.0), (6000.0, 0.0)), ((12_000.0, 0.0), (12_000.0, 6000.0))] {
-        clicks(ui, &[a, b])?;
-        ui.key(Key::Escape)?;
-    }
-    ui.key(Key::V)?;
-    let all: Vec<Id> = ui.app().doc.data.elements.keys().copied().collect();
-    ensure!(all.len() == 2, "壁が2枚にならない: {}", all.len());
-    let level = |ui: &mut Headless| *all.iter().find(|i| (ends(ui, **i)[0].y - ends(ui, **i)[1].y).abs() < 1.0).unwrap();
-    let wall = level(ui);
-    let home = ends(ui, wall);
-
+/// 選んだ壁を3本指で動かし、離した直後に打った数字で距離を直す。home は、動かす前の両端の位置（mm）。
+fn move_wall(ui: &mut Headless, out: &Path, wall: Id, home: &[DVec2]) -> Result<()> {
     // 選んでいない壁の上から始めると、動かさずに範囲選択になる
     let (a, b) = (plan(ui, 3000.0, 0.0), plan(ui, 3000.0, 3000.0));
     ui.drag(a, b, PointerButton::Primary)?;
@@ -69,15 +115,14 @@ pub(super) fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     ui.save(&out.join("28-carry.png"))?;
     ensure!(ends(ui, wall) == home, "離す前に動いた");
     ui.release()?;
-    let up = |v: &[DVec2], d: DVec2| v.iter().map(|p| *p + d).collect::<Vec<_>>();
-    ensure!(ends(ui, wall) == up(&home, DVec2::new(0.0, 6000.0)), "壁が通り芯まで動かない: {:?}", ends(ui, wall));
+    ensure!(ends(ui, wall) == up(home, DVec2::new(0.0, 6000.0)), "壁が通り芯まで動かない: {:?}", ends(ui, wall));
     // 離した直後に打った数字で、距離を直せる。1 から 5 も道具の切り替えにしない。
     ui.text("15")?;
     ui.key(Key::Num1)?;
     ui.text("20")?;
     ui.save(&out.join("29-nudge.png"))?;
     ui.key(Key::Enter)?;
-    ensure!(ui.app().tool == Tool::Select && ends(ui, wall) == up(&home, DVec2::new(0.0, 1520.0)), "距離を直せない: {:?}", ends(ui, wall));
+    ensure!(ui.app().tool == Tool::Select && ends(ui, wall) == up(home, DVec2::new(0.0, 1520.0)), "距離を直せない: {:?}", ends(ui, wall));
     // 続けて直せる。消し過ぎても部材は消えない。
     ui.text("9")?;
     ui.key(Key::Backspace)?;
@@ -85,18 +130,24 @@ pub(super) fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     ensure!(ui.app().doc.data.elements.len() == 2, "数字を消したら部材が消えた");
     ui.text("300,910")?;
     ui.key(Key::Enter)?;
-    ensure!(ends(ui, wall) == up(&home, DVec2::new(300.0, 910.0)), "横と縦で直せない: {:?}", ends(ui, wall));
+    ensure!(ends(ui, wall) == up(home, DVec2::new(300.0, 910.0)), "横と縦で直せない: {:?}", ends(ui, wall));
     // 直した分も含めて、1回で元に戻る
     ui.app().run(Action::Undo);
     ensure!(ends(ui, wall) == home, "1回で元に戻らない: {:?}", ends(ui, wall));
+    Ok(())
+}
 
+/// 動かしている途中の数字の入力、Esc での取り消し、Shift での向きの固定と、Option を押しながらの複写
+fn copy_wall(ui: &mut Headless, wall: Id, home: &[DVec2]) -> Result<()> {
+    // 壁の途中の点と、そこから6m上の通り芯の近くの点
+    let (a, b) = (plan(ui, 3000.0, 0.0), plan(ui, 3060.0, 5960.0));
     // つかんでいる間に打った数字は、離したときの距離になる
     ui.app().selected = [wall].into();
     ui.step(vec![])?;
     ui.hold(a, b)?;
     ui.text("2730")?;
     ui.release()?;
-    ensure!(ends(ui, wall) == up(&home, DVec2::new(0.0, 2730.0)) && ui.app().input.typed.is_empty(), "動かしている間に打った距離にならない: {:?}", ends(ui, wall));
+    ensure!(ends(ui, wall) == up(home, DVec2::new(0.0, 2730.0)) && ui.app().input.typed.is_empty(), "動かしている間に打った距離にならない: {:?}", ends(ui, wall));
     ui.app().run(Action::Undo);
     // Esc で元の位置に戻る
     ui.app().selected = [wall].into();
@@ -128,31 +179,18 @@ pub(super) fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     ui.text("1820")?;
     ui.key(Key::Enter)?;
     let new = copy(ui);
-    ensure!(ui.app().doc.data.elements.len() == 3 && ends(ui, new[0]) == up(&home, DVec2::new(0.0, 1820.0)), "複写の距離を直せない");
+    ensure!(ui.app().doc.data.elements.len() == 3 && ends(ui, new[0]) == up(home, DVec2::new(0.0, 1820.0)), "複写の距離を直せない");
     // ほかの部材を選んだ後は、数字を距離として受け取らない
     click(ui, a)?;
     ui.text("9")?;
     ensure!(ui.app().input.typed.is_empty(), "選び直した後も数字を受け取る");
     ui.app().run(Action::Undo);
     ensure!(ui.app().doc.data.elements.len() == 2, "複写を1回で取り消せない");
+    Ok(())
+}
 
-    // 端をつかむと、端だけが動く
-    ui.app().selected = [wall].into();
-    ui.step(vec![])?;
-    let (a, b) = (plan(ui, 6000.0, 0.0), plan(ui, 6000.0, 6000.0));
-    ui.drag(a, b, PointerButton::Primary)?;
-    ensure!(ends(ui, wall) == vec![home[0], DVec2::new(6000.0, 6000.0)], "端点だけを動かせない: {:?}", ends(ui, wall));
-    ui.app().run(Action::Undo);
-
-    // 平面で寄って、戻る
-    let a = plan(ui, 3000.0, 0.0);
-    ui.hover(a[0], a[1])?;
-    let cam = ui.app().panes[0].cam;
-    ui.smart_tap()?;
-    ensure!(ui.app().panes[0].cam.ortho < cam.ortho * 0.9, "指した部材に寄らない");
-    ui.smart_tap()?;
-    ensure!(ui.app().panes[0].cam == cam, "元の視点に戻らない");
-
+/// 3Dでの指の操作。視点だけが変わり、部材は動かないこと。
+fn space_gestures(ui: &mut Headless, wall: Id, home: &[DVec2]) -> Result<()> {
     // 3D：2本指では選んだ部材を中心に回り、3本指では平行に動く。部材は動かない。
     ui.app().selected = [wall].into();
     ui.app().run(Action::Layout(Layout::Space));
@@ -179,7 +217,12 @@ pub(super) fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     let p = space(ui, DVec3::new(mid.x * 1000.0, mid.y * 1000.0, 1000.0));
     ui.drag(p, [p[0] + 60.0, p[1]], PointerButton::Primary)?;
     ensure!(ends(ui, wall) == home, "3Dで部材が動いた");
+    Ok(())
+}
 
+/// マウス用の操作と、設定の保存。操作、速さ、画面の動き、3Dの影は、次に開いたときも前の値のままになること。
+fn kept_settings(ui: &mut Headless, dir: &Path, wall: Id, home: &[DVec2]) -> Result<()> {
+    let c = ui.app().screen(1).rect.center();
     // マウス用にすると、前の割り当てに戻る
     let file = dir.join("settings/settings.txt");
     ui.app().remember(Some(file.clone()));
@@ -223,12 +266,6 @@ pub(super) fn trackpad(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     ui.app().run(Action::Pace(Pace::Auto));
     ui.app().remember(None);
     ui.app().control.speed = Speed::Even;
-    batched(ui, wall)?;
-    // 「表示」のメニューの項目と同じ操作で、画面の動きを選べる
-    act(ui, "Pace(Half)")?;
-    ensure!(ui.app().control.pace == Pace::Half, "画面の動きを選べない");
-    act(ui, "Pace(Auto)")?;
-    println!("トラックパッドの試験: 成功");
     Ok(())
 }
 

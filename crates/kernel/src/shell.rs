@@ -106,6 +106,19 @@ type Half = (u32, u32, u32, bool);
 /// 外周と、その中の穴
 type Rings = Vec<Vec<Half>>;
 
+/// まとめた面の、平面と向き、由来
+type Source = (Facing, Origin);
+
+/// 逆向きの辺を打ち消した結果
+struct Cancelled {
+    /// 面ごとの、残った辺
+    half: Vec<Vec<Half>>,
+    /// 頂点と直線の組のうち、前後の区間で接する面が変わらないもの。まっすぐ通り過ぎるだけなので、輪郭から省ける。
+    plain: HashSet<(u32, u32)>,
+    /// 3枚以上の面が集まる辺がある
+    crowded: bool,
+}
+
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -142,7 +155,53 @@ impl Body {
 
     /// 由来 by が同じで、同じ平面にある面をまとめる
     pub(crate) fn gather(&self, by: impl Fn(Origin) -> Origin) -> Result<Gathered> {
-        // 別々に求めた同じ点を、1つの番号にそろえる
+        let same = self.same()?;
+
+        let (faces, lines) = self.by_line(&same, by)?;
+
+        let Cancelled { half, mut plain, crowded } = self.cancel(&lines, faces.len())?;
+        // 面ごとに辺をつなぐ。1点で触れ合うために頂点で曲がる面があれば、その頂点は省かない。
+        let mut rings = Vec::with_capacity(faces.len());
+        for ((on, _), half) in faces.iter().zip(half) {
+            let normal = self.planes[on.plane as usize].normal().map(|v| if on.flip { -v } else { v });
+            let loops = self.chain(half, &Around::new(self, *on, &lines))?;
+            for r in &loops {
+                for (i, h) in r.iter().enumerate() {
+                    let before = r[(i + r.len() - 1) % r.len()].2;
+                    if before != h.2 {
+                        plain.remove(&(h.0, before));
+                        plain.remove(&(h.0, h.2));
+                    }
+                }
+            }
+            rings.push((normal, loops));
+        }
+
+        // まっすぐ通り過ぎるだけの頂点を除き、外周と穴に分ける
+        let mut out = Shell::default();
+        let (mut source, mut facing) = (vec![], vec![]);
+        let mut number = vec![NONE; self.verts.len()];
+        for ((on, origin), (normal, loops)) in faces.iter().zip(rings) {
+            for r in self.nest(loops, normal, &Around::new(self, *on, &lines))? {
+                let loops = r.into_iter().map(|r| r.into_iter().filter(|h| !plain.contains(&(h.0, h.2))).map(|(v, ..)| {
+                    if number[v as usize] == NONE {
+                        number[v as usize] = source.len() as u32;
+                        source.push(v);
+                        out.verts.push(self.verts[v as usize].pos.map(|v| v * UNIT));
+                        out.exact.push(Exact::new(&self.verts[v as usize]));
+                    }
+                    number[v as usize]
+                }).collect()).collect();
+                out.faces.push(Face { origin: *origin, normal, loops });
+                facing.push(*on);
+            }
+        }
+        Ok(Gathered { shell: out, source, on: facing, crowded })
+    }
+
+    /// 別々に求めた同じ点を、1つの番号にそろえる。戻り値は、頂点ごとの、代表の頂点の番号。
+    /// 同じ点かは `Point::key` の値で比べる。違う点が同じ値になることもわずかにあるので、平面の上にあるかを調べ、なければエラーにする。
+    fn same(&self) -> Result<Vec<u32>> {
         let mut seen: HashMap<[u64; 3], u32> = HashMap::new();
         let mut same: Vec<u32> = Vec::with_capacity(self.verts.len());
         for (i, v) in self.verts.iter().enumerate() {
@@ -153,10 +212,13 @@ impl Body {
             }
             same.push(k);
         }
+        Ok(same)
+    }
 
-        // 辺を直線ごとに集める
+    /// 辺を直線ごとに集める。直線は、交わる2枚の平面の番号で区別する。戻り値は、まとめた後の面と、直線の一覧。
+    fn by_line(&self, same: &[u32], by: impl Fn(Origin) -> Origin) -> Result<(Vec<Source>, Vec<Line>)> {
         let mut ids: HashMap<(Facing, Origin), u32> = HashMap::new();
-        let mut faces: Vec<(Facing, Origin)> = vec![];
+        let mut faces: Vec<Source> = vec![];
         let mut on: HashMap<[u64; 6], usize> = HashMap::new();
         let mut known: HashMap<(u32, u32), usize> = HashMap::new();
         let mut lines: Vec<Line> = vec![];
@@ -183,11 +245,14 @@ impl Body {
                 lines[l].edges.push((f, same[p.verts[i] as usize], same[p.verts[(i + 1) % p.verts.len()] as usize]));
             }
         }
+        Ok((faces, lines))
+    }
 
-        // 直線ごとに、頂点で区切った区間で、同じ面の逆向きの辺を打ち消す
-        let mut half: Vec<Vec<Half>> = vec![vec![]; faces.len()];
+    /// 直線ごとに、頂点で区切った区間で、同じ面の逆向きの辺を打ち消す。残った辺が、まとめた面の輪郭になる。
+    /// count は面の数。辺の向きの合計が 0 にならない区間があれば、閉じた立体ではないのでエラーにする。
+    fn cancel(&self, lines: &[Line], count: usize) -> Result<Cancelled> {
+        let mut half: Vec<Vec<Half>> = vec![vec![]; count];
         let mut rank = vec![0u32; self.verts.len()];
-        // 頂点と直線の組のうち、前後の区間で接する面が変わらないもの。輪郭から省ける。
         let mut plain: HashSet<(u32, u32)> = HashSet::new();
         let mut crowded = false;
         for (l, line) in lines.iter().enumerate() {
@@ -228,43 +293,7 @@ impl Body {
                 last = (i + 1, list);
             }
         }
-        // 面ごとに辺をつなぐ。1点で触れ合うために頂点で曲がる面があれば、その頂点は省かない。
-        let mut rings = Vec::with_capacity(faces.len());
-        for ((on, _), half) in faces.iter().zip(half) {
-            let normal = self.planes[on.plane as usize].normal().map(|v| if on.flip { -v } else { v });
-            let loops = self.chain(half, &Around::new(self, *on, &lines))?;
-            for r in &loops {
-                for (i, h) in r.iter().enumerate() {
-                    let before = r[(i + r.len() - 1) % r.len()].2;
-                    if before != h.2 {
-                        plain.remove(&(h.0, before));
-                        plain.remove(&(h.0, h.2));
-                    }
-                }
-            }
-            rings.push((normal, loops));
-        }
-
-        // まっすぐ通り過ぎるだけの頂点を除き、外周と穴に分ける
-        let mut out = Shell::default();
-        let (mut source, mut facing) = (vec![], vec![]);
-        let mut number = vec![NONE; self.verts.len()];
-        for ((on, origin), (normal, loops)) in faces.iter().zip(rings) {
-            for r in self.nest(loops, normal, &Around::new(self, *on, &lines))? {
-                let loops = r.into_iter().map(|r| r.into_iter().filter(|h| !plain.contains(&(h.0, h.2))).map(|(v, ..)| {
-                    if number[v as usize] == NONE {
-                        number[v as usize] = source.len() as u32;
-                        source.push(v);
-                        out.verts.push(self.verts[v as usize].pos.map(|v| v * UNIT));
-                        out.exact.push(Exact::new(&self.verts[v as usize]));
-                    }
-                    number[v as usize]
-                }).collect()).collect();
-                out.faces.push(Face { origin: *origin, normal, loops });
-                facing.push(*on);
-            }
-        }
-        Ok(Gathered { shell: out, source, on: facing, crowded })
+        Ok(Cancelled { half, plain, crowded })
     }
 
     /// 辺を輪郭につなぐ。1点で触れ合う部分は、別の輪郭に分ける。

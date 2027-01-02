@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// 建物にある、グループの写しの数の合計
+fn copies(ui: &mut Headless) -> usize {
+    ui.app().doc.data.groups.values().map(|g| g.copies.len()).sum()
+}
+
 /// グループ、等間隔の複写、回転と反転、視点の保存
 pub(super) fn grouping(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.app().open(&dir.join("group.lbim"), Some(Template::Empty))?;
@@ -15,7 +20,6 @@ pub(super) fn grouping(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     ui.key(Key::V)?;
     ui.app().run(Action::SelectAll);
     ui.app().run(Action::Group);
-    let copies = |ui: &mut Headless| ui.app().doc.data.groups.values().map(|g| g.copies.len()).sum::<usize>();
     ensure!(copies(ui) == 1 && walls(ui).len() == 2, "グループにできない: {} {:?}", copies(ui), walls(ui));
     // 5m間隔で2回、2列に複写する
     ui.key(Key::P)?;
@@ -83,6 +87,16 @@ pub(super) fn grouping(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     press(ui, "tool", "独立させる")?;
     ensure!(copies(ui) == 6 && walls(ui).len() == 14, "独立させられない: {}", copies(ui));
 
+    saved_views(ui, dir, out)?;
+    (ui.app().opt.copies, ui.app().opt.rows, ui.app().opt.keep, ui.app().opt.circle) = (1, 1, false, false);
+    large_group(ui, dir)?;
+    roof_group(ui, dir)?;
+    println!("グループと視点の試験: 成功");
+    Ok(())
+}
+
+/// 視点を保存し、動かした後に呼び出す。建物を開き直しても、グループと視点が残ること。
+fn saved_views(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     // 視点を保存し、動かした後に呼び出す
     ui.app().run(Action::Layout(Layout::Space));
     ui.settle()?;
@@ -100,7 +114,11 @@ pub(super) fn grouping(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     ui.app().open(&dir.join("trace-before.lbim"), Some(Template::Empty))?;
     ui.app().open(&path, None)?;
     ensure!(copies(ui) == 6 && ui.app().doc.data.scenes.len() == 1, "開き直すとグループか視点がなくなる");
-    (ui.app().opt.copies, ui.app().opt.rows, ui.app().opt.keep, ui.app().opt.circle) = (1, 1, false, false);
+    Ok(())
+}
+
+/// 多くの写しがある建物で、1か所の変更を、すべての写しに反映する時間を測る
+fn large_group(ui: &mut Headless, dir: &Path) -> Result<()> {
     // 大きなグループ：RC造の躯体337部材を30か所に並べ、柱を1本動かす
     ui.app().open(&dir.join("group-large.lbim"), Some(Template::Concrete))?;
     ui.app().selected = ui.app().doc.data.elements.keys().copied().collect();
@@ -117,6 +135,11 @@ pub(super) fn grouping(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     println!("グループ {}か所 {}部材: 複写 {made:.1}ms  1本の変更を全体に反映 {:.1}ms", copies(ui), ui.app().doc.data.elements.len(), ui.app().edit_ms);
     ensure!(copies(ui) == 30, "大きなグループを並べられない: {}", copies(ui));
     (ui.app().opt.copies, ui.app().opt.rows) = (1, 1);
+    Ok(())
+}
+
+/// 小屋組を含むグループでは、元と写しのどちらの勾配を変えても、両方の屋根が作り直されること
+fn roof_group(ui: &mut Headless, dir: &Path) -> Result<()> {
     // 小屋組を含むグループ：元の勾配を変えると、写しの屋根も作り直される
     ui.app().open(&dir.join("group-roof.lbim"), Some(Template::House))?;
     ui.app().selected = ui.app().doc.data.elements.keys().copied().collect();
@@ -143,6 +166,5 @@ pub(super) fn grouping(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> 
     ui.app().commit("小屋組を作り直し", items);
     let n = ui.app().doc.data.elements.len();
     ensure!(top(ui, 0) == top(ui, 1) && n == top(ui, 0).0 * 2, "写しから作り直せない: {:?} {:?} 全部で {n}", top(ui, 0), top(ui, 1));
-    println!("グループと視点の試験: 成功");
     Ok(())
 }

@@ -163,23 +163,7 @@ pub fn shape(m: &mut Mesh, kind: Kind, p: &[f32]) {
     let (sx, sy, sz) = (p[0], p[1], p[2]);
     let (hx, hy, hz) = (sx / 2.0, sy / 2.0, sz / 2.0);
     match kind {
-        Kind::Wall => {
-            // p[3..] は開口 (左端, 下端, 幅, 高さ) の並び。左から順に、重ならないこと。
-            let mut outer = vec![[-hx, -hz]];
-            let mut holes = vec![];
-            for o in p[3..].chunks_exact(4) {
-                let (x0, z0) = (o[0] - hx, o[1] - hz);
-                let (x1, z1) = (x0 + o[2], z0 + o[3]);
-                if o[1] <= 0.0 {
-                    // 床まで開く開口は穴ではなく、外周の切り欠きにする
-                    outer.extend([[x0, -hz], [x0, z1], [x1, z1], [x1, -hz]]);
-                } else {
-                    holes.push(rect(x0, z0, x1, z1));
-                }
-            }
-            outer.extend([[hx, -hz], [hx, hz], [-hx, hz]]);
-            m.panel(&outer, &holes, -hy, hy);
-        }
+        Kind::Wall => wall(m, p),
         Kind::Slab => {
             // p[3..7] は階段などの吹き抜け (左端, 手前端, 幅, 奥行)
             let (x, y) = (p[3] - hx, p[4] - hy);
@@ -223,43 +207,9 @@ pub fn shape(m: &mut Mesh, kind: Kind, p: &[f32]) {
                 m.cylinder(hx - 0.12, (y0 + y1) / 2.0, 0.012, -0.12, 0.12, 12);
             }
         }
-        Kind::Desk => {
-            m.cuboid([-hx, -hy, hz - 0.03], [hx, hy, hz]);
-            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                let (cx, cy) = (x * (hx - 0.05), y * (hy - 0.05));
-                m.cylinder(cx, cy, 0.025, -hz, hz - 0.03, 16);
-            }
-            for i in 0..3 {
-                let z = hz - 0.05 - 0.15 * i as f32;
-                m.cuboid([hx - 0.5, -hy + 0.02, z - 0.14], [hx - 0.1, hy - 0.05, z]);
-            }
-        }
-        Kind::Chair => {
-            m.cuboid([-hx, -hy, -0.04], [hx, hy, 0.02]);
-            m.cuboid([-hx * 0.9, hy - 0.05, 0.02], [hx * 0.9, hy, hz]);
-            m.cylinder(0.0, 0.0, 0.03, -hz + 0.08, -0.04, 16);
-            m.cuboid([-hx, -0.025, -hz + 0.05], [hx, 0.025, -hz + 0.08]);
-            m.cuboid([-0.025, -hy, -hz + 0.05], [0.025, hy, -hz + 0.08]);
-            for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-                let (cx, cy) = (x * (hx - 0.03), y * (hy - 0.03));
-                m.cylinder(cx, cy, 0.025, -hz, -hz + 0.05, 12);
-            }
-        }
-        Kind::Basin => {
-            let r = hx.min(hy);
-            let mut prof = vec![[0.0, -hz], [r * 0.35, -hz], [r * 0.3, -hz * 0.2]];
-            for i in 0..=8 {
-                let a = i as f32 / 8.0 * std::f32::consts::FRAC_PI_2;
-                prof.push([r * (0.3 + 0.7 * a.sin()), hz - hz * 0.9 * a.cos()]);
-            }
-            for i in 0..=6 {
-                let a = i as f32 / 6.0 * std::f32::consts::FRAC_PI_2;
-                prof.push([r * 0.9 * a.cos(), hz - hz * 0.6 * a.sin()]);
-            }
-            let n = prof.len() - 1;
-            prof[n][0] = 0.0;
-            m.revolve(&prof, 48, 0.0, 0.0);
-        }
+        Kind::Desk => desk(m, [hx, hy, hz]),
+        Kind::Chair => chair(m, [hx, hy, hz]),
+        Kind::Basin => basin(m, [hx, hy, hz]),
         Kind::Railing => {
             m.cuboid([-hx, -hy, hz - 0.04], [hx, hy, hz]);
             m.cuboid([-hx, -hy, -hz], [hx, hy, -hz + 0.02]);
@@ -289,6 +239,69 @@ pub fn shape(m: &mut Mesh, kind: Kind, p: &[f32]) {
         }
         _ => {}
     }
+}
+
+/// 開口のある壁の板
+fn wall(m: &mut Mesh, p: &[f32]) {
+    let (hx, hy, hz) = (p[0] / 2.0, p[1] / 2.0, p[2] / 2.0);
+    // p[3..] は開口 (左端, 下端, 幅, 高さ) の並び。左から順に、重ならないこと。
+    let mut outer = vec![[-hx, -hz]];
+    let mut holes = vec![];
+    for o in p[3..].chunks_exact(4) {
+        let (x0, z0) = (o[0] - hx, o[1] - hz);
+        let (x1, z1) = (x0 + o[2], z0 + o[3]);
+        if o[1] <= 0.0 {
+            // 床まで開く開口は穴ではなく、外周の切り欠きにする
+            outer.extend([[x0, -hz], [x0, z1], [x1, z1], [x1, -hz]]);
+        } else {
+            holes.push(rect(x0, z0, x1, z1));
+        }
+    }
+    outer.extend([[hx, -hz], [hx, hz], [-hx, hz]]);
+    m.panel(&outer, &holes, -hy, hy);
+}
+
+/// 天板、4本の脚、3段の引き出し
+fn desk(m: &mut Mesh, [hx, hy, hz]: [f32; 3]) {
+    m.cuboid([-hx, -hy, hz - 0.03], [hx, hy, hz]);
+    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        let (cx, cy) = (x * (hx - 0.05), y * (hy - 0.05));
+        m.cylinder(cx, cy, 0.025, -hz, hz - 0.03, 16);
+    }
+    for i in 0..3 {
+        let z = hz - 0.05 - 0.15 * i as f32;
+        m.cuboid([hx - 0.5, -hy + 0.02, z - 0.14], [hx - 0.1, hy - 0.05, z]);
+    }
+}
+
+/// 座面、背もたれ、支柱と、4本に分かれた足
+fn chair(m: &mut Mesh, [hx, hy, hz]: [f32; 3]) {
+    m.cuboid([-hx, -hy, -0.04], [hx, hy, 0.02]);
+    m.cuboid([-hx * 0.9, hy - 0.05, 0.02], [hx * 0.9, hy, hz]);
+    m.cylinder(0.0, 0.0, 0.03, -hz + 0.08, -0.04, 16);
+    m.cuboid([-hx, -0.025, -hz + 0.05], [hx, 0.025, -hz + 0.08]);
+    m.cuboid([-0.025, -hy, -hz + 0.05], [0.025, hy, -hz + 0.08]);
+    for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+        let (cx, cy) = (x * (hx - 0.03), y * (hy - 0.03));
+        m.cylinder(cx, cy, 0.025, -hz, -hz + 0.05, 12);
+    }
+}
+
+/// 洗面器。外側と内側の曲線を、軸の周りに1回転させる
+fn basin(m: &mut Mesh, [hx, hy, hz]: [f32; 3]) {
+    let r = hx.min(hy);
+    let mut prof = vec![[0.0, -hz], [r * 0.35, -hz], [r * 0.3, -hz * 0.2]];
+    for i in 0..=8 {
+        let a = i as f32 / 8.0 * std::f32::consts::FRAC_PI_2;
+        prof.push([r * (0.3 + 0.7 * a.sin()), hz - hz * 0.9 * a.cos()]);
+    }
+    for i in 0..=6 {
+        let a = i as f32 / 6.0 * std::f32::consts::FRAC_PI_2;
+        prof.push([r * 0.9 * a.cos(), hz - hz * 0.6 * a.sin()]);
+    }
+    let n = prof.len() - 1;
+    prof[n][0] = 0.0;
+    m.revolve(&prof, 48, 0.0, 0.0);
 }
 
 // ---- ファイルの読み書き ----

@@ -31,17 +31,21 @@ const MIN_PX: f32 = 0.75;
 /// 平面でこれより大きく見える部材（半径、画素）は、外接直方体ではなく、形状を描く。
 /// 3Dでは、描く量に合わせて形状の細かさを決めるときの基準にする（pool::level）。
 const DETAIL_PX: f32 = 4.0;
+/// 1コマに描けるクラスタの数の上限。一覧を置くバッファの大きさになる。
+/// 超えそうなときは `fit` が小さく見える部材から省き、`sort` がそれを直方体で描くか、描かずに残す。
 pub(super) const MAX_CLUSTERS: usize = 160_000;
 /// 3Dの1フレームに描くクラスタ数の目安。超えたら、三角形を減らした段を増やす。
 /// GPU は1回に描く三角形の量に応じて作業用のメモリを確保するので、多すぎると数百MBになる。
 const SOLID_CLUSTERS: usize = 64_000;
 /// 段の境目を動かす刻みの比
 const FINER: f32 = 1.25;
-/// 1フレームにGPUへ送るクラスタ数の上限（4MB）
+/// 1フレームにGPUへ送るクラスタ数の上限（4MB）。大きくすると、形が早くそろう代わりに、送っているコマの時間が延びる。
 const UPLOAD_CLUSTERS: usize = 4096;
+/// 1コマに作成を依頼する形状の数の上限。残りは次のコマで依頼するので、大きく見えるものから順に形がそろう。
 const MAX_REQUESTS: usize = 4096;
 /// まだ何も描けない部材を、画面での大きさがこの倍数だけ大きいものとして、先に作る
 const URGENT: f32 = 8.0;
+/// 高さで切らないときの `Look::clip`。どの高さの面も残るので、建物全体が見える。
 pub const NO_CLIP: Vec2 = Vec2::new(f32::MIN, f32::MAX);
 
 pub struct Config {
@@ -86,10 +90,11 @@ fn largest_first(list: impl Iterator<Item = (f32, u32)>) -> Vec<(f32, u32)> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Look {
     pub cam: Camera,
-    /// 表示する高さの範囲（m）
+    /// 表示する高さの範囲（m）。`cull` が範囲の外の部材を外し、シェーダーが範囲の外の画素を捨てるので、切り口の見える平面や、上の階を外した3Dになる。
     pub clip: Vec2,
     /// 隠す分類（ビットごと）
     pub hidden: u32,
+    /// 輪郭線を描くか。作図の画面では描き、仕上がりを見る表示では描かない。
     pub edges: bool,
     pub background: [f32; 3],
     /// 暗い背景に合わせ、切り口と平面の輪郭線を明るくする
@@ -275,15 +280,20 @@ impl Gpu {
     }
 }
 
+/// 視点と表示条件のうち、シェーダーが読む分。`send_lists` が毎コマ `Look` から作る。shader.wgsl の `Camera` と、項目の順と大きさをそろえる。
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct CameraUniform {
+    /// 視点からの差で表した頂点の位置を、画面の位置と奥行きに直す行列
     pub view_proj: Mat4,
     pub eye: Vec3,
+    /// 0 なら透視投影。正なら平行投影で、どの画素でも視線の向きを dir とみなす。
     pub ortho: f32,
     pub dir: Vec3,
+    /// 輪郭線の濃さ（0 か 1）
     pub edges: f32,
     pub clip: Vec2,
+    /// 1つ目は `Look::dark`。シェーダーでは `dark` という名前になる。2つ目は、大きさをそろえるための空き。
     pub pad: Vec2,
 }
 
@@ -349,6 +359,7 @@ pub struct View {
     depth_map: Option<DepthMap>,
     /// 部材を変えた後に手直しした深度か。描き直して、新しい深度に置き換える。
     patched: bool,
+    /// 形状の段の境目（半径、画素）。大きいほど粗い段を使うので、遠くの物から簡単な形になる。`fit` が読み、`balance` と `pace` が次のコマのために直す。
     detail_px: f32,
     /// 視点を動かしているか
     moving: bool,
@@ -363,13 +374,14 @@ pub struct View {
     pub(super) clock: Option<Clock>,
 }
 
-/// 動かしている間、GPU が1コマにかけてよい時間（ミリ秒）。60分の1秒のうち、画面の部品を描く分などを残す。
+/// 動かしている間、GPU が1コマにかけてよい時間（ミリ秒）。`pace` が、測った時間との比から、描く解像度（`View::scale`）を決める。
+/// 60分の1秒のうち、画面の部品を描く分などを残す。
 const BUDGET: f32 = 12.5;
 /// 止まっているときの、1コマの時間の目安（ミリ秒）。高画質の画像に替わるまでの間に使う。
 const STILL: f32 = 40.0;
 /// 画面の外の形状を、一度に先に用意しておく数
 const AHEAD: usize = 40_000;
-/// 解像度を下げる限度
+/// 解像度を下げる限度（画面の大きさを 1 とした割合）。重い建物で視点を動かすと、この値までぼやけ、止めると元の細かさに戻る。
 const COARSEST: f32 = 0.42;
 /// 木や草が画面でこれより小さく見えるとき（半径、画素）は、葉1枚の中の光の違いは見えないとみなす
 const FAR_PX: f32 = 160.0;
@@ -728,13 +740,13 @@ impl Engine {
 
     /// 1コマ描く。
     ///
-    /// 1. 変わった部材と、別のスレッドで作り終えた形状を、GPU へ送る
-    /// 2. 前のコマの深度を読み、隠れた部材の判定に使えるようにする
-    /// 3. 見える部材を選ぶ（cull）
-    /// 4. 描くクラスタの数が上限に収まるように、形状の段の境目（detail_px）を決める
-    /// 5. 部材ごとに段を選び、画面に写るクラスタだけを、描く手順ごとの一覧に入れる
-    /// 6. 足りない形状の作成を、大きく見えるものから順に依頼する
-    /// 7. 一覧を GPU へ送って描く（draw）。描いた量に合わせて、次のコマの境目を直す
+    /// 1. 変わった部材（`upload`）と、別のスレッドで作り終えた形状（`receive`）を、GPU へ送る
+    /// 2. 前のコマの深度を読み、隠れた部材の判定に使えるようにする（`read_depth`）
+    /// 3. 見える部材を選ぶ（`cull`）
+    /// 4. 描くクラスタの数が上限に収まるように、形状の段の境目（detail_px）を決める（`fit`）
+    /// 5. 部材ごとに段を選び、画面に写るクラスタだけを、描く手順ごとの一覧に入れる（`sort`）
+    /// 6. 足りない形状の作成を、大きく見えるものから順に依頼する（`request`）
+    /// 7. 一覧を GPU へ送って描く（`send_lists`、`draw`）。描いた量に合わせて、次のコマの境目を直す（`balance`）
     pub fn render(&mut self, view: &mut View, look: &Look, target: &wgpu::TextureView, w: u32, h: u32) -> Stats {
         // 描画の手順ができるまでは、作図用の表示で描く
         let look = &if self.real.real().is_some() { *look } else { Look { light: None, ..*look } };
@@ -746,21 +758,7 @@ impl Engine {
         let key = (*look, self.scene.version);
         let occlusion = self.cfg.occlusion && look.cam.ortho == 0.0;
         if occlusion {
-            let _ = self.gpu.device.poll(wgpu::PollType::Poll);
-            if let Some(m) = view.attachments.as_mut().and_then(|a| a.readback.take()) {
-                (view.depth_map, view.patched) = (Some(m), false);
-            }
-            // 深度を描いた後に部材を変えていたら、変わった部材の前の範囲だけを判定から外して使い続ける
-            if let Some(m) = view.depth_map.as_mut().filter(|m| m.key.1 != self.scene.version) {
-                let from = m.key.1;
-                let known = from >= self.scene.forgotten;
-                if known && self.scene.vacated.iter().filter(|v| v.0 > from).all(|(_, a, b)| m.open(*a, *b)) {
-                    m.key.1 = self.scene.version;
-                    view.patched = true;
-                } else {
-                    view.depth_map = None;
-                }
-            }
+            self.read_depth(view);
         }
 
         self.solid = look.solid();
@@ -784,78 +782,13 @@ impl Engine {
             ..Default::default()
         };
         let planes = look.cam.frustum(aspect);
-        let (solid, chain) = (look.solid(), look.chain());
-        let pick = |pool: &Pool, px: f32, id: u32, detail_px: f32| {
-            let i = &self.scene.instances[id as usize];
-            pool.choose(i.shape, pool.level(i, px, if solid { detail_px / DETAIL_PX } else { 1.0 }, chain))
-        };
-        // 一度に描ける数を超えそうなら、はみ出した部材を直方体にする代わりに、全体で粗い段を選び直す。
-        // 段が切り替わる回数を減らすため、境目は決まった刻みで動かす
-        let mut detail_px = if solid { DETAIL_PX * (((view.detail_px / DETAIL_PX).log2() * 2.0).round() / 2.0).exp2() } else { view.detail_px };
-        if solid && view.moving {
-            // 動かしている間は、前のコマの1つ細かい刻みから探し始めて、数え直す回数を減らす
-            detail_px = detail_px.max(view.eased / FINER);
-        }
-        let cost = |px: f32, id: u32, detail_px: f32| pick(&self.pool, px, id, detail_px).0.map_or(0, |k| self.pool.slots(k).len());
-        let sum = |detail_px: f32| visible.par_iter().flat_map_iter(|v| &v.detail).map(|(px, id)| cost(*px, *id, detail_px)).sum::<usize>();
-        let mut total = sum(detail_px);
-        while solid && detail_px < DETAIL_PX * 16.0 && total > SOLID_CLUSTERS {
-            detail_px *= FINER;
-            total = sum(detail_px);
-        }
-        // それでも多すぎるときは、画面で小さく見えるものから省く。急に遠ざかったときに、近くで使った細かい形しかないと起こる。
-        let least = if total <= MAX_CLUSTERS { 0.0 } else {
-            let list = visible.par_iter().flat_map_iter(|v| &v.detail).map(|(px, id)| (self.rank(*px, *id), cost(*px, *id, detail_px))).collect();
-            least_that_fits(list, MAX_CLUSTERS)
-        };
+        let (detail_px, least) = self.fit(view, look, &visible);
         view.eased = detail_px;
         // Rust の文法：AtomicUsize は、複数のスレッドから同時に足しても、正しく数えられる整数。fetch_add は、足す前の値を返す。
         // Relaxed は、この数だけが正しければよく、ほかの変数を読み書きする順番までは保証しなくてよいという指定。
         let count = AtomicUsize::new(0);
         // 描くものを、範囲ごとに分けて同時に選ぶ
-        let sorted: Vec<Sorted> = visible.par_iter().with_min_len(8).map(|v| {
-            let mut out = Sorted::default();
-            for (px, id) in &v.detail {
-                let (ready, want) = pick(&self.pool, *px, *id, detail_px);
-                let i = &self.scene.instances[*id as usize];
-                // まだ何も描けないものを先に作る。粗い形で見せておき、細かい形ができたら替える。
-                // 地面や舗装は、三角形を減らすと上下が入れ替わるので、初めから細かい形を作る。
-                let ground = i.category() == Role::Site as u32 && i.is_flat();
-                let quick = (ready.is_none() && !ground).then(|| self.pool.quick(i.shape, self.pool.level(i, *px, if solid { detail_px / DETAIL_PX } else { 1.0 }, chain))).flatten();
-                out.missing.extend(quick.map(|k| (*px * URGENT, k)));
-                out.missing.extend(want.map(|k| (if ready.is_none() && quick.is_none() { *px * URGENT } else { *px }, k)));
-                let slots = ready.map_or(&[][..], |k| self.pool.slots(k));
-                if slots.is_empty() || self.rank(*px, *id) < least || count.fetch_add(slots.len(), Ordering::Relaxed) + slots.len() > MAX_CLUSTERS {
-                    // 木や人や車は、直方体にすると何か分からなくなるので、形ができるまで描かない。
-                    // 離れた照明をまとめた部材などは、街区ほどの大きな箱が一瞬だけ見えることになるので、同じように描かない。
-                    if (!solid || i.category() != Role::Site as u32 || i.is_flat()) && !i.is_loose() {
-                        out.late.push(*id);
-                        out.late_px = out.late_px.max(*px);
-                    } else {
-                        out.absent += 1;
-                        out.absent_px = out.absent_px.max(*px);
-                    }
-                    continue;
-                }
-                out.count += slots.len();
-                out.whole += ready.map_or(0, |k| self.pool.whole(k));
-                let cut = (slots.len() > 1).then(|| Cut::new(&planes, i, look));
-                let bounds = ready.map_or(&[][..], |k| self.pool.bounds(k));
-                // 動かしている間の木や草と、小さく見える木や草は、三角形ごとに1回だけ光を計算する
-                let far = look.light.is_some() && (view.moving || *px < FAR_PX);
-                let mark = ready.map_or(0, |k| k % PLAIN) << LEVEL_SHIFT;
-                for (s, b) in slots.iter().zip(bounds) {
-                    if cut.as_ref().is_some_and(|c| c.hides(b)) {
-                        continue;
-                    }
-                    // 描く手順の番号。並びは Stats::kinds の説明と同じ。
-                    let k = if far && s & (OPEN_SLOT | GLASS_SLOT) == OPEN_SLOT { 5 + (s & SMALL_SLOT != 0) as usize } else if s & GLASS_SLOT != 0 { 4 } else { (s & OPEN_SLOT != 0) as usize * 2 + (s & SMALL_SLOT != 0) as usize };
-                    out.lists[k].push([*id, s & SLOT | mark]);
-                }
-                out.used.extend(ready);
-            }
-            out
-        }).collect();
+        let sorted: Vec<Sorted> = visible.par_iter().with_min_len(8).map(|v| self.sort(v, view.moving, look, &planes, (detail_px, least), &count)).collect();
         for k in sorted.iter().flat_map(|s| &s.used) {
             self.pool.touch(*k, self.frame);
         }
@@ -871,22 +804,160 @@ impl Engine {
         stats.missing = missing.len();
         missing.truncate(MAX_REQUESTS);
         self.wanted[view.id] = missing.iter().rev().map(|m| m.1).collect();
-        if solid && missing.len() < 100 && (!view.moving || self.frame.is_multiple_of(16)) {
+        stats.ahead = self.request(view, look, missing.len(), detail_px, seen.1 as f32, h as f32);
+
+        (stats.boxes, stats.panes) = self.send_lists(view, look, aspect, &visible, &late, &entries);
+        (stats.clusters, stats.boxed) = (entries.len(), late.len());
+        stats.absent = sorted.iter().map(|s| s.absent).sum();
+        stats.absent_px = sorted.iter().map(|s| s.absent_px).fold(0.0, f32::max);
+        stats.boxed_px = sorted.iter().map(|s| s.late_px).fold(0.0, f32::max);
+
+        // 描画量が目標を超えたら詳細に描く範囲を狭め、余裕ができたら戻す
+        self.balance(view, look, load);
+
+        stats.stale |= self.draw(view, look, target, (w, h), seen, &stats, occlusion.then_some(key));
+        stats.cpu_ms = start.elapsed().as_secs_f32() * 1e3;
+        stats
+    }
+
+    /// 部材 id を、画面上の半径 px で描くときの形状の段。戻り値は、いま描ける段と、本来使いたいのにまだない段（pool.rs の `choose`）。
+    fn pick(&self, look: &Look, px: f32, id: u32, detail_px: f32) -> (Option<u32>, Option<u32>) {
+        let i = &self.scene.instances[id as usize];
+        self.pool.choose(i.shape, self.pool.level(i, px, if look.solid() { detail_px / DETAIL_PX } else { 1.0 }, look.chain()))
+    }
+
+    /// 前のコマの深度（画素ごとの、いちばん手前の物までの距離）を受け取り、`view.depth_map` に置く。
+    /// `cull` がこれを読み、壁などの後ろに隠れた部材を描く一覧から外す。画面の見た目は変わらず、描く量だけが減る。
+    fn read_depth(&self, view: &mut View) {
+        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        if let Some(m) = view.attachments.as_mut().and_then(|a| a.readback.take()) {
+            (view.depth_map, view.patched) = (Some(m), false);
+        }
+        // 深度を描いた後に部材を変えていたら、変わった部材の前の範囲だけを判定から外して使い続ける
+        if let Some(m) = view.depth_map.as_mut().filter(|m| m.key.1 != self.scene.version) {
+            let from = m.key.1;
+            let known = from >= self.scene.forgotten;
+            if known && self.scene.vacated.iter().filter(|v| v.0 > from).all(|(_, a, b)| m.open(*a, *b)) {
+                m.key.1 = self.scene.version;
+                view.patched = true;
+            } else {
+                view.depth_map = None;
+            }
+        }
+    }
+
+    /// 描くクラスタの数が上限に収まるように、形状の段の境目と、描く部材の下限を決める。戻り値は (detail_px, least)。
+    ///
+    /// - `detail_px`：大きいほど、粗い段を選ぶ部材が増える。初めの値は `DETAIL_PX` で、合計が `SOLID_CLUSTERS` を超える間、`FINER` 倍ずつ大きくする。
+    ///   画面では、遠くの物の丸みや細かい凹凸から先に簡単になる
+    /// - `least`：`rank` がこれより小さい部材は、形状で描かない。合計が `MAX_CLUSTERS` に収まっていれば 0 で、何も省かない
+    fn fit(&self, view: &View, look: &Look, visible: &[Visible]) -> (f32, f32) {
+        let solid = look.solid();
+        // 一度に描ける数を超えそうなら、はみ出した部材を直方体にする代わりに、全体で粗い段を選び直す。
+        // 段が切り替わる回数を減らすため、境目は決まった刻みで動かす
+        let mut detail_px = if solid { DETAIL_PX * (((view.detail_px / DETAIL_PX).log2() * 2.0).round() / 2.0).exp2() } else { view.detail_px };
+        if solid && view.moving {
+            // 動かしている間は、前のコマの1つ細かい刻みから探し始めて、数え直す回数を減らす
+            detail_px = detail_px.max(view.eased / FINER);
+        }
+        let cost = |px: f32, id: u32, detail_px: f32| self.pick(look, px, id, detail_px).0.map_or(0, |k| self.pool.slots(k).len());
+        let sum = |detail_px: f32| visible.par_iter().flat_map_iter(|v| &v.detail).map(|(px, id)| cost(*px, *id, detail_px)).sum::<usize>();
+        let mut total = sum(detail_px);
+        while solid && detail_px < DETAIL_PX * 16.0 && total > SOLID_CLUSTERS {
+            detail_px *= FINER;
+            total = sum(detail_px);
+        }
+        // それでも多すぎるときは、画面で小さく見えるものから省く。急に遠ざかったときに、近くで使った細かい形しかないと起こる。
+        let least = if total <= MAX_CLUSTERS { 0.0 } else {
+            let list = visible.par_iter().flat_map_iter(|v| &v.detail).map(|(px, id)| (self.rank(*px, *id), cost(*px, *id, detail_px))).collect();
+            least_that_fits(list, MAX_CLUSTERS)
+        };
+        (detail_px, least)
+    }
+
+    /// 1つの範囲の部材 v について、使う段を選び、画面に写るクラスタを描く手順ごとの一覧に入れる。複数のスレッドから同時に呼ばれる。
+    ///
+    /// 一覧 `lists` は GPU へ送られ、shader.wgsl か real.wgsl で描かれる。ここで入れなかったクラスタは、画面に出ない。
+    /// - `px`：部材の画面上の半径（画素）。段の細かさと、形状を作る順を決める
+    /// - `detail_px`、`least`：`fit` で決めた、段の境目と描く下限
+    /// - `count`：全部のスレッドで選んだクラスタの合計。`MAX_CLUSTERS` を超えた部材は、直方体にするか（late）、描かない（absent）
+    fn sort(&self, v: &Visible, moving: bool, look: &Look, planes: &[(Vec3, f32); 5], (detail_px, least): (f32, f32), count: &AtomicUsize) -> Sorted {
+        let (solid, chain) = (look.solid(), look.chain());
+        let mut out = Sorted::default();
+        for (px, id) in &v.detail {
+            let (ready, want) = self.pick(look, *px, *id, detail_px);
+            let i = &self.scene.instances[*id as usize];
+            // まだ何も描けないものを先に作る。粗い形で見せておき、細かい形ができたら替える。
+            // 地面や舗装は、三角形を減らすと上下が入れ替わるので、初めから細かい形を作る。
+            let ground = i.category() == Role::Site as u32 && i.is_flat();
+            let quick = (ready.is_none() && !ground).then(|| self.pool.quick(i.shape, self.pool.level(i, *px, if solid { detail_px / DETAIL_PX } else { 1.0 }, chain))).flatten();
+            out.missing.extend(quick.map(|k| (*px * URGENT, k)));
+            out.missing.extend(want.map(|k| (if ready.is_none() && quick.is_none() { *px * URGENT } else { *px }, k)));
+            let slots = ready.map_or(&[][..], |k| self.pool.slots(k));
+            if slots.is_empty() || self.rank(*px, *id) < least || count.fetch_add(slots.len(), Ordering::Relaxed) + slots.len() > MAX_CLUSTERS {
+                // 木や人や車は、直方体にすると何か分からなくなるので、形ができるまで描かない。
+                // 離れた照明をまとめた部材などは、街区ほどの大きな箱が一瞬だけ見えることになるので、同じように描かない。
+                if (!solid || i.category() != Role::Site as u32 || i.is_flat()) && !i.is_loose() {
+                    out.late.push(*id);
+                    out.late_px = out.late_px.max(*px);
+                } else {
+                    out.absent += 1;
+                    out.absent_px = out.absent_px.max(*px);
+                }
+                continue;
+            }
+            out.count += slots.len();
+            out.whole += ready.map_or(0, |k| self.pool.whole(k));
+            let cut = (slots.len() > 1).then(|| Cut::new(planes, i, look));
+            let bounds = ready.map_or(&[][..], |k| self.pool.bounds(k));
+            // 動かしている間の木や草と、小さく見える木や草は、三角形ごとに1回だけ光を計算する
+            let far = look.light.is_some() && (moving || *px < FAR_PX);
+            let mark = ready.map_or(0, |k| k % PLAIN) << LEVEL_SHIFT;
+            for (s, b) in slots.iter().zip(bounds) {
+                if cut.as_ref().is_some_and(|c| c.hides(b)) {
+                    continue;
+                }
+                // 描く手順の番号。並びは Stats::kinds の説明と同じ。
+                let k = if far && s & (OPEN_SLOT | GLASS_SLOT) == OPEN_SLOT { 5 + (s & SMALL_SLOT != 0) as usize } else if s & GLASS_SLOT != 0 { 4 } else { (s & OPEN_SLOT != 0) as usize * 2 + (s & SMALL_SLOT != 0) as usize };
+                out.lists[k].push([*id, s & SLOT | mark]);
+            }
+            out.used.extend(ready);
+        }
+        out
+    }
+
+    /// 足りない形状の作成を、別のスレッド（pool.rs の Streamer）に依頼する。戻り値は、画面の外の分と影の分の残りの数。
+    ///
+    /// 依頼の並びは後ろほど先に作るので、影の形状、画面の外の形状、いま画面に写る形状の順に並べる。作り終えた形状は、後のコマの `receive` で受け取って画面に出る。
+    /// - `missing`：いま画面に写るのに、まだない形状の数。多い間は、画面の外の分を用意しない
+    /// - `seen`、`height`：描いた画像の高さと、画面の高さ（画素）
+    fn request(&mut self, view: &View, look: &Look, missing: usize, detail_px: f32, seen: f32, height: f32) -> usize {
+        let solid = look.solid();
+        if solid && missing < 100 && (!view.moving || self.frame.is_multiple_of(16)) {
             // 止まっている間は、次に動かし始めたときに使う段を用意する
-            let (height, px) = if view.moving { (seen.1 as f32, detail_px) } else { (h as f32 * view.scale, view.moving_px) };
-            self.ahead = self.ahead(look, height, px / DETAIL_PX);
+            let (tall, px) = if view.moving { (seen, detail_px) } else { (height * view.scale, view.moving_px) };
+            self.ahead = self.ahead(look, tall, px / DETAIL_PX);
         }
         // 影のための形状は、画面に見えている形状より後に作る
         let shadows = if solid { self.shadows() } else { vec![] };
-        stats.ahead = self.still_ahead() + shadows.len();
+        let left = self.still_ahead() + shadows.len();
         self.streamer.request([self.later(shadows), self.wanted.concat()].concat());
+        left
+    }
 
+    /// 描く部材の一覧と視点を GPU へ送る。戻り値は、直方体で描く部材の数と、そのうちガラスの数。
+    ///
+    /// - `view.boxes`：直方体で描く部材の番号。遠くて小さい部材と、形がまだない部材（late）
+    /// - `view.entries`：部材とクラスタの組（entries）
+    /// - `view.camera`：視点（`CameraUniform`）。shader.wgsl が、`view_proj` で部材の座標を画面の位置に直し、`clip` の範囲の外を描かず、`edges` と `dark` で輪郭線と背景の明暗を決める
+    fn send_lists(&self, view: &mut View, look: &Look, aspect: f32, visible: &[Visible], late: &Vec<u32>, entries: &[[u32; 2]]) -> (usize, usize) {
+        let mut glass = 0;
         // 階ごとに分けて送ると転送の呼び出しだけで数msかかるので、1回にまとめる
-        let mut boxes: Vec<u32> = visible.iter().map(|v| &v.boxes).chain([&late]).flatten().copied().collect();
+        let mut boxes: Vec<u32> = visible.iter().map(|v| &v.boxes).chain([late]).flatten().copied().collect();
         if look.light.is_some() {
             // ガラスは最後に、奥の絵と混ぜて描く
             let (panes, solid): (Vec<u32>, Vec<u32>) = boxes.iter().partition(|k| daylight::pane(&self.scene.instances[**k as usize], &self.scene.looks));
-            stats.panes = panes.len();
+            glass = panes.len();
             boxes = [solid, panes].concat();
         }
         if view.boxes.size() < boxes.len() as u64 * 4 {
@@ -896,7 +967,7 @@ impl Engine {
         }
         let queue = &self.gpu.queue;
         queue.write_buffer(&view.boxes, 0, bytemuck::cast_slice(&boxes));
-        queue.write_buffer(&view.entries, 0, bytemuck::cast_slice(&entries));
+        queue.write_buffer(&view.entries, 0, bytemuck::cast_slice(entries));
         let uniform = CameraUniform {
             view_proj: look.cam.view_proj(aspect),
             eye: look.cam.eye,
@@ -907,12 +978,13 @@ impl Engine {
             pad: Vec2::new(look.dark as u8 as f32, 0.0),
         };
         queue.write_buffer(&view.camera, 0, bytemuck::bytes_of(&uniform));
-        (stats.boxes, stats.clusters, stats.boxed) = (boxes.len(), entries.len(), late.len());
-        stats.absent = sorted.iter().map(|s| s.absent).sum();
-        stats.absent_px = sorted.iter().map(|s| s.absent_px).fold(0.0, f32::max);
-        stats.boxed_px = sorted.iter().map(|s| s.late_px).fold(0.0, f32::max);
+        (boxes.len(), glass)
+    }
 
-        // 描画量が目標を超えたら詳細に描く範囲を狭め、余裕ができたら戻す
+    /// 描いた量 load に合わせて、次のコマで使う段の境目（view.detail_px）を直す。
+    /// 平面では、目標（`target_clusters`、動かしている間は `moving_clusters`）を超えると境目を広げ、直方体で描く部材を増やす。7割を下回ると、`DETAIL_PX` まで少しずつ戻す。
+    fn balance(&self, view: &mut View, look: &Look, load: usize) {
+        let solid = look.solid();
         let goal = if view.moving { self.cfg.moving_clusters.min(self.cfg.target_clusters) } else { self.cfg.target_clusters };
         if solid {
             // 選んだ数の上限と、リアルな表示では1コマの時間（pace）で決めている。置き場が足りずに広げた境目は、少しずつ戻す。
@@ -924,10 +996,6 @@ impl Engine {
         } else if load < goal * 7 / 10 {
             view.detail_px = (view.detail_px * 0.95).max(DETAIL_PX);
         }
-
-        stats.stale |= self.draw(view, look, target, (w, h), seen, &stats, occlusion.then_some(key));
-        stats.cpu_ms = start.elapsed().as_secs_f32() * 1e3;
-        stats
     }
 
     /// 描く量が多すぎるときに、残す順の重み。直方体で代用できないものは、欠けると目立つので必ず先にする。

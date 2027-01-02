@@ -676,15 +676,7 @@ impl<'a> Reader<'a> {
             "IFCSHELLBASEDSURFACEMODEL" | "IFCFACEBASEDSURFACEMODEL" => mesh(self.shell(&r.at(0).links())),
             "IFCCLOSEDSHELL" | "IFCOPENSHELL" | "IFCCONNECTEDFACESET" => mesh(self.shell(&[id])),
             // 三角形の集まり。頂点の番号は 1 から始まる。map があれば、それを通して別の番号に読み替える。
-            "IFCTRIANGULATEDFACESET" | "IFCTRIANGULATEDIRREGULARNETWORK" => {
-                let pos = r.link(0).map_or(vec![], |p| self.points(p));
-                let map = r.at(4).nums();
-                let fix = |v: f64| if map.is_empty() { v } else { map.get(v as usize - 1).copied().unwrap_or(1.0) };
-                let n = pos.len() as f64;
-                let tri = r.at(3).list().iter().map(Val::nums).filter(|t| t.len() == 3 && t.iter().all(|v| *v >= 1.0));
-                let idx = tri.filter(|t| t.iter().all(|v| fix(*v) >= 1.0 && fix(*v) <= n)).flat_map(|t| t.into_iter().map(|v| fix(v) as u32 - 1).collect::<Vec<_>>()).collect();
-                mesh(Tris { pos, idx })
-            }
+            "IFCTRIANGULATEDFACESET" | "IFCTRIANGULATEDIRREGULARNETWORK" => mesh(self.triangles(&r)),
             // 多角形の面の集まり。穴のある面も含む。
             "IFCPOLYGONALFACESET" => {
                 let pos = r.link(0).map_or(vec![], |p| self.points(p));
@@ -706,25 +698,7 @@ impl<'a> Reader<'a> {
                 items.into_iter().flat_map(|i| self.item(i, depth + 1, miss)).map(|p| Piece { geo: p.geo.moved(&m), ..p }).collect()
             }
             // 立体どうしの足し引き。相手が HALFSPACE（平面の片側全体）なら、平面で切る計算で済ませる。
-            "IFCBOOLEANCLIPPINGRESULT" | "IFCBOOLEANRESULT" => {
-                let mut list = r.link(1).map_or(vec![], |a| self.item(a, depth + 1, miss));
-                let (Some(op), Some(id)) = (r.text(0), r.link(2)) else { return list };
-                let Some(h) = self.file.row(id) else { return list };
-                if op == "UNION" {
-                    list.extend(self.item(id, depth + 1, miss));
-                } else if h.name.contains("HALFSPACE") {
-                    if let Some(s) = h.link(0).and_then(|s| self.file.row(s)) {
-                        self.halve(&mut list, &h, self.axes(s.link(0)), op == "INTERSECTION", miss);
-                    }
-                } else {
-                    // 引く側は深さを余分に増やして早く上限に達するようにし、参照が循環したファイルで呼び出しが増え続けるのを防ぐ
-                    let tools: Vec<Tris> = self.item(id, depth + 4, miss).iter().map(|p| p.geo.tris()).collect();
-                    for x in &mut list {
-                        x.cut(&tools, op == "INTERSECTION", miss);
-                    }
-                }
-                list
-            }
+            "IFCBOOLEANCLIPPINGRESULT" | "IFCBOOLEANRESULT" => self.boolean(&r, depth, miss),
             "IFCCSGSOLID" => r.link(0).map_or(vec![], |t| self.item(t, depth + 1, miss)),
             "IFCBLOCK" | "IFCRIGHTCIRCULARCYLINDER" => {
                 let n = |i: usize| r.num(i).unwrap_or(0.0) * self.unit;
@@ -742,20 +716,7 @@ impl<'a> Reader<'a> {
                 vec![Piece { geo: Geo::Extrude { at, profile, dir: at.transform_vector3(DVec3::Z) * h }, color, clipped: false, carved: false }]
             }
             // 線に沿って円を動かした立体（鉄筋や管）。折れ線の区間ごとに円柱を置く。
-            "IFCSWEPTDISKSOLID" => {
-                let p = r.link(0).map_or(vec![], |c| self.curve(c, 0));
-                let radius = r.num(1).unwrap_or(0.01) * self.unit;
-                let mut t = Tris::default();
-                for w in p.windows(2).filter(|w| w[0].distance(w[1]) > 0.1) {
-                    let base = t.pos.len() as u32;
-                    let mut m = crate::geometry::Mesh::default();
-                    let o = w[0];
-                    m.bar([0.0; 3], ((w[1] - o) / 1000.0).as_vec3().into(), (radius / 1000.0) as f32);
-                    t.pos.extend(m.pos.iter().map(|q| o + glam::Vec3::from(*q).as_dvec3() * 1000.0));
-                    t.idx.extend(m.idx.iter().map(|i| i + base));
-                }
-                mesh(t)
-            }
+            "IFCSWEPTDISKSOLID" => mesh(self.pipe(&r)),
             // 立体ではなく、範囲や線を表すもの
             "IFCBOUNDINGBOX" | "IFCGEOMETRICCURVESET" | "IFCGEOMETRICSET" | "IFCPOLYLINE" => vec![],
             other => {
@@ -768,6 +729,55 @@ impl<'a> Reader<'a> {
         }
         out.retain(|p| !matches!(&p.geo, Geo::Mesh(t) if t.idx.is_empty()));
         out
+    }
+
+    /// 三角形の集まりを読む。番号が範囲の外にある三角形は、除いて続ける。
+    fn triangles(&self, r: &Row) -> Tris {
+        let pos = r.link(0).map_or(vec![], |p| self.points(p));
+        let map = r.at(4).nums();
+        let fix = |v: f64| if map.is_empty() { v } else { map.get(v as usize - 1).copied().unwrap_or(1.0) };
+        let n = pos.len() as f64;
+        let tri = r.at(3).list().iter().map(Val::nums).filter(|t| t.len() == 3 && t.iter().all(|v| *v >= 1.0));
+        let idx = tri.filter(|t| t.iter().all(|v| fix(*v) >= 1.0 && fix(*v) <= n)).flat_map(|t| t.into_iter().map(|v| fix(v) as u32 - 1).collect::<Vec<_>>()).collect();
+        Tris { pos, idx }
+    }
+
+    /// 立体どうしの足し引き。窓や扉の穴、屋根の勾配で切った壁などが、この計算を通って画面の形になる。
+    /// op は UNION（足す）、DIFFERENCE（引く）、INTERSECTION（重なりだけを残す）のどれか。
+    fn boolean(&self, r: &Row, depth: usize, miss: &mut Log) -> Vec<Piece> {
+        let mut list = r.link(1).map_or(vec![], |a| self.item(a, depth + 1, miss));
+        let (Some(op), Some(id)) = (r.text(0), r.link(2)) else { return list };
+        let Some(h) = self.file.row(id) else { return list };
+        if op == "UNION" {
+            list.extend(self.item(id, depth + 1, miss));
+        } else if h.name.contains("HALFSPACE") {
+            if let Some(s) = h.link(0).and_then(|s| self.file.row(s)) {
+                self.halve(&mut list, &h, self.axes(s.link(0)), op == "INTERSECTION", miss);
+            }
+        } else {
+            // 引く側は深さを余分に増やして早く上限に達するようにし、参照が循環したファイルで呼び出しが増え続けるのを防ぐ
+            let tools: Vec<Tris> = self.item(id, depth + 4, miss).iter().map(|p| p.geo.tris()).collect();
+            for x in &mut list {
+                x.cut(&tools, op == "INTERSECTION", miss);
+            }
+        }
+        list
+    }
+
+    /// 線に沿って円を動かした立体（鉄筋や管）。radius は管の半径（mm）。
+    fn pipe(&self, r: &Row) -> Tris {
+        let p = r.link(0).map_or(vec![], |c| self.curve(c, 0));
+        let radius = r.num(1).unwrap_or(0.01) * self.unit;
+        let mut t = Tris::default();
+        for w in p.windows(2).filter(|w| w[0].distance(w[1]) > 0.1) {
+            let base = t.pos.len() as u32;
+            let mut m = crate::geometry::Mesh::default();
+            let o = w[0];
+            m.bar([0.0; 3], ((w[1] - o) / 1000.0).as_vec3().into(), (radius / 1000.0) as f32);
+            t.pos.extend(m.pos.iter().map(|q| o + glam::Vec3::from(*q).as_dvec3() * 1000.0));
+            t.idx.extend(m.idx.iter().map(|i| i + base));
+        }
+        t
     }
 
     /// 平面 plane の片側（h が範囲付きなら、その範囲の中だけ）を切り落とす。keep なら、そこだけを残す。

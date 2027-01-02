@@ -5,47 +5,18 @@ use super::{Kit, p, town};
 use crate::geometry::{BASE, FROST, GLASS, INNER, WOOD};
 use glam::DVec3;
 
+/// 彫り込んだ面は、内側の仕上げにする。part は、立体の面ごとに付けた番号で、0 が元の面。
+fn skin(part: u32) -> u8 {
+    if part == 0 { BASE } else { INNER }
+}
+
 /// 堂内は x 0〜20m、y 0〜9m。祭壇は東（x の大きい側）、入口は西。
 pub fn chapel(k: &mut Kit, z: &[f64]) {
     let f = z[1];
     let (len, wide, eave) = (20_000.0, 9000.0, 8600.0);
-    // 彫り込んだ面は、内側の仕上げにする
-    let skin = |part: u32| if part == 0 { BASE } else { INNER };
 
     // ---- 南の厚い壁：外は小さく、内へ広がる窓 ----
-    let south = cuboid(0, [-500.0, -1300.0, 0.0], [len + 300.0, 0.0, eave]);
-    let mut holes = vec![];
-    let mut panes: Option<bim_kernel::Body> = None;
-    let mut seed = 11u32;
-    let mut rand = |a: f64, b: f64| {
-        seed = seed.wrapping_mul(48_271) % 2_147_483_647;
-        a + (b - a) * (seed % 1000) as f64 / 1000.0
-    };
-    for (row, z0) in [1500.0, 3900.0, 6350.0].into_iter().enumerate() {
-        for i in 0..7 {
-            let x = 1900.0 + i as f64 * 2650.0 + if row == 1 { 900.0 } else { 0.0 } + rand(-260.0, 260.0);
-            if x > len - 1500.0 || rand(0.0, 1.0) < 0.12 {
-                continue;
-            }
-            let zc = f + z0 + rand(-280.0, 280.0);
-            // 外と内の、幅と高さの半分
-            let (a, b) = (rand(150.0, 620.0), rand(140.0, 640.0));
-            let (c, d) = (a + rand(330.0, 620.0), b + rand(260.0, 560.0));
-            let (sx, sz) = (rand(-180.0, 180.0), rand(-160.0, 160.0));
-            let quad = |x: f64, z: f64, w: f64, h: f64, y: f64| [[x - w, y, z - h], [x + w, y, z - h], [x + w, y, z + h], [x - w, y, z + h]];
-            holes.push(funnel(1, quad(x, zc, a, b, -1310.0), quad(x + sx, zc + sz, c.min(1180.0), d.min(1080.0), 10.0)));
-            // 外の面から少し入った所に、ガラスをはめる
-            let g = cuboid(if (i + row) % 4 == 1 { 3 } else { 2 }, [x - c, -1130.0, zc - d], [x + c, -1118.0, zc + d]);
-            panes = Some(match panes { Some(s) => join(&s, &g), None => g });
-        }
-    }
-    k.carve("礼拝堂の壁", &cut(&south, &holes), skin);
-    // ガラスは、穴の形に切り抜く
-    if let Some(s) = panes {
-        let fit = holes.iter().skip(1).fold(holes[0].clone(), |a, b| join(&a, b));
-        let glass = s.combine(&fit, bim_kernel::Op::Intersect).expect("窓のガラス");
-        k.carve("彫り込み窓のガラス", &glass, |part| if part == 3 { FROST } else { GLASS });
-    }
+    south_wall(k, f, len, eave);
 
     // ---- 西の壁：入口と、その上の細い切れ込み。夕日が祭壇まで届く ----
     let west = cuboid(0, [-500.0, 0.0, 0.0], [0.0, wide + 500.0, eave]);
@@ -81,6 +52,57 @@ pub fn chapel(k: &mut Kit, z: &[f64]) {
     k.flat("天窓", p(len + 300.0, wide / 2.0 - 3300.0), p(len + 3000.0, wide / 2.0 + 3300.0), 9920.0);
 
     // ---- 床、祭壇 ----
+    furnish(k, f, (len, wide, eave));
+
+    outside(k, f);
+
+    // ---- 構図 ----
+    k.shot("水面ごしの夕景", [-10.5, -17.5, 1.7], 42.0, 8.5, |s| (s.month, s.day, s.hour, s.lens, s.clouds, s.haze) = (10, 24, 16.4, 24.0, 0.5, 1.4));
+    k.shot("堂内 南の窓の光", [1.2, 6.4, 1.75], -7.0, 7.0, |s| (s.month, s.day, s.hour, s.lens) = (11, 20, 10.3, 20.0));
+    k.shot("堂内 祭壇", [9.6, 4.5, 1.6], 0.0, 8.0, |s| (s.month, s.day, s.hour, s.lens) = (6, 10, 12.2, 26.0));
+    k.shot("日暮れの入口", [-19.0, 0.6, 1.5], 14.0, 7.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds, s.exposure, s.glow) = (11, 5, 16.95, 28.0, 0.55, -0.75, 0.4));
+}
+
+/// 南の厚い壁。外は小さく、内へ広がる窓を、幾何カーネルで彫り込む。窓の位置と大きさは、決まった種から作る乱数でずらすので、いつも同じ形になる。
+/// f は床、eave は軒の高さ、len は堂内の長さ（mm）。
+fn south_wall(k: &mut Kit, f: f64, len: f64, eave: f64) {
+    let south = cuboid(0, [-500.0, -1300.0, 0.0], [len + 300.0, 0.0, eave]);
+    let mut holes = vec![];
+    let mut panes: Option<bim_kernel::Body> = None;
+    let mut seed = 11u32;
+    let mut rand = |a: f64, b: f64| {
+        seed = seed.wrapping_mul(48_271) % 2_147_483_647;
+        a + (b - a) * (seed % 1000) as f64 / 1000.0
+    };
+    for (row, z0) in [1500.0, 3900.0, 6350.0].into_iter().enumerate() {
+        for i in 0..7 {
+            let x = 1900.0 + i as f64 * 2650.0 + if row == 1 { 900.0 } else { 0.0 } + rand(-260.0, 260.0);
+            if x > len - 1500.0 || rand(0.0, 1.0) < 0.12 {
+                continue;
+            }
+            let zc = f + z0 + rand(-280.0, 280.0);
+            // 外と内の、幅と高さの半分
+            let (a, b) = (rand(150.0, 620.0), rand(140.0, 640.0));
+            let (c, d) = (a + rand(330.0, 620.0), b + rand(260.0, 560.0));
+            let (sx, sz) = (rand(-180.0, 180.0), rand(-160.0, 160.0));
+            let quad = |x: f64, z: f64, w: f64, h: f64, y: f64| [[x - w, y, z - h], [x + w, y, z - h], [x + w, y, z + h], [x - w, y, z + h]];
+            holes.push(funnel(1, quad(x, zc, a, b, -1310.0), quad(x + sx, zc + sz, c.min(1180.0), d.min(1080.0), 10.0)));
+            // 外の面から少し入った所に、ガラスをはめる
+            let g = cuboid(if (i + row) % 4 == 1 { 3 } else { 2 }, [x - c, -1130.0, zc - d], [x + c, -1118.0, zc + d]);
+            panes = Some(match panes { Some(s) => join(&s, &g), None => g });
+        }
+    }
+    k.carve("礼拝堂の壁", &cut(&south, &holes), skin);
+    // ガラスは、穴の形に切り抜く
+    if let Some(s) = panes {
+        let fit = holes.iter().skip(1).fold(holes[0].clone(), |a, b| join(&a, b));
+        let glass = s.combine(&fit, bim_kernel::Op::Intersect).expect("窓のガラス");
+        k.carve("彫り込み窓のガラス", &glass, |part| if part == 3 { FROST } else { GLASS });
+    }
+}
+
+/// 床、祭壇、十字架、会衆席、照明、人。g は仕上げた床の高さ（mm）。
+fn furnish(k: &mut Kit, f: f64, (len, wide, eave): (f64, f64, f64)) {
     k.flat("FS べた基礎", p(-500.0, -1300.0), p(len + 3700.0, wide + 500.0), f - 20.0);
     k.flat("石の床", p(0.0, 0.0), p(len + 300.0, wide), f + 14.0);
     let g = f + 14.0;
@@ -116,7 +138,10 @@ pub fn chapel(k: &mut Kit, z: &[f64]) {
     for (n, x, y, a) in [("人物 女性 白", 6300.0, 3900.0, 90.0), ("人物", 13_200.0, 4000.0, 90.0)] {
         k.put(n, x, y, g, a);
     }
+}
 
+/// 鐘塔と庭。庭には、水面、石の道、松と草、歩く人を置く。
+fn outside(k: &mut Kit, f: f64) {
     // ---- 鐘塔 ----
     let (tx, ty) = (-6200.0, 8200.0);
     let tower = cut(&cuboid(0, [tx, ty, 0.0], [tx + 2400.0, ty + 2400.0, 15_500.0]), &[
@@ -161,10 +186,4 @@ pub fn chapel(k: &mut Kit, z: &[f64]) {
         k.put(if i % 4 == 3 { "草花" } else { "穂のある草" }, x, y, 0.0, t * 47.0);
     }
     town::walkers(k, &[(-9500.0, 4200.0, 90.0), (-10_100.0, 5000.0, 95.0), (-20_300.0, 4600.0, 100.0)], 42.0);
-
-    // ---- 構図 ----
-    k.shot("水面ごしの夕景", [-10.5, -17.5, 1.7], 42.0, 8.5, |s| (s.month, s.day, s.hour, s.lens, s.clouds, s.haze) = (10, 24, 16.4, 24.0, 0.5, 1.4));
-    k.shot("堂内 南の窓の光", [1.2, 6.4, 1.75], -7.0, 7.0, |s| (s.month, s.day, s.hour, s.lens) = (11, 20, 10.3, 20.0));
-    k.shot("堂内 祭壇", [9.6, 4.5, 1.6], 0.0, 8.0, |s| (s.month, s.day, s.hour, s.lens) = (6, 10, 12.2, 26.0));
-    k.shot("日暮れの入口", [-19.0, 0.6, 1.5], 14.0, 7.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds, s.exposure, s.glow) = (11, 5, 16.95, 28.0, 0.55, -0.75, 0.4));
 }

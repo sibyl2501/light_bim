@@ -357,16 +357,7 @@ impl App {
         match word("do") {
             // 道具、操作、分類の一覧。起動したときに1回だけ使う。
             "catalog" => return Ok(catalog()),
-            "run" => {
-                match word("name") {
-                    "Copy" => a.copy(),
-                    "Paste" => a.paste(),
-                    name => {
-                        let action = actions().find(|x| format!("{x:?}") == name).with_context(|| format!("操作 {name} がない"))?;
-                        a.run(action);
-                    }
-                }
-            }
+            "run" => a.run_named(word("name"))?,
             "level" => {
                 a.level = id("id");
                 a.input.points.clear();
@@ -395,13 +386,7 @@ impl App {
             "layers.all" => a.every_layer(true),
             "layers.none" => a.every_layer(false),
             // レイヤーの部材をすべて選ぶ
-            "pick" => {
-                let (role, ty) = (v["role"].as_u64(), v["type"].as_u64());
-                let d = &a.doc.data;
-                let fits = |t: Id| Some(t as u64) == ty || ty.is_none() && d.types.get(&t).is_some_and(|t| Some(t.role as u64) == role);
-                let ids: Vec<Id> = d.elements.iter().filter(|e| fits(e.1.ty)).map(|e| *e.0).collect();
-                a.select(ids, false);
-            }
+            "pick" => a.pick_layer(v["role"].as_u64(), v["type"].as_u64()),
             "xray" => a.xray = !a.xray,
             "shade" => a.toggle_shade(),
             "fine" => a.toggle_fine(),
@@ -437,15 +422,7 @@ impl App {
             "stop" => a.stop_render(),
             "open" => a.open(&PathBuf::from(word("path")), None)?,
             // 種類に応じてファイルを読み込む。Finder から作図面へドラッグしたときに使う。
-            "load" => {
-                let p = PathBuf::from(word("path"));
-                match p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
-                    Some("lbim") => a.open(&p, None)?,
-                    Some("ifc") => a.load_ifc(p, crate::ifc_read::How::View),
-                    Some("glb" | "gltf") => a.load_model(p),
-                    _ => a.ask_underlay(&p),
-                }
-            }
+            "load" => a.load_any(PathBuf::from(word("path")))?,
             "dark" => a.darken(v["on"].as_bool().unwrap_or(false)),
             // 作図面の上に浮かせた欄で隠れる幅：左、右、上、下と、欄を開いたときの左、右
             "cover" => {
@@ -469,6 +446,38 @@ impl App {
             other => return Err(anyhow!("知らない指示：{other}")),
         }
         Ok(Value::Null)
+    }
+
+    /// 名前で指定した操作を実行する。メニュー、ボタン、キーの操作は、Swift から `Action` の名前で届く。
+    fn run_named(&mut self, word: &str) -> Result<()> {
+        match word {
+            "Copy" => self.copy(),
+            "Paste" => self.paste(),
+            name => {
+                let action = actions().find(|x| format!("{x:?}") == name).with_context(|| format!("操作 {name} がない"))?;
+                self.run(action);
+            }
+        }
+        Ok(())
+    }
+
+    /// レイヤーの部材をすべて選ぶ。ty（符号の番号）があればその符号、なければ分類 role の部材が対象になる。
+    fn pick_layer(&mut self, role: Option<u64>, ty: Option<u64>) {
+        let d = &self.doc.data;
+        let fits = |t: Id| Some(t as u64) == ty || ty.is_none() && d.types.get(&t).is_some_and(|t| Some(t.role as u64) == role);
+        let ids: Vec<Id> = d.elements.iter().filter(|e| fits(e.1.ty)).map(|e| *e.0).collect();
+        self.select(ids, false);
+    }
+
+    /// 拡張子に応じてファイルを読み込む。建物と IFC は開き、glTF は部品に、それ以外は下図にする。
+    fn load_any(&mut self, p: PathBuf) -> Result<()> {
+        match p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
+            Some("lbim") => self.open(&p, None)?,
+            Some("ifc") => self.load_ifc(p, crate::ifc_read::How::View),
+            Some("glb" | "gltf") => self.load_model(p),
+            _ => self.ask_underlay(&p),
+        }
+        Ok(())
     }
 }
 

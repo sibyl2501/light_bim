@@ -391,6 +391,9 @@ impl Wall {
     }
 }
 
+/// 階ごとの、階の番号、位置の番号、床の高さ（mm）と、その階に入れる部材と部屋
+type Storeys = BTreeMap<Id, (Ref, Ref, f64, Vec<Ref>)>;
+
 /// 建物を IFC4 で to に書く。seed は GlobalId の元になる、建物ごとの番号。
 pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str, to: &mut dyn io::Write) -> io::Result<()> {
     let mut used = std::collections::HashSet::new();
@@ -412,22 +415,7 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str, to: 
     let units = w.add(format!("IFCUNITASSIGNMENT({})", list(&units)));
     let g = w.guid("project", 0);
     let project = w.add(format!("IFCPROJECT({g},$,{},$,$,$,$,(#{context}),#{units})", text(name)));
-    let at = w.placement(None, DVec3::ZERO, DVec3::Z, DVec3::X);
-    let g = w.guid("site", 0);
-    // 敷地の位置と説明。説明がなければ、ほかのソフトでも見えるように、元にしたデータの出典を入れる。
-    let land = data.sites.values().next();
-    let angle = |v: Option<f64>| v.map_or("$".to_owned(), degrees);
-    let source = land.map_or("", |s| &s.source);
-    let note = land.map_or("", |s| &s.note);
-    let note = Some(if note.is_empty() { source } else { note }).filter(|n| !n.is_empty()).map_or("$".to_owned(), text);
-    let (lat, lon) = (angle(land.and_then(|s| s.latitude)), angle(land.and_then(|s| s.longitude)));
-    let site = w.add(format!("IFCSITE({g},$,{},{note},$,#{at},$,$,.ELEMENT.,{lat},{lon},$,$,$)", text("敷地")));
-    if !source.is_empty() {
-        let v = w.add(format!("IFCPROPERTYSINGLEVALUE({},$,IFCTEXT({}),$)", text(crate::ifc_info::SOURCE.1), text(source)));
-        let g = w.guid("source", 0);
-        let set = w.add(format!("IFCPROPERTYSET({g},$,{},$,(#{v}))", text(crate::ifc_info::SOURCE.0)));
-        w.relate("IFCRELDEFINESBYPROPERTIES", "source-of", 0, format!("(#{site}),#{set}"));
-    }
+    let (site, at) = write_site(&mut w, data);
     let at = w.placement(Some(at), DVec3::ZERO, DVec3::Z, DVec3::X);
     let g = w.guid("building", 0);
     let building = w.add(format!("IFCBUILDING({g},$,{},$,$,#{at},$,$,.ELEMENT.,$,$,$)", text(name)));
@@ -435,7 +423,7 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str, to: 
     w.relate("IFCRELAGGREGATES", "agg-site", 0, format!("#{site},(#{building})"));
 
     // 階
-    let mut storeys: BTreeMap<Id, (Ref, Ref, f64, Vec<Ref>)> = BTreeMap::new();
+    let mut storeys = Storeys::new();
     for (id, l) in data.sorted_levels() {
         let place = w.placement(Some(at), DVec3::Z * l.z, DVec3::Z, DVec3::X);
         let g = w.guid("storey", id as u64);
@@ -475,6 +463,42 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str, to: 
         }
     }
     // 部屋
+    write_rooms(&mut w, data, &storeys, body);
+    // 部材と部屋を、それぞれの階に入れる
+    for (id, s) in &storeys {
+        if !s.3.is_empty() {
+            w.relate("IFCRELCONTAINEDINSPATIALSTRUCTURE", "contain", *id as u64, format!("{},#{}", list(&s.3), s.0));
+        }
+    }
+
+    write_types(&mut w, data, &by_type);
+    finish(w)
+}
+
+/// 敷地を書く。戻り値は、敷地と、その位置の番号。
+/// `Site` の緯度と経度は、ほかのソフトで日影を求めるときの位置になる。出典（source）は、ほかのソフトでも見えるように、専用の属性にも入れる。
+fn write_site(w: &mut Writer, data: &Data) -> (Ref, Ref) {
+    let at = w.placement(None, DVec3::ZERO, DVec3::Z, DVec3::X);
+    let g = w.guid("site", 0);
+    // 敷地の位置と説明。説明がなければ、ほかのソフトでも見えるように、元にしたデータの出典を入れる。
+    let land = data.sites.values().next();
+    let angle = |v: Option<f64>| v.map_or("$".to_owned(), degrees);
+    let source = land.map_or("", |s| &s.source);
+    let note = land.map_or("", |s| &s.note);
+    let note = Some(if note.is_empty() { source } else { note }).filter(|n| !n.is_empty()).map_or("$".to_owned(), text);
+    let (lat, lon) = (angle(land.and_then(|s| s.latitude)), angle(land.and_then(|s| s.longitude)));
+    let site = w.add(format!("IFCSITE({g},$,{},{note},$,#{at},$,$,.ELEMENT.,{lat},{lon},$,$,$)", text("敷地")));
+    if !source.is_empty() {
+        let v = w.add(format!("IFCPROPERTYSINGLEVALUE({},$,IFCTEXT({}),$)", text(crate::ifc_info::SOURCE.1), text(source)));
+        let g = w.guid("source", 0);
+        let set = w.add(format!("IFCPROPERTYSET({g},$,{},$,(#{v}))", text(crate::ifc_info::SOURCE.0)));
+        w.relate("IFCRELDEFINESBYPROPERTIES", "source-of", 0, format!("(#{site}),#{set}"));
+    }
+    (site, at)
+}
+
+/// 部屋を、床から上の階までの高さの立体（IfcSpace）として書き、床面積を付ける。ほかのソフトでは、室名と面積として表示される。
+fn write_rooms(w: &mut Writer, data: &Data, storeys: &Storeys, body: Ref) {
     for (id, room) in &data.rooms {
         let Some((storey, parent, z, _)) = storeys.get(&room.level) else { continue };
         let (storey, parent) = (*storey, *parent);
@@ -495,16 +519,14 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str, to: 
         let set = w.add(format!("IFCELEMENTQUANTITY({g},$,'Qto_SpaceBaseQuantities',$,$,(#{q}))"));
         w.relate("IFCRELDEFINESBYPROPERTIES", "room-define", *id as u64, format!("(#{r}),#{set}"));
     }
-    // 部材と部屋を、それぞれの階に入れる
-    for (id, s) in &storeys {
-        if !s.3.is_empty() {
-            w.relate("IFCRELCONTAINEDINSPATIALSTRUCTURE", "contain", *id as u64, format!("{},#{}", list(&s.3), s.0));
-        }
-    }
+}
 
+/// 符号を「型」として書き、使っている部材と、材料か層構成に結び付ける。ほかのソフトでは、部材を選んだときの型の名前と材料になる。
+/// by_type は、符号と IFC の種類の組ごとの、書いた部材の番号。
+fn write_types(w: &mut Writer, data: &Data, by_type: &BTreeMap<(Id, &str, &str), Vec<Ref>>) {
     // 符号を「型」として書き、材料を結び付ける
     let mut materials: BTreeMap<String, Vec<Ref>> = BTreeMap::new();
-    for ((id, class, kind), members) in &by_type {
+    for ((id, class, kind), members) in by_type {
         let t = &data.types[id];
         let key = format!("{class}{kind}");
         let g = w.guid(&key, *id as u64);
@@ -531,7 +553,6 @@ pub fn write(data: &Data, model: &Model, name: &str, seed: u64, time: &str, to: 
         let m = w.share(format!("IFCMATERIAL({},$,$)", text(name)));
         w.relate("IFCRELASSOCIATESMATERIAL", "material", i as u64, format!("{},#{m}", list(types)));
     }
-    finish(w)
 }
 
 /// 終わりの行を書き、書き込みに失敗していれば、その理由を返す

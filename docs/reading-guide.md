@@ -207,6 +207,8 @@ flowchart LR
 | 中身を取り出す `std::mem::take` | `view/scene.rs` の `Scene::compact` |
 | 分解して名前を付ける `if let [a, b] = …`、`名前 @ パターン`、`1..` | `make/build.rs` の `stair_void`、`crates/city/src/main.rs` の `name`、`data/save.rs` の `version` |
 | 構造体を分解して写す `let &mut Sash { a, b, .. } = self` | `solid/sash.rs` の `Sash::sash` |
+| 引数の所で分解する `(w, d): (f64, f64)` | `samples/house.rs` の `villa_frame` |
+| 可変の参照を借り直す `&mut *x` | `crates/city/src/building/window.rs` の `sash` |
 | `if let … && 条件` | `crates/kernel/src/tree.rs` の `join` |
 | 名前を付けた繰り返し `'find: for` | `crates/city/src/building/shell.rs` |
 | コードを作る `macro_rules!` | `solid/geometry.rs` の `materials!` |
@@ -228,7 +230,7 @@ flowchart LR
 |---|---|
 | 編集データ | `data/` 以下。`doc.rs` データと履歴、`save.rs` 保存、`ids.rs` 番号を鍵にする表、`asset.rs` 取り込んだ画像・線・立体と下図 |
 | 部材を作る、直す | `make/` 以下。`presets.rs` 初めから入れておく符号、`template.rs` 新しい建物の作成、`build.rs` 一括配置と小屋組、`edit.rs` 延長・切断・分割、`group.rs` グループ、`trim.rs` 端の納まり |
-| 見本の建物 | `samples/` 以下。建物ごとのファイルと、`frames.rs` 躯体だけの見本、`around.rs` 取り込んだ建物の周辺 |
+| 見本の建物 | `samples/` 以下。建物ごとのファイルと、`types.rs` 見本だけで使う符号、`frames.rs` 躯体だけの見本、`around.rs` 取り込んだ建物の周辺 |
 | 街並み | `crates/city/src/` 以下。本体とは別のクレートで、`light-bim-city` というコマンドになる。`main.rs` 引数の受け付けと、緯度と経度の変換、`site.rs` 仕上げの指定と部材の配置、`soup.rs` 面から三角形の立体を作る処理、`night.rs` 夜の照明。ほかは次のフォルダに分けてある |
 | 　元のデータ | `crates/city/src/load/`：`gml.rs` 3D都市モデル（CityGML）、`osm.rs` OpenStreetMap、`land.rs` 標高と道路、`aerial.rs` 空中写真から読む屋上の色、`source.rs` 読み込みの手順 |
 | 　道路、川、鉄道 | `crates/city/src/road/`：`roads.rs` 中心線から作る道路、`street.rs` 街路樹、白線、人、車、`deck.rs` 歩行者デッキと高架、`overpass.rs` 歩道橋、`viaduct.rs` 高速道路、`bridge.rs` 川を渡る橋、`river.rs` 水面と護岸、`train.rs` 電車 |

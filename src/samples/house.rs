@@ -140,11 +140,13 @@ impl Kit<'_, '_> {
     }
 }
 
+/// 間仕切り：始点、終点、開口
+type Partition = (DVec2, DVec2, Vec<Opening>);
+
 /// 木造2階建て。南（y の小さい側）に庭、北に玄関と道路。
 pub fn villa(k: &mut Kit, z: &[f64]) {
     let (w, d) = (10_010.0, 7280.0);
     let (f1, f2, eave) = (z[1], z[2], z[3]);
-    let v = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
     let ring = corners(DVec2::ZERO, p(w, d));
     let (black, frost) = ((0, 0), (0, 1));
     let base = f1 - 160.0;
@@ -166,19 +168,18 @@ pub fn villa(k: &mut Kit, z: &[f64]) {
         vec![hole(900.0, 940.0, 900.0, 1000.0, Awning, black), hole(3700.0, 940.0, 1200.0, 900.0, Sliding, black), hole(5950.0, 1000.0, 800.0, 900.0, Window, black), hole(8300.0, 1340.0, 600.0, 600.0, Awning, frost)],
         vec![hole(700.0, 1340.0, 600.0, 600.0, Awning, frost), hole(4600.0, 940.0, 1200.0, 1100.0, Sliding, black)],
     ];
-    let span = |o: &[Opening], z: f64| o.iter().map(|o| (o.at, o.at + o.w, z + o.sill, z + o.sill + o.h)).collect::<Vec<_>>();
 
     // ---- 間仕切り：(始点, 終点, 開口) ----
     let (y1, y2) = (4550.0, 3640.0);
     let (x1, x2, x3) = (2730.0, 4550.0, 7280.0);
-    let inner1: Vec<(DVec2, DVec2, Vec<Opening>)> = vec![
+    let inner1: Vec<Partition> = vec![
         (p(90.0, y1), p(w - 90.0, y1), vec![hole(1400.0, 0.0, 800.0, 2050.0, SlideDoor, (4, 0)), hole(2900.0, 0.0, 1350.0, 2150.0, Open, black), hole(5350.0, 0.0, 850.0, 2100.0, GlassDoor, (4, 0)), hole(8100.0, 0.0, 800.0, 2050.0, SlideDoor, (4, 0))]),
         (p(x3, 90.0), p(x3, y1 - 65.0), vec![hole(1700.0, 0.0, 1700.0, 2050.0, SlideDoor, (4, 0))]),
         (p(x1, y1 + 65.0), p(x1, d - 90.0), vec![hole(500.0, 0.0, 750.0, 2050.0, Door, (4, 0))]),
         (p(x2, y1 + 65.0), p(x2, d - 90.0), vec![hole(120.0, 0.0, 1100.0, 2150.0, Open, black)]),
         (p(x3, y1 + 65.0), p(x3, d - 90.0), vec![hole(500.0, 0.0, 750.0, 2050.0, Open, black)]),
     ];
-    let inner2: Vec<(DVec2, DVec2, Vec<Opening>)> = vec![
+    let inner2: Vec<Partition> = vec![
         (p(90.0, y2), p(w - 90.0, y2), vec![hole(3200.0, 0.0, 800.0, 2050.0, Door, (4, 0)), hole(5500.0, 0.0, 800.0, 2050.0, Door, (4, 0)), hole(8000.0, 0.0, 800.0, 2050.0, Door, (4, 0))]),
         (p(x2, 90.0), p(x2, y2 - 65.0), vec![]),
         (p(x3, 90.0), p(x3, y2 - 65.0), vec![]),
@@ -190,71 +191,11 @@ pub fn villa(k: &mut Kit, z: &[f64]) {
     ];
 
     // ---- 基礎と軸組 ----
-    let sides: Vec<(DVec2, DVec2)> = (0..4).map(|i| (ring[i], ring[(i + 1) % 4])).collect();
-    // 間仕切りの芯。外壁の芯まで延ばす。
-    let core = |list: &[(DVec2, DVec2, Vec<Opening>)], z: f64| -> Vec<Line> {
-        list.iter().map(|(a, b, o)| {
-            let snap = |c: DVec2| p(near(c.x, &[0.0, x1, x2, x3, w]), near(c.y, &[0.0, y2, y1, d]));
-            let (s, e) = (snap(*a), snap(*b));
-            let shift = a.distance(s);
-            Line { p: s, q: e, holes: o.iter().map(|o| (o.at + shift, o.at + shift + o.w, z + o.sill, z + o.sill + o.h)).collect() }
-        }).collect()
-    };
-    let sill = f1 - 40.0;
-    let mut low: Vec<Line> = sides.iter().zip(&first).map(|(s, o)| Line { p: s.0, q: s.1, holes: span(o, base) }).collect();
-    low.extend(core(&inner1, f1));
-    for l in &low {
-        k.wall("基礎立上り", l.p, l.q, (-100.0, sill - 120.0), vec![]);
-        k.bar("土台", l.p.extend(sill), l.q.extend(sill));
-    }
-    k.flat("FS べた基礎", p(-75.0, -75.0), p(w + 75.0, d + 75.0), -100.0);
-    let mut done = vec![];
-    for c in &ring {
-        k.bar("通し柱", c.extend(sill), c.extend(eave));
-        done.push(*c);
-    }
-    let through = done.clone();
-    k.frame(&low, (sill, f2), &mut done, 4);
-    // 2階の壁を受ける梁と、床を受ける梁。階段の上は抜く。
-    let mut high: Vec<Line> = sides.iter().zip(&second).map(|(s, o)| Line { p: s.0, q: s.1, holes: span(o, f2) }).collect();
-    high.extend(core(&inner2, f2 + 40.0));
-    for (a, b) in [(p(0.0, y2), p(x3, y2)), (p(x3, y2), p(w, y2)), (p(x2, 0.0), p(x2, y2))] {
-        k.bar("胴差・桁", a.extend(f2), b.extend(f2));
-    }
-    for x in [910.0, 1820.0, 2730.0, 3640.0, 5460.0, 6370.0, 8190.0, 9100.0] {
-        k.bar("床梁", v(x, 0.0, f2), v(x, y2, f2));
-        k.bar("床梁", v(x, y2, f2), v(x, y1, f2));
-        if !(x1..=x2).contains(&x) {
-            k.bar("床梁", v(x, y1, f2), v(x, d, f2));
-        }
-    }
-    let mut done = through;
-    k.frame(&high, (f2, eave), &mut done, 4);
-    for x in [1820.0, 5460.0, 9100.0] {
-        k.bar("床梁", v(x, 0.0, eave), v(x, y2, eave));
-        k.bar("床梁", v(x, y2, eave), v(x, y1, eave));
-        k.bar("床梁", v(x, y1, eave), v(x, d, eave));
-    }
+    villa_frame(k, (w, d), (f1, f2, eave), ([x1, x2, x3], [y1, y2]), [&first, &second], [&inner1, &inner2]);
 
     // ---- 床と天井 ----
-    let stair = corners(p(x1 + 65.0, y1 + 20.0), p(x2 - 65.0, d - 90.0));
-    let inside = corners(p(0.0, 0.0), p(w, d));
-    k.plate("構造用合板 床", &inside, &[], f1 - 16.0);
-    k.plate("構造用合板 床", &inside, std::slice::from_ref(&stair), f2 + 24.0);
-    k.flat("フロア オーク", p(90.0, 90.0), p(x3 - 65.0, y1 - 65.0), f1);
-    k.flat("畳敷き", p(x3 + 65.0, 90.0), p(w - 90.0, y1 - 65.0), f1);
-    k.flat("白いタイル", p(90.0, y1 + 65.0), p(x1 - 65.0, d - 90.0), f1);
-    k.flat("フロア オーク", p(x1 + 65.0, y1 + 65.0), p(x2 - 65.0, d - 90.0), f1);
-    k.flat("フロア オーク", p(x2 + 65.0, y1 + 65.0), p(x3 - 65.0, d - 1500.0), f1);
-    k.flat("土間タイル", p(x2 + 65.0, d - 1500.0), p(w - 90.0, d - 90.0), f1 - 1.0);
-    k.flat("フロア オーク", p(x3 + 65.0, y1 + 65.0), p(w - 90.0, d - 1500.0), f1);
-    k.plate("フロア ウォールナット", &corners(p(90.0, 90.0), p(w - 90.0, d - 90.0)), std::slice::from_ref(&stair), f2 + 39.0);
     let ceil = f1 + 2400.0 + 12.0;
-    k.flat("天井 板張り", p(90.0, 90.0), p(x3 - 65.0, y1 - 65.0), ceil);
-    k.flat("天井 板張り", p(x3 + 65.0, 90.0), p(w - 90.0, y1 - 65.0), ceil);
-    k.flat("天井 白", p(90.0, y1 + 65.0), p(x1 - 65.0, d - 90.0), ceil);
-    k.flat("天井 白", p(x2 + 65.0, y1 + 65.0), p(w - 90.0, d - 90.0), ceil);
-    k.flat("天井 白", p(90.0, 90.0), p(w - 90.0, d - 90.0), f2 + 40.0 + 2400.0 + 12.0);
+    villa_floors(k, (w, d), (f1, f2, ceil), [x1, x2, x3], y1);
 
     // ---- 壁と屋根 ----
     k.around("外壁 焼杉", &ring, (base, f2), first, false);
@@ -272,6 +213,102 @@ pub fn villa(k: &mut Kit, z: &[f64]) {
     k.b.keep_roof(from, &roof, &ring, eave);
 
     // ---- 階段とバルコニー ----
+    villa_balcony(k, w, (f1, f2), (x1, y1));
+
+    villa_downstairs(k, d, f1, y1, x2, x3);
+
+    villa_upstairs(k, d, f2, y2);
+
+    villa_rooms(k, w, d, y1, y2, x1, x2, x3);
+
+    villa_garden(k, w, d, f1);
+
+    // ---- 構図 ----
+    k.shot("庭から", [-5.2, -10.2, 1.5], 55.0, 7.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds) = (11, 12, 15.6, 24.0, 0.5));
+    k.shot("日暮れの庭", [-6.4, -9.4, 1.4], 50.0, 6.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds, s.exposure, s.glow) = (11, 12, 16.9, 24.0, 0.55, -0.75, 0.4));
+    k.shot("居間と食堂", [6.95, 0.55, 2.0], 146.0, -4.0, |s| (s.month, s.day, s.hour, s.lens) = (11, 12, 10.2, 18.0));
+    k.shot("通りから", [-2.6, 20.4, 1.6], -50.0, 6.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds) = (6, 20, 17.2, 24.0, 0.4));
+}
+
+/// 基礎と軸組：べた基礎、土台、通し柱、管柱、間柱、筋かい、梁。柱は開口を避けて立てるので、外壁 outer と間仕切り inner の開口の位置を使う。
+/// f1、f2、eave は1階と2階の床、軒の高さ。x1〜x3 と y1、y2 は間仕切りの通りの位置（mm）。
+// Rust の文法：(w, d): (f64, f64) のように、引数の所で組や配列を分解して、それぞれに名前を付けられる。
+fn villa_frame(k: &mut Kit, (w, d): (f64, f64), (f1, f2, eave): (f64, f64, f64), ([x1, x2, x3], [y1, y2]): ([f64; 3], [f64; 2]), [first, second]: [&[Vec<Opening>]; 2], [inner1, inner2]: [&[Partition]; 2]) {
+    let v = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
+    let ring = corners(DVec2::ZERO, p(w, d));
+    let base = f1 - 160.0;
+    let span = |o: &[Opening], z: f64| o.iter().map(|o| (o.at, o.at + o.w, z + o.sill, z + o.sill + o.h)).collect::<Vec<_>>();
+    let sides: Vec<(DVec2, DVec2)> = (0..4).map(|i| (ring[i], ring[(i + 1) % 4])).collect();
+    // 間仕切りの芯。外壁の芯まで延ばす。
+    let core = |list: &[Partition], z: f64| -> Vec<Line> {
+        list.iter().map(|(a, b, o)| {
+            let snap = |c: DVec2| p(near(c.x, &[0.0, x1, x2, x3, w]), near(c.y, &[0.0, y2, y1, d]));
+            let (s, e) = (snap(*a), snap(*b));
+            let shift = a.distance(s);
+            Line { p: s, q: e, holes: o.iter().map(|o| (o.at + shift, o.at + shift + o.w, z + o.sill, z + o.sill + o.h)).collect() }
+        }).collect()
+    };
+    let sill = f1 - 40.0;
+    let mut low: Vec<Line> = sides.iter().zip(first).map(|(s, o)| Line { p: s.0, q: s.1, holes: span(o, base) }).collect();
+    low.extend(core(inner1, f1));
+    for l in &low {
+        k.wall("基礎立上り", l.p, l.q, (-100.0, sill - 120.0), vec![]);
+        k.bar("土台", l.p.extend(sill), l.q.extend(sill));
+    }
+    k.flat("FS べた基礎", p(-75.0, -75.0), p(w + 75.0, d + 75.0), -100.0);
+    let mut done = vec![];
+    for c in &ring {
+        k.bar("通し柱", c.extend(sill), c.extend(eave));
+        done.push(*c);
+    }
+    let through = done.clone();
+    k.frame(&low, (sill, f2), &mut done, 4);
+    // 2階の壁を受ける梁と、床を受ける梁。階段の上は抜く。
+    let mut high: Vec<Line> = sides.iter().zip(second).map(|(s, o)| Line { p: s.0, q: s.1, holes: span(o, f2) }).collect();
+    high.extend(core(inner2, f2 + 40.0));
+    for (a, b) in [(p(0.0, y2), p(x3, y2)), (p(x3, y2), p(w, y2)), (p(x2, 0.0), p(x2, y2))] {
+        k.bar("胴差・桁", a.extend(f2), b.extend(f2));
+    }
+    for x in [910.0, 1820.0, 2730.0, 3640.0, 5460.0, 6370.0, 8190.0, 9100.0] {
+        k.bar("床梁", v(x, 0.0, f2), v(x, y2, f2));
+        k.bar("床梁", v(x, y2, f2), v(x, y1, f2));
+        if !(x1..=x2).contains(&x) {
+            k.bar("床梁", v(x, y1, f2), v(x, d, f2));
+        }
+    }
+    let mut done = through;
+    k.frame(&high, (f2, eave), &mut done, 4);
+    for x in [1820.0, 5460.0, 9100.0] {
+        k.bar("床梁", v(x, 0.0, eave), v(x, y2, eave));
+        k.bar("床梁", v(x, y2, eave), v(x, y1, eave));
+        k.bar("床梁", v(x, y1, eave), v(x, d, eave));
+    }
+}
+
+/// 床と天井。部屋ごとに、板張り、畳、タイルを張り分ける。ceil は1階の天井の高さ（mm）。
+fn villa_floors(k: &mut Kit, (w, d): (f64, f64), (f1, f2, ceil): (f64, f64, f64), [x1, x2, x3]: [f64; 3], y1: f64) {
+    let stair = corners(p(x1 + 65.0, y1 + 20.0), p(x2 - 65.0, d - 90.0));
+    let inside = corners(p(0.0, 0.0), p(w, d));
+    k.plate("構造用合板 床", &inside, &[], f1 - 16.0);
+    k.plate("構造用合板 床", &inside, std::slice::from_ref(&stair), f2 + 24.0);
+    k.flat("フロア オーク", p(90.0, 90.0), p(x3 - 65.0, y1 - 65.0), f1);
+    k.flat("畳敷き", p(x3 + 65.0, 90.0), p(w - 90.0, y1 - 65.0), f1);
+    k.flat("白いタイル", p(90.0, y1 + 65.0), p(x1 - 65.0, d - 90.0), f1);
+    k.flat("フロア オーク", p(x1 + 65.0, y1 + 65.0), p(x2 - 65.0, d - 90.0), f1);
+    k.flat("フロア オーク", p(x2 + 65.0, y1 + 65.0), p(x3 - 65.0, d - 1500.0), f1);
+    k.flat("土間タイル", p(x2 + 65.0, d - 1500.0), p(w - 90.0, d - 90.0), f1 - 1.0);
+    k.flat("フロア オーク", p(x3 + 65.0, y1 + 65.0), p(w - 90.0, d - 1500.0), f1);
+    k.plate("フロア ウォールナット", &corners(p(90.0, 90.0), p(w - 90.0, d - 90.0)), std::slice::from_ref(&stair), f2 + 39.0);
+    k.flat("天井 板張り", p(90.0, 90.0), p(x3 - 65.0, y1 - 65.0), ceil);
+    k.flat("天井 板張り", p(x3 + 65.0, 90.0), p(w - 90.0, y1 - 65.0), ceil);
+    k.flat("天井 白", p(90.0, y1 + 65.0), p(x1 - 65.0, d - 90.0), ceil);
+    k.flat("天井 白", p(x2 + 65.0, y1 + 65.0), p(w - 90.0, d - 90.0), ceil);
+    k.flat("天井 白", p(90.0, 90.0), p(w - 90.0, d - 90.0), f2 + 40.0 + 2400.0 + 12.0);
+}
+
+/// 折り返しの階段と、木の縦格子の手すりを付けたバルコニー。bx、by はバルコニーの南西の角（mm）。
+fn villa_balcony(k: &mut Kit, w: f64, (f1, f2): (f64, f64), (x1, y1): (f64, f64)) {
+    let v = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
     let s = Stairs { ty: k.id("木の階段"), shape: StairShape::Turn, width: 780.0, left: false, rail: None, steps: 0 };
     k.b.stairs(&s, v(x1 + 65.0 + 400.0, y1 + 180.0, f1), p(x1 + 465.0, y1 + 180.0 + 1500.0), f2 + 39.0);
     k.rail(p(x1 + 110.0, y1 + 20.0), p(x1 + 900.0, y1 + 20.0), f2 + 39.0, 0);
@@ -299,20 +336,6 @@ pub fn villa(k: &mut Kit, z: &[f64]) {
             k.bar("木の縦格子", v(x, y, f2), v(x, y, f2 + 1120.0));
         }
     }
-
-    villa_downstairs(k, d, f1, y1, x2, x3);
-
-    villa_upstairs(k, d, f2, y2);
-
-    villa_rooms(k, w, d, y1, y2, x1, x2, x3);
-
-    villa_garden(k, w, d, f1);
-
-    // ---- 構図 ----
-    k.shot("庭から", [-5.2, -10.2, 1.5], 55.0, 7.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds) = (11, 12, 15.6, 24.0, 0.5));
-    k.shot("日暮れの庭", [-6.4, -9.4, 1.4], 50.0, 6.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds, s.exposure, s.glow) = (11, 12, 16.9, 24.0, 0.55, -0.75, 0.4));
-    k.shot("居間と食堂", [6.95, 0.55, 2.0], 146.0, -4.0, |s| (s.month, s.day, s.hour, s.lens) = (11, 12, 10.2, 18.0));
-    k.shot("通りから", [-2.6, 20.4, 1.6], -50.0, 6.0, |s| (s.month, s.day, s.hour, s.lens, s.clouds) = (6, 20, 17.2, 24.0, 0.4));
 }
 
 /// 1階の家具と照明

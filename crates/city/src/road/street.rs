@@ -114,21 +114,7 @@ pub fn furnish(land: &Land, trees: &[DVec2], mood: Mood, blocked: impl Fn(DVec2)
         out.push(Spot { of: Thing::Tree, at: p.extend(land.roads.z(*p).unwrap_or_else(|| land.z(*p))), angle: pick(out.len(), 1) * 360.0 });
     }
     // 中央分離帯の街灯
-    let mut posts = Spread::new();
-    for (p, c) in walk_along(&land.roads.curbs_of(Use::Island, Use::Carriage)) {
-        let (w, _) = across(land, p, c.inward(), Use::Island);
-        let q = p + c.inward() * w / 2.0;
-        if !(1.0..7.0).contains(&w) || crossing_near(land, q, 8.0) || !posts.clear(q, 36.0) {
-            continue;
-        }
-        let Some(z) = land.roads.z(q) else { continue };
-        posts.add(q);
-        // 街灯の腕は1本なので、2本を背中合わせに立てる。支柱は、部品の中心から 0.8m 後ろにある。
-        for side in [1.0, -1.0] {
-            let d = c.inward() * side;
-            out.push(Spot { of: Thing::Median, at: (q + d * 0.8).extend(z), angle: heading(d) });
-        }
-    }
+    medians(land, &mut out);
     // 街灯、街路樹の順に、歩道の縁石側へ並べる。幅の狭い歩道には置かない。
     let (mut lamps, mut row) = (Spread::new(), Spread::new());
     for of in [Thing::Lamp, Thing::Tree] {
@@ -148,13 +134,46 @@ pub fn furnish(land: &Land, trees: &[DVec2], mood: Mood, blocked: impl Fn(DVec2)
         }
     }
     // 敷地の側：歩道との境に植え込みを続け、その奥に木を並べる。ところどころを出入口として空ける。
+    if mood.yards {
+        yards(land, &free, &mut used, &mut out);
+    }
+    // 人：歩道の中ほど
+    people(land, &curbs, mood.crowd, &free, &used, &mut out);
+    // 車：左側通行なので、歩道を左に見て進む
+    if mood.cars {
+        cars(land, &curbs, &mut out);
+    }
+    out
+}
+
+/// 中央分離帯の街灯。分離帯の幅が 1〜7m の所に、36m 以上の間隔で立てる。
+fn medians(land: &Land, out: &mut Vec<Spot>) {
+    let mut posts = Spread::new();
+    for (p, c) in walk_along(&land.roads.curbs_of(Use::Island, Use::Carriage)) {
+        let (w, _) = across(land, p, c.inward(), Use::Island);
+        let q = p + c.inward() * w / 2.0;
+        if !(1.0..7.0).contains(&w) || crossing_near(land, q, 8.0) || !posts.clear(q, 36.0) {
+            continue;
+        }
+        let Some(z) = land.roads.z(q) else { continue };
+        posts.add(q);
+        // 街灯の腕は1本なので、2本を背中合わせに立てる。支柱は、部品の中心から 0.8m 後ろにある。
+        for side in [1.0, -1.0] {
+            let d = c.inward() * side;
+            out.push(Spot { of: Thing::Median, at: (q + d * 0.8).extend(z), angle: heading(d) });
+        }
+    }
+}
+
+/// 敷地と歩道の境の、植え込みと木。used は、ほかの木や街灯から離すための、置いた物の位置。
+fn yards(land: &Land, free: &impl Fn(DVec2, f64) -> bool, used: &mut Spread, out: &mut Vec<Spot>) {
     let lots: Vec<Curb> = land.roads.edges(Use::Walk).into_iter().map(|(a, b)| Curb { a: a.truncate(), b: b.truncate() }).collect();
     let (mut hedge, mut yard) = (Spread::new(), Spread::new());
     for (p, c) in walk_along(&lots) {
         let side = -c.inward();
         let open = |t: f64| land.roads.at(p + side * t).is_none() && !land.dem.is_water(p + side * t);
         let gate = (p.dot(c.dir()) / 38.0).rem_euclid(1.0) < 0.2;
-        if !mood.yards || gate || ![0.4, 1.6, 3.0].iter().all(|t| open(*t)) {
+        if gate || ![0.4, 1.6, 3.0].iter().all(|t| open(*t)) {
             continue;
         }
         let q = p + side * 0.9;
@@ -173,20 +192,26 @@ pub fn furnish(land: &Land, trees: &[DVec2], mood: Mood, blocked: impl Fn(DVec2)
             }
         }
     }
-    // 人：歩道の中ほど
-    let mut people = Spread::new();
-    for (i, (p, c)) in walk_along(&curbs).enumerate().filter(|(i, _)| pick(*i, 3) < 0.10 * mood.crowd) {
+}
+
+/// 歩道の人。crowd（人の多さ）が大きいほど、選ぶ点を増やし、人どうしの間隔を詰める。
+fn people(land: &Land, curbs: &[Curb], crowd: f64, free: &impl Fn(DVec2, f64) -> bool, used: &Spread, out: &mut Vec<Spot>) {
+    let mut placed = Spread::new();
+    for (i, (p, c)) in walk_along(curbs).enumerate().filter(|(i, _)| pick(*i, 3) < 0.10 * crowd) {
         let q = p + c.inward() * (1.8 + 2.0 * pick(i, 4));
-        if land.roads.of(q) == Some(Use::Walk) && used.clear(q, 1.0) && people.clear(q, 0.9 + 1.3 / mood.crowd + 12.0 / mood.crowd * pick(i, 5)) && free(q, 0.4) {
+        if land.roads.of(q) == Some(Use::Walk) && used.clear(q, 1.0) && placed.clear(q, 0.9 + 1.3 / crowd + 12.0 / crowd * pick(i, 5)) && free(q, 0.4) {
             let Some(z) = land.roads.z(q) else { continue };
-            people.add(q);
+            placed.add(q);
             let d = if pick(i, 6) < 0.5 { c.dir() } else { -c.dir() };
             out.push(Spot { of: Thing::Person, at: q.extend(z), angle: heading(d) + 30.0 * (pick(i, 7) - 0.5) });
         }
     }
-    // 車：左側通行なので、歩道を左に見て進む
-    let mut cars = Spread::new();
-    for (i, (p, c)) in walk_along(&curbs).enumerate().filter(|(i, _)| mood.cars && pick(*i, 8) < 0.12) {
+}
+
+/// 車道の車。縁石から中央までを、幅 LANE（m）の車線に分けて、どれかに置く。
+fn cars(land: &Land, curbs: &[Curb], out: &mut Vec<Spot>) {
+    let mut placed = Spread::new();
+    for (i, (p, c)) in walk_along(curbs).enumerate().filter(|(i, _)| pick(*i, 8) < 0.12) {
         let (half, _) = half_width(land, p, c);
         let lanes = (half / LANE).floor() as usize;
         if lanes == 0 || crossing_near(land, p, 9.0) {
@@ -196,13 +221,12 @@ pub fn furnish(land: &Land, trees: &[DVec2], mood: Mood, blocked: impl Fn(DVec2)
         let q = p - c.inward() * (half * (lane as f64 + 0.5) / lanes as f64);
         let d = -c.inward().perp();
         let clear = [-3.4, 0.0, 3.4].iter().all(|t| land.roads.of(q + d * *t) == Some(Use::Carriage));
-        if clear && cars.clear(q, 7.5) && cars.clear(q, 9.0 + 25.0 * pick(i, 10)) {
+        if clear && placed.clear(q, 7.5) && placed.clear(q, 9.0 + 25.0 * pick(i, 10)) {
             let Some(z) = land.roads.z(q) else { continue };
-            cars.add(q);
+            placed.add(q);
             out.push(Spot { of: Thing::Car, at: q.extend(z), angle: heading(d) });
         }
     }
-    out
 }
 
 /// 縁石から、進む向きが同じ車線の端までの幅と、中央線が要るか

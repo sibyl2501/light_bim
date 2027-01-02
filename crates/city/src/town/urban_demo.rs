@@ -1,10 +1,11 @@
 //! 実在の地区データを用意しなくても、部品の接地、向き、反復配置を確認できる見本。
 //! 単位は Builder に合わせて mm。水面を 0、歩道と橋面を 3000 とする。
 use light_bim::build::{self, Builder, Template};
-use light_bim::doc::{Doc, Item, Level, Material, Role, Scenery, Section, Type};
+use light_bim::doc::{Doc, Id, Item, Level, Material, Role, Scenery, Section, Type};
 use light_bim::parts::Part::*;
 use anyhow::{Context, Result};
 use glam::{DVec2, DVec3};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// 運河、遊歩道、歩道橋、バス停などを並べた街区を、新しいファイル file に作る
@@ -12,77 +13,10 @@ pub fn create(file: &Path) -> Result<()> {
     std::fs::File::create_new(file).with_context(|| format!("{} を新規作成できません。未使用の名前を指定してください", file.display()))?;
     let mut d = Doc::open(file)?;
     build::create(&mut d, Template::Blank);
-    let water = d.new_id();
-    let walk = d.new_id();
-    let mut items = vec![
-        (water, Some(Item::Level(Level { name: "水面".into(), z: 0. }))),
-        (
-            walk,
-            Some(Item::Level(Level {
-                name: "遊歩道".into(),
-                z: 3000.,
-            })),
-        ),
-    ];
-    for (name, finish, tint) in [
-        ("運河", 35, [46, 99, 113]),
-        ("歩道", 34, [185, 177, 165]),
-        ("車道", 33, [67, 71, 75]),
-        ("路面標示", 1, [239, 239, 230]),
-    ] {
-        let t = Type {
-            name: name.into(),
-            role: Role::Site,
-            material: Material::Panel,
-            section: Section::Plate { t: 100. },
-            finish,
-            tint: Some(tint),
-            ..Default::default()
-        };
-        items.push((d.new_id(), Some(Item::Type(t))));
-    }
-    for (name, eye, yaw, pitch) in [
-        ("運河の上から", [8., -22., 10.], 111., -17.),
-        ("バス停と横断歩道", [-18.6, -10., 5.5], 70., -7.),
-        ("橋の上", [-13., 0., 4.6], 0., -4.),
-    ] {
-        let view = Scenery {
-            name: name.into(),
-            eye,
-            yaw: f32::to_radians(yaw),
-            pitch: f32::to_radians(pitch),
-            hidden: 0,
-            range: 0,
-            level: walk,
-            shot: None,
-        };
-        items.push((d.new_id(), Some(Item::Scenery(view))));
-    }
-    d.commit("水面と歩道、見本の視点", items);
+    prepare(&mut d);
     let types = build::type_ids(&d.data);
     let mut b = Builder::new(&mut d);
-    let mut plane = |name: &str, x: f64, y: f64, z: f64, w: f64, h: f64| {
-        b.slab(
-            types[name],
-            DVec3::new(x, y, z),
-            vec![DVec2::new(x, y), DVec2::new(x + w, y), DVec2::new(x + w, y + h), DVec2::new(x, y + h)],
-            DVec2::ZERO,
-        );
-    };
-    plane("運河", -12000., -45000., 0., 24000., 90000.);
-    plane("歩道", -38000., -32000., 3000., 16000., 64000.);
-    plane("歩道", -16000., -32000., 3000., 3000., 64000.);
-    plane("歩道", 15500., -32000., 3000., 19500., 64000.);
-    for y in [-32000., 8000.] {
-        plane("歩道", 13000., y, 3000., 2500., 24000.);
-    }
-    plane("車道", -22000., -32000., 2860., 6000., 64000.);
-    for i in 0..7 {
-        plane("路面標示", -21850. + i as f64 * 850., -1500., 2868., 430., 3000.);
-    }
-    for i in [-3, -2, -1, 1, 2, 3] {
-        plane("路面標示", -19060., i as f64 * 8000. - 2000., 2868., 120., 4000.);
-    }
+    pave(&mut b, &types);
 
     let mut place = |p: light_bim::parts::Part, x, y, z, a| {
         b.object(types[p.info().name], DVec3::new(x, y, z), a);
@@ -138,6 +72,84 @@ pub fn create(file: &Path) -> Result<()> {
     let items = b.items;
     d.commit("道路と水辺の部品を配置", items);
     Ok(())
+}
+
+/// 階、舗装などの符号、見本の視点を加える。
+/// 符号の `finish` は仕上げの番号（35 は水面、33 はアスファルトなど）、`tint` はその色で、`create` が置く板の見た目になる。
+fn prepare(d: &mut Doc) {
+    let water = d.new_id();
+    let walk = d.new_id();
+    let mut items = vec![
+        (water, Some(Item::Level(Level { name: "水面".into(), z: 0. }))),
+        (
+            walk,
+            Some(Item::Level(Level {
+                name: "遊歩道".into(),
+                z: 3000.,
+            })),
+        ),
+    ];
+    for (name, finish, tint) in [
+        ("運河", 35, [46, 99, 113]),
+        ("歩道", 34, [185, 177, 165]),
+        ("車道", 33, [67, 71, 75]),
+        ("路面標示", 1, [239, 239, 230]),
+    ] {
+        let t = Type {
+            name: name.into(),
+            role: Role::Site,
+            material: Material::Panel,
+            section: Section::Plate { t: 100. },
+            finish,
+            tint: Some(tint),
+            ..Default::default()
+        };
+        items.push((d.new_id(), Some(Item::Type(t))));
+    }
+    for (name, eye, yaw, pitch) in [
+        ("運河の上から", [8., -22., 10.], 111., -17.),
+        ("バス停と横断歩道", [-18.6, -10., 5.5], 70., -7.),
+        ("橋の上", [-13., 0., 4.6], 0., -4.),
+    ] {
+        let view = Scenery {
+            name: name.into(),
+            eye,
+            yaw: f32::to_radians(yaw),
+            pitch: f32::to_radians(pitch),
+            hidden: 0,
+            range: 0,
+            level: walk,
+            shot: None,
+        };
+        items.push((d.new_id(), Some(Item::Scenery(view))));
+    }
+    d.commit("水面と歩道、見本の視点", items);
+}
+
+/// 運河、歩道、車道と、路面の白線。水面から歩道まで 3m、歩道と車道の段差は 14cm。
+fn pave(b: &mut Builder, types: &HashMap<String, Id>) {
+    let mut plane = |name: &str, x: f64, y: f64, z: f64, w: f64, h: f64| {
+        b.slab(
+            types[name],
+            DVec3::new(x, y, z),
+            vec![DVec2::new(x, y), DVec2::new(x + w, y), DVec2::new(x + w, y + h), DVec2::new(x, y + h)],
+            DVec2::ZERO,
+        );
+    };
+    plane("運河", -12000., -45000., 0., 24000., 90000.);
+    plane("歩道", -38000., -32000., 3000., 16000., 64000.);
+    plane("歩道", -16000., -32000., 3000., 3000., 64000.);
+    plane("歩道", 15500., -32000., 3000., 19500., 64000.);
+    for y in [-32000., 8000.] {
+        plane("歩道", 13000., y, 3000., 2500., 24000.);
+    }
+    plane("車道", -22000., -32000., 2860., 6000., 64000.);
+    for i in 0..7 {
+        plane("路面標示", -21850. + i as f64 * 850., -1500., 2868., 430., 3000.);
+    }
+    for i in [-3, -2, -1, 1, 2, 3] {
+        plane("路面標示", -19060., i as f64 * 8000. - 2000., 2868., 120., 4000.);
+    }
 }
 
 #[cfg(test)]

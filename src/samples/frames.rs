@@ -321,6 +321,30 @@ pub fn home(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
     let _ = b.hip_roof(&roof, &ring(0.0), eave);
     b.keep_roof(from, &roof, &ring(0.0), eave);
 
+    furnish_home(b, ty, &xs, (d, hall), floor);
+    let level = b.doc.data.sorted_levels()[1].0;
+    let split = xs[2] + 1820.0;
+    let lroom = vec![[0.0, 0.0], [xs[2], 0.0], [xs[2], hall], [xs[1], hall], [xs[1], d], [0.0, d]];
+    for (name, outline) in [
+        ("居間・食堂・台所", lroom),
+        ("玄関", room(xs[1], hall, xs[2], d).into_iter().map(Into::into).collect()),
+        ("寝室", room(xs[2], 0.0, w, hall).into_iter().map(Into::into).collect()),
+        ("洗面脱衣", room(xs[2], hall, split, d).into_iter().map(Into::into).collect()),
+        ("便所・浴室", room(split, hall, w, d).into_iter().map(Into::into).collect()),
+    ] {
+        let id = b.doc.new_id();
+        b.items.push((id, Some(Item::Room({
+            let mut r = Room { level, name: name.into(), outline, ..Room::default() };
+            r.seed = Some(r.center().into());
+            r
+        }))));
+    }
+}
+
+/// 平屋の家具、設備、照明と、庭の木と車。hall は、南の部屋と北の水まわりを分ける通り芯の位置、floor は床の高さ（mm）。
+fn furnish_home(b: &mut Builder, ty: &HashMap<String, Id>, xs: &[f64], (d, hall): (f64, f64), floor: f64) {
+    let v = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
+    let w = xs[3];
     let mut put = |t: &str, x: f64, y: f64, lift: f64, angle: f64| {
         b.object(ty[t], v(x, y, lift), angle);
     };
@@ -358,22 +382,5 @@ pub fn home(b: &mut Builder, ty: &HashMap<String, Id>, z: &[f64]) {
         ("乗用車 白", w + 2600.0, d + 1600.0, 180.0),
     ] {
         put(t, x, y, 0.0, a);
-    }
-    let level = b.doc.data.sorted_levels()[1].0;
-    let split = xs[2] + 1820.0;
-    let lroom = vec![[0.0, 0.0], [xs[2], 0.0], [xs[2], hall], [xs[1], hall], [xs[1], d], [0.0, d]];
-    for (name, outline) in [
-        ("居間・食堂・台所", lroom),
-        ("玄関", room(xs[1], hall, xs[2], d).into_iter().map(Into::into).collect()),
-        ("寝室", room(xs[2], 0.0, w, hall).into_iter().map(Into::into).collect()),
-        ("洗面脱衣", room(xs[2], hall, split, d).into_iter().map(Into::into).collect()),
-        ("便所・浴室", room(split, hall, w, d).into_iter().map(Into::into).collect()),
-    ] {
-        let id = b.doc.new_id();
-        b.items.push((id, Some(Item::Room({
-            let mut r = Room { level, name: name.into(), outline, ..Room::default() };
-            r.seed = Some(r.center().into());
-            r
-        }))));
     }
 }

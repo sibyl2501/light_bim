@@ -4,6 +4,7 @@ use crate::text::japanese_font;
 use egui::{Color32, Context, FontData, FontDefinitions, FontFamily};
 use std::sync::Arc;
 
+/// 図面の用紙とレンダリングの画像の、周りの色（明るい外観のとき）
 pub const CANVAS: Color32 = Color32::from_gray(236);
 pub const RED: Color32 = Color32::from_rgb(208, 44, 28);
 pub const BLUE: Color32 = Color32::from_rgb(0, 98, 158);

@@ -1,33 +1,61 @@
 //! ほかのタブやアプリに移っている間のレンダリング
 
 use super::*;
+use std::time::{Duration, Instant};
+
+/// 計算を始めた時刻と、終わった標本の数。時刻が変わっていれば、計算が作り直されている。
+type State = Option<(Instant, u32)>;
+
+fn state(ui: &mut Headless) -> State {
+    ui.app().windows.studio.as_ref()?.render.as_ref().map(|r| (r.started, r.done()))
+}
+
+/// ms ミリ秒の間、画面を進める
+fn run(ui: &mut Headless, ms: u64) -> Result<()> {
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(ms) {
+        ui.step(vec![])?;
+    }
+    Ok(())
+}
+
+/// 同じ計算のまま、標本が増えるまで待つ
+fn grows(ui: &mut Headless, name: &str) -> Result<()> {
+    let from = state(ui);
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(10) {
+        ui.step(vec![])?;
+        let now = state(ui);
+        ensure!(now.map(|n| n.0) == from.map(|n| n.0), "{name}：計算が作り直された");
+        if now.map(|n| n.1) > from.map(|n| n.1.max(1) + 1) {
+            return Ok(());
+        }
+    }
+    anyhow::bail!("{name}：計算が進まない {from:?} → {:?}", state(ui))
+}
+
+/// 中止を押し、計算のスレッドが止まるまで待つ
+fn stop(ui: &mut Headless) -> Result<()> {
+    ui.command(json!({ "do": "stop" }))?;
+    finish_render(ui).map(drop)
+}
+
+/// 開始を押すまでは作り直さず、押すと作り直すこと。old は前の計算を始めた時刻で、戻り値は新しい計算を始めた時刻。
+fn restart(ui: &mut Headless, name: &str, old: Option<Instant>) -> Result<Option<Instant>> {
+    ui.settle()?;
+    ensure!(state(ui).map(|s| s.0) == old, "{name}：開始を押していないのに作り直す");
+    ui.command(json!({ "do": "start" }))?;
+    let t = Instant::now();
+    while state(ui).map(|s| s.0) == old {
+        ensure!(t.elapsed() < Duration::from_secs(20), "{name}：作り直しが始まらない");
+        ui.step(vec![])?;
+    }
+    run(ui, 400)?;
+    Ok(state(ui).map(|s| s.0))
+}
 
 /// ほかのタブを見ている間も、レンダリングが続くこと
 pub(super) fn background(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
-    use std::time::{Duration, Instant};
-    type State = Option<(Instant, u32)>;
-    let state = |ui: &mut Headless| -> State { ui.app().windows.studio.as_ref()?.render.as_ref().map(|r| (r.started, r.done())) };
-    let run = |ui: &mut Headless, ms: u64| -> Result<()> {
-        let t = Instant::now();
-        while t.elapsed() < Duration::from_millis(ms) {
-            ui.step(vec![])?;
-        }
-        Ok(())
-    };
-    // 同じ計算のまま、標本が増えるまで待つ
-    let grows = |ui: &mut Headless, name: &str| -> Result<()> {
-        let from = state(ui);
-        let t = Instant::now();
-        while t.elapsed() < Duration::from_secs(10) {
-            ui.step(vec![])?;
-            let now = state(ui);
-            ensure!(now.map(|n| n.0) == from.map(|n| n.0), "{name}：計算が作り直された");
-            if now.map(|n| n.1) > from.map(|n| n.1.max(1) + 1) {
-                return Ok(());
-            }
-        }
-        anyhow::bail!("{name}：計算が進まない {from:?} → {:?}", state(ui))
-    };
     // 横に長いので、3Dのタブを開くと全体表示の視点が変わる建物
     ui.app().open(&dir.join("background.lbim"), Some(Template::Museum))?;
     start_render(ui, 100_000)?;
@@ -74,24 +102,7 @@ pub(super) fn background(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()
     ui.swipe(-60.0, 0.0)?;
     ensure!(ui.app().panes[1].cam == own && state(ui).map(|s| s.0) == first, "計算している間に視点が動く");
     ensure!(!shows(ui, "render", "3Dの視点に合わせる")?, "計算している間に、視点をそろえるボタンが出る");
-    // 中止を押し、計算のスレッドが止まるまで待つ
-    let stop = |ui: &mut Headless| -> Result<()> {
-        ui.command(json!({ "do": "stop" }))?;
-        finish_render(ui).map(drop)
-    };
     // 中止してボタンを押すと3Dの視点になり、開始を押すと、その視点で作り直す
-    let restart = |ui: &mut Headless, name: &str, old: Option<Instant>| -> Result<Option<Instant>> {
-        ui.settle()?;
-        ensure!(state(ui).map(|s| s.0) == old, "{name}：開始を押していないのに作り直す");
-        ui.command(json!({ "do": "start" }))?;
-        let t = Instant::now();
-        while state(ui).map(|s| s.0) == old {
-            ensure!(t.elapsed() < Duration::from_secs(20), "{name}：作り直しが始まらない");
-            ui.step(vec![])?;
-        }
-        run(ui, 400)?;
-        Ok(state(ui).map(|s| s.0))
-    };
     stop(ui)?;
     press(ui, "render", "3Dの視点に合わせる")?;
     let second = restart(ui, "3Dの視点", first)?;
@@ -121,6 +132,27 @@ pub(super) fn background(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()
     ensure!(ui.app().panes[1].cam == turned, "画像の視点を3Dに移せない");
 
     // 計算しながら平面を操作したときの速さ
+    plane_speed(ui)?;
+
+    // 建物を変えると古い画像を破棄し、戻ったときに同じ視点で作り直す
+    ui.app().run(Action::SelectAll);
+    ui.app().run(Action::Rotate);
+    ui.step(vec![])?;
+    ensure!(state(ui).is_none(), "古くなった計算が残る");
+    act(ui, "Render")?;
+    restart(ui, "建物を変えた後", None)?;
+    ensure!(state(ui).is_some() && ui.app().panes[1].cam == turned, "建物を変えた後に作り直せない");
+    // レンダリングを開いたまま別の建物を開くと、前の建物の視点は残らない
+    ui.app().open(&dir.join("background-2.lbim"), Some(Template::Empty))?;
+    ui.app().run(Action::Layout(Layout::Space));
+    ui.settle()?;
+    ensure!(ui.app().panes[1].cam != turned && ui.app().hidden == 0, "前の建物の視点が残る");
+    println!("レンダリングを続ける試験: 成功");
+    Ok(())
+}
+
+/// 計算している間と、計算が終わった後の、平面を操作したときの1コマの時間を出力する
+fn plane_speed(ui: &mut Headless) -> Result<()> {
     ui.app().run(Action::Layout(Layout::Plan));
     ui.settle()?;
     let c = ui.app().screen(0).rect.center();
@@ -140,20 +172,5 @@ pub(super) fn background(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()
     finish_render(ui).context("ほかのタブを見ている間")?;
     let without = frames(ui)?;
     println!("平面を操作するときの1フレーム（中央値、95%）: 計算中 {:.1} {:.1}ms  計算なし {:.1} {:.1}ms", with.0, with.1, without.0, without.1);
-
-    // 建物を変えると古い画像を破棄し、戻ったときに同じ視点で作り直す
-    ui.app().run(Action::SelectAll);
-    ui.app().run(Action::Rotate);
-    ui.step(vec![])?;
-    ensure!(state(ui).is_none(), "古くなった計算が残る");
-    act(ui, "Render")?;
-    restart(ui, "建物を変えた後", None)?;
-    ensure!(state(ui).is_some() && ui.app().panes[1].cam == turned, "建物を変えた後に作り直せない");
-    // レンダリングを開いたまま別の建物を開くと、前の建物の視点は残らない
-    ui.app().open(&dir.join("background-2.lbim"), Some(Template::Empty))?;
-    ui.app().run(Action::Layout(Layout::Space));
-    ui.settle()?;
-    ensure!(ui.app().panes[1].cam != turned && ui.app().hidden == 0, "前の建物の視点が残る");
-    println!("レンダリングを続ける試験: 成功");
     Ok(())
 }

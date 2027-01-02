@@ -83,6 +83,26 @@ pub(super) fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     ui.app().run(Action::GridSlabs);
     ui.settle()?;
     ensure!(ui.app().windows.studio.as_ref().is_some_and(|s| s.render.is_none()), "古くなった画像が残る");
+    walk_in(ui, dir, out)?;
+    // 高いビルでも、3Dに上から下まで入る
+    ui.app().open(&dir.join("tabs-tower.lbim"), Some(Template::Tower))?;
+    for l in [Layout::Space, Layout::Split] {
+        ui.app().run(Action::Layout(l));
+        ui.settle()?;
+        let r = ui.app().screen(1).rect;
+        for (x, y) in [(0.0, 0.0), (43_200.0, 0.0), (0.0, 25_200.0), (43_200.0, 25_200.0)] {
+            for z in [0.0, 100_000.0] {
+                let p = space(ui, DVec3::new(x, y, z));
+                ensure!(r.contains(p.into()), "{l:?} でビルの全体が入らない: {x} {y} {z} → {p:?} {r:?}");
+            }
+        }
+    }
+    println!("タブの試験: 成功");
+    Ok(())
+}
+
+/// 3Dでの拡大と見回し。拡大を続けると窓を通り抜けて部屋に入れ、遠くからは速く、地面の近くではゆっくり進むこと。
+fn walk_in(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     // 拡大を続けると、窓を通り抜けて部屋の中に入れる
     ui.app().open(&dir.join("tabs-home.lbim"), Some(Template::Home))?;
     ui.app().run(Action::Layout(Layout::Space));
@@ -127,20 +147,6 @@ pub(super) fn tabs(ui: &mut Headless, dir: &Path, out: &Path) -> Result<()> {
     let now = ui.app().panes[1].cam;
     ensure!(now.eye.distance(cam.eye) < 1e-4 && (now.yaw - cam.yaw).abs() > 0.1, "その場で見回せない: {:?} → {:?}", (cam.eye, cam.yaw), (now.eye, now.yaw));
     ui.save(&out.join("27-inside.png"))?;
-    // 高いビルでも、3Dに上から下まで入る
-    ui.app().open(&dir.join("tabs-tower.lbim"), Some(Template::Tower))?;
-    for l in [Layout::Space, Layout::Split] {
-        ui.app().run(Action::Layout(l));
-        ui.settle()?;
-        let r = ui.app().screen(1).rect;
-        for (x, y) in [(0.0, 0.0), (43_200.0, 0.0), (0.0, 25_200.0), (43_200.0, 25_200.0)] {
-            for z in [0.0, 100_000.0] {
-                let p = space(ui, DVec3::new(x, y, z));
-                ensure!(r.contains(p.into()), "{l:?} でビルの全体が入らない: {x} {y} {z} → {p:?} {r:?}");
-            }
-        }
-    }
-    println!("タブの試験: 成功");
     Ok(())
 }
 

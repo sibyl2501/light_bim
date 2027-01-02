@@ -234,51 +234,59 @@ impl Reader {
                     self.path(layer, if e.kind == "3DFACE" { to } else { &own }, ring);
                 }
             }
-            "TEXT" | "ATTRIB" | "MTEXT" => {
-                let (Some(p), Some(h)) = (e.at(10), e.num(40)) else { return };
-                let multi = e.kind == "MTEXT";
-                let long: String = e.values.iter().filter(|v| v.0 == 3).map(|v| v.1.as_str()).collect();
-                let text = plain(&(long + e.text(1).unwrap_or("")));
-                let dir = match e.at(11).filter(|_| multi) {
-                    Some(d) if d.length() > 1e-9 => d.normalize(),
-                    _ => DVec2::from_angle(e.num(50).unwrap_or(0.0).to_radians()),
-                };
-                let lines: Vec<&str> = text.lines().collect();
-                // 複数行の文字では、基準点が枠の上・中・下のどこかを番号で表す
-                let row = if multi { (e.num(71).unwrap_or(1.0) as i32 - 1).clamp(0, 8) / 3 } else { 2 };
-                let tall = lines.len() as f64 * 1.67 * h;
-                let start = [h, h - tall / 2.0, h - tall][row as usize];
-                for (i, l) in lines.iter().enumerate().filter(|l| !l.1.trim().is_empty()) {
-                    let drop = if multi { start + i as f64 * 1.67 * h } else { 0.0 };
-                    let at = p - dir.perp() * drop;
-                    let (at, up) = (own.transform_point2(at), own.transform_vector2(dir.perp() * h));
-                    if at.is_finite() && self.count < MOST {
-                        self.count += 1;
-                        self.texts.push((layer, at, up, l.trim_end().to_owned()));
-                    }
-                }
-            }
-            "INSERT" | "DIMENSION" => {
-                let Some((base, list)) = e.text(2).and_then(|n| self.blocks.get(&n.trim().to_uppercase())).cloned() else { return };
-                if e.kind == "DIMENSION" {
-                    return list.iter().for_each(|x| self.put(x, to, Some(layer), depth + 1));
-                }
-                // 41 と 42 が拡大の割合、50 が回転、70 と 71 が縦横に並べる数、44 と 45 が並べる間隔
-                let k = |c: i32| e.num(c).unwrap_or(1.0);
-                let size = DVec2::new(k(41), k(42));
-                let turn = DMat2::from_angle(e.num(50).unwrap_or(0.0).to_radians());
-                let (cols, rows) = (k(70).clamp(1.0, 500.0) as i32, k(71).clamp(1.0, 500.0) as i32);
-                let gap = DVec2::new(e.num(44).unwrap_or(0.0), e.num(45).unwrap_or(0.0));
-                for i in 0..cols {
-                    for j in 0..rows {
-                        let at = e.at(10).unwrap_or_default() + turn * (gap * DVec2::new(i as f64, j as f64));
-                        // ブロックの基点を原点に移してから、拡大、回転、配置の順に変換する
-                        let m = own * DAffine2::from_mat2_translation(turn * DMat2::from_diagonal(size), at) * DAffine2::from_translation(-base);
-                        list.iter().for_each(|x| self.put(x, &m, Some(layer), depth + 1));
-                    }
-                }
-            }
+            "TEXT" | "ATTRIB" | "MTEXT" => self.words(e, &own, layer),
+            "INSERT" | "DIMENSION" => self.place(e, to, own, layer, depth),
             _ => {}
+        }
+    }
+
+    /// 文字の図形を、1行ずつ `texts` に加える。下図では、位置、向き、高さを保った文字として表れる。
+    /// h は文字の高さ。行の間隔は、DXF の決まりに合わせて高さの1.67倍とする。
+    fn words(&mut self, e: &Entity, own: &DAffine2, layer: u16) {
+        let (Some(p), Some(h)) = (e.at(10), e.num(40)) else { return };
+        let multi = e.kind == "MTEXT";
+        let long: String = e.values.iter().filter(|v| v.0 == 3).map(|v| v.1.as_str()).collect();
+        let text = plain(&(long + e.text(1).unwrap_or("")));
+        let dir = match e.at(11).filter(|_| multi) {
+            Some(d) if d.length() > 1e-9 => d.normalize(),
+            _ => DVec2::from_angle(e.num(50).unwrap_or(0.0).to_radians()),
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        // 複数行の文字では、基準点が枠の上・中・下のどこかを番号で表す
+        let row = if multi { (e.num(71).unwrap_or(1.0) as i32 - 1).clamp(0, 8) / 3 } else { 2 };
+        let tall = lines.len() as f64 * 1.67 * h;
+        let start = [h, h - tall / 2.0, h - tall][row as usize];
+        for (i, l) in lines.iter().enumerate().filter(|l| !l.1.trim().is_empty()) {
+            let drop = if multi { start + i as f64 * 1.67 * h } else { 0.0 };
+            let at = p - dir.perp() * drop;
+            let (at, up) = (own.transform_point2(at), own.transform_vector2(dir.perp() * h));
+            if at.is_finite() && self.count < MOST {
+                self.count += 1;
+                self.texts.push((layer, at, up, l.trim_end().to_owned()));
+            }
+        }
+    }
+
+    /// ブロック（名前を付けてまとめた図形）を、置いた位置、大きさ、向きに合わせて描く。縦横に並べる指定があれば、その数だけ繰り返す。
+    /// 中の図形は `put` に戻して処理するので、ブロックの中のブロックも同じように表れる。
+    fn place(&mut self, e: &Entity, to: &DAffine2, own: DAffine2, layer: u16, depth: usize) {
+        let Some((base, list)) = e.text(2).and_then(|n| self.blocks.get(&n.trim().to_uppercase())).cloned() else { return };
+        if e.kind == "DIMENSION" {
+            return list.iter().for_each(|x| self.put(x, to, Some(layer), depth + 1));
+        }
+        // 41 と 42 が拡大の割合、50 が回転、70 と 71 が縦横に並べる数、44 と 45 が並べる間隔
+        let k = |c: i32| e.num(c).unwrap_or(1.0);
+        let size = DVec2::new(k(41), k(42));
+        let turn = DMat2::from_angle(e.num(50).unwrap_or(0.0).to_radians());
+        let (cols, rows) = (k(70).clamp(1.0, 500.0) as i32, k(71).clamp(1.0, 500.0) as i32);
+        let gap = DVec2::new(e.num(44).unwrap_or(0.0), e.num(45).unwrap_or(0.0));
+        for i in 0..cols {
+            for j in 0..rows {
+                let at = e.at(10).unwrap_or_default() + turn * (gap * DVec2::new(i as f64, j as f64));
+                // ブロックの基点を原点に移してから、拡大、回転、配置の順に変換する
+                let m = own * DAffine2::from_mat2_translation(turn * DMat2::from_diagonal(size), at) * DAffine2::from_translation(-base);
+                list.iter().for_each(|x| self.put(x, &m, Some(layer), depth + 1));
+            }
         }
     }
 }

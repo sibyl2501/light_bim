@@ -168,6 +168,10 @@ impl Hall {
     fn block(&self, out: &mut Soup, u: Span, v: Span, z: Span, mat: u8) {
         out.block(self.o.extend(0.0), self.u, DVec3::new(u.0, v.0, z.0), DVec3::new(u.1, v.1, z.1), mat);
     }
+    /// 大屋根に面した外壁に付ける板。thick は、壁の面から広場の側へ出る厚さ（m）。
+    fn face(&self, out: &mut Soup, u: Span, z: Span, thick: f64, mat: u8) {
+        self.block(out, u, (DEEP.0 - thick, DEEP.0 + 0.05), z, mat);
+    }
 
     /// 線路をまたぐ2つの床：3階の連絡橋と、5階の広場。範囲と高さ。
     pub fn floors(&self) -> [(Vec<Region>, f64); 2] {
@@ -364,108 +368,16 @@ fn lantern(pole: &mut Soup, night: &mut Night, p: DVec3, tall: f64) {
 /// ノースゲートビルディングの外壁のうち、大屋根に面した部分と、広場から北へ抜ける開口
 fn north(s: &mut Yard, night: &mut Night, h: &Hall) {
     use Material::{Panel as PN, Steel as ST};
-    let v = DEEP.0;
     let (mut tan, mut dark, mut glass, mut lattice) = (Soup::default(), Soup::default(), Soup::default(), Soup::default());
-    let face = |out: &mut Soup, u: Span, z: Span, thick: f64, mat: u8| h.block(out, u, (v - thick, v + 0.05), z, mat);
-    let (left, right) = ((52.0, GATE.0.0), (GATE.0.1, 127.0));
     let floors = STOREYS;
-    // 上部：換気口の並ぶパネル、10階の横に長い窓、紺色の帯
-    let mut vents = vec![];
-    for k in 0..9 {
-        vents.push((8.0 + k as f64 * 19.6, 8.0 + k as f64 * 19.6 + 9.5));
-    }
-    for z in [(52.7, 55.6), (57.4, 61.0)] {
-        face(&mut tan, NORTH.0, z, 0.3, BASE);
-    }
-    let mut at = NORTH.0.0;
-    for (a, b) in &vents {
-        face(&mut tan, (at, *a), (55.6, 57.4), 0.3, BASE);
-        face(&mut dark, (*a, *b), (55.6, 57.4), 0.12, BASE);
-        at = *b;
-    }
-    face(&mut tan, (at, NORTH.0.1), (55.6, 57.4), 0.3, BASE);
-    let shop = (46.0, 140.0);
-    face(&mut glass, shop, (49.0, 52.7), 0.0, LOWE);
-    for (a, b) in [(NORTH.0.0, shop.0), (shop.1, NORTH.0.1)] {
-        face(&mut tan, (a, b), (49.0, 52.7), 0.3, BASE);
-    }
-    for k in 0..=(94.0 / 1.9) as usize {
-        let u = (shop.0 + k as f64 * 1.9).min(shop.1 - 0.05);
-        face(&mut lattice, (u - 0.03, u + 0.03), (49.0, 52.7), 0.14, BASE);
-    }
-    face(&mut tan, NORTH.0, (48.6, 49.0), 1.5, BASE);
-    face(&mut dark, NORTH.0, (45.2, 48.6), 0.35, BASE);
-    face(&mut tan, NORTH.0, (CEILING - 0.1, 45.2), 0.5, BASE);
-    // 開口の両脇：階ごとに、店の見えるガラスと、暗いガラスの帯
-    for (a, b) in [left, right] {
-        for f in floors {
-            face(&mut dark, (a, b), (f - 2.3, f + 0.4), 1.0, BASE);
-            h.block(&mut glass, (a, b), (v - 0.95, v - 0.9), (f + 0.4, f + 3.6), LOWE);
-            night.strip(Glow::White, h.at(a + 0.6, v - 0.4).extend(f + 3.3), h.at(b - 0.6, v - 0.4).extend(f + 3.3), 0.25);
-            for k in 0..=9 {
-                let u = a + (b - a) * k as f64 / 9.0;
-                h.block(&mut lattice, (u - 0.04, u + 0.04), (v - 1.08, v - 0.9), (f + 0.4, f + 3.6), BASE);
-            }
-        }
-        // 壁から出た分の、側面
-        for u in [a, b] {
-            h.block(&mut dark, (u - 0.1, u + 0.1), (v - 1.05, v), (NORTH.1.0, CEILING - 0.1), BASE);
-        }
-        face(&mut dark, (a, b), (floors[2] + 3.6, CEILING - 0.1), 1.0, BASE);
-    }
-    // その外側：窓のない濃い茶色のパネル。階ごとの出っ張りと、縦の細い枠が付く。
-    for (a, b) in [(NORTH.0.0, left.0), (right.1, NORTH.0.1)] {
-        face(&mut tan, (a, b), (NORTH.1.0, CEILING - 0.1), 0.2, BASE);
-        for f in floors {
-            face(&mut dark, (a, b), (f - 0.5, f + 0.4), 0.7, BASE);
-        }
-        for k in 0..=((b - a) / 3.6) as usize {
-            let u = a + 0.1 + k as f64 * 3.6;
-            face(&mut lattice, (u - 0.06, u + 0.06), (NORTH.1.0, CEILING - 0.1), 0.85, BASE);
-        }
-    }
+    upper(h, [&mut tan, &mut dark, &mut glass, &mut lattice]);
+    beside(night, h, [&mut tan, &mut dark, &mut glass, &mut lattice]);
     // 開口の中：明かりの並ぶ天井、両側の店、6階の通路、エスカレーター
-    let mut ceiling = Soup::default();
-    deck::slab(&mut ceiling, &h.plate(GATE.0, (v - 0.4, DEEP.1)), CEILING, 0.1);
-    let mut k = v + 2.5;
-    while k < DEEP.1 - 2.0 {
-        for i in 0..11 {
-            let u = GATE.0.0 + 2.2 + i as f64 * 3.25;
-            night.strip(Glow::White, h.at(u - 0.7, k).extend(CEILING - 0.14), h.at(u + 0.7, k).extend(CEILING - 0.14), 0.35);
-        }
-        k += 5.4;
-    }
-    for (u, out) in [(GATE.0.0, 1.0), (GATE.0.1, -1.0)] {
-        let span = |a: f64, b: f64| if out > 0.0 { (u + a, u + b) } else { (u - b, u - a) };
-        for f in floors {
-            h.block(&mut tan, span(-0.1, 0.35), DEEP, (f - 2.3, f + 0.3), BASE);
-            h.block(&mut glass, span(0.0, 0.05), DEEP, (f + 0.3, f + 3.6), LOWE);
-            for i in 0..=18 {
-                let q = DEEP.0 + (DEEP.1 - DEEP.0) * i as f64 / 18.0;
-                h.block(&mut tan, span(0.0, 0.3), (q - 0.35, q + 0.35), (f + 0.3, f + 3.7), BASE);
-            }
-        }
-    }
+    let ceiling = passage(night, h, &mut tan, &mut glass);
     // 北側の吹き抜け：両側と奥の、3階と4階の店
-    let deep = WELL.0;
-    for f in LOBBY {
-        for (u, out) in [(GATE.0.0, 1.0), (GATE.0.1, -1.0)] {
-            let span = |a: f64, b: f64| if out > 0.0 { (u + a, u + b) } else { (u - b, u - a) };
-            h.block(&mut tan, span(-0.1, 0.35), WELL, (f - 2.3, f + 0.3), BASE);
-            h.block(&mut glass, span(0.0, 0.05), WELL, (f + 0.3, f + 3.6), LOWE);
-            for i in 0..=9 {
-                let q = WELL.0 + (WELL.1 - WELL.0) * i as f64 / 9.0;
-                h.block(&mut tan, span(0.0, 0.3), (q - 0.35, q + 0.35), (f + 0.3, f + 3.7), BASE);
-            }
-        }
-        h.block(&mut glass, GATE.0, (deep, deep + 0.05), (f, f + 3.7), LOWE);
-        for i in 0..=18 {
-            let u = GATE.0.0 + (GATE.0.1 - GATE.0.0) * i as f64 / 18.0;
-            h.block(&mut lattice, (u - 0.05, u + 0.05), (deep - 0.05, deep + 0.1), (f, f + 3.7), BASE);
-        }
-        h.block(&mut tan, GATE.0, (deep - 0.1, deep + 0.35), (f + 3.7, f + 6.0), BASE);
-    }
+    well(h, &mut tan, &mut glass, &mut lattice);
     let mut rail = Soup::default();
+    let deep = WELL.0;
     // 5階の床の縁と、3階の外壁の位置の手すり。エスカレーターの所はあけておく。
     let climb = [(76.0, 80.4), (98.6, 103.0)];
     let mut from = GATE.0.0 + 0.4;
@@ -514,6 +426,120 @@ fn north(s: &mut Yard, night: &mut Night, h: &Hall) {
     for (t, m) in list {
         let id = s.ty(t);
         s.lump(id, m, h.u.to_angle());
+    }
+}
+
+/// 外壁の上部：換気口の並ぶパネル、10階の横に長い窓、紺色の帯。
+/// 材料ごとの立体に分けて加えるので、茶色、紺色、ガラス、枠の4種類の符号で、まとめて色が決まる。
+fn upper(h: &Hall, [tan, dark, glass, lattice]: [&mut Soup; 4]) {
+    // 上部：換気口の並ぶパネル、10階の横に長い窓、紺色の帯
+    let mut vents = vec![];
+    for k in 0..9 {
+        vents.push((8.0 + k as f64 * 19.6, 8.0 + k as f64 * 19.6 + 9.5));
+    }
+    for z in [(52.7, 55.6), (57.4, 61.0)] {
+        h.face(tan, NORTH.0, z, 0.3, BASE);
+    }
+    let mut at = NORTH.0.0;
+    for (a, b) in &vents {
+        h.face(tan, (at, *a), (55.6, 57.4), 0.3, BASE);
+        h.face(dark, (*a, *b), (55.6, 57.4), 0.12, BASE);
+        at = *b;
+    }
+    h.face(tan, (at, NORTH.0.1), (55.6, 57.4), 0.3, BASE);
+    let shop = (46.0, 140.0);
+    h.face(glass, shop, (49.0, 52.7), 0.0, LOWE);
+    for (a, b) in [(NORTH.0.0, shop.0), (shop.1, NORTH.0.1)] {
+        h.face(tan, (a, b), (49.0, 52.7), 0.3, BASE);
+    }
+    for k in 0..=(94.0 / 1.9) as usize {
+        let u = (shop.0 + k as f64 * 1.9).min(shop.1 - 0.05);
+        h.face(lattice, (u - 0.03, u + 0.03), (49.0, 52.7), 0.14, BASE);
+    }
+    h.face(tan, NORTH.0, (48.6, 49.0), 1.5, BASE);
+    h.face(dark, NORTH.0, (45.2, 48.6), 0.35, BASE);
+    h.face(tan, NORTH.0, (CEILING - 0.1, 45.2), 0.5, BASE);
+}
+
+/// 開口の両脇の店と、その外側の窓のないパネル。店の奥に付けた灯りの帯は、夜に光って見える。
+fn beside(night: &mut Night, h: &Hall, [tan, dark, glass, lattice]: [&mut Soup; 4]) {
+    let (v, floors) = (DEEP.0, STOREYS);
+    let (left, right) = ((52.0, GATE.0.0), (GATE.0.1, 127.0));
+    // 開口の両脇：階ごとに、店の見えるガラスと、暗いガラスの帯
+    for (a, b) in [left, right] {
+        for f in floors {
+            h.face(dark, (a, b), (f - 2.3, f + 0.4), 1.0, BASE);
+            h.block(glass, (a, b), (v - 0.95, v - 0.9), (f + 0.4, f + 3.6), LOWE);
+            night.strip(Glow::White, h.at(a + 0.6, v - 0.4).extend(f + 3.3), h.at(b - 0.6, v - 0.4).extend(f + 3.3), 0.25);
+            for k in 0..=9 {
+                let u = a + (b - a) * k as f64 / 9.0;
+                h.block(lattice, (u - 0.04, u + 0.04), (v - 1.08, v - 0.9), (f + 0.4, f + 3.6), BASE);
+            }
+        }
+        // 壁から出た分の、側面
+        for u in [a, b] {
+            h.block(dark, (u - 0.1, u + 0.1), (v - 1.05, v), (NORTH.1.0, CEILING - 0.1), BASE);
+        }
+        h.face(dark, (a, b), (floors[2] + 3.6, CEILING - 0.1), 1.0, BASE);
+    }
+    // その外側：窓のない濃い茶色のパネル。階ごとの出っ張りと、縦の細い枠が付く。
+    for (a, b) in [(NORTH.0.0, left.0), (right.1, NORTH.0.1)] {
+        h.face(tan, (a, b), (NORTH.1.0, CEILING - 0.1), 0.2, BASE);
+        for f in floors {
+            h.face(dark, (a, b), (f - 0.5, f + 0.4), 0.7, BASE);
+        }
+        for k in 0..=((b - a) / 3.6) as usize {
+            let u = a + 0.1 + k as f64 * 3.6;
+            h.face(lattice, (u - 0.06, u + 0.06), (NORTH.1.0, CEILING - 0.1), 0.85, BASE);
+        }
+    }
+}
+
+/// 広場から北へ抜ける通路の、明かりの並ぶ天井と、両側の店。戻り値は天井の立体。
+fn passage(night: &mut Night, h: &Hall, tan: &mut Soup, glass: &mut Soup) -> Soup {
+    let mut ceiling = Soup::default();
+    deck::slab(&mut ceiling, &h.plate(GATE.0, (DEEP.0 - 0.4, DEEP.1)), CEILING, 0.1);
+    let mut k = DEEP.0 + 2.5;
+    while k < DEEP.1 - 2.0 {
+        for i in 0..11 {
+            let u = GATE.0.0 + 2.2 + i as f64 * 3.25;
+            night.strip(Glow::White, h.at(u - 0.7, k).extend(CEILING - 0.14), h.at(u + 0.7, k).extend(CEILING - 0.14), 0.35);
+        }
+        k += 5.4;
+    }
+    for (u, out) in [(GATE.0.0, 1.0), (GATE.0.1, -1.0)] {
+        let span = |a: f64, b: f64| if out > 0.0 { (u + a, u + b) } else { (u - b, u - a) };
+        for f in STOREYS {
+            h.block(tan, span(-0.1, 0.35), DEEP, (f - 2.3, f + 0.3), BASE);
+            h.block(glass, span(0.0, 0.05), DEEP, (f + 0.3, f + 3.6), LOWE);
+            for i in 0..=18 {
+                let q = DEEP.0 + (DEEP.1 - DEEP.0) * i as f64 / 18.0;
+                h.block(tan, span(0.0, 0.3), (q - 0.35, q + 0.35), (f + 0.3, f + 3.7), BASE);
+            }
+        }
+    }
+    ceiling
+}
+
+/// 北側の吹き抜けの、両側と奥に見える3階と4階の店
+fn well(h: &Hall, tan: &mut Soup, glass: &mut Soup, lattice: &mut Soup) {
+    let deep = WELL.0;
+    for f in LOBBY {
+        for (u, out) in [(GATE.0.0, 1.0), (GATE.0.1, -1.0)] {
+            let span = |a: f64, b: f64| if out > 0.0 { (u + a, u + b) } else { (u - b, u - a) };
+            h.block(tan, span(-0.1, 0.35), WELL, (f - 2.3, f + 0.3), BASE);
+            h.block(glass, span(0.0, 0.05), WELL, (f + 0.3, f + 3.6), LOWE);
+            for i in 0..=9 {
+                let q = WELL.0 + (WELL.1 - WELL.0) * i as f64 / 9.0;
+                h.block(tan, span(0.0, 0.3), (q - 0.35, q + 0.35), (f + 0.3, f + 3.7), BASE);
+            }
+        }
+        h.block(glass, GATE.0, (deep, deep + 0.05), (f, f + 3.7), LOWE);
+        for i in 0..=18 {
+            let u = GATE.0.0 + (GATE.0.1 - GATE.0.0) * i as f64 / 18.0;
+            h.block(lattice, (u - 0.05, u + 0.05), (deep - 0.05, deep + 0.1), (f, f + 3.7), BASE);
+        }
+        h.block(tan, GATE.0, (deep - 0.1, deep + 0.35), (f + 3.7, f + 6.0), BASE);
     }
 }
 

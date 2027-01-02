@@ -24,6 +24,9 @@ use glam::{DVec2, dvec2};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 
+/// 遠景の外壁の色（sRGB）。建物の番号から作る乱数で、1つを選ぶ。
+const TINTS: [[u8; 3]; 5] = [[186, 182, 174], [168, 156, 140], [204, 202, 196], [150, 154, 158], [140, 130, 120]];
+
 pub struct Far<'a> {
     pub dem: &'a Dem,
     /// 建物ごとの屋上の色
@@ -140,23 +143,12 @@ impl Far<'_> {
     pub fn build(&self, s: &mut Yard, all: &[gml::Building], lots: &[Rings], ways: &[Way]) {
         let inner = |p: DVec2| self.inner(p);
         use Material::Concrete as RC;
-        const TINTS: [[u8; 3]; 5] = [[186, 182, 174], [168, 156, 140], [204, 202, 196], [150, 154, 158], [140, 130, 120]];
         // 外壁は色ごとに、屋上は空中写真から読んだ色ごとにまとめる
         let mut sets: Vec<Soup> = TINTS.iter().map(|_| Soup::default()).collect();
         let mut roofs: BTreeMap<Option<[u8; 3]>, Soup> = BTreeMap::new();
         let top = |t: Option<[u8; 3]>| t.map_or_else(|| plain("遠景 屋上", Role::Roof, RC, 14, [148, 148, 144], METAL), aerial::finish);
         // 屋上の物。遠くから見えるように、箱だけにする。
-        let gears: Vec<Vec<gear::Place>> = all.par_iter().enumerate().map(|(i, b)| {
-            let foot = b.footprint();
-            if inner(center(&foot)) || center(&foot).distance(self.at) > self.reach {
-                return vec![];
-            }
-            let (low, high) = b.faces.iter().flat_map(|f| &f.rings[0]).fold((f64::MAX, f64::MIN), |(l, h), q| (l.min(q.z), h.max(q.z)));
-            let storeys = if b.storeys > 0 { b.storeys } else { ((high - low) / 3.9).round().max(1.0) as u32 };
-            let kind = Kind::by((&b.name, b.usage, b.storeys), light_bim::roof::area(&foot).abs(), i, false);
-            let job = Job { kind, storeys: storeys as usize, tall: high - low, seed: i, angle: shell::axis(&foot) };
-            gear::arrange(&gear::faces(&b.faces), &job, 10.0, &|_| true)
-        }).collect();
+        let gears = self.gears(all);
         let (mut light, mut dark) = (Soup::default(), Soup::default());
         gears.iter().for_each(|l| gear::rough(l, &mut light, &mut dark));
         for (i, b) in all.iter().enumerate() {
@@ -211,6 +203,28 @@ impl Far<'_> {
             }
         }
         println!("遠景の屋上  物を置いた建物 {}", gears.iter().filter(|l| !l.is_empty()).count());
+        self.streets(s, all, lots, ways);
+    }
+
+    /// 建物ごとの、屋上の物。細かく作った範囲の中と、reach より遠い建物には置かない。
+    fn gears(&self, all: &[gml::Building]) -> Vec<Vec<gear::Place>> {
+        let inner = |p: DVec2| self.inner(p);
+        all.par_iter().enumerate().map(|(i, b)| {
+            let foot = b.footprint();
+            if inner(center(&foot)) || center(&foot).distance(self.at) > self.reach {
+                return vec![];
+            }
+            let (low, high) = b.faces.iter().flat_map(|f| &f.rings[0]).fold((f64::MAX, f64::MIN), |(l, h), q| (l.min(q.z), h.max(q.z)));
+            let storeys = if b.storeys > 0 { b.storeys } else { ((high - low) / 3.9).round().max(1.0) as u32 };
+            let kind = Kind::by((&b.name, b.usage, b.storeys), light_bim::roof::area(&foot).abs(), i, false);
+            let job = Job { kind, storeys: storeys as usize, tall: high - low, seed: i, angle: shell::axis(&foot) };
+            gear::arrange(&gear::faces(&b.faces), &job, 10.0, &|_| true)
+        }).collect()
+    }
+
+    /// 地面、道路、橋、白線と、車、ガードレール。車の灯りは、夜に点の列として見える。
+    fn streets(&self, s: &mut Yard, all: &[gml::Building], lots: &[Rings], ways: &[Way]) {
+        use Material::Concrete as RC;
         let (net, land) = self.roads(all, lots, ways);
         let of = |of: &[Use]| {
             let mut m = Soup::default();

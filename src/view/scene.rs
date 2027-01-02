@@ -13,13 +13,17 @@ use std::ops::Range;
 #[repr(C)]
 pub struct Instance {
     pub center: [f32; 3],
+    /// 形状の番号。同じ断面と長さの部材は同じ番号になり、三角形を1組だけ作って使い回す。
     pub shape: u32,
+    /// 寸法の半分（m）
     pub half: [f32; 3],
     /// 下位8bitが色の番号。それより上は下の定数の印。
     pub style: u32,
+    /// 向き（四元数）
     pub rot: [f32; 4],
 }
 
+/// 選んでいる部材と、カーソルの下の部材の印。derive.rs の `highlight` が `Instance::style` に付け、シェーダーが、選んだ部材を濃い赤、カーソルの下の部材を淡い赤に塗る。
 pub const SELECTED: u32 = 1 << 8;
 pub const HOVERED: u32 = 1 << 9;
 /// 外接直方体がそのまま正確な形状になる部材
@@ -84,6 +88,7 @@ pub struct Group {
     pub count: u32,
 }
 
+/// 1組にまとめる部材の数の上限。大きくすると判定の回数は減るが、組の範囲が広がって、画面の外や壁の裏にある部材を省きにくくなる。
 const GROUP_MAX: usize = 32;
 
 #[derive(Clone, Debug)]

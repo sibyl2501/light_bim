@@ -308,15 +308,8 @@ pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number:
     if lo.y > hi.y { (lo.y, hi.y) = (0.0, 1.0) }
     let size = hi - lo;
 
-    // 縦長の図は、紙も縦に使った方が大きく描けるときは縦にする
-    let room = |w: f64, h: f64| DVec2::new(w - LEFT - EDGE - FRAME * 2.0, h - BOTTOM - EDGE - TITLE - FRAME * 2.0);
-    let need = |r: DVec2| (size.x * 1000.0 / r.x).max(size.y * 1000.0 / r.y);
-    let (wide, tall) = (need(room(set.paper.w, set.paper.h)), need(room(set.paper.h, set.paper.w)));
-    let paper = if tall < wide * 0.8 { DVec2::new(set.paper.h, set.paper.w) } else { DVec2::new(set.paper.w, set.paper.h) };
-    let fit = wide.min(if paper.x < paper.y { tall } else { wide });
-    let scale = if set.scale > 0.0 { set.scale } else { SCALES.iter().copied().find(|s| *s >= fit - 1e-6).unwrap_or((fit / 100.0).ceil() * 100.0) };
+    let (paper, scale, area) = fit_paper(set, size);
     // 余白を除いた範囲の中央に、図を置く
-    let area = room(paper.x, paper.y);
     let corner = DVec2::new(FRAME + LEFT, FRAME + TITLE + BOTTOM);
     let shift = corner + (area - size * 1000.0 / scale) / 2.0 - lo * 1000.0 / scale;
     let mut c = Canvas { prims: vec![], scale, shift, layers: vec![] };
@@ -335,31 +328,7 @@ pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number:
         }
     }
     if let Sheet::Plan(l) = sheet {
-        let mut lines = data.elements.values().filter(|e| e.is_line() && e.points()[0].level == l).peekable();
-        if lines.peek().is_some() {
-            c.layer("作図線");
-        }
-        for e in lines {
-            let (Body::Line { style, width, .. }, Some(path)) = (&e.body, e.path()) else { continue };
-            let dash = [Dash::Solid, Dash::Dashed, Dash::Chain][(*style).min(2) as usize];
-            if path.theta == 0.0 {
-                c.prims.push(Prim::Line { a: c.at(path.a / 1000.0), b: c.at(path.b / 1000.0), width: *width, dash });
-                continue;
-            }
-            // 円弧は短い線分に分けるので、破線の途切れる位置もここで決める
-            let ink: &[(f64, f64)] = match dash {
-                Dash::Solid => &[(0.0, 1.0)],
-                Dash::Dashed => &[(0.0, 2.5)],
-                Dash::Chain => &[(0.0, 6.0), (7.0, 7.4)],
-            };
-            let (cycle, len) = ([1.0, 3.9, 8.4][(*style).min(2) as usize] * c.scale, path.len());
-            for n in 0..(len / cycle).ceil() as usize {
-                for (s0, s1) in ink.iter().map(|i| (n as f64 * cycle + i.0 * c.scale, n as f64 * cycle + i.1 * c.scale)).filter(|i| i.0 < len) {
-                    let (a, b) = (path.point(s0), path.point(s1.min(len)));
-                    c.prims.push(Prim::Line { a: c.at(a / 1000.0), b: c.at(b / 1000.0), width: *width, dash: Dash::Solid });
-                }
-            }
-        }
+        strokes(&mut c, data, l);
         plan_marks(&mut c, data, l);
     }
     if let Sheet::Framing(l) = sheet {
@@ -374,6 +343,49 @@ pub fn compose(data: &Data, model: &Model, sheet: Sheet, set: &Settings, number:
     c.layer("図面枠");
     frame(&mut c, paper, set, &sheet.title(data), number);
     Page { size: paper, title: sheet.title(data), scale, prims: c.prims, shift, layers: c.layers }
+}
+
+/// 図の大きさ size（m）に合わせて、紙の向きと縮尺を決める。戻り値は、紙の大きさ（mm）、縮尺の分母、余白を除いた大きさ（mm）。
+/// 縮尺は、設定（`set.scale`）で決めていればその値、なければ `SCALES`（1/50、1/100 など）のうち紙に収まる最も大きく描けるものになる。
+fn fit_paper(set: &Settings, size: DVec2) -> (DVec2, f64, DVec2) {
+    // 縦長の図は、紙も縦に使った方が大きく描けるときは縦にする
+    let room = |w: f64, h: f64| DVec2::new(w - LEFT - EDGE - FRAME * 2.0, h - BOTTOM - EDGE - TITLE - FRAME * 2.0);
+    let need = |r: DVec2| (size.x * 1000.0 / r.x).max(size.y * 1000.0 / r.y);
+    let (wide, tall) = (need(room(set.paper.w, set.paper.h)), need(room(set.paper.h, set.paper.w)));
+    let paper = if tall < wide * 0.8 { DVec2::new(set.paper.h, set.paper.w) } else { DVec2::new(set.paper.w, set.paper.h) };
+    let fit = wide.min(if paper.x < paper.y { tall } else { wide });
+    let scale = if set.scale > 0.0 { set.scale } else { SCALES.iter().copied().find(|s| *s >= fit - 1e-6).unwrap_or((fit / 100.0).ceil() * 100.0) };
+    (paper, scale, room(paper.x, paper.y))
+}
+
+/// 平面に描いた線（作図線）を、階 l の平面図に加える。`style` は実線、破線、一点鎖線、`width` は紙の上での太さ（mm）になる。
+/// 縮尺を変えても、破線の間隔と線の太さは、紙の上では変わらない（`c.scale` を掛けて、実際の長さに直している）。
+fn strokes(c: &mut Canvas, data: &Data, l: Id) {
+    let mut lines = data.elements.values().filter(|e| e.is_line() && e.points()[0].level == l).peekable();
+    if lines.peek().is_some() {
+        c.layer("作図線");
+    }
+    for e in lines {
+        let (Body::Line { style, width, .. }, Some(path)) = (&e.body, e.path()) else { continue };
+        let dash = [Dash::Solid, Dash::Dashed, Dash::Chain][(*style).min(2) as usize];
+        if path.theta == 0.0 {
+            c.prims.push(Prim::Line { a: c.at(path.a / 1000.0), b: c.at(path.b / 1000.0), width: *width, dash });
+            continue;
+        }
+        // 円弧は短い線分に分けるので、破線の途切れる位置もここで決める
+        let ink: &[(f64, f64)] = match dash {
+            Dash::Solid => &[(0.0, 1.0)],
+            Dash::Dashed => &[(0.0, 2.5)],
+            Dash::Chain => &[(0.0, 6.0), (7.0, 7.4)],
+        };
+        let (cycle, len) = ([1.0, 3.9, 8.4][(*style).min(2) as usize] * c.scale, path.len());
+        for n in 0..(len / cycle).ceil() as usize {
+            for (s0, s1) in ink.iter().map(|i| (n as f64 * cycle + i.0 * c.scale, n as f64 * cycle + i.1 * c.scale)).filter(|i| i.0 < len) {
+                let (a, b) = (path.point(s0), path.point(s1.min(len)));
+                c.prims.push(Prim::Line { a: c.at(a / 1000.0), b: c.at(b / 1000.0), width: *width, dash: Dash::Solid });
+            }
+        }
+    }
 }
 
 /// 切り口と、奥に見える線

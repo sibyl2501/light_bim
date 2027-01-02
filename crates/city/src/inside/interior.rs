@@ -555,49 +555,7 @@ impl Fitter {
         let busy = pick(b.seed * 131 + k, 91);
         let most = h;
         for (i, y) in list.iter().enumerate() {
-            // 照明や間仕切りも、その場所の天井の高さに合わせる
-            let h = most.min(((b.under(y.at) - z) / 100.0).floor() * 100.0).max(2300.0);
-            // 街全体では、机の椅子の乱れ方などの種類を減らして、立体を使い回す
-            let n = if self.detail { y.n } else if y.core { y.n % 6 } else { y.n % 4 };
-            let mut kit = design(y.of, y.size.x, y.size.y, y.out, y.core, n);
-            kit.reach(y.size.y, y.gap);
-            Self::tone(&mut kit, y.of, b.seed, k);
-            if kit.pieces.is_empty() && kit.lamps.is_empty() {
-                continue;
-            }
-            self.bays += 1;
-            self.pieces += kit.pieces.len();
-            let at = y.at.extend(z);
-            if self.detail {
-                self.spread(s, &kit, h, at, y.dir, level);
-            } else {
-                // 間仕切りは外壁までの距離で形が変わるので、家具とは別の立体にして、家具の立体を使い回す
-                let walls = Kit { walls: std::mem::take(&mut kit.walls), ..Default::default() };
-                let ty = s.ty(plain(&format!("内装 {}", y.of.label()), Role::Object, Material::Panel, 1, [196, 190, 182], [0.0; 2]));
-                for part in [&kit, &walls] {
-                    let key = sign(part, h);
-                    let made = match self.made.get(&key) {
-                        Some(m) => *m,
-                        None => {
-                            let m = self.merge(s, part, (h / 200.0).round() * 200.0);
-                            *self.by.entry(y.of).or_default() += m.map_or(0, |m| m.faces);
-                            self.made.insert(key, m);
-                            m
-                        }
-                    };
-                    self.lay(s, made, ty, at, y.dir);
-                }
-            }
-            let room = b.seed * 7919 + k * 977 + i;
-            if self.detail || pick(room, 92) < y.of.lit(busy) {
-                self.light(s, &kit, h, at, y.dir);
-            }
-            for (j, p) in kit.people.iter().enumerate().filter(|(j, _)| pick(room * 5 + j, 222) < 0.6) {
-                let q = at + y.dir.rotate(*p).extend(0.0);
-                if within(q.truncate(), &f.inner[k]) {
-                    self.people.push(Spot { of: Thing::Person, at: q / 1000.0, angle: (pick(room * 5 + j, 223) * 360.0).round() });
-                }
-            }
+            self.bay(s, b, f, k, (i, y), (z, most, busy), level);
         }
         if let (true, Some(level)) = (self.detail, level) {
             let open = region::minus(&region::minus(&region::minus(&region::minus(&f.inner[k], &cores), &hole(k)), &b.low(k)), &region::union(&self.taken));
@@ -606,6 +564,55 @@ impl Fitter {
             }
         }
         self.hall(s, b, f, k, h, level);
+    }
+
+    /// 区画1つに、家具、間仕切り、照明、人を置く。i は区画の順番、z は床、most は天井の高さの上限（mm）。
+    /// busy は、階ごとの乱数（0〜1）。`Use::lit` が、用途に応じて明かりのつく割合に直す。区画の乱数がその割合より小さい所だけに照明を付けるので、夜は明るい窓と暗い窓が混ざって見える。
+    #[allow(clippy::too_many_arguments)]
+    fn bay(&mut self, s: &mut Yard, b: &Body, f: &Bones, k: usize, (i, y): (usize, &Bay), (z, most, busy): (f64, f64, f64), level: Option<Id>) {
+        // 照明や間仕切りも、その場所の天井の高さに合わせる
+        let h = most.min(((b.under(y.at) - z) / 100.0).floor() * 100.0).max(2300.0);
+        // 街全体では、机の椅子の乱れ方などの種類を減らして、立体を使い回す
+        let n = if self.detail { y.n } else if y.core { y.n % 6 } else { y.n % 4 };
+        let mut kit = design(y.of, y.size.x, y.size.y, y.out, y.core, n);
+        kit.reach(y.size.y, y.gap);
+        Self::tone(&mut kit, y.of, b.seed, k);
+        if kit.pieces.is_empty() && kit.lamps.is_empty() {
+            return;
+        }
+        self.bays += 1;
+        self.pieces += kit.pieces.len();
+        let at = y.at.extend(z);
+        if self.detail {
+            self.spread(s, &kit, h, at, y.dir, level);
+        } else {
+            // 間仕切りは外壁までの距離で形が変わるので、家具とは別の立体にして、家具の立体を使い回す
+            let walls = Kit { walls: std::mem::take(&mut kit.walls), ..Default::default() };
+            let ty = s.ty(plain(&format!("内装 {}", y.of.label()), Role::Object, Material::Panel, 1, [196, 190, 182], [0.0; 2]));
+            for part in [&kit, &walls] {
+                let key = sign(part, h);
+                let made = match self.made.get(&key) {
+                    Some(m) => *m,
+                    None => {
+                        let m = self.merge(s, part, (h / 200.0).round() * 200.0);
+                        *self.by.entry(y.of).or_default() += m.map_or(0, |m| m.faces);
+                        self.made.insert(key, m);
+                        m
+                    }
+                };
+                self.lay(s, made, ty, at, y.dir);
+            }
+        }
+        let room = b.seed * 7919 + k * 977 + i;
+        if self.detail || pick(room, 92) < y.of.lit(busy) {
+            self.light(s, &kit, h, at, y.dir);
+        }
+        for (j, p) in kit.people.iter().enumerate().filter(|(j, _)| pick(room * 5 + j, 222) < 0.6) {
+            let q = at + y.dir.rotate(*p).extend(0.0);
+            if within(q.truncate(), &f.inner[k]) {
+                self.people.push(Spot { of: Thing::Person, at: q / 1000.0, angle: (pick(room * 5 + j, 223) * 360.0).round() });
+            }
+        }
     }
 
     /// エレベーターの乗場の扉と、ホールの照明、階段室の誘導灯

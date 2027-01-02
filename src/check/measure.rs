@@ -3,16 +3,29 @@
 use super::scenario::plan;
 use crate::app::{Action, Headless, Layout};
 use crate::build::Template;
-use crate::doc::Role;
+use crate::bench::{footprint, mb};
+use crate::doc::{Element, Id, Item, Level, Role};
 use anyhow::{Result, ensure};
 use egui::Key;
 use std::path::Path;
+use std::time::Instant;
+
+/// 1つの操作を繰り返した時間 v（ms）から、中央値、95%、最大を、表の1行として出力する。n は建物の名前と部材の数。
+fn report(n: &str, name: &str, mut v: Vec<f32>) {
+    v.sort_by(f32::total_cmp);
+    let at = |p: f32| v[((v.len() - 1) as f32 * p) as usize];
+    println!("| {n} | {name} | {:.1} | {:.1} | {:.1} |", at(0.5), at(0.95), at(1.0));
+}
+
+/// 操作 f にかかった時間（ms）
+fn timed(ui: &mut Headless, f: &mut dyn FnMut(&mut Headless) -> Result<()>) -> Result<f32> {
+    let t = Instant::now();
+    f(ui)?;
+    Ok(t.elapsed().as_secs_f32() * 1e3)
+}
 
 /// 高さ100mの見本と、それを並べて増やしたモデルで、操作ごとの時間を測る
 pub fn bench(out: &Path, skip: usize, limit: usize) -> Result<()> {
-    use crate::doc::{Item, Level};
-    use crate::bench::{footprint, mb};
-    use std::time::Instant;
     let dir = out.join("bench");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
@@ -36,36 +49,7 @@ pub fn bench(out: &Path, skip: usize, limit: usize) -> Result<()> {
         ui.app().run(Action::Layout(Layout::Split));
         ui.settle()?;
         let n = format!("{template:?} {}", ui.app().doc.data.elements.len());
-        let report = |name: &str, mut v: Vec<f32>| {
-            v.sort_by(f32::total_cmp);
-            let at = |p: f32| v[((v.len() - 1) as f32 * p) as usize];
-            println!("| {n} | {name} | {:.1} | {:.1} | {:.1} |", at(0.5), at(0.95), at(1.0));
-        };
-        let timed = |ui: &mut Headless, f: &mut dyn FnMut(&mut Headless) -> Result<()>| -> Result<f32> {
-            let t = Instant::now();
-            f(ui)?;
-            Ok(t.elapsed().as_secs_f32() * 1e3)
-        };
-        let mut v = vec![];
-        for i in 0..120 {
-            let a = i as f32 * 0.05;
-            v.push(timed(&mut ui, &mut |ui| {
-                let c = glam::Vec3::new(21.0, 12.0, 45.0);
-                ui.app().panes[1].cam = crate::camera::Camera::look(c + glam::Vec3::new(a.cos() * 110.0, a.sin() * 110.0, 40.0), c);
-                ui.step(vec![])
-            })?);
-        }
-        report("3Dの視点を回す（画面全体）", v);
-        ui.key(Key::B)?;
-        let p = plan(&mut ui, 0.0, 0.0);
-        ui.click(p[0], p[1])?;
-        let v = (0..120).map(|i| timed(&mut ui, &mut |ui| ui.hover(p[0] + i as f32 * 1.3, p[1] - i as f32 * 0.4))).collect::<Result<_>>()?;
-        report("梁を描きながらカーソルを動かす", v);
-        ui.key(Key::Escape)?;
-        ui.key(Key::V)?;
-        let s = ui.app().screen(1).rect;
-        let v = (0..120).map(|i| timed(&mut ui, &mut |ui| ui.hover(s.left() + 60.0 + i as f32 * 3.0, s.center().y))).collect::<Result<_>>()?;
-        report("3Dで部材を指す", v);
+        time_pointing(&mut ui, &n)?;
 
         let columns: Vec<_> = {
             let d = &ui.app().doc.data;
@@ -73,54 +57,10 @@ pub fn bench(out: &Path, skip: usize, limit: usize) -> Result<()> {
             c.sort_by_key(|c| c.0);
             c
         };
-        let mut v = vec![];
-        for i in 0..40 {
-            let (id, mut e) = columns[i * 37 % columns.len()].clone();
-            e.map_xy(|p| p + glam::DVec2::new(100.0, 0.0));
-            v.push(timed(&mut ui, &mut |ui| {
-                ui.app().commit("柱を移動", vec![(id, Some(Item::Element(e.clone())))]);
-                ui.step(vec![])
-            })?);
-        }
-        report("柱を1本動かして描き直す", v);
-        let v = (0..40).map(|_| timed(&mut ui, &mut |ui| { ui.app().run(Action::Undo); ui.step(vec![]) })).collect::<Result<_>>()?;
-        report("元に戻して描き直す", v);
-        let mut v = vec![];
-        for i in 0..8 {
-            let levels: Vec<_> = ui.app().doc.data.sorted_levels().into_iter().map(|(i, l)| (i, l.clone())).collect();
-            let d = if i % 2 == 0 { 200.0 } else { -200.0 };
-            let items = levels[5..].iter().map(|(i, l)| (*i, Some(Item::Level(Level { z: l.z + d, ..l.clone() })))).collect();
-            let mut items = Some(items);
-            v.push(timed(&mut ui, &mut |ui| {
-                if let Some(i) = items.take() { ui.app().commit("階高を変更", i); }
-                ui.step(vec![])
-            })?);
-        }
-        report("5階の階高を変える（上の全部材が動く）", v);
+        time_edits(&mut ui, &n, &columns)?;
         // 前のバージョンと比べられるように、ここまでの操作の後のメモリも記録する
         println!("| {n} | メモリ {:.0}MB |", mb(footprint().0));
-        let (ty, id) = (columns[0].1.ty, columns[0].0);
-        for (name, section) in [("柱の符号の仕上げを変える", false), ("柱の符号の断面を変える", true)] {
-            let v = (0..8).map(|i| {
-                let mut t = ui.app().doc.data.types[&ty].clone();
-                if section {
-                    t.section = crate::doc::Section::Tube { b: 500.0 + i as f64 * 10.0, h: 500.0, t: 22.0 };
-                } else {
-                    t.finish = 1 + i as u8;
-                }
-                let mut items = Some(vec![(ty, Some(Item::Type(t)))]);
-                timed(&mut ui, &mut |ui| {
-                    if let Some(i) = items.take() { ui.app().commit("符号を変更", i); }
-                    ui.step(vec![])
-                })
-            }).collect::<Result<_>>()?;
-            report(name, v);
-        }
-        ui.app().selected = [id].into();
-        ui.app().run(Action::SelectSame);
-        let picked = ui.app().selected.len();
-        let v = (0..60).map(|i| timed(&mut ui, &mut |ui| ui.hover(s.left() + 60.0 + i as f32 * 3.0, s.center().y + 20.0))).collect::<Result<_>>()?;
-        report(&format!("柱 {picked} 本を選択してから、カーソルを動かす"), v);
+        time_types(&mut ui, &n, &columns)?;
         println!("| {n} | 符号の変更と大量選択の後のメモリ {:.0}MB |", mb(footprint().0));
         ui.save(&out.join(format!("20-bench-{template:?}-{copies}.png")))?;
         // トラックパッドの操作：選んだ柱を平面でつかんで動かし、3Dを2本指で回す
@@ -131,14 +71,96 @@ pub fn bench(out: &Path, skip: usize, limit: usize) -> Result<()> {
         let p = plan(&mut ui, at.x, at.y);
         ui.hold(p, [p[0] + 20.0, p[1]])?;
         let v = (0..60).map(|i| timed(&mut ui, &mut |ui| ui.hover(p[0] + 20.0 + i as f32 * 0.7, p[1] - i as f32 * 0.4))).collect::<Result<_>>()?;
-        report(&format!("柱 {k} 本をつかんで動かす"), v);
+        report(&n, &format!("柱 {k} 本をつかんで動かす"), v);
         let v = vec![timed(&mut ui, &mut |ui| ui.release())?];
-        report(&format!("柱 {k} 本を置く"), v);
+        report(&n, &format!("柱 {k} 本を置く"), v);
         let c = ui.app().screen(1).rect.center();
         ui.hover(c.x, c.y)?;
         let v = (0..20).map(|i| Ok(timed(&mut ui, &mut |ui| ui.swipe(if i % 2 == 0 { 90.0 } else { -90.0 }, 0.0))? / 9.0)).collect::<Result<_>>()?;
-        report("2本指で3Dを回す（1フレーム平均）", v);
+        report(&n, "2本指で3Dを回す（1フレーム平均）", v);
     }
+    Ok(())
+}
+
+/// 視点を回す、カーソルを動かす、部材を指すときの時間。建物の内容は変えないので、描画とスナップの重さが表れる。
+fn time_pointing(ui: &mut Headless, n: &str) -> Result<()> {
+    let mut v = vec![];
+    for i in 0..120 {
+        let a = i as f32 * 0.05;
+        v.push(timed(ui, &mut |ui| {
+            let c = glam::Vec3::new(21.0, 12.0, 45.0);
+            ui.app().panes[1].cam = crate::camera::Camera::look(c + glam::Vec3::new(a.cos() * 110.0, a.sin() * 110.0, 40.0), c);
+            ui.step(vec![])
+        })?);
+    }
+    report(n, "3Dの視点を回す（画面全体）", v);
+    ui.key(Key::B)?;
+    let p = plan(ui, 0.0, 0.0);
+    ui.click(p[0], p[1])?;
+    let v = (0..120).map(|i| timed(ui, &mut |ui| ui.hover(p[0] + i as f32 * 1.3, p[1] - i as f32 * 0.4))).collect::<Result<_>>()?;
+    report(n, "梁を描きながらカーソルを動かす", v);
+    ui.key(Key::Escape)?;
+    ui.key(Key::V)?;
+    let s = ui.app().screen(1).rect;
+    let v = (0..120).map(|i| timed(ui, &mut |ui| ui.hover(s.left() + 60.0 + i as f32 * 3.0, s.center().y))).collect::<Result<_>>()?;
+    report(n, "3Dで部材を指す", v);
+    Ok(())
+}
+
+/// 柱を動かす、元に戻す、階高を変えるときの時間。変わった部材と隣の部材の立体を求め直す重さ（derive.rs の update）が表れる。
+fn time_edits(ui: &mut Headless, n: &str, columns: &[(Id, Element)]) -> Result<()> {
+    let mut v = vec![];
+    for i in 0..40 {
+        let (id, mut e) = columns[i * 37 % columns.len()].clone();
+        e.map_xy(|p| p + glam::DVec2::new(100.0, 0.0));
+        v.push(timed(ui, &mut |ui| {
+            ui.app().commit("柱を移動", vec![(id, Some(Item::Element(e.clone())))]);
+            ui.step(vec![])
+        })?);
+    }
+    report(n, "柱を1本動かして描き直す", v);
+    let v = (0..40).map(|_| timed(ui, &mut |ui| { ui.app().run(Action::Undo); ui.step(vec![]) })).collect::<Result<_>>()?;
+    report(n, "元に戻して描き直す", v);
+    let mut v = vec![];
+    for i in 0..8 {
+        let levels: Vec<_> = ui.app().doc.data.sorted_levels().into_iter().map(|(i, l)| (i, l.clone())).collect();
+        let d = if i % 2 == 0 { 200.0 } else { -200.0 };
+        let items = levels[5..].iter().map(|(i, l)| (*i, Some(Item::Level(Level { z: l.z + d, ..l.clone() })))).collect();
+        let mut items = Some(items);
+        v.push(timed(ui, &mut |ui| {
+            if let Some(i) = items.take() { ui.app().commit("階高を変更", i); }
+            ui.step(vec![])
+        })?);
+    }
+    report(n, "5階の階高を変える（上の全部材が動く）", v);
+    Ok(())
+}
+
+/// 柱の符号の仕上げと断面を変え、同じ符号の柱をすべて選んだときの時間
+fn time_types(ui: &mut Headless, n: &str, columns: &[(Id, Element)]) -> Result<()> {
+    let s = ui.app().screen(1).rect;
+    let (ty, id) = (columns[0].1.ty, columns[0].0);
+    for (name, section) in [("柱の符号の仕上げを変える", false), ("柱の符号の断面を変える", true)] {
+        let v = (0..8).map(|i| {
+            let mut t = ui.app().doc.data.types[&ty].clone();
+            if section {
+                t.section = crate::doc::Section::Tube { b: 500.0 + i as f64 * 10.0, h: 500.0, t: 22.0 };
+            } else {
+                t.finish = 1 + i as u8;
+            }
+            let mut items = Some(vec![(ty, Some(Item::Type(t)))]);
+            timed(ui, &mut |ui| {
+                if let Some(i) = items.take() { ui.app().commit("符号を変更", i); }
+                ui.step(vec![])
+            })
+        }).collect::<Result<_>>()?;
+        report(n, name, v);
+    }
+    ui.app().selected = [id].into();
+    ui.app().run(Action::SelectSame);
+    let picked = ui.app().selected.len();
+    let v = (0..60).map(|i| timed(ui, &mut |ui| ui.hover(s.left() + 60.0 + i as f32 * 3.0, s.center().y + 20.0))).collect::<Result<_>>()?;
+    report(n, &format!("柱 {picked} 本を選択してから、カーソルを動かす"), v);
     Ok(())
 }
 

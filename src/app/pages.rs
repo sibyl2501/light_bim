@@ -81,50 +81,8 @@ fn step_rows(p: &mut Page, steps: &mut u32, shape: StairShape, rise: f64) {
 fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool) {
     let mut turned = false;
     match &mut e.body {
-        Body::Member { a, b, roll, align, bulge, arch } => {
-            let chord = a.xy().distance(b.xy());
-            let post = chord < 1.0;
-            let old = *a;
-            if !many {
-                place(p, if post { "位置" } else { "始点" }, a);
-                if post {
-                    b.set_xy(b.xy() + a.xy() - old.xy());
-                } else {
-                    place(p, "終点", b);
-                }
-            }
-            height(p, levels, if post { "下端" } else { "始点" }, a);
-            height(p, levels, if post { "上端" } else { "終点" }, b);
-            p.number("軸の回転", roll, "°", -360.0..=360.0);
-            if !post {
-                p.switch("基準の位置", align, &[(Align::Top, "上端"), (Align::Center, "中心"), (Align::Bottom, "下端")]);
-                p.fold("詳しい設定", false, |p| {
-                    curve(p, "円弧の矢高", bulge, chord);
-                    curve(p, "上への反り", arch, chord);
-                });
-            }
-        }
-        Body::Wall { a, b, top, offset, openings, bulge, attach, lean } => {
-            let chord = a.xy().distance(b.xy());
-            line_ends(p, many, ["始点", "終点"], a, b);
-            height(p, levels, "下端", a);
-            height(p, levels, "上端", top);
-            p.number("芯ずれ", offset, "mm", -5000.0..=5000.0);
-            p.check("上端を屋根に合わせる", attach);
-            p.help("屋根の下面まで壁を延ばすか切ります。屋根のない所は、上端の高さのままです");
-            p.fold("詳しい設定", false, |p| {
-                curve(p, "円弧の矢高", bulge, chord);
-                // 円弧の壁と、屋根に合わせる壁では使えないので、欄を出さない
-                if *bulge == 0.0 && !*attach {
-                    p.number("傾き", lean, "°", -LEAN..=LEAN);
-                    p.help("鉛直が0°。正なら、始点から終点へ向かって左に倒れます。厚さは壁に直角に測ります");
-                }
-                turned = p.button("内と外を入れ替える");
-            });
-            if !many && !openings.is_empty() {
-                opening_rows(p, openings);
-            }
-        }
+        Body::Member { a, b, roll, align, bulge, arch } => member_rows(p, levels, many, (a, b), (roll, align), (bulge, arch)),
+        Body::Wall { a, b, top, offset, openings, bulge, attach, lean } => turned = wall_rows(p, levels, many, (a, b, top), offset, openings, (bulge, attach, lean)),
         Body::Slab { at, slope, outline, holes } => {
             height(p, levels, "上面", at);
             for (k, l) in ["x方向の勾配", "y方向の勾配"].into_iter().enumerate() {
@@ -171,25 +129,7 @@ fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool)
             }
             p.check("左右を反転", flip);
         }
-        Body::Spiral { at, top, radius, start, turn, steps } => {
-            if !many {
-                let old = *at;
-                place(p, "中心", at);
-                if *at != old {
-                    top.set_xy(at.xy());
-                }
-            }
-            height(p, levels, "下端", at);
-            height(p, levels, "上端", top);
-            p.number("半径", radius, "mm", 400.0..=20_000.0);
-            p.number("始まりの向き", start, "°", -360.0..=360.0);
-            p.number("回る角度", turn, "°", -1080.0..=1080.0);
-            let rise = data.z(top) - data.z(at);
-            step_rows(p, steps, StairShape::Spiral, rise);
-            if !many {
-                p.info("段の寸法", &step_note(risers(rise, *steps), rise, None));
-            }
-        }
+        Body::Spiral { at, top, radius, start, turn, steps } => spiral_rows(p, levels, data, many, (at, top), (radius, start, turn), steps),
         Body::Shell { a, b, width, arch } => {
             let chord = a.xy().distance(b.xy());
             line_ends(p, many, ["始点", "終点"], a, b);
@@ -217,6 +157,83 @@ fn body(p: &mut Page, e: &mut Element, levels: &Levels, data: &Data, many: bool)
     }
     if turned {
         *e = crate::edit::reverse(e);
+    }
+}
+
+/// 線材（柱、梁、斜材など）の位置と形の項目。
+/// 平面での長さ chord が1mm未満なら柱とみなし、両端の位置を1つの欄で動かす。`bulge`（平面での円弧）と `arch`（上への反り）は、geometry.rs で曲がった立体になる。
+fn member_rows(p: &mut Page, levels: &Levels, many: bool, (a, b): (&mut Point, &mut Point), (roll, align): (&mut f64, &mut Align), (bulge, arch): (&mut f64, &mut f64)) {
+    let chord = a.xy().distance(b.xy());
+    let post = chord < 1.0;
+    let old = *a;
+    if !many {
+        place(p, if post { "位置" } else { "始点" }, a);
+        if post {
+            b.set_xy(b.xy() + a.xy() - old.xy());
+        } else {
+            place(p, "終点", b);
+        }
+    }
+    height(p, levels, if post { "下端" } else { "始点" }, a);
+    height(p, levels, if post { "上端" } else { "終点" }, b);
+    p.number("軸の回転", roll, "°", -360.0..=360.0);
+    if !post {
+        p.switch("基準の位置", align, &[(Align::Top, "上端"), (Align::Center, "中心"), (Align::Bottom, "下端")]);
+        p.fold("詳しい設定", false, |p| {
+            curve(p, "円弧の矢高", bulge, chord);
+            curve(p, "上への反り", arch, chord);
+        });
+    }
+}
+
+/// 壁の位置と形の項目。戻り値は、「内と外を入れ替える」を押したか。
+///
+/// - `offset`（芯ずれ）：通り芯から、壁の厚さの中心までの距離。画面では壁が平行にずれる
+/// - `attach`：上端を屋根の下面に合わせるか。joint.rs が、屋根の面で壁の立体を切る
+/// - `lean`（傾き）：鉛直からの角度。上端がずれ、開口も一緒に傾く
+fn wall_rows(p: &mut Page, levels: &Levels, many: bool, (a, b, top): (&mut Point, &mut Point, &mut Point), offset: &mut f64, openings: &mut Vec<Opening>, (bulge, attach, lean): (&mut f64, &mut bool, &mut f64)) -> bool {
+    let mut turned = false;
+    let chord = a.xy().distance(b.xy());
+    line_ends(p, many, ["始点", "終点"], a, b);
+    height(p, levels, "下端", a);
+    height(p, levels, "上端", top);
+    p.number("芯ずれ", offset, "mm", -5000.0..=5000.0);
+    p.check("上端を屋根に合わせる", attach);
+    p.help("屋根の下面まで壁を延ばすか切ります。屋根のない所は、上端の高さのままです");
+    p.fold("詳しい設定", false, |p| {
+        curve(p, "円弧の矢高", bulge, chord);
+        // 円弧の壁と、屋根に合わせる壁では使えないので、欄を出さない
+        if *bulge == 0.0 && !*attach {
+            p.number("傾き", lean, "°", -LEAN..=LEAN);
+            p.help("鉛直が0°。正なら、始点から終点へ向かって左に倒れます。厚さは壁に直角に測ります");
+        }
+        turned = p.button("内と外を入れ替える");
+    });
+    if !many && !openings.is_empty() {
+        opening_rows(p, openings);
+    }
+    turned
+}
+
+/// らせん階段の位置と形の項目。`radius` は半径、`start` は上り始めの向き、`turn` は上るまでに回る角度。
+/// 段数 `steps` は、0 なら蹴上げが200mm以下になるように自動で決まる。
+fn spiral_rows(p: &mut Page, levels: &Levels, data: &Data, many: bool, (at, top): (&mut Point, &mut Point), (radius, start, turn): (&mut f64, &mut f64, &mut f64), steps: &mut u32) {
+    if !many {
+        let old = *at;
+        place(p, "中心", at);
+        if *at != old {
+            top.set_xy(at.xy());
+        }
+    }
+    height(p, levels, "下端", at);
+    height(p, levels, "上端", top);
+    p.number("半径", radius, "mm", 400.0..=20_000.0);
+    p.number("始まりの向き", start, "°", -360.0..=360.0);
+    p.number("回る角度", turn, "°", -1080.0..=1080.0);
+    let rise = data.z(top) - data.z(at);
+    step_rows(p, steps, StairShape::Spiral, rise);
+    if !many {
+        p.info("段の寸法", &step_note(risers(rise, *steps), rise, None));
     }
 }
 
@@ -562,87 +579,10 @@ impl App {
         if tool == Tool::Select {
             return p.note("部材を選ぶと、ここで断面や位置を編集できます。ダブルクリックで同じ符号をまとめて選べます。");
         }
-        let mut turn = false;
-        if let Some(ends) = self.opt.ends(tool) {
-            for (n, v) in ["下端のずれ", "上端のずれ"].into_iter().zip(ends.iter_mut()) {
-                p.number(n, v, "mm", -20_000.0..=20_000.0);
-                p.help("階の高さが基準です。正の値なら上へ、負の値なら下へずらします");
-            }
-            let shift = *ends;
-            match self.ends_note(shift) {
-                Ok(t) => p.info(&format!("{}の高さ", info.1), &t),
-                Err(t) => p.warn(t),
-            }
-        }
+        self.end_rows(p, tool, info.1);
         // 2. 道具ごとの設定
         let climb = self.climb();
-        let o = &mut self.opt;
-        match tool {
-            Tool::Beam => {
-                p.check("上の階の高さに架ける", &mut o.upper);
-                p.check("平面で円弧にする", &mut o.arc);
-                p.number("上への反り", &mut o.rise, "mm", -20_000.0..=20_000.0);
-            }
-            Tool::Slant => drop(p.number("上への反り", &mut o.rise, "mm", -20_000.0..=20_000.0)),
-            Tool::Wall | Tool::Curtain => {
-                p.number("芯ずれ", &mut o.offset, "mm", -2000.0..=2000.0);
-                if tool == Tool::Curtain {
-                    p.number("方立の間隔", &mut o.curtain.0, "mm", 100.0..=20_000.0);
-                    p.number("無目の間隔", &mut o.curtain.1, "mm", 100.0..=20_000.0);
-                } else {
-                    p.check("上端を屋根に合わせる", &mut o.attach);
-                    p.help("屋根の下面まで壁を延ばすか切ります。屋根のない所は、「上端のずれ」で決まる高さになります");
-                }
-                p.check("円弧にする", &mut o.arc);
-            }
-            Tool::Room => {
-                p.switch("作り方", &mut o.room_auto, &[(true, "壁に囲まれた範囲"), (false, "輪郭を描く")]);
-                if o.room_auto { p.note("壁を動かすと、部屋の範囲と面積も変わります") } else { outline(p, o) }
-            }
-            Tool::Trim => {
-                p.switch("動作", &mut o.corner, &[(false, "境界まで延ばす・切る"), (true, "2本を角にそろえる")]);
-                p.note("どちらも、残したい側をクリックします。境界は Esc で選び直せます。");
-            }
-            Tool::Parallel => {
-                p.number("間隔", &mut o.distance, "mm", 1.0..=100_000.0);
-                p.note("芯どうしの間隔です。部材の左右どちらを指すかで、写す側が決まります。");
-            }
-            Tool::Slab | Tool::Void => {
-                outline(p, o);
-                if tool == Tool::Void {
-                    p.check("屋根にあけて、天窓を入れる", &mut o.skylight);
-                } else {
-                    p.number("高さのずれ", &mut o.slab_dz, "mm", -20_000.0..=20_000.0);
-                }
-            }
-            Tool::Footing => drop(p.number("せい・杭の長さ", &mut o.depth, "mm", 100.0..=80_000.0)),
-            Tool::Stair => stair_options(p, o, climb),
-            Tool::Railing => {
-                p.switch("種類", &mut o.rail_style, &RAILS);
-                p.check("円弧にする", &mut o.arc);
-            }
-            Tool::Line => {
-                line_rows(p, &mut o.line.0, &mut o.line.1);
-                p.check("円弧にする", &mut o.arc);
-                p.note("線は、描いた階の平面図にだけ表れます。3D、数量、IFCには出ません。");
-            }
-            Tool::Object => {
-                p.number("向き", &mut o.angle, "°", -360.0..=360.0);
-                p.number("床からの高さ", &mut o.lift, "mm", -5000.0..=20_000.0);
-                p.check("左右を反転", &mut o.mirror);
-                p.check("壁の近くでは、背面を壁に付ける", &mut o.hug);
-            }
-            Tool::Opening => opening_options(p, o),
-            Tool::Spread => {
-                p.number("間隔", &mut o.pitch, "mm", 50.0..=20_000.0);
-                p.check("両端にも置く", &mut o.ends);
-            }
-            Tool::Roof => roof_options(p, o),
-            Tool::Copy => copy_options(p, o),
-            Tool::Turn => turn = turn_options(p, o),
-            Tool::Mirror => drop(p.check("元を残して複写する", &mut o.keep)),
-            _ => {}
-        }
+        let turn = tool_options(p, &mut self.opt, tool, climb);
         if turn {
             return self.turn_here();
         }
@@ -669,6 +609,22 @@ impl App {
                 if let Some(id) = self.current_type(tool) {
                     self.type_rows(p, id, &[], tool);
                 }
+            }
+        }
+    }
+
+    /// 上端と下端のずれの項目。値は `opt` の、道具ごとの両端のずれに入り、次に置く柱や壁の高さになる。
+    /// 上端が下端より低くなるときは、高さの代わりに警告を出す。
+    fn end_rows(&mut self, p: &mut Page, tool: Tool, name: &str) {
+        if let Some(ends) = self.opt.ends(tool) {
+            for (n, v) in ["下端のずれ", "上端のずれ"].into_iter().zip(ends.iter_mut()) {
+                p.number(n, v, "mm", -20_000.0..=20_000.0);
+                p.help("階の高さが基準です。正の値なら上へ、負の値なら下へずらします");
+            }
+            let shift = *ends;
+            match self.ends_note(shift) {
+                Ok(t) => p.info(&format!("{}の高さ", name), &t),
+                Err(t) => p.warn(t),
             }
         }
     }
@@ -1012,6 +968,79 @@ impl App {
             self.commit("仕上げを変更", vec![(id, Some(Item::Type(t)))]);
         }
     }
+}
+
+/// 道具ごとの項目。値は `Options`（作図の設定）に入り、tools.rs の `draft` が、次に置く部材の寸法や形に使う。すでに置いた部材は変わらない。
+/// climb は階段の上る高さ（mm）。戻り値は、回転の道具で「選んだ部材を、その場で回す」ボタンを押したか。
+fn tool_options(p: &mut Page, o: &mut Options, tool: Tool, climb: f64) -> bool {
+    let mut turn = false;
+    match tool {
+        Tool::Beam => {
+            p.check("上の階の高さに架ける", &mut o.upper);
+            p.check("平面で円弧にする", &mut o.arc);
+            p.number("上への反り", &mut o.rise, "mm", -20_000.0..=20_000.0);
+        }
+        Tool::Slant => drop(p.number("上への反り", &mut o.rise, "mm", -20_000.0..=20_000.0)),
+        Tool::Wall | Tool::Curtain => {
+            p.number("芯ずれ", &mut o.offset, "mm", -2000.0..=2000.0);
+            if tool == Tool::Curtain {
+                p.number("方立の間隔", &mut o.curtain.0, "mm", 100.0..=20_000.0);
+                p.number("無目の間隔", &mut o.curtain.1, "mm", 100.0..=20_000.0);
+            } else {
+                p.check("上端を屋根に合わせる", &mut o.attach);
+                p.help("屋根の下面まで壁を延ばすか切ります。屋根のない所は、「上端のずれ」で決まる高さになります");
+            }
+            p.check("円弧にする", &mut o.arc);
+        }
+        Tool::Room => {
+            p.switch("作り方", &mut o.room_auto, &[(true, "壁に囲まれた範囲"), (false, "輪郭を描く")]);
+            if o.room_auto { p.note("壁を動かすと、部屋の範囲と面積も変わります") } else { outline(p, o) }
+        }
+        Tool::Trim => {
+            p.switch("動作", &mut o.corner, &[(false, "境界まで延ばす・切る"), (true, "2本を角にそろえる")]);
+            p.note("どちらも、残したい側をクリックします。境界は Esc で選び直せます。");
+        }
+        Tool::Parallel => {
+            p.number("間隔", &mut o.distance, "mm", 1.0..=100_000.0);
+            p.note("芯どうしの間隔です。部材の左右どちらを指すかで、写す側が決まります。");
+        }
+        Tool::Slab | Tool::Void => {
+            outline(p, o);
+            if tool == Tool::Void {
+                p.check("屋根にあけて、天窓を入れる", &mut o.skylight);
+            } else {
+                p.number("高さのずれ", &mut o.slab_dz, "mm", -20_000.0..=20_000.0);
+            }
+        }
+        Tool::Footing => drop(p.number("せい・杭の長さ", &mut o.depth, "mm", 100.0..=80_000.0)),
+        Tool::Stair => stair_options(p, o, climb),
+        Tool::Railing => {
+            p.switch("種類", &mut o.rail_style, &RAILS);
+            p.check("円弧にする", &mut o.arc);
+        }
+        Tool::Line => {
+            line_rows(p, &mut o.line.0, &mut o.line.1);
+            p.check("円弧にする", &mut o.arc);
+            p.note("線は、描いた階の平面図にだけ表れます。3D、数量、IFCには出ません。");
+        }
+        Tool::Object => {
+            p.number("向き", &mut o.angle, "°", -360.0..=360.0);
+            p.number("床からの高さ", &mut o.lift, "mm", -5000.0..=20_000.0);
+            p.check("左右を反転", &mut o.mirror);
+            p.check("壁の近くでは、背面を壁に付ける", &mut o.hug);
+        }
+        Tool::Opening => opening_options(p, o),
+        Tool::Spread => {
+            p.number("間隔", &mut o.pitch, "mm", 50.0..=20_000.0);
+            p.check("両端にも置く", &mut o.ends);
+        }
+        Tool::Roof => roof_options(p, o),
+        Tool::Copy => copy_options(p, o),
+        Tool::Turn => turn = turn_options(p, o),
+        Tool::Mirror => drop(p.check("元を残して複写する", &mut o.keep)),
+        _ => {}
+    }
+    turn
 }
 
 /// 平面に描く線の種類と太さ

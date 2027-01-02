@@ -167,6 +167,28 @@ pub fn levels(s: &Style, z: f64, top: f64) -> Vec<f64> {
     (0..count as usize).map(|k| z + s.ground + k as f64 * step).collect()
 }
 
+/// 1枚の壁の面。位置は、面の上の横の距離と高さ（m）で表す。
+struct Plane {
+    /// 横の距離と高さが 0 の点
+    foot: DVec3,
+    /// 横の向きと、外への向き
+    u: DVec3,
+    n: DVec3,
+    /// 面の内側へ延ばす厚さ。中が見える建物だけで使う。
+    back: f64,
+}
+
+impl Plane {
+    /// 横の範囲 a、高さの範囲 b の板を、面から d だけ外へ出す。中が見えるときは、裏の面でもふさぐ。
+    fn put(&self, out: &mut Soup, a: Span, b: Span, d: f64) {
+        let (o, w, h) = (self.foot + self.u * a.0 + DVec3::Z * b.0 - self.n * self.back, self.u * (a.1 - a.0), DVec3::Z * (b.1 - b.0));
+        out.slab(o, w, h, self.n * (d + self.back), BASE);
+        if self.back > 0.0 {
+            out.face(&[vec![o, o + h, o + w + h, o + w]], BASE);
+        }
+    }
+}
+
 /// 1枚の壁。z は建物の足元の高さ。
 /// open は、中に躯体がある建物の階の高さ。窓を透けるガラスにし、柱型と腰壁に、室内から見える裏の面も付ける。
 /// slim は、窓を付けるのに必要な壁の幅。
@@ -193,17 +215,8 @@ fn wall(out: &mut Soup, rings: &[Vec<DVec3>], s: &Style, z: f64, open: Option<&[
     // 柱型の細いガラス張りの外壁には、空を映す熱線反射ガラスを使う
     let pane = if s.pier < 0.4 && s.bay > 0.0 && s.band < 1.5 { TINT } else { LOWE };
     out.face(rings, if open.is_some() { pane } else { WINDOW });
-    // 壁の面の上で、s が横、t が高さの点
-    let foot = n * rings[0][0].dot(n);
-    let put = |out: &mut Soup, a: Span, b: Span, d: f64| {
-        // 中が見えるときは、ガラスの内側まで厚みを持たせ、裏の面でふさぐ
-        let back = if open.is_some() { 0.12 } else { 0.0 };
-        let (o, w, h) = (foot + u * a.0 + DVec3::Z * b.0 - n * back, u * (a.1 - a.0), DVec3::Z * (b.1 - b.0));
-        out.slab(o, w, h, n * (d + back), BASE);
-        if back > 0.0 {
-            out.face(&[vec![o, o + h, o + w + h, o + w]], BASE);
-        }
-    };
+    // 中が見えるときは、ガラスの内側まで厚みを持たせる
+    let on = Plane { foot: n * rings[0][0].dot(n), u, n, back: if open.is_some() { 0.12 } else { 0.0 } };
     let turned: Vec<Vec<DVec2>> = flat.iter().map(|r| r.iter().map(|p| DVec2::new(p.y, p.x)).collect()).collect();
     // 腰壁：階ごとに1本。階の高さは、建物の高さをちょうど割り切る値にする。
     let top = hi.y;
@@ -218,7 +231,7 @@ fn wall(out: &mut Soup, rings: &[Vec<DVec3>], s: &Style, z: f64, open: Option<&[
             continue;
         }
         for a in both(&spans(&flat, b.0 + 0.01), &spans(&flat, b.1 - 0.01)) {
-            put(out, (a.0 - s.lift, a.1 + s.lift), b, s.lift);
+            on.put(out, (a.0 - s.lift, a.1 + s.lift), b, s.lift);
         }
     }
     // 柱型：両端には必ず立てる
@@ -227,7 +240,7 @@ fn wall(out: &mut Soup, rings: &[Vec<DVec3>], s: &Style, z: f64, open: Option<&[
         // 曲面の途中：柱型は片側だけに、間隔に応じて立てる
         if s.bay > 0.0 && s.bay < 2.0 {
             for b in both(&spans(&turned, lo.x + 0.01), &spans(&turned, (lo.x + s.pier.min(wide * 0.6)) - 0.01)) {
-                put(out, (lo.x, lo.x + s.pier.min(wide * 0.6)), b, s.deep);
+                on.put(out, (lo.x, lo.x + s.pier.min(wide * 0.6)), b, s.deep);
             }
         }
         return;
@@ -252,34 +265,41 @@ fn wall(out: &mut Soup, rings: &[Vec<DVec3>], s: &Style, z: f64, open: Option<&[
         let mut cuts = vec![lo.y.max(z)];
         cuts.extend(bands_at.iter().copied().filter(|f| *f > z + 0.5 && *f < top - 1.0));
         cuts.push(top);
-        let count = ((wide - edge) / s.bay).round().max(1.0);
-        let step = (wide - edge) / count;
-        for (k, c) in cuts.windows(2).enumerate() {
-            for i in 0..count as usize {
-                let c0 = lo.x + edge / 2.0 + (i as f64 + if k % 2 == 0 { 0.0 } else { 0.5 }) * step;
-                let (x0, x1) = (c0.max(lo.x + edge), (c0 + s.pier).min(hi.x - edge));
-                if x1 - x0 > 0.2 {
-                    for b in both(&spans(&turned, x0 + 0.01), &spans(&turned, x1 - 0.01)) {
-                        let b = (b.0.max(c[0]), b.1.min(c[1]));
-                        if b.1 - b.0 > 0.3 && s.relief == Relief::Slant {
-                            // 対角線で折れた板。右下の角を、最も外へ出す。
-                            let p = |x: f64, y: f64, d: f64| foot + u * x + DVec3::Z * y + n * d;
-                            let q = [p(x0, b.0, 0.12), p(x1, b.0, s.deep), p(x1, b.1, 0.12), p(x0, b.1, s.deep * 0.45)];
-                            for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
-                                out.face(&[t.to_vec()], BASE);
-                                out.face(&[t.iter().rev().map(|p| *p - n * 0.03).collect()], BASE);
-                            }
-                        } else if b.1 - b.0 > 0.3 {
-                            put(out, (x0, x1), b, s.deep);
-                        }
-                    }
-                }
-            }
-        }
+        staggered(out, &on, s, &turned, &cuts, (lo.x, hi.x), edge);
     }
     for (x0, x1, d) in piers {
         for b in both(&spans(&turned, x0 + 0.01), &spans(&turned, x1 - 0.01)) {
-            put(out, (x0, x1), b, d);
+            on.put(out, (x0, x1), b, d);
+        }
+    }
+}
+
+/// 階の間（cuts）ごとに、半分ずつ位置をずらして立てる柱型。`Relief::Slant` なら、対角線で折れた板にする。
+/// 折れた板は、2つの面の向きが違うので、光の当たり方に差が出て、外壁に細かい明暗が付く。edge は、両端の柱型の幅（m）。
+fn staggered(out: &mut Soup, on: &Plane, s: &Style, turned: &[Vec<DVec2>], cuts: &[f64], (left, right): Span, edge: f64) {
+    let wide = right - left;
+    let count = ((wide - edge) / s.bay).round().max(1.0);
+    let step = (wide - edge) / count;
+    for (k, c) in cuts.windows(2).enumerate() {
+        for i in 0..count as usize {
+            let c0 = left + edge / 2.0 + (i as f64 + if k % 2 == 0 { 0.0 } else { 0.5 }) * step;
+            let (x0, x1) = (c0.max(left + edge), (c0 + s.pier).min(right - edge));
+            if x1 - x0 > 0.2 {
+                for b in both(&spans(turned, x0 + 0.01), &spans(turned, x1 - 0.01)) {
+                    let b = (b.0.max(c[0]), b.1.min(c[1]));
+                    if b.1 - b.0 > 0.3 && s.relief == Relief::Slant {
+                        // 対角線で折れた板。右下の角を、最も外へ出す。
+                        let p = |x: f64, y: f64, d: f64| on.foot + on.u * x + DVec3::Z * y + on.n * d;
+                        let q = [p(x0, b.0, 0.12), p(x1, b.0, s.deep), p(x1, b.1, 0.12), p(x0, b.1, s.deep * 0.45)];
+                        for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+                            out.face(&[t.to_vec()], BASE);
+                            out.face(&[t.iter().rev().map(|p| *p - on.n * 0.03).collect()], BASE);
+                        }
+                    } else if b.1 - b.0 > 0.3 {
+                        on.put(out, (x0, x1), b, s.deep);
+                    }
+                }
+            }
         }
     }
 }

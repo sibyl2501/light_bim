@@ -330,40 +330,8 @@ pub fn design(u: Use, w: f64, d: f64, out: bool, core: bool, n: usize) -> Kit {
         Use::Shop | Use::Depart | Use::Store => shop(&mut k, u, w, d, out, n),
         Use::Food => food(&mut k, w, d, out, n),
         Use::Hotel => hotel(&mut k, w, d, out, n),
-        Use::Lobby => {
-            match n % 3 {
-                0 if iw > 4300.0 => {
-                    k.put(K::Reception, 0.0, id * 0.18, 0.0);
-                    k.put(K::Plant, iw / 2.0 - 300.0, id / 2.0 - 300.0, 0.0);
-                    k.put(K::Signage, -iw / 2.0 + 400.0, -id / 2.0 + 300.0, 0.0);
-                }
-                1 => k.put(K::Plant, -iw / 2.0 + 300.0, id / 2.0 - 300.0, 0.0),
-                _ => {
-                    for x in rows(iw, 2300.0, 900.0) {
-                        for y in rows(id, 2900.0, 900.0) {
-                            k.put(K::Sofa, x, y + 1000.0, 0.0);
-                            k.put(K::Sofa, x, y - 1000.0, 180.0);
-                            k.put(K::LowTable, x, y, 0.0);
-                        }
-                    }
-                }
-            }
-            k.people.extend([dvec2(iw * 0.3, -id * 0.42), dvec2(-iw * 0.2, -id * 0.46)]);
-            k.grid(Lamp::Panel, w, d, (2800.0, 2800.0), true);
-        }
-        Use::Hall => {
-            for x in rows(iw, 2900.0, 500.0) {
-                for y in rows(id, 2900.0, 500.0) {
-                    k.put(K::RoundTable, x, y, 0.0);
-                    for i in 0..8 {
-                        let a = i as f64 / 8.0 * std::f64::consts::TAU;
-                        k.put(K::Chair, x + a.cos() * 1200.0, y + a.sin() * 1200.0, a.to_degrees() - 90.0);
-                    }
-                }
-            }
-            k.lamps.push((Lamp::Chandelier, DVec2::ZERO, 0.0, true));
-            k.grid(Lamp::Down, w, d, (2400.0, 2400.0), true);
-        }
+        Use::Lobby => lobby(&mut k, w, d, n),
+        Use::Hall => hall(&mut k, w, d),
         Use::Theater => {
             // どの区画でも同じ向きに座れるように、呼び出す側で向きをそろえる
             for y in rows(d - 300.0, 750.0, 250.0) {
@@ -373,55 +341,9 @@ pub fn design(u: Use, w: f64, d: f64, out: bool, core: bool, n: usize) -> Kit {
             }
             k.grid(Lamp::Down, w, d, (3000.0, 3000.0), true);
         }
-        Use::Gym => {
-            if n % 3 == 2 {
-                for y in rows(id, 450.0, 1300.0) {
-                    for x in rows(iw, 1600.0, 900.0) {
-                        k.put(K::Bench, x, y, 0.0);
-                    }
-                }
-            } else {
-                for y in rows(id, 2000.0, 1300.0) {
-                    for x in rows(iw, 850.0, 450.0) {
-                        k.put(K::Treadmill, x, y, 0.0);
-                    }
-                }
-            }
-            k.grid(Lamp::Line, iw, id, (2400.0, 2400.0), false);
-        }
-        Use::School => {
-            for y in rows(id, 1100.0, 200.0) {
-                for x in rows(iw, 1800.0, 700.0) {
-                    k.put(K::SchoolDesk, x, y + 300.0, 0.0);
-                    k.put(K::Chair, x - 420.0, y - 230.0, 180.0);
-                    k.put(K::Chair, x + 420.0, y - 230.0, 180.0);
-                }
-            }
-            k.wall((-w / 2.0, -d / 2.0), (-w / 2.0, d / 2.0), false, None);
-            k.wall((-w / 2.0, -d / 2.0), (w / 2.0, -d / 2.0), false, Some(1200.0));
-            k.rooms.push(("教室", dvec2(-w / 2.0, -d / 2.0), dvec2(w / 2.0, d / 2.0)));
-            k.grid(Lamp::Line, iw, id, (2400.0, 2200.0), false);
-        }
-        Use::Station => {
-            if n % 4 == 0 {
-                for x in rows(iw, 280.0, 620.0) {
-                    k.put(K::FareGate, x, 0.0, 0.0);
-                }
-            } else if n % 4 == 1 {
-                for x in rows(iw, 900.0, 60.0) {
-                    k.put(K::TicketMachine, x, 350.0, 0.0);
-                    k.put(K::TicketMachine, x, 1080.0, 180.0);
-                }
-            } else {
-                for x in rows(iw, 2200.0, 700.0) {
-                    k.put(K::Waiting, x, 320.0, 0.0);
-                    k.put(K::Waiting, x, -320.0, 180.0);
-                }
-                k.put(K::Signage, 0.0, id / 2.0 - 300.0, 0.0);
-            }
-            k.people.extend((0..5).map(|i| dvec2((pick(n + i, 201) - 0.5) * iw, (pick(n + i, 202) - 0.5) * 700.0 - id * 0.36)));
-            k.grid(Lamp::Line, iw, id, (2600.0, 2600.0), false);
-        }
+        Use::Gym => gym(&mut k, iw, id, n),
+        Use::School => school(&mut k, w, d),
+        Use::Station => station(&mut k, iw, id, n),
         Use::Arcade => {
             for y in rows(id, 1800.0, 1400.0) {
                 for x in rows(iw, 700.0, 120.0) {
@@ -452,6 +374,102 @@ pub fn design(u: Use, w: f64, d: f64, out: bool, core: bool, n: usize) -> Kit {
         }
     }
     k
+}
+
+/// ロビー：受付、観葉植物、向かい合わせのソファのどれか
+fn lobby(k: &mut Kit, w: f64, d: f64, n: usize) {
+    let (iw, id) = (w - GAP * 2.0, d - GAP * 2.0);
+    match n % 3 {
+        0 if iw > 4300.0 => {
+            k.put(K::Reception, 0.0, id * 0.18, 0.0);
+            k.put(K::Plant, iw / 2.0 - 300.0, id / 2.0 - 300.0, 0.0);
+            k.put(K::Signage, -iw / 2.0 + 400.0, -id / 2.0 + 300.0, 0.0);
+        }
+        1 => k.put(K::Plant, -iw / 2.0 + 300.0, id / 2.0 - 300.0, 0.0),
+        _ => {
+            for x in rows(iw, 2300.0, 900.0) {
+                for y in rows(id, 2900.0, 900.0) {
+                    k.put(K::Sofa, x, y + 1000.0, 0.0);
+                    k.put(K::Sofa, x, y - 1000.0, 180.0);
+                    k.put(K::LowTable, x, y, 0.0);
+                }
+            }
+        }
+    }
+    k.people.extend([dvec2(iw * 0.3, -id * 0.42), dvec2(-iw * 0.2, -id * 0.46)]);
+    k.grid(Lamp::Panel, w, d, (2800.0, 2800.0), true);
+}
+
+/// 宴会場：円卓と椅子、シャンデリア
+fn hall(k: &mut Kit, w: f64, d: f64) {
+    let (iw, id) = (w - GAP * 2.0, d - GAP * 2.0);
+    for x in rows(iw, 2900.0, 500.0) {
+        for y in rows(id, 2900.0, 500.0) {
+            k.put(K::RoundTable, x, y, 0.0);
+            for i in 0..8 {
+                let a = i as f64 / 8.0 * std::f64::consts::TAU;
+                k.put(K::Chair, x + a.cos() * 1200.0, y + a.sin() * 1200.0, a.to_degrees() - 90.0);
+            }
+        }
+    }
+    k.lamps.push((Lamp::Chandelier, DVec2::ZERO, 0.0, true));
+    k.grid(Lamp::Down, w, d, (2400.0, 2400.0), true);
+}
+
+/// 運動施設：ベンチか、走る機械の列
+fn gym(k: &mut Kit, iw: f64, id: f64, n: usize) {
+    if n % 3 == 2 {
+        for y in rows(id, 450.0, 1300.0) {
+            for x in rows(iw, 1600.0, 900.0) {
+                k.put(K::Bench, x, y, 0.0);
+            }
+        }
+    } else {
+        for y in rows(id, 2000.0, 1300.0) {
+            for x in rows(iw, 850.0, 450.0) {
+                k.put(K::Treadmill, x, y, 0.0);
+            }
+        }
+    }
+    k.grid(Lamp::Line, iw, id, (2400.0, 2400.0), false);
+}
+
+/// 教室：同じ向きの机と、廊下との間の壁
+fn school(k: &mut Kit, w: f64, d: f64) {
+    let (iw, id) = (w - GAP * 2.0, d - GAP * 2.0);
+    for y in rows(id, 1100.0, 200.0) {
+        for x in rows(iw, 1800.0, 700.0) {
+            k.put(K::SchoolDesk, x, y + 300.0, 0.0);
+            k.put(K::Chair, x - 420.0, y - 230.0, 180.0);
+            k.put(K::Chair, x + 420.0, y - 230.0, 180.0);
+        }
+    }
+    k.wall((-w / 2.0, -d / 2.0), (-w / 2.0, d / 2.0), false, None);
+    k.wall((-w / 2.0, -d / 2.0), (w / 2.0, -d / 2.0), false, Some(1200.0));
+    k.rooms.push(("教室", dvec2(-w / 2.0, -d / 2.0), dvec2(w / 2.0, d / 2.0)));
+    k.grid(Lamp::Line, iw, id, (2400.0, 2200.0), false);
+}
+
+/// 駅：改札、券売機、待合の椅子のどれかと、行き交う人
+fn station(k: &mut Kit, iw: f64, id: f64, n: usize) {
+    if n % 4 == 0 {
+        for x in rows(iw, 280.0, 620.0) {
+            k.put(K::FareGate, x, 0.0, 0.0);
+        }
+    } else if n % 4 == 1 {
+        for x in rows(iw, 900.0, 60.0) {
+            k.put(K::TicketMachine, x, 350.0, 0.0);
+            k.put(K::TicketMachine, x, 1080.0, 180.0);
+        }
+    } else {
+        for x in rows(iw, 2200.0, 700.0) {
+            k.put(K::Waiting, x, 320.0, 0.0);
+            k.put(K::Waiting, x, -320.0, 180.0);
+        }
+        k.put(K::Signage, 0.0, id / 2.0 - 300.0, 0.0);
+    }
+    k.people.extend((0..5).map(|i| dvec2((pick(n + i, 201) - 0.5) * iw, (pick(n + i, 202) - 0.5) * 700.0 - id * 0.36)));
+    k.grid(Lamp::Line, iw, id, (2600.0, 2600.0), false);
 }
 
 /// 事務室：向かい合わせの机の島。コアに接する区画は、会議室か共用の場所にする。

@@ -332,33 +332,8 @@ fn collapse(all: &[Vec3], tris: &[[u32; 3]], tolerance: f32, middle: Vec3, slot:
     used.iter().for_each(|v| slot[*v as usize] = u32::MAX);
     let pos: Vec<Vec3> = used.iter().map(|v| all[*v as usize]).collect();
     let n = pos.len();
-    let deep = |v: u32| pos[v as usize].as_dvec3();
-
     // 頂点ごとに、周りの面までの距離の2乗を求める式を作る
-    let mut quadric = vec![Quadric::default(); n];
-    let mut edges: Vec<(u32, u32, u32)> = Vec::with_capacity(list.len() * 3);
-    for (k, t) in list.iter().enumerate() {
-        let c = normal(&pos, t).as_dvec3();
-        let size = c.length();
-        if size > 0.0 {
-            let q = Quadric::plane(c / size, deep(t[0]), size / 2.0);
-            t.iter().for_each(|v| quadric[*v as usize] = quadric[*v as usize].add(q));
-        }
-        edges.extend((0..3).map(|i| (t[i].min(t[(i + 1) % 3]), t[i].max(t[(i + 1) % 3]), k as u32)));
-    }
-    edges.sort_unstable();
-    // 縁の辺では、縁に沿ってだけ動けるように、面に垂直な平面も加える
-    for e in edges.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)).filter(|e| e.len() == 1) {
-        let (a, b, k) = e[0];
-        let along = deep(b) - deep(a);
-        let side = along.cross(normal(&pos, &list[k as usize]).as_dvec3());
-        if let Some(side) = side.try_normalize() {
-            let q = Quadric::plane(side, deep(a), along.length_squared());
-            for v in [a, b] {
-                quadric[v as usize] = quadric[v as usize].add(q);
-            }
-        }
-    }
+    let mut quadric = quadrics(&pos, &list);
 
     // 外側の面は、内側へ寄せない。窓ガラスのすぐ前にある壁が、ガラスの奥へ隠れるのを防ぐ。
     // 球や人のように、なだらかな面でできた物は、寄せる向きが必ず少し内側になるので、許すずれまでは認める。
@@ -387,19 +362,7 @@ fn collapse(all: &[Vec3], tris: &[[u32; 3]], tolerance: f32, middle: Vec3, slot:
             }
         }
         // 寄せる向きごとのずれ：(距離の2乗, 動かす頂点, 寄せる先)
-        let mut moves: Vec<(f64, u32, u32)> = vec![];
-        for t in &list {
-            for i in 0..3 {
-                let (a, b) = (t[i], t[(i + 1) % 3]);
-                let q = quadric[a as usize].add(quadric[b as usize]);
-                let (ea, eb) = (q.at(deep(a)), q.at(deep(b)));
-                let (e, from, to) = if ea <= eb { (ea, b, a) } else { (eb, a, b) };
-                if e <= most {
-                    moves.push((e, from, to));
-                }
-            }
-        }
-        moves.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        let moves = candidates(&pos, &list, &quadric, most);
         locked.iter_mut().for_each(|v| *v = false);
         target.iter_mut().enumerate().for_each(|(k, v)| *v = k as u32);
         let mut count = 0;
@@ -443,6 +406,57 @@ fn collapse(all: &[Vec3], tris: &[[u32; 3]], tolerance: f32, middle: Vec3, slot:
         list.retain(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]);
     }
     list.iter().map(|t| t.map(|v| used[v as usize])).collect()
+}
+
+/// 頂点ごとに、周りの面までの距離の2乗を求める式（Quadric）を作る。
+/// 値が小さい頂点ほど、平らな所にある。そこを隣へ寄せても形が変わらないので、画面で違いが分からないまま三角形を減らせる。
+fn quadrics(pos: &[Vec3], list: &[[u32; 3]]) -> Vec<Quadric> {
+    let deep = |v: u32| pos[v as usize].as_dvec3();
+    let mut quadric = vec![Quadric::default(); pos.len()];
+    let mut edges: Vec<(u32, u32, u32)> = Vec::with_capacity(list.len() * 3);
+    for (k, t) in list.iter().enumerate() {
+        let c = normal(pos, t).as_dvec3();
+        let size = c.length();
+        if size > 0.0 {
+            let q = Quadric::plane(c / size, deep(t[0]), size / 2.0);
+            t.iter().for_each(|v| quadric[*v as usize] = quadric[*v as usize].add(q));
+        }
+        edges.extend((0..3).map(|i| (t[i].min(t[(i + 1) % 3]), t[i].max(t[(i + 1) % 3]), k as u32)));
+    }
+    edges.sort_unstable();
+    // 縁の辺では、縁に沿ってだけ動けるように、面に垂直な平面も加える
+    for e in edges.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)).filter(|e| e.len() == 1) {
+        let (a, b, k) = e[0];
+        let along = deep(b) - deep(a);
+        let side = along.cross(normal(pos, &list[k as usize]).as_dvec3());
+        if let Some(side) = side.try_normalize() {
+            let q = Quadric::plane(side, deep(a), along.length_squared());
+            for v in [a, b] {
+                quadric[v as usize] = quadric[v as usize].add(q);
+            }
+        }
+    }
+    quadric
+}
+
+/// 寄せてよい頂点の組 (距離の2乗, 動かす頂点, 寄せる先) を、ずれの小さい順に並べる。
+/// 距離の2乗が most を超える組は入れない。most は、`tolerance`（画面で目立たないずれの大きさ、m）から決まる。
+fn candidates(pos: &[Vec3], list: &[[u32; 3]], quadric: &[Quadric], most: f64) -> Vec<(f64, u32, u32)> {
+    let deep = |v: u32| pos[v as usize].as_dvec3();
+    let mut moves: Vec<(f64, u32, u32)> = vec![];
+    for t in list {
+        for i in 0..3 {
+            let (a, b) = (t[i], t[(i + 1) % 3]);
+            let q = quadric[a as usize].add(quadric[b as usize]);
+            let (ea, eb) = (q.at(deep(a)), q.at(deep(b)));
+            let (e, from, to) = if ea <= eb { (ea, b, a) } else { (eb, a, b) };
+            if e <= most {
+                moves.push((e, from, to));
+            }
+        }
+    }
+    moves.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    moves
 }
 
 #[cfg(test)]

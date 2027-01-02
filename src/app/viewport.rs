@@ -64,57 +64,88 @@ impl App {
 
         // カーソルの下の点と部材
         if let Some(c) = cursor.filter(|_| self.panes[pane].drag.is_none()) {
-            let lines = matches!(self.tool, Tool::Trim | Tool::Parallel | Tool::Split);
-            if lines || matches!(self.tool, Tool::Select | Tool::Opening) {
-                self.input.snap = None;
-                let (o, d) = screen.ray(c);
-                let look = self.look(pane);
-                // 平面では、手前に描いている線を先に選ぶ
-                let line = if pane == 0 && self.tool != Tool::Opening { self.line_at(&screen, c) } else { None };
-                let hit = line.map(|(i, p)| (i, (p / 1000.0).as_vec3())).or_else(|| pick::pick(&self.engine.scene, &self.model, &look, o, d));
-                self.hovered = hit.map(|h| h.0);
-                self.input.pointed = hit.map(|h| h.1.as_dvec3() * 1000.0);
-                if r.clicked() && lines {
-                    let at = screen.on_plane(c, self.work_z()).map_or(glam::DVec2::ZERO, |p| p.truncate());
-                    // 画面で8点分の長さまでを、通り芯の近くとみなす
-                    let reach = self.reach(&screen, c, 8.0);
-                    self.click_line(hit.map(|h| (h.0, h.1.as_dvec3() * 1000.0)), at, reach);
-                } else if r.clicked() {
-                    match (self.tool, hit) {
-                        (Tool::Opening, Some((id, p))) => self.open_wall(id, p.as_dvec3() * 1000.0),
-                        (Tool::Opening, None) => self.say("開口は壁の上でクリックしてください"),
-                        (_, hit) => self.click_select(hit.map(|h| h.0), mods.shift || mods.command),
-                    }
-                }
-                if r.double_clicked() && self.tool == Tool::Select {
-                    self.double_click();
-                }
-            } else {
-                self.hovered = None;
-                self.input.snap = self.snap(pane, &screen, c, mods.alt, mods.shift);
-                self.input.snap_plan = pane == 0;
-                if r.clicked() {
-                    if let Some(s) = self.input.snap.clone() {
-                        self.click(s.p, pane == 0);
-                    }
-                }
-            }
-            if r.secondary_clicked() {
-                self.cancel();
-            }
-            if pane == 0 && self.carry(&screen, c).is_some() {
-                ui.ctx().set_cursor_icon(if mods.alt { egui::CursorIcon::Copy } else { egui::CursorIcon::Grab });
-            }
+            self.point(ui, &r, pane, &screen, c, mods);
         }
         if pane == 0 && self.carries() {
             ui.ctx().set_cursor_icon(if mods.alt { egui::CursorIcon::Copy } else { egui::CursorIcon::Grabbing });
             self.carrying(ui, &screen, r.drag_stopped());
         }
 
+        self.end_drag(ui, &r, pane, &screen, mods);
+
+        // 建物を描き、その上に下絵、通り芯、寸法、作図中の線を順に重ねる
+        self.paint(ui, renderer, pane, rect);
+        if pane == 1 {
+            self.live(ui, renderer, rect);
+        }
+        let screen = Screen { rect, cam: self.panes[pane].cam };
+        let p = ui.painter_at(rect);
+        self.overlay(ui, &p, pane, &screen, cursor, mods);
+        self.caption(&p, rect, pane);
+        let busy = self.panes[pane].pending;
+        if busy || (pane == 1 && r.hovered() && self.walking(ui)) {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// カーソル c の下にある部材か点を調べ、クリックされていれば道具に応じて処理する。
+    ///
+    /// - `hovered`：カーソルの下の部材。`Model::highlight` が `HOVERED` の印を付け、shader.wgsl と real.wgsl が淡い赤に塗る
+    /// - `input.pointed`：カーソルが部材の面に当たった位置（mm）。開口を置く位置などに使う
+    /// - `input.snap`：作図の道具で、次にクリックしたときに使う点。スナップの印と案内の線として表れる
+    fn point(&mut self, ui: &Ui, r: &egui::Response, pane: usize, screen: &Screen, c: Pos2, mods: egui::Modifiers) {
+        let lines = matches!(self.tool, Tool::Trim | Tool::Parallel | Tool::Split);
+        if lines || matches!(self.tool, Tool::Select | Tool::Opening) {
+            self.input.snap = None;
+            let (o, d) = screen.ray(c);
+            let look = self.look(pane);
+            // 平面では、手前に描いている線を先に選ぶ
+            let line = if pane == 0 && self.tool != Tool::Opening { self.line_at(screen, c) } else { None };
+            let hit = line.map(|(i, p)| (i, (p / 1000.0).as_vec3())).or_else(|| pick::pick(&self.engine.scene, &self.model, &look, o, d));
+            self.hovered = hit.map(|h| h.0);
+            self.input.pointed = hit.map(|h| h.1.as_dvec3() * 1000.0);
+            if r.clicked() && lines {
+                let at = screen.on_plane(c, self.work_z()).map_or(glam::DVec2::ZERO, |p| p.truncate());
+                // 画面で8点分の長さまでを、通り芯の近くとみなす
+                let reach = self.reach(screen, c, 8.0);
+                self.click_line(hit.map(|h| (h.0, h.1.as_dvec3() * 1000.0)), at, reach);
+            } else if r.clicked() {
+                match (self.tool, hit) {
+                    (Tool::Opening, Some((id, p))) => self.open_wall(id, p.as_dvec3() * 1000.0),
+                    (Tool::Opening, None) => self.say("開口は壁の上でクリックしてください"),
+                    (_, hit) => self.click_select(hit.map(|h| h.0), mods.shift || mods.command),
+                }
+            }
+            if r.double_clicked() && self.tool == Tool::Select {
+                self.double_click();
+            }
+        } else {
+            self.hovered = None;
+            self.input.snap = self.snap(pane, screen, c, mods.alt, mods.shift);
+            self.input.snap_plan = pane == 0;
+            if r.clicked() {
+                if let Some(s) = self.input.snap.clone() {
+                    self.click(s.p, pane == 0);
+                }
+            }
+        }
+        if r.secondary_clicked() {
+            self.cancel();
+        }
+        if pane == 0 && self.carry(screen, c).is_some() {
+            ui.ctx().set_cursor_icon(if mods.alt { egui::CursorIcon::Copy } else { egui::CursorIcon::Grab });
+        }
+    }
+
+    /// 端点の移動と範囲選択の、ドラッグの途中と終わりの処理。
+    ///
+    /// 途中の状態は `panes[pane].drag` にあり、画面には動かしている途中の線や、選択の枠として表れる。指かボタンを離したときに、建物の変更か選択として確定する。
+    /// 範囲選択は、左から右へ囲むと枠に収まる部材だけ、右から左へ囲むと枠に触れる部材も選ぶ（`to.x < from.x`）。
+    fn end_drag(&mut self, ui: &Ui, r: &egui::Response, pane: usize, screen: &Screen, mods: egui::Modifiers) {
         // 端点の移動
         if let Some(Drag::Grip(n, to)) = self.panes[pane].drag {
             let at = ui.input(|i| i.pointer.latest_pos());
-            let to = at.and_then(|c| self.snap(pane, &screen, c, mods.alt, false)).map(|s| s.p.truncate()).or(to);
+            let to = at.and_then(|c| self.snap(pane, screen, c, mods.alt, false)).map(|s| s.p.truncate()).or(to);
             self.panes[pane].drag = Some(Drag::Grip(n, to));
             if r.drag_stopped() {
                 self.panes[pane].drag = None;
@@ -130,7 +161,7 @@ impl App {
                 let to = ui.input(|i| i.pointer.latest_pos()).unwrap_or(from);
                 let mut ids = pick::pick_rect(&self.engine.scene, &self.look(pane), screen.aspect(), screen.ndc(from), screen.ndc(to), to.x < from.x);
                 if pane == 0 {
-                    ids.extend(self.lines_in(&screen, Rect::from_two_pos(from, to), to.x < from.x));
+                    ids.extend(self.lines_in(screen, Rect::from_two_pos(from, to), to.x < from.x));
                 }
                 let ids = crate::group::expand(&self.doc.data, ids, self.inside);
                 self.select(ids, mods.shift || mods.command);
@@ -138,17 +169,16 @@ impl App {
         } else if r.drag_stopped() {
             self.panes[pane].drag = None;
         }
+    }
 
-        // 建物を描き、その上に下絵、通り芯、寸法、作図中の線を順に重ねる
-        self.paint(ui, renderer, pane, rect);
-        if pane == 1 {
-            self.live(ui, renderer, rect);
-        }
-        let screen = Screen { rect, cam: self.panes[pane].cam };
-        let p = ui.painter_at(rect);
+    /// 描いた建物の上に、下図、通り芯、線、寸法、作図中の部材、選択の枠を、この順に重ねる。後に描いたものほど手前に見える。
+    ///
+    /// - `xray`：床と屋根の面を隠し、輪郭だけを破線で描くか。オンなら `look` が床と屋根の面を `hidden` に加えるので、下にある柱や壁が見える
+    /// - `cache.lines`：床の輪郭と、建具の記号。`plan_lines` が、部材、階、表示の条件のどれかが変わったときだけ求め直す
+    fn overlay(&mut self, ui: &Ui, p: &egui::Painter, pane: usize, screen: &Screen, cursor: Option<Pos2>, mods: egui::Modifiers) {
         if pane == 0 {
-            self.paint_underlays(&p, &screen);
-            self.overlay_grid(&p, &screen);
+            self.paint_underlays(p, screen);
+            self.overlay_grid(p, screen);
         }
         if pane == 0 {
             let line = Stroke::new(1.0, pick(Color32::from_rgb(150, 130, 95), Color32::from_rgb(196, 174, 134)));
@@ -162,31 +192,26 @@ impl App {
             }
         }
         if pane == 0 {
-            self.overlay_strokes(&p, &screen);
+            self.overlay_strokes(p, screen);
             let mut list: Vec<(Dim, Color32)> =
                 self.doc.data.dims.values().filter(|d| d.level == self.level).map(|d| (*d, gray(70))).collect();
             if let (Tool::Dim, [a, b], Some(s)) = (self.tool, &self.input.points[..], &self.input.snap) {
                 list.push((self.dimension(a.truncate(), b.truncate(), s.p.truncate()), accent()));
             }
             for (d, color) in list {
-                draw_dimension(&p, &screen, &d, color);
+                draw_dimension(p, screen, &d, color);
             }
         }
         if pane == 0 {
-            self.overlay_plan(&p, &screen);
-            self.overlay_carry(&p, &screen, mods.alt);
+            self.overlay_plan(p, screen);
+            self.overlay_carry(p, screen, mods.alt);
         }
         if !self.carries() {
-            self.overlay_draft(&p, &screen, cursor);
+            self.overlay_draft(p, screen, cursor);
         }
         if let (Some(Drag::Box(from)), Some(to)) = (&self.panes[pane].drag, ui.input(|i| i.pointer.latest_pos())) {
             let c = if to.x < from.x { guide() } else { accent() };
             p.rect(Rect::from_two_pos(*from, to), 0.0, c.gamma_multiply(0.12), Stroke::new(1.0, c), StrokeKind::Inside);
-        }
-        self.caption(&p, rect, pane);
-        let busy = self.panes[pane].pending;
-        if busy || (pane == 1 && r.hovered() && self.walking(ui)) {
-            ui.ctx().request_repaint();
         }
     }
 
@@ -259,22 +284,7 @@ impl App {
         let z = self.work_z();
         let cursor = ui.input(|i| i.pointer.latest_pos()).unwrap_or(rect.center());
         if r.drag_started() {
-            let primary = ui.input(|i| i.pointer.button_down(PointerButton::Primary));
-            let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(cursor);
-            let shift = ui.input(|i| i.modifiers.shift);
-            let near = |g: &DVec3| screen.at(*g).is_some_and(|s| s.0.distance(from) < 10.0);
-            let grip = self.grips().iter().position(near).filter(|_| pane == 0 && primary);
-            let carry = if pane == 0 && primary { self.carry(&screen, from) } else { None };
-            self.panes[pane].drag = Some(match (primary, pane, self.tool) {
-                _ if carry.is_some() => carry.map_or(Drag::Pan(0.0), Drag::Carry),
-                _ if grip.is_some() => Drag::Grip(grip.unwrap_or(0), None),
-                (true, 0, Tool::Select) => Drag::Box(from),
-                (true, 1, Tool::Select) if shift => Drag::Box(from),
-                (true, 1, _) if ui.input(|i| i.modifiers.alt) => Drag::Look,
-                (true, 1, _) if self.control.hand == Hand::Mouse => Drag::Orbit(self.focus(&screen, pane, cursor)),
-                (_, 0, _) => Drag::Pan(0.0),
-                _ => Drag::Pan(self.depth(&screen, from)),
-            });
+            self.panes[pane].drag = Some(self.start_drag(ui, pane, &screen, cursor));
         }
         let delta = r.drag_delta();
         let mut cam = self.panes[pane].cam;
@@ -319,35 +329,9 @@ impl App {
                 }
                 _ => {}
             }
-            let (dir, right, _) = cam.axes();
-            let k = ((scroll.y * 0.0045).exp() * zoom).powf(gain);
-            if pane == 0 {
-                if (k - 1.0).abs() > 1e-4 {
-                    if let Some(at) = screen.on_plane(cursor, z) {
-                        let at = (at / 1000.0).as_vec3().truncate();
-                        let next = (cam.ortho / k).clamp(0.3, 800.0);
-                        let c = at + (cam.eye.truncate() - at) * (next / cam.ortho);
-                        cam.ortho = next;
-                        cam.eye = c.extend(cam.eye.z);
-                    }
-                }
-                cam.eye -= right * scroll.x * 2.0 * cam.ortho / rect.height();
-            } else if (k - 1.0).abs() > 1e-4 {
-                let away = self.focus(&screen, pane, cursor).distance(cam.eye);
-                // 遠くでは距離に比例して進み、面の近くでは一定の速さにする。面の手前で止まらず、ガラスや壁を通り抜けて中に入れる。
-                let step = (away.max(1.5) * (1.0 - 1.0 / k)).max(-1000.0);
-                cam.eye += screen.ray(cursor).1.normalize() * step;
-            }
+            self.zoom(&mut cam, &screen, pane, cursor, scroll, zoom);
             if pane == 1 && self.input.typed.is_empty() && self.walking(ui) {
-                use egui::Key::*;
-                let (dt, fast, on) = ui.input(|i| {
-                    let on = |k| i.key_down(k) as i32 as f32;
-                    (i.stable_dt.min(0.05), i.modifiers.shift, [on(W) - on(S), on(D) - on(A), on(E) - on(Q)])
-                });
-                let v = dir * on[0] + right * on[1] + Vec3::Z * on[2];
-                // 高い所にいるほど速くする。街を上から見ているときも、画面の動きが同じくらいになる。
-                let high = ((cam.eye.z - self.floor()).abs() / 12.0).clamp(1.0, 20.0);
-                cam.eye += v * dt * gain * high * if fast { 40.0 } else { 8.0 };
+                self.walk(ui, &mut cam);
             }
         }
         if pane == 0 {
@@ -355,6 +339,68 @@ impl App {
             cam.eye.z = (z / 1000.0) as f32 + 100.0;
         }
         self.panes[pane].cam = cam;
+    }
+
+    /// ドラッグを始めた位置と、押しているボタンやキーから、何を動かすドラッグかを決める。
+    /// 選んだ部材の上なら移動（Carry）、端点の四角の上なら端点（Grip）、選択の道具なら範囲選択（Box）、それ以外は視点の移動や回転になる。
+    fn start_drag(&self, ui: &Ui, pane: usize, screen: &Screen, cursor: Pos2) -> Drag {
+        let primary = ui.input(|i| i.pointer.button_down(PointerButton::Primary));
+        let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(cursor);
+        let shift = ui.input(|i| i.modifiers.shift);
+        let near = |g: &DVec3| screen.at(*g).is_some_and(|s| s.0.distance(from) < 10.0);
+        let grip = self.grips().iter().position(near).filter(|_| pane == 0 && primary);
+        let carry = if pane == 0 && primary { self.carry(screen, from) } else { None };
+        match (primary, pane, self.tool) {
+            _ if carry.is_some() => carry.map_or(Drag::Pan(0.0), Drag::Carry),
+            _ if grip.is_some() => Drag::Grip(grip.unwrap_or(0), None),
+            (true, 0, Tool::Select) => Drag::Box(from),
+            (true, 1, Tool::Select) if shift => Drag::Box(from),
+            (true, 1, _) if ui.input(|i| i.modifiers.alt) => Drag::Look,
+            (true, 1, _) if self.control.hand == Hand::Mouse => Drag::Orbit(self.focus(screen, pane, cursor)),
+            (_, 0, _) => Drag::Pan(0.0),
+            _ => Drag::Pan(self.depth(screen, from)),
+        }
+    }
+
+    /// ピンチとホイールでの拡大。カーソルの下の点が画面の上で動かないように、視点を寄せる。
+    ///
+    /// - `k`：拡大の倍率。1 より大きいと近づく。「拡大と移動の速さ」（gain）を大きくすると、同じ指の動きでも倍率が大きくなる
+    /// - 平面では `cam.ortho`（画面の高さの半分にあたる長さ、m）を変え、3Dでは視点 `cam.eye` そのものを前後に動かす
+    fn zoom(&self, cam: &mut crate::camera::Camera, screen: &Screen, pane: usize, cursor: Pos2, scroll: egui::Vec2, zoom: f32) {
+        let (right, gain, z) = (cam.axes().1, self.control.speed.gain(), self.work_z());
+        let k = ((scroll.y * 0.0045).exp() * zoom).powf(gain);
+        if pane == 0 {
+            if (k - 1.0).abs() > 1e-4 {
+                if let Some(at) = screen.on_plane(cursor, z) {
+                    let at = (at / 1000.0).as_vec3().truncate();
+                    let next = (cam.ortho / k).clamp(0.3, 800.0);
+                    let c = at + (cam.eye.truncate() - at) * (next / cam.ortho);
+                    cam.ortho = next;
+                    cam.eye = c.extend(cam.eye.z);
+                }
+            }
+            cam.eye -= right * scroll.x * 2.0 * cam.ortho / screen.rect.height();
+        } else if (k - 1.0).abs() > 1e-4 {
+            let away = self.focus(screen, pane, cursor).distance(cam.eye);
+            // 遠くでは距離に比例して進み、面の近くでは一定の速さにする。面の手前で止まらず、ガラスや壁を通り抜けて中に入れる。
+            let step = (away.max(1.5) * (1.0 - 1.0 / k)).max(-1000.0);
+            cam.eye += screen.ray(cursor).1.normalize() * step;
+        }
+    }
+
+    /// 3Dで、W A S D と Q / E を押している間、視点を動かす。
+    /// 進む長さは、1コマの時間 `dt` × 速さ（Shift を押せば5倍）× 高さに応じた倍率 `high`。1コマが長くても、1秒に進む長さは変わらない。
+    fn walk(&self, ui: &Ui, cam: &mut crate::camera::Camera) {
+        let ((dir, right, _), gain) = (cam.axes(), self.control.speed.gain());
+        use egui::Key::*;
+        let (dt, fast, on) = ui.input(|i| {
+            let on = |k| i.key_down(k) as i32 as f32;
+            (i.stable_dt.min(0.05), i.modifiers.shift, [on(W) - on(S), on(D) - on(A), on(E) - on(Q)])
+        });
+        let v = dir * on[0] + right * on[1] + Vec3::Z * on[2];
+        // 高い所にいるほど速くする。街を上から見ているときも、画面の動きが同じくらいになる。
+        let high = ((cam.eye.z - self.floor()).abs() / 12.0).clamp(1.0, 20.0);
+        cam.eye += v * dt * gain * high * if fast { 40.0 } else { 8.0 };
     }
 
     /// 条件が変わったときだけ rect の大きさで描き直し、画像として貼る

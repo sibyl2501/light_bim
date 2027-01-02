@@ -120,7 +120,10 @@ impl Tool {
     }
 }
 
-/// 道具ごとの作図の設定。次に描く部材に使い、描いた後の部材には影響しない。
+/// 道具ごとの作図の設定。次に描く部材に使い、描いた後の部材には影響しない。長さは、書いていなければ mm。
+///
+/// 値が画面に表れるまでの流れ：設定の欄（pages.rs の `tool_options`）で変える → tools.rs の `draft` がカーソルの位置と合わせて仮の部材を作る
+/// → `overlay_draft` が作図中の線として描く → クリックすると `commit` で建物に加わり、derive.rs が立体にして、平面と3Dに表れる。
 #[derive(Clone, Debug)]
 pub struct Options {
     /// スナップの刻み（mm）
@@ -143,6 +146,7 @@ pub struct Options {
     pub depth: f64,
     /// 壁の芯からのずれ
     pub offset: f64,
+    /// 階段の幅
     pub stair: f64,
     /// 階段の段数。0 なら自動で決める。
     pub stair_steps: u32,
@@ -153,6 +157,7 @@ pub struct Options {
     pub stair_rail: bool,
     /// らせん階段が上るまでに回る角度（度）
     pub turn: f64,
+    /// 手すりの種類（choices.rs の `RAILS` の番号）
     pub rail_style: u8,
     /// 平面に描く線の種類と、紙の上での太さ（mm）
     pub line: (u8, f64),
@@ -165,10 +170,13 @@ pub struct Options {
     pub slab_dz: f64,
     /// 開口の幅、高さ、下端の高さ
     pub opening: (f64, f64, f64),
+    /// 開口に入れる建具の種類と、開く向き、枠の色、ガラスの種類（doc.rs の `set_fitting_look` でまとめた値）
     pub fill: Fill,
     pub flip: u8,
+    /// 割付で、部材を並べる間隔と、両端にも置くか
     pub pitch: f64,
     pub ends: bool,
+    /// 複写の回数
     pub copies: usize,
     /// 複写で、クリックした距離を回数で等分する
     pub divide: bool,
@@ -185,9 +193,12 @@ pub struct Options {
     pub roof: RoofKind,
     /// 寄棟の輪郭を多角形で描く
     pub roof_polygon: bool,
+    /// ヴォールトの矢高（軒から頂部までの高さ）と、梁の間隔
     pub vault_rise: f64,
     pub rib_pitch: f64,
+    /// 棟を東西（平面の横）に通すか。false なら南北に通す。
     pub ridge_x: bool,
+    /// 屋根の勾配（寸。10進んで何上がるか）、軒の出、けらばの出
     pub slope: f64,
     pub eaves: f64,
     pub verge: f64,
